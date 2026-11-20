@@ -2,7 +2,83 @@
 
 > 接手時先讀 `AGENT.md`,再讀 `docs/ARCHITECTURE.md`、`docs/IMPL-PLAN.md`。
 
-## 2026-11-19 收工:PA 安全規則檢視(PR)測試區完成,準備上正式區
+## 2026-11-20 收工:威脅特徵碼(TS)TS-1 ~ TS-4 測試區完成並驗收,推正式區
+
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-20 收工」接手」。計畫書 `docs/THREAT-SIGNATURE-PLAN.md`(§9 待決 Q6、Q10);審查 `docs/reviews/2026-11-20-ts-3-ts-4.md`;驗收 `docs/test-reports/2026-11-20-ts-acceptance.md`(!171)、`2026-11-20-ts-fix-1-acceptance.md`(!173)。
+
+### 分工(需求方 2026-11-20,照做)
+
+- Claude 只當規劃員與審查員,程式全部交 Gemini(原話「今天你當規劃員與審查員就好 程式碼都給gemini」)。審查紀錄用 git 底層指令另建分支(本機 `NetOps/` 工作目錄是 Gemini 在用,不切分支)。
+- 驗收由 Sonnet 子任務帶需求方做。
+
+### 已完成
+
+- !168 TS-3 AI 摘要、!169 TS-4 頁面(Claude 審查通過,!170)、!172 驗收修正 ts-fix-1(F1 按需查詢把 PA 回的 `Unknown` 當查到、查詢結果缺近 30 天命中數;F2 AI 摘要「沒有任何命中」措辭)。develop 部署 pipeline 1251 / 1252 / 1260 成功。
+- **測試區 `PA_SIGNATURE_ENABLED=1`**(11-20 08:16 起,主機 2 `netops.env`;重跑 deploy-api-test 重建 netops-pa、網通重新 Commit Syslog)。基準版本 9174-10361(35,026 筆:弱點 25,460、間諜軟體 9,566),netops-api 08:35 寫入 `pa-signature/index.json`。
+- 驗收(!171 + !173):通過 11、失敗 0;8 個 ID 與 PA GUI 對照 0 差異;規則覆蓋 152 / 151 / 1(#100 無 profile)與 PA GUI 一致;AI 摘要 30 / 90 天約 10 秒。
+- **正式區每日 AI 摘要開啟**:主機 3 `netops.env` 改 `NETOPS_AI_SOURCE=clickhouse`、`NETOPS_AI_DAILY_SUMMARY=1`、刪 `FTP_SYNC_MINUTES`,重跑 `deploy-prod`(job 4151,08:57 成功)。11-21 08:10 對帳後應出現第一份摘要。
+
+### 需求方 2026-11-20 決定(照做)
+
+1. TS-3 AI 摘要權限**比照 PR-5 接受現狀**:只由 `netops.ai.use` 控管(Gateway 每路由只綁一個 `x-permission`,無法同時檢查 `netops.pa-signature.read`)。
+2. 文件(PR + TS)等 TS 全部完成後合成一個 docs MR,由 Sonnet 子任務寫(週額度重置後)。
+3. 推正式區(下一步 1)。
+
+### 下一步(依序)
+
+1. **推正式區**:需求方合併 develop → main MR → 手動 `deploy-prod`、`rbac-prod`。
+   - develop 比 main 多了 `pa-collector/`(TS-1、ts-fix-1)→ **`deploy-prod` 會重建正式區 netops-pa,Syslog 會斷,要網通在場、部署後對 Syslog Server Profile 重新 Commit**;部署後確認 `syslogOkAt` 與流量恢復。
+   - 主機 3 `netops.env` **不加 `PA_SIGNATURE_ENABLED`(維持 0)**:正式區何時開是 TS-Q10(未定,建議與 PR 收集器一起開)。沒開時頁面顯示「沒有快照」是預期。
+   - 正式區 GigaItApp「服務與路由」發佈新路由草稿(`pa-signatures`、`pa-signature-*`),選單「威脅特徵碼」權限分配照 TS-Q9。
+2. 確認正式區每日 AI 摘要:11-21 08:10 後流量總覽「AI 每日摘要」卡片有內容。
+3. 補驗(需求方):只有 `netops.pa-signature.read`、沒有 Log 明細權限的帳號看不到 IP;時段明細 / 戰情室開特徵碼抽屜;PA 下一次內容更新後的版本差異、戰情室新特徵提示列、「新特徵」篩選。
+4. docs MR(Sonnet):API.md(TS API、`kind: pa-signature`、lookup `hits30d`)、PA-LIVE-PLAN §4 `netops:pa:sig:*`、ARCHITECTURE D22 補充、PROJECT-MAP、RUNBOOK-prod;加上 11-19 PR 待寫文件(見「2026-11-19 收工」下一步 5)。依 !166、!168、!169、!172 描述的「要寫進文件的變更」。
+5. 正式區開特徵碼收集前決定 TS-Q6(PA API 帳號降級後怎麼辦)與 TS-Q10。
+
+### 待決 / 注意
+
+- PA Vulnerability profile 例外清單 22,766 筆 vs NetOps 弱點 25,460 筆,ID 抽樣無差異,請網通確認 PA 畫面計算範圍。
+- 抽屜「近 30 天命中」是整個特徵 ID 合計(例如 109010004 由多個 `Proxy:xxx` 名稱共用,45,887 筆),和排行頁單一名稱數字不同;可補註解(非必須)。
+- !172 分支 pipeline 1258 `check:pa-collector` 失敗、同 commit develop 1260 通過,推測偶發,未查 log。
+- !172 在 Claude 審查前就合併(事後審查無問題);**改到 `pa-collector/` 的 MR 合併會重建 netops-pa、斷 Syslog**,合併前先審、挑網通在的時段。
+- 主機 2 WSL 讀 Redis 常回 `Wsl/Service/0x8007274c` 逾時,重試即可。
+- 本機 `NetOps/ts0-result.json`、`docs/GEMINI-PROMPT-SG.md` 是未追蹤檔,不要 commit。
+- Claude 週額度 11-20 已達 96%(週日 11-22 18:00 重置)。
+
+## 〔前一輪〕2026-11-19 收工(晚):威脅特徵碼(TS)TS-1 已上測試區、TS-2 審查通過待合併
+
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-19 收工(晚)」接手,繼續 TS」。計畫書 `docs/THREAT-SIGNATURE-PLAN.md`(§1.2 需求方決定、§2.4 TS-0 結果、§9 待決);Gemini 提示詞 `docs/GEMINI-PROMPT-TS.md`;審查紀錄 `docs/reviews/2026-11-19-ts-1.md`、`2026-11-19-ts-2.md`(MR !165)。
+
+### 分工(需求方 2026-11-19 決定,照做)
+
+- TS-1 ~ TS-4 **程式全部交 Gemini 撰寫**(原話「我這次全給gemini做看看」、「明天程式碼一樣交給gemini撰寫」);Claude 寫提示詞、**審查每個 MR**(紀錄寫 `docs/reviews/`,只提問題不改 Gemini 分支)、核對合併後的部署 pipeline。
+- 本機 `NetOps/` 目錄由 Gemini 開發使用;Claude 不切換分支,審查紀錄用 git 底層指令(`commit-tree`)另建分支推送,不動工作目錄。GitLab Token 沒有 MR 留言與建立 commit 權限(403),審查紀錄只能走分支 + MR。
+
+### 已完成
+
+- !161 / !162 / !163:計畫書、TS-0 實測結果、Gemini 提示詞、TS-0 執行方式(容器唯讀,用 stdin 送腳本)。
+- TS-0(測試區 PA-560):弱點 25,450 筆(11.6 MB、2.4 秒)、間諜軟體 9,566 筆;CPU 最高 13%;特徵清單沒有每筆發布日;shared 位置沒有 profile,只讀 vsys1。
+- **!164 TS-1 收集器**(`pa-collector/netops_pa/signatures.py`)已合併並部署(develop pipeline 1238 成功)。`PA_SIGNATURE_ENABLED` 仍是 0,尚未讀 PA。合併後 `netops-pa` 重建,08:49 UTC 心跳 `syslogOkAt` 仍持續更新(Syslog 看起來有恢復,明天再確認一次)。
+- **!166 TS-2**(後端 API、版本差異 D1/D2、命中比對、規則覆蓋、戰情室提示、前端 api / composable、`gateway-rbac.yaml`、kb-backup 加 `pa-signature`):Claude 審查 + P1/P2 複審通過,**開啟中、未合併**。
+
+### 下一步(依序)
+
+1. 需求方合併 !166(TS-2)→ Claude 看 develop 部署 pipeline(含 `rbac-test`)。合併後測試區會出現「威脅特徵碼」選單,頁面到 TS-4 才有(之前點進去是 NotFound,已知)。
+2. 需求方合併 !165(審查紀錄)。
+3. **測試區打開 `PA_SIGNATURE_ENABLED=1`**(需求方同意後;主機 2 `deploy/.env`,重建 `netops-pa` 又會斷 Syslog,要挑網通在的時段)→ 確認 Redis `netops:pa:sig:*` 有快照、netops-api 產生基準版本(`pa-signature/index.json`)。也可以等 TS-4 完成再一起開。
+4. **TS-3 AI 摘要**(Gemini):計畫書 §5.3;權限 `netops.ai.use` + `netops.pa-signature.read`(rbac 已登記 `netops.pa-signature-page.ai`);只送統計,不送 IP、姓名、原始 log。Claude 寫提示詞 → Gemini 開 MR → Claude 審查。
+5. **TS-4 頁面**(Gemini):「防火牆 › 威脅特徵碼」清單、版本差異、命中、規則覆蓋、AI;安全事件 / Log 明細 / 戰情室的威脅名稱開特徵碼抽屜;戰情室新特徵碼提示。注意:`firstVersion` 為 null 時顯示「未知」;`rebuilt` 版本顯示「這一版差異無法計算」;`since` 顯示「自 YYYY-MM-DD 起統計」。
+6. TS 全部完成後:Sonnet 子任務統一寫 docs MR(API.md、PA-LIVE-PLAN §4 `netops:pa:sig:*` 鍵、ARCHITECTURE D22 補充、PROJECT-MAP、HANDOFF「PA API 帳號降級前要做」補 `signatures.py`),依各 MR 描述的「要寫進文件的變更」。
+
+### 待決 / 注意
+
+- 計畫書 §9 未決:Q6(PA API 帳號降級成只傳 Log 後特徵碼功能怎麼辦,和 PR 的降級確認一起決定)、Q10(正式區何時開)。
+- 觀察:命中比對在 90 天威脅 log 上用正規式取 ID,上正式區後留意查詢時間(審查 I1)。
+- pa-collector 的 `test_pa_query.py::test_whitelist_and_no_redirect` 在 Windows 偶發 `ConnectionAbortedError`(CI Linux 正常),既有測試不穩定。
+- 本機 `NetOps/ts0-result.json` 是未追蹤檔(TS-0 數字),不要 commit,可刪。
+- 每週額度 11-19 已達 90%(週日 18:00 重置),審查以重點為主。
+
+## 〔前一輪〕2026-11-19 收工:PA 安全規則檢視(PR)測試區完成,準備上正式區
 
 **接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-19 收工」接手」。計畫書 `docs/WARROOM-DIRECTION-POLICY-PLAN.md`(§3.5 規則圖、§3.6 IP 對照表、§4 Q1–Q6)。
 

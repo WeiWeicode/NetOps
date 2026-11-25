@@ -68,12 +68,12 @@ fn spawn_stop_deadline(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut left = deadline_ms;
-        while left > 0 && !done.load(Ordering::Relaxed) {
+        while left > 0 && !done.load(Ordering::SeqCst) {
             let d = left.min(200);
             std::thread::sleep(Duration::from_millis(d));
             left -= d;
         }
-        if !done.load(Ordering::Relaxed) {
+        if !done.load(Ordering::SeqCst) {
             on_expire();
         }
     })
@@ -81,22 +81,17 @@ fn spawn_stop_deadline(
 
 /// 期限到:回報 STOPPED(結束代碼 0,SCM 不執行失敗復原)後結束行程。bookmarks.json、outbox 都是原子寫入,中途結束只會留下舊檔或新檔
 fn expire_stop(handle: Arc<OnceLock<ServiceStatusHandle>>) {
-    log::warn!(
-        "收到停止後 {} 秒主迴圈仍未結束(可能卡在 Event Log 或網路呼叫),直接結束行程",
-        STOP_DEADLINE_MS / 1000
-    );
-    if let Some(h) = handle.get()
-        && let Err(e) = h.set_service_status(service_status(
+    // 不寫日誌也不呼叫 logger().flush():兩者都要拿 FileLogger 的鎖,卡住的主執行緒持有時會停在這裡,
+    // 連 STOPPED 與 TerminateProcess 都跑不到(審查 M1 / 資安複審 1)
+    if let Some(h) = handle.get() {
+        let _ = h.set_service_status(service_status(
             ServiceState::Stopped,
             ServiceControlAccept::empty(),
             ServiceExitCode::Win32(0),
             0,
             0,
-        ))
-    {
-        log::error!("回報 STOPPED 失敗:{e}");
+        ));
     }
-    // 不呼叫 logger().flush():要拿 logger 的鎖,卡住的執行緒持有時會停在這裡(日誌寫入沒有緩衝,不需要 flush;資安複審 1)
     // TerminateProcess:不跑 DLL_PROCESS_DETACH。卡住的執行緒可能持有 wevtapi / RPC 內部的鎖,
     // ExitProcess 會因此卡住,舊行程留著時新行程又被啟動(資安審查 M-2)
     // SAFETY:結束自己的行程
@@ -128,7 +123,7 @@ fn now_ms() -> i64 {
 /// 等 ms 毫秒,期間每 200 毫秒檢查一次停止訊號
 fn sleep_unless_stopped(stop: &AtomicBool, ms: u64) {
     let mut left = ms;
-    while left > 0 && !stop.load(Ordering::Relaxed) {
+    while left > 0 && !stop.load(Ordering::SeqCst) {
         let d = left.min(200);
         std::thread::sleep(Duration::from_millis(d));
         left -= d;
@@ -174,7 +169,7 @@ fn service_main(_args: Vec<OsString>) {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             // 第一次收到才回報 STOP_PENDING 並啟動期限;取消進行中的 EvtNext(Event Log 服務端掃大型 Log 時不受分段等待影響),
             // 主迴圈在讀取中也會在 0.5 秒內看到停止訊號
-            if !s.swap(true, Ordering::Relaxed) {
+            if !s.swap(true, Ordering::SeqCst) {
                 if let Some(h) = hc.get() {
                     report_stop_pending(h);
                 }
@@ -200,11 +195,11 @@ fn service_main(_args: Vec<OsString>) {
     // 先回報 Running 再存 handle:Stop 若在這之前到達(handler 拿不到 handle),這裡補報 STOP_PENDING,
     // 不會被 Running 蓋掉(審查 1);之後到達的由 handler 自己回報
     let _ = cell.set(h);
-    if stop.load(Ordering::Relaxed) {
+    if stop.load(Ordering::SeqCst) {
         report_stop_pending(&h);
     }
     let code = run_mode(&mode, &config, &stop, false);
-    done.store(true, Ordering::Relaxed);
+    done.store(true, Ordering::SeqCst);
     let exit = if code == 0 {
         ServiceExitCode::Win32(0)
     } else {
@@ -288,7 +283,7 @@ fn run_agent(cfg: &Config, stop: &Arc<AtomicBool>) -> i32 {
         }
     };
     let mut next_reverse = now_ms() + REVERSE_WATCH_MS;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::SeqCst) {
         let now = now_ms();
         agent.step(now);
         if now >= next_reverse {
@@ -328,7 +323,7 @@ fn run_watchdog(cfg: &Config, stop: &Arc<AtomicBool>) -> i32 {
             log::error!("{e}");
         }
     };
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::SeqCst) {
         let now = now_ms();
         if scm::system_shutting_down() {
             sleep_unless_stopped(stop, PROBE_INTERVAL_MS as u64);

@@ -112,25 +112,52 @@ function Stop-AdServiceSafely {
     Disable-AdServiceRecovery -Name $Name
     $procId = [int](Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'" -ErrorAction Stop).ProcessId
     $proc = if ($procId -gt 0) { Get-Process -Id $procId -ErrorAction SilentlyContinue } else { $null }
+    $killed = $false
     if ($proc) {
-        # LocalSystem 服務的行程:取得 handle 需要 SeDebugPrivilege(系統管理員有但預設未啟用;資安複審 3)
-        $debug = $false
-        try { [Diagnostics.Process]::EnterDebugMode(); $debug = $true } catch { Write-Verbose "無法啟用 SeDebugPrivilege:$_" }
-        try { $null = $proc.Handle } finally { if ($debug) { [Diagnostics.Process]::LeaveDebugMode() } }
-        # handle 保住後 PID 不會被重用;Path(MainModule)讀不到時改用 CIM 的 ExecutablePath
-        $path = $proc.Path
-        if (-not $path) { $path = (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$procId" -ErrorAction Stop).ExecutablePath }
-        if (-not (Test-OwnServiceProcess -ProcessPath $path -ExpectedExe $ExpectedExe)) {
-            throw "$Name 的行程 $procId($path)不是 $ExpectedExe,不結束"
+        try {
+            # LocalSystem 服務的行程:取得 handle 需要 SeDebugPrivilege(系統管理員有但預設未啟用;資安複審 3)
+            $debug = $false
+            try { [Diagnostics.Process]::EnterDebugMode(); $debug = $true } catch { Write-Verbose "無法啟用 SeDebugPrivilege:$_" }
+            try {
+                if (-not $proc.HasExited) { $null = $proc.Handle }
+            } catch {
+                # 逾時後行程剛好自行結束:交給下方確認服務已 Stopped,不誤報失敗(審查 M2)
+                if (-not $proc.HasExited) { throw }
+            } finally {
+                if ($debug) { [Diagnostics.Process]::LeaveDebugMode() }
+            }
+            if (-not $proc.HasExited) {
+                # handle 保住後 PID 不會被重用;Path(MainModule)讀不到時改用 CIM 的 ExecutablePath
+                $path = $proc.Path
+                if (-not $path) {
+                    $cimProc = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$procId" -ErrorAction SilentlyContinue
+                    $path = if ($cimProc) { $cimProc.ExecutablePath } else { $null }
+                }
+                if (-not $proc.HasExited) {
+                    if (-not (Test-OwnServiceProcess -ProcessPath $path -ExpectedExe $ExpectedExe)) {
+                        throw "$Name 的行程 $procId($path)不是 $ExpectedExe,不結束"
+                    }
+                    $again = [int](Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'" -ErrorAction Stop).ProcessId
+                    if ($again -eq $procId) {
+                        try {
+                            $proc.Kill()
+                            $killed = $true
+                        } catch {
+                            if (-not $proc.HasExited) { throw }
+                        }
+                        if ($killed -and -not $proc.WaitForExit($TimeoutSec * 1000)) { throw "$Name 的行程 $procId 沒有結束" }
+                    } elseif ($again -ne 0) {
+                        throw "$Name 的行程已改變($procId → $again),不結束,請重新執行"
+                    }
+                }
+            }
+        } finally {
+            $proc.Dispose()
         }
-        $again = [int](Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'" -ErrorAction Stop).ProcessId
-        if ($again -ne $procId) { throw "$Name 的行程已改變($procId → $again),不結束,請重新執行" }
-        $proc.Kill()
-        if (-not $proc.WaitForExit($TimeoutSec * 1000)) { throw "$Name 的行程 $procId 沒有結束" }
     }
     $ctl.Refresh()
     $ctl.WaitForStatus('Stopped', $wait)
-    if ($proc) { Write-Host "  $Name 已結束行程 $procId 並停止" -ForegroundColor Yellow }
+    if ($killed) { Write-Host "  $Name 已結束行程 $procId 並停止" -ForegroundColor Yellow }
     else { Write-Host "  $Name 已停止" }
 }
 # ===== 安全停止服務(共用)結束 =====

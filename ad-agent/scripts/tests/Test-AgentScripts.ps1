@@ -218,22 +218,35 @@ function New-FakeController {
     $o
 }
 function New-FakeProcess {
-    param([string]$Path)
-    $o = [pscustomobject]@{ Id = 4242; Path = $Path; Handle = 1 }
-    $o | Add-Member ScriptMethod Kill { [void]$script:calls.Add("Kill:$($this.Id)"); $script:fake.Killed = $true }
+    param([string]$Path, [bool]$HasExited = $false)
+    $o = [pscustomobject]@{ Id = 4242; Path = $Path; Handle = 1; HasExited = $HasExited }
+    $o | Add-Member ScriptMethod Kill { [void]$script:calls.Add("Kill:$($this.Id)"); $this.HasExited = $true; $script:fake.Killed = $true }
     $o | Add-Member ScriptMethod WaitForExit { param($ms) $true }
+    $o | Add-Member ScriptMethod Dispose { [void]$script:calls.Add("Dispose:$($this.Id)") }
     $o
 }
 function global:Get-Service { param($Name, $ErrorAction) $script:fake }
 function global:Disable-AdServiceRecovery { param($Name) [void]$script:calls.Add("NoRecovery:$Name") }
 function global:Get-CimInstance {
     param($ClassName, $Filter, $ErrorAction)
-    if ($ClassName -eq 'Win32_Service') { $script:pids.Dequeue() } else { [pscustomobject]@{ ExecutablePath = $script:cimPath } }
+    if ($ClassName -eq 'Win32_Service') {
+        $r = $script:pids.Dequeue()
+        if ($r.ProcessId -eq 0) { $script:fake.Killed = $true }
+        $r
+    } else {
+        [pscustomobject]@{ ExecutablePath = $script:cimPath }
+    }
 }
-function global:Get-Process { param($Id, $ErrorAction) [void]$script:calls.Add("Open:$Id"); New-FakeProcess -Path $script:fakePath }
+function global:Get-Process {
+    param($Id, $ErrorAction)
+    [void]$script:calls.Add("Open:$Id")
+    if ($script:fakeExited) { $script:fake.Killed = $true }
+    New-FakeProcess -Path $script:fakePath -HasExited $script:fakeExited
+}
 function Reset-Fake {
-    param([int[]]$Pids = @(4242, 4242))
+    param([int[]]$Pids = @(4242, 4242), [bool]$Exited = $false)
     $script:calls.Clear()
+    $script:fakeExited = $Exited
     $script:pids = New-Object System.Collections.Queue
     foreach ($x in $Pids) { $script:pids.Enqueue([pscustomobject]@{ ProcessId = $x }) }
 }
@@ -246,7 +259,17 @@ try {
     Reset-Fake; $script:fakePath = $exe
     $script:fake = New-FakeController -GracefulOk $false
     Stop-AdServiceSafely -Name 'NetOpsAdAgent' -ExpectedExe $exe -TimeoutSec 1 3>$null 6>$null
-    Assert-True (($script:calls -join ',') -eq 'Stop,Wait,NoRecovery:NetOpsAdAgent,Open:4242,Kill:4242,Wait') "停不下來:先關閉失敗復原再結束行程並等待停止($($script:calls -join ','))"
+    Assert-True (($script:calls -join ',') -eq 'Stop,Wait,NoRecovery:NetOpsAdAgent,Open:4242,Kill:4242,Dispose:4242,Wait') "停不下來:先關閉失敗復原再結束行程並釋放 handle($($script:calls -join ','))"
+
+    Reset-Fake -Exited $true; $script:fakePath = $null; $script:cimPath = $null
+    $script:fake = New-FakeController -GracefulOk $false
+    Stop-AdServiceSafely -Name 'NetOpsAdAgent' -ExpectedExe $exe -TimeoutSec 1 3>$null 6>$null
+    Assert-True (($script:calls -join ',') -eq 'Stop,Wait,NoRecovery:NetOpsAdAgent,Open:4242,Dispose:4242,Wait') "逾時後行程自行結束:不誤報路徑不符、不結束並釋放 handle($($script:calls -join ','))"
+
+    Reset-Fake -Pids @(4242, 0); $script:fakePath = $exe
+    $script:fake = New-FakeController -GracefulOk $false
+    Stop-AdServiceSafely -Name 'NetOpsAdAgent' -ExpectedExe $exe -TimeoutSec 1 3>$null 6>$null
+    Assert-True (($script:calls -join ',') -eq 'Stop,Wait,NoRecovery:NetOpsAdAgent,Open:4242,Dispose:4242,Wait') "二次確認時服務 PID 已歸 0(自行停止):不拋錯不結束($($script:calls -join ','))"
 
     Reset-Fake; $script:fakePath = $null; $script:cimPath = $exe
     $script:fake = New-FakeController -GracefulOk $false

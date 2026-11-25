@@ -642,10 +642,17 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 | --- | --- | --- | --- |
 | GET | `/api/netops/ad/days` | `netops.ad.read` | `GET /ad/days` |
 | GET | `/api/netops/ad/overview?from&to` | `netops.ad.read` | `GET /ad/summary` |
+| GET | `/api/netops/ad/agents` | `netops.ad.read` | 新(AD-3,§6.3) |
+
+資料來源依 `NETOPS_AD_SOURCE`(AD-3,ARCHITECTURE D49):`ftp`(**未設定時的預設**,需求方 2026-11-24)讀本機 `adlogs/`;`clickhouse` 讀 `netops.ad_events`(含今天 Agent 即時送來的事件)。兩種來源回傳同樣的形狀,回應頂層多一個 `source`(`ftp` / `clickhouse`)。ClickHouse 無法使用回 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`,不改查 FTP(D43)。
+
+- `days`:`ftp` 時每天含匯入的 `files`、`importedAt`;`clickhouse` 時每天含 `agent` / `ftp` 筆數(Agent 寫入 / FTP 補寫)與 `computers`,頂層另有 `agents`(DC Agent 狀態摘要,即 §6.3 的 `summary`;netops-redis 無法使用時為 `null`)。兩種來源都有 `securityEvents` 與 `channelEvents`(各記錄類別的事件中文名稱對照:Security / System / Directory_Service / DNS_Server)。
+- `overview`:`days` 為期間內有資料的天數。回應另附 `names`(IP 對照表,只含本回應出現的 IP;AC3)。
 
 ```jsonc
 // GET /ad/days
 {
+  "source": "ftp",
   "days": [ { "day": "2026-11-02", "events": 5300, "importedAt": "2026-11-03T00:10:00.000Z", "files": [ { "name": "Security_GSMC-DC1.csv", "channel": "Security", "rows": 5000 } ] } ],
   "import": { "running": false, "lastSyncAt": "2026-11-03T00:10:00.000Z", "lastSyncError": "" },   // 失敗時只回「同步失敗,詳見 FTP Log 檔案頁」,細節在 GET /ftp/ad/status(ftp.read)
   "channels": { "Security": "安全性", "System": "系統", "Directory_Service": "目錄服務", "DNS_Server": "DNS 伺服器" },
@@ -676,12 +683,16 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 
 | 方法 | 路徑 | 權限 | 舊版 |
 | --- | --- | --- | --- |
-| GET | `/api/netops/ad/events?from&to&channel&level&eventId&q&account&ip&issueOnly&page&pageSize` | `netops.ad-log.read` | `GET /ad/events` |
+| GET | `/api/netops/ad/events?from&to&channel&level&eventId&q&account&ip&issueOnly&computer&dcDomain&name&page&pageSize` | `netops.ad-log.read` | `GET /ad/events` |
 | GET | `/api/netops/ad/events/export?(同上條件,不含分頁)` | `netops.ad-log.read` | 舊版前端自行產生 CSV |
 
 - `from`、`to`:時間參數(§1);`eventId` 可用逗號分隔多個;`issueOnly=true` 只看需要注意的事件。
+- AD-3 新增條件(`ftp` 與 `clickhouse` 兩種來源都支援):
+  - `computer`:DC 主機名(例 `GSMC-DC1`;不分大小寫、忽略網域後段;只允許 `[\w.-]`、最長 64)。
+  - `dcDomain`:DC 所屬網域(例 `gsmc.com.tw`;`ftp` 來源的事件沒有網域,查不到)。
+  - `name`:IP 對照表的使用者姓名、部門或設備名稱(包含比對,最長 100)。後端先換成來源 IP 範圍再查;對照表沒有符合的回 400 `VALIDATION_FAILED`,符合的 IP 範圍超過 1,000 個也回 400(請縮小關鍵字)。
 - 期間最長 31 天(超過回 400 `VALIDATION_FAILED`)。
-- 匯出上限 20,000 筆,超過回 422 `NETOPS_EXPORT_TOO_LARGE`(請縮小條件)。欄位同舊版畫面匯出(時間、記錄、事件 ID、等級、來源、主機、帳號、執行者、對象、群組、來源 IP、工作站、原因、訊息);以 `=`、`+`、`-`、`@` 開頭的文字前面加 `'`,避免 Excel 當成公式。
+- 匯出上限 20,000 筆,超過回 422 `NETOPS_EXPORT_TOO_LARGE`(請縮小條件)。欄位同舊版畫面匯出(時間、記錄、事件 ID、等級、來源、主機、帳號、執行者、對象、群組、來源 IP、工作站、原因、訊息),AD-3 起後面另加 `DC 網域`、`來源 IP 名稱 / 部門`(以匯出當下的 IP 對照表為準)、`資料來源`(Agent / FTP);以 `=`、`+`、`-`、`@` 開頭的文字前面加 `'`,避免 Excel 當成公式。
 
 ```jsonc
 // GET /ad/events(新的在前)
@@ -689,11 +700,87 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
   "items": [ { "time": "2026-11-02T08:00:00+08:00", "eventId": 4625, "level": "audit_failure", "levelText": "稽核失敗",
                "provider": "Microsoft-Windows-Security-Auditing", "computer": "GSMC-DC1", "recordId": "123", "channel": "Security",
                "message": "…", "account": "S112009", "domain": "GSMC", "ip": "10.10.1.5", "workstation": "PC01", "reason": "使用者名稱或密碼錯誤",
-               "actor": "", "target": "", "group": "", "privileged": false } ],
+               "actor": "", "target": "", "group": "", "privileged": false,
+               "dcDomain": "gsmc.com.tw",         // DC 所屬網域;ftp 來源為 ""
+               "source": "agent",                 // agent(DC Agent 即時)/ ftp(FTP CSV 或 FTP 補寫)
+               "logEpoch": 0 } ],                 // Event Log 世代(Agent 偵測到 RecordID 重置時 +1;ftp 來源為 null)
   "total": 30, "page": 1, "pageSize": 50,
-  "scanned": 10600                               // 期間內的事件總數(篩選前)
+  "scanned": 10600,                              // 期間內的事件總數(篩選前)
+  "source": "clickhouse",                        // 資料來源(NETOPS_AD_SOURCE)
+  "names": { "10.10.1.5": { "name": "…", "department": "…" } }   // IP 對照表(只含本回應出現的 IP;AC3)
 }
 ```
+
+### 6.3 DC Agent 狀態 `GET /ad/agents`(AD-3)
+
+| 方法 | 路徑 | 權限 |
+| --- | --- | --- |
+| GET | `/api/netops/ad/agents` | `netops.ad.read` |
+
+列出所有回報過心跳的 DC。**與 `NETOPS_AD_SOURCE` 無關**(只讀 `netops-redis`);netops-redis 無法使用回 424 `NETOPS_REDIS_UNAVAILABLE`。內容是 DC 回報的資料,後端只回白名單欄位、檢查型別並截斷字串(不整包轉出)。
+
+- `state`:`ok`(心跳在 `staleSec` 內)、`stale`(超過 `staleSec`,畫面「停止更新」)、`offline`(超過 `offlineSec`,判定離線)、`unknown`(沒有心跳)。`staleSec` / `offlineSec` 即 `AD_HEARTBEAT_STALE_SEC`(90)/ `AD_HEARTBEAT_OFFLINE_SEC`(180)。
+- `agent.skippedEvents`:Agent 啟動後累計因 XML 無法解析而略過的事件數;`agent.sendRejectStreak`:同一批連續被後端以 4xx(429 除外)拒收的次數(0 為正常)。兩者在舊版 Agent 沒回報時為 `null`。
+- `channels.<記錄>`:`lastRecordId`、`logEpoch`、`fileSizeMb`、`maxSizeMb`、`oldestEventAt`、`coverageHours`、`wrapRisk`(Security Log 最舊事件覆蓋不足 24 小時為 `true`)。
+- `events`:最近 24 小時的 Watchdog / Agent 事件(新的在前,每台最多 20 筆)。
+
+```jsonc
+{ "items": [ { "computer": "GSMC-DC1", "dcDomain": "gsmc.com.tw", "state": "ok", "updatedAt": "…", "ageSec": 12, "reportedAt": "…",
+               "agentVersion": "0.4.0", "watchdogVersion": "0.4.0", "received": 123456,
+               "agent": { "pid": 4120, "serviceState": "running", "startType": "auto", "statusOk": true, "lastCollectTickAt": "…", "lastSendOkAt": "…",
+                          "lastError": "", "restarts24h": 0, "cpuPct": 0.4, "rssMb": 11.2, "pendingEvents": 0, "skippedEvents": 0, "sendRejectStreak": 0 },
+               "channels": { "Security": { "lastRecordId": 98765432, "logEpoch": 0, "fileSizeMb": 1024, "maxSizeMb": 4096, "oldestEventAt": "…", "coverageHours": 200.9, "wrapRisk": false } },
+               "events": [ { "type": "agent_restarted", "cause": "hung", "detail": "…", "at": "…", "receivedAt": "…" } ] } ],
+  "summary": { "total": 1, "ok": 1, "stale": 0, "offline": 0, "unknown": 0, "wrapRisk": 0 },
+  "staleSec": 90, "offlineSec": 180, "source": "clickhouse" }
+```
+
+**權限說明(刻意設計,需求方 2026-11-24 決定,不要改)**:`netops.ad.read` 也綁在 PA 的 AI 按鈕節點上,所以只有 PA 權限的人也看得到 DC 狀態。
+
+### 6.4 AD 對帳與補漏(AD-3)
+
+路徑與 PA 一致(§5.3);ARCHITECTURE D49、`AD-AGENT-PLAN.md` §5。FTP 只做對帳與補漏,查詢不讀 FTP。
+
+| 方法 | 路徑 | 權限 | operationId | 說明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/netops/ad/reconciliations?from&to` | `netops.ftp.read` | `netops.ad-recon.list` | 期間內每天的對帳結果(**即時計算,不存檔**,新的在前) |
+| POST | `/api/netops/ad/reconciliations` | `netops.ftp.write` | `netops.ad-recon.run` | 立即對帳一天 `{ day }`,回結果 |
+| POST | `/api/netops/ad/backfills` | `netops.ftp.write` | `netops.ad-backfill.create` | 補漏 `{ day, scope? }`,回 202 + 工作(稽核 `body`) |
+| GET | `/api/netops/ad/backfills/{id}` | `netops.ftp.read` | `netops.ad-backfill.get` | 補漏工作狀態(保留 7 天) |
+
+- **對帳**:每個 (DC, 記錄) 比 FTP CSV 筆數(已匯入的 AD 資料,不另外讀 FTP)與 ClickHouse `ad_events` 筆數;**Security 只比 FTP 匯出的 23 種事件**(Agent 另收的事件不計,M1)。DC 名稱比對忽略大小寫與網域後段。項目 `status`:`ok`、`gap`(ClickHouse 少於 FTP)、`excess`(多出);`diff` = ftp − ch;`chAgent` / `chFtp` 為 ClickHouse 內 Agent 寫入 / FTP 補寫各幾筆。一天的 `status`:`ok`、`gap`、`excess`、`pending`(FTP 這天還沒匯入完)、`ftp-error`(匯入時有檔案讀取失敗)。只列 AD 事件與 FTP 保留期間內、昨天以前的日子(`window` 為可對帳範圍,沒有則 `null`);`POST` 的日子不在範圍內回 400。`backfills` 為本次程序啟動後從這一天建立的補漏工作 id(重新啟動後清空)。
+- **自動補漏**:每日對帳發現 `gap` 時自動送補漏工作,每個日子每天最多送 1 次(`waitingAgent` 的列隔天再對);`NETOPS_RECON_AUTO_BACKFILL=0` 關閉。手動 `POST` 不受此限。
+- **補漏**:`scope`(選填,最多 100 個 `{ computer, channel }`)只補其中幾個 (DC, 記錄)。先重新對帳,再把 `gap` 交給 `netops-ingest`:讀這一天的 CSV,**只補寫 `(computer, channel, log_epoch, record_id)` 不在 ClickHouse 的列**(`source = 'ftp'`,不刪除既有資料)。世代(`log_epoch`)依「CSV 分段錨定 + 水位保護」判定(`AD-AGENT-PLAN.md` §5):判斷不出世代的列不寫(`ambiguous`);RecordID 大於 ClickHouse 已寫入的 Agent 最大 RecordID(水位)的列,Agent 之後還會送,先不補(`waitingAgent`,隔天對帳再看)。
+- 工作筆數:`read`(CSV 讀到屬於這一天與範圍的列)、`skipped`(已在 ClickHouse)、`inserted`(補寫)、`waitingAgent`、`ambiguous`(未寫入,需人工確認)、`invalid`(沒有 RecordID 或時間不正確);`state`:`queued`、`running`、`done`、`failed`;`files` 只回檔名。
+
+```jsonc
+// GET /ad/reconciliations?from=2026-11-20&to=2026-11-23
+{ "items": [ { "day": "2026-11-23", "checkedAt": "…", "status": "gap", "ftpFiles": 4, "gaps": 1, "excess": 0,
+               "items": [ { "computer": "GSMC-DC1", "channel": "Security", "ftp": 5000, "ch": 4990, "chAgent": 4990, "chFtp": 0, "diff": 10, "status": "gap" } ],
+               "backfills": [] } ],
+  "window": { "from": "2026-11-14", "to": "2026-11-24" } }
+
+// POST /ad/backfills → 202;GET /ad/backfills/{id}
+{ "id": "…", "day": "2026-11-23", "files": ["Security_GSMC-DC1.csv"], "scope": [ { "computer": "GSMC-DC1", "channel": "Security" } ], "state": "done",
+  "createdBy": "S112009", "createdAt": "…", "startedAt": "…", "finishedAt": "…",
+  "read": 5000, "skipped": 4990, "inserted": 10, "waitingAgent": 0, "ambiguous": 0, "invalid": 0, "error": null }
+```
+
+錯誤:ClickHouse 無法使用或未設定 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`;FTP 這一天還沒匯入 409 `NETOPS_RECON_PENDING`;沒有缺口 409 `NETOPS_BACKFILL_NOTHING`;佇列已滿 409 `NETOPS_BACKFILL_BUSY`;工作不存在或已超過 7 天 404 `NETOPS_BACKFILL_NOT_FOUND`;Redis 讀寫失敗 424 `NETOPS_REDIS_UNAVAILABLE`;日子不在可對帳範圍 400 `VALIDATION_FAILED`。
+
+### 6.5 DC Agent 上傳介面(`netops-ad-receiver`,AD-1)
+
+**不是 `/api/netops/*`,也不是 Gateway 上游**(D24):`netops-ad-receiver` 只供 DC 上的 Agent 直連(明文 HTTP,`:51295`),不接內部 Token。對外開放方式見 `AD-AGENT-PLAN.md` §4.1。
+
+| 方法 | 路徑 | 說明 |
+| --- | --- | --- |
+| POST | `/ad/v1/logs` | 批次事件(≤ 1,000 筆、≤ 4 MB);依水位去重後寫 Stream `netops:ad:log:events`。回 `{ accepted, duplicates, rejected, rejectedItems, requestId }` |
+| POST | `/ad/v1/heartbeat` | 每 15 秒心跳(≤ 64 KB)。回 `{ ok, serverTime, channels, requestId }`:`channels` 是接收端的各記錄水位,Agent 沒有本機水位時以它決定起點 |
+| GET | `/healthz` | 容器健康檢查(不需 Token、不碰 Redis) |
+
+- 認證:標頭 `X-NetOps-Ad-Token`,每台 DC 一把;在讀 body 之前檢查。內容的 `computer` / `domain` 和 Token 對應的 DC 不一致回 403 `NETOPS_AD_IDENTITY_MISMATCH`。每台 DC 每分鐘最多 120 個請求,超過回 429 `NETOPS_AD_RATE_LIMITED`(`Retry-After: 60`),Agent 退避後重送同一批。
+- **心跳讀 Redis 水位失敗回 `503 NETOPS_AD_UNAVAILABLE`**(需求方 2026-11-24 同意回報錯誤):不可回空的 `channels`,否則本機水位檔遺失的 Agent 會把 `{}` 當成「後端沒有紀錄」而從世代 0 重讀。Agent 收到 503 **不決定起點、不送事件,等下一次心跳**;接收端先讀水位再寫心跳,失敗時什麼都沒寫(Watchdog 事件不會重複)。`/ad/v1/logs` 寫 Redis 失敗同回 503,Agent 不移水位、退避後重送同一批。
+- 其他錯誤:401 `NETOPS_AD_TOKEN_INVALID`、400 `NETOPS_AD_BAD_REQUEST` / `NETOPS_AD_TOO_MANY_EVENTS`、404 `NETOPS_AD_NOT_FOUND`、413 `NETOPS_AD_PAYLOAD_TOO_LARGE`、415 `NETOPS_AD_UNSUPPORTED_MEDIA_TYPE`、500 `NETOPS_AD_INTERNAL`。格式 `{ code, message, requestId }`,不回堆疊。
 
 ---
 
@@ -761,6 +848,8 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 409 | `NETOPS_JOB_LIMIT_EXCEEDED` | 進行中的工作超過上限(每人或全系統) |
 | 409 | `NETOPS_JOB_NOT_DONE` | 工作尚未完成(或失敗、已取消),沒有結果可分頁或匯出 |
 | 409 | `NETOPS_AD_SYNC_BUSY` | AD 正在同步 |
+| 503 | `NETOPS_AD_UNAVAILABLE` | `netops-ad-receiver` 暫時無法接收(讀寫 Redis 失敗;只在 DC Agent 直連時發生,§6.5) |
+| 401 / 403 / 429 | `NETOPS_AD_TOKEN_INVALID` / `NETOPS_AD_IDENTITY_MISMATCH` / `NETOPS_AD_RATE_LIMITED` | DC Token 無效 / computer 與 Token 不一致 / 請求過於頻繁(§6.5) |
 | 409 | `NETOPS_IMPORT_QUEUE_FULL` | 分析佇列已滿 |
 | 409 | `NETOPS_KB_LIMIT` | 知識庫筆記已達上限 |
 | 409 | `NETOPS_AI_DISABLED` | 沒有設定 AI 服務(`LLM_URL`);設定狀態不是故障,不用 5xx(§10) |

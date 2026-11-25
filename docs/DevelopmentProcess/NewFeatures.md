@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-11-25 AD 系列文件補齊
+- 工作項目:AD-1 ~ AD-3、AD-6(只改文件,不改程式碼)
+- 內容:
+  - `docs/API.md` §6:新增 `GET /ad/agents`(§6.3)、`GET/POST /ad/reconciliations`、`POST /ad/backfills`、`GET /ad/backfills/{id}`(§6.4)、接收容器介面(§6.5,含心跳 503 `NETOPS_AD_UNAVAILABLE`);明細新增 `computer`、`dcDomain`、`name` 條件與 `dcDomain`、`source`、`logEpoch`、頂層 `source`、`names`;心跳 `agent.skippedEvents`、`agent.sendRejectStreak`;註明 `netops.ad.read` 綁 PA AI 按鈕是刻意的;§8 補 `NETOPS_AD_*` 錯誤代碼。
+  - `docs/AD-AGENT-PLAN.md`:§4.1(TypeScript、51295、127.0.0.1 + portproxy + 防火牆只放 DC IP)、§4.2(去重做法、水位只採信 ClickHouse)、§5(世代判定定案、`NETOPS_AD_SOURCE` 預設 `ftp`、路由名稱)、§3.2(`tickAgeMs`)、§3.3(水位決定起點)、§3.4(`installed.sha256`)、§6.1 路由名稱、§8 AD-3 列分工。
+  - `docs/ARCHITECTURE.md` D49 補實作定案;`docs/PROJECT-MAP.md`、`docs/IMPL-PLAN.md` 同步 AD 現況(不列排程日期)。
+- 檔案:`docs/API.md`、`docs/AD-AGENT-PLAN.md`、`docs/ARCHITECTURE.md`、`docs/PROJECT-MAP.md`、`docs/IMPL-PLAN.md`、`docs/DevelopmentProcess/NewFeatures.md`
+- 驗證:以 `backend/src/modules/ad/`、`backend/src/ad-receiver/`、`backend/src/ingest/ad-*.ts`、`ad-agent/` 實際程式比對;文件與程式不一致處照程式寫(對帳路由名稱、`NETOPS_AD_SOURCE` 預設值、對帳結果不存檔)。
+
 ## 2026-11-24 AD-6 Claude 審查修正(!191)
 - 工作項目:AD-6 審查修正(`docs/reviews/2026-11-24-ad-gemini-fix-fe-ad6.md` !191 M1–M5、B2、Low 1–5;需求方 2026-11-24 決定 M3 / M4)
 - 內容:

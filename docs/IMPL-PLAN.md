@@ -24,7 +24,13 @@
 | WD(WR-1~3) | 戰情室進出方向:後端 `links` / `sources` / `segments` 加連出欄位、前端方向篩選、Canvas 反向粒子與顏色、節點入 / 出數字 | **測試區完成(2026-11-18,!139 計畫、!140)**;需求方決定不做驗收(「做好先推MR,不用測」);API.md §12 |
 | PR-0~PR-5 | PA 安全規則檢視:唯讀實測(PR-0)、收集器(PR-1)、API 與版本歷史(PR-2)、前端邏輯與規則圖(PR-3)、頁面(PR-4,Gemini)、排序檢查與 AI 判讀(PR-5) | **測試區完成並驗收(2026-11-19)**:!141、!145、!146、!148(Gemini 畫面)、!149、!151、!154、!157;驗收 !150、!155;**正式區 `PA_POLICY_ENABLED` 維持 0,何時開未定**;API.md §13、ARCHITECTURE D22 |
 | TS-0~TS-4 | PA 威脅特徵碼:唯讀實測(TS-0)、收集器(TS-1)、API / 版本差異 / 命中比對 / 規則覆蓋(TS-2)、AI 摘要(TS-3)、頁面與跨頁抽屜(TS-4);TS-5 Threat Vault 未排程 | **測試區完成並驗收(2026-11-20)**:!161–!163 計畫與實測、!164、!166、!168、!169、!172(F1 / F2);審查 !165、!170;驗收 !171、!173(通過 11、失敗 0);**正式區 `PA_SIGNATURE_ENABLED` 維持 0,TS-Q6、TS-Q10 未定**;API.md §14 |
-| V-d | AD:AD 事件進 ClickHouse、AD 指標與圖表、規則 8–9 | **延後**(V4,D36) |
+| AD-1 | AD 事件即時接收:`netops-ad-receiver`(:51295)、ClickHouse `ad_events` / `ad_heat_*`、`netops-ingest` 寫入與冷歸檔(`AD-AGENT-PLAN.md` §8、ARCHITECTURE D49) | **測試區完成**(!184) |
+| AD-2 | Rust AD Agent + Watchdog 雙服務與安裝腳本(`ad-agent/`) | **測試區:程式與 CI 完成(!186);DC 實測待做**(Hyper-V VM 清除記錄實測、GSMC-DC1 試裝,`deploy/RUNBOOK-ad.md` §7) |
+| AD-3 | AD 查詢切 ClickHouse、DC Agent 狀態 API、FTP 對帳補漏、前端(後端 Claude、前端 Gemini) | **測試區完成**:後端 !187、前端 !189(`NETOPS_AD_SOURCE` 預設 `ftp`,測試區設 `clickhouse`);補漏流程與 DC 狀態列待 AD-2 實測時驗 |
+| AD-6 | 擴充 Agent 收集的事件範圍(`AD-AGENT-PLAN.md` §9) | **測試區完成**(!190、!191);§9.3 三個開關預設關,等 GSMC-DC1 實測事件量後由需求方決定 |
+| AD-4 | V-d 熱力圖 AD 指標、分析儀表板 AD 視角與 AI 解讀 | **未開工;分工待定**(需求方決定) |
+| AD-5 | V-d 偵測規則 8 / 9 / 10 | **等 V-c 完成**(`AD-AGENT-PLAN.md` §6.3);正式區上架在 AD-2 實測後 |
+| V-d | AD:AD 事件進 ClickHouse、AD 指標與圖表、規則 8–9 | **拆為 AD-1 ~ AD-6**(見上;原 V-d 的指標與圖表屬 AD-4,規則屬 AD-5) |
 | AC1–AC7 | AI 改用 ClickHouse、PA 頁面新增 AI 功能、IP 對照表(IP 自動帶出名稱) | **規劃(2026-11-13,需求方已決定範圍)**;AC1 可先開工(D44、D45) |
 | ~~後續~~ | ~~服務寫入資料庫~~ | 取消(D20;PA log 改寫 ClickHouse 見 C0–C6,D27) |
 | ~~後續~~ | ~~接入 AI 中控台~~ | 取消(D17 → D23) |

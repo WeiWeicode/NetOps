@@ -2,6 +2,7 @@
 
 > **狀態**:計畫已定案(需求方 2026-11-20 決定 AD1–AD10「全部依建議」)。**時程以 NexusPlan 甘特圖為準**,本文件只記架構、規格、工作分批與完成標準。
 > **2026-11-23 依審查 `docs/reviews/2026-11-23-ad-agent-plan.md` 修正**:需求方對 H1–H4 的決定與 M1–M8、L1–L5 已寫入本文件;決策同步登記為 [ARCHITECTURE.md](ARCHITECTURE.md) **D49**。下文標「2026-11-23 審查補充」處是這次新增或改寫的內容。
+> **2026-11-25 依實作補定案**(AD-1 ~ AD-3、AD-6 已合併並部署測試區;AD-2 待實測):原標「未確認」的項目已寫入 §4.1(接收容器語言、埠號 51295、對外開放方式)、§4.2(去重做法、水位只採信 ClickHouse)、§5(世代判定、`NETOPS_AD_SOURCE` 預設 `ftp`、路由名稱)、§3.2 / §3.3 / §3.4(`tickAgeMs`、水位決定起點、`installed.sha256`);§8 AD-3 列分工改為 Claude 後端、Gemini 前端。時程仍以甘特圖為準。
 > **分工(依 `AGENT.md`「AI 分工」節與 `HANDOFF.md` 2026-11-20 決定)**:本計畫與後續 `AD-1` ~ `AD-5` 實作由 **Gemini** 撰寫並開立 MR,由 **Claude** 進行審查(審查意見寫在 `docs/reviews/YYYY-MM-DD-ad-<批>.md` 或 MR 評論)。動到 Compose、`.env*` 範本、ClickHouse DDL / migration、`gateway-rbac.yaml`、CI/CD 等敏感變更,合併前必須有 Claude 的審查紀錄。
 > **相關文件**:[ARCHITECTURE.md](ARCHITECTURE.md)(D19–D45)、[PA-LIVE-PLAN.md](PA-LIVE-PLAN.md)(收集器與 Redis 鍵設計)、[PA-LOG-CLICKHOUSE-GUIDE.md](PA-LOG-CLICKHOUSE-GUIDE.md)(ClickHouse 寫入、去重與 Parquet 冷歸檔)、[VIZ-RULES-DESIGN.md](VIZ-RULES-DESIGN.md)(熱力圖、儀表板與 V-d 規則 8 / 9 預留)、`../RustIt/docs/P5-MONITOR-DESIGN.md`(Windows 服務 + Watchdog 具名管道互相看守範本)。
 
@@ -39,7 +40,7 @@
 | **AD1** | **納管 AD 主機範圍** | 先在 1 台主力 DC(如 `GSMC-DC1`)試裝驗證,通過後推廣至三網域(`gsc` / `gsmc` / `ygdmc`)全部 DC。後端資料表與心跳一律以 `computer`(DC 主機名稱)+ `domain` 區分,支援多台 DC 並行回傳。**DC 總台數尚未確認**(容量估算先以 3 台計,見 §4.3.1,2026-11-23 審查補充 L4) | — |
 | **AD2** | **Agent 語言與架構** | 採用 **Rust**(放本 repo `ad-agent/` 目錄,與 `frontend/`、`backend/`、`pa-collector/` 平行)。編譯單一靜態執行檔 `netops-ad-agent.exe`,以參數 `--mode agent` 與 `--mode watchdog` 註冊為兩個 Windows 服務(`NetOpsAdAgent`、`NetOpsAdWatchdog`) | 複用 `RustIt` Windows Service + Watchdog 模式與主機 2 `host2-windows` Runner |
 | **AD3** | **常駐、心跳與停止回應(Hang)自動重啟** | **三層防護**:<br/>① **Windows SCM 失敗復原**:行程 Crash 時 10 / 30 / 60 秒自動重啟。<br/>② **Watchdog 具名管道看守(防 Hang / 卡死)**:`NetOpsAdWatchdog` 每 15 秒經本機具名管道 `\\.\pipe\netops-ad-agent-v1` 詢問 `get_status`,檢查 Agent 內部 `last_collect_tick` 與 `last_send_tick`。若管道逾時(5 秒)或 tick 停滯 **> 90 秒**,Watchdog 強制終止 Agent PID(`TerminateProcess`)並由 SCM 重啟,同時向後端上報 `agent_restarted (cause: "hung")`。被手動停止或改啟動類型時自動恢復並上報 `agent_service_stopped`;Agent 每 60 秒亦反向看守 Watchdog。<br/>③ **後端心跳 TTL 監控**:Agent 每 15 秒送心跳到後端 更新 `netops:ad:heartbeat:{computer}`,超過 **90 秒**(設定名稱 `AD_HEARTBEAT_STALE_SEC=90`)未更新畫面即顯示「DC 資料停止更新」,超過 **3 分鐘**(`AD_HEARTBEAT_OFFLINE_SEC=180`)觸發離線告警(規則 10);§1.2、§4.2、§6.3 一律引用這兩個設定名稱(2026-11-23 審查補充 L5) | 比照 `RustIt` P5-2、`PA-LIVE-PLAN` §3.1 |
-| **AD4** | **後端接收通道與認證**(**2026-11-23 依審查 H1、H3 改寫**) | **AD 接收獨立成小容器 `netops-ad-receiver`(暫名)**,只寫 `netops-redis`,**不放進 `netops-pa`、不改 `pa-collector/`**:接收 `POST /ad/v1/logs` 與 `POST /ad/v1/heartbeat`。理由:AD 接收程式在 AD-1 ~ AD-3 會反覆修改,若放進 `netops-pa`,每次部署都重建 `netops-pa`,PA-560 的 Syslog 連線會斷、要網通在場重新 Commit(`deploy/RUNBOOK-prod.md` §8)。**埠號:新增,需在 Gateway `BACKEND-GUIDE` §3.3 登記後再定**(不使用 `:51293`)。<br/>**傳輸維持明文 HTTP**(需求方 2026-11-23 決定,不加 TLS)。**認證(2026-11-23 審查補充 H3)**:**每台 DC 一把獨立 Token**(標頭 `X-NetOps-Ad-Token`,與 PA HTTP Token 分離),伺服器端由 Token 對應該 DC 的 `computer` / `domain`,payload 自填的值與 Token 對應不一致即拒收(403);不再共用單一 `AD_AGENT_TOKEN_FILE`。**來源限制寫在主機 Windows 防火牆規則(列出各 DC IP)**;**不使用 `AD_ALLOWED_SOURCES`**——容器在 Docker 發佈埠後看到的來源是閘道 IP(正式區 PA 端為 `192.168.64.1`),不是 DC IP,擋不住也認不出 | 對齊 D19、D24、D26(內網 HTTP + 獨立 Token + 防火牆白名單);D49 |
+| **AD4** | **後端接收通道與認證**(**2026-11-23 依審查 H1、H3 改寫**) | **AD 接收獨立成小容器 `netops-ad-receiver`(暫名)**,只寫 `netops-redis`,**不放進 `netops-pa`、不改 `pa-collector/`**:接收 `POST /ad/v1/logs` 與 `POST /ad/v1/heartbeat`。理由:AD 接收程式在 AD-1 ~ AD-3 會反覆修改,若放進 `netops-pa`,每次部署都重建 `netops-pa`,PA-560 的 Syslog 連線會斷、要網通在場重新 Commit(`deploy/RUNBOOK-prod.md` §8)。**埠號:51295**(已在 Gateway `BACKEND-GUIDE` §3.3 登記;不使用 `:51293`;2026-11-25 補)。<br/>**傳輸維持明文 HTTP**(需求方 2026-11-23 決定,不加 TLS)。**認證(2026-11-23 審查補充 H3)**:**每台 DC 一把獨立 Token**(標頭 `X-NetOps-Ad-Token`,與 PA HTTP Token 分離),伺服器端由 Token 對應該 DC 的 `computer` / `domain`,payload 自填的值與 Token 對應不一致即拒收(403);不再共用單一 `AD_AGENT_TOKEN_FILE`。**來源限制寫在主機 Windows 防火牆規則(列出各 DC IP)**;**不使用 `AD_ALLOWED_SOURCES`**——容器在 Docker 發佈埠後看到的來源是閘道 IP(正式區 PA 端為 `192.168.64.1`),不是 DC IP,擋不住也認不出 | 對齊 D19、D24、D26(內網 HTTP + 獨立 Token + 防火牆白名單);D49 |
 | **AD5** | **收集的 Channel 與事件範圍** | 收集 `Security`、`System`、`Directory Service`、`DNS Server`(未裝 DNS 角色自動略過)。`Security` 預設白名單收既有 v3 的 **23 種稽核事件** + **`4672`**(特殊權限登入,排除 `*$ / SYSTEM / LOCAL SERVICE / NETWORK SERVICE`)+ **`4776`**(NTLM 認證失敗)+ **`4768`**(只收失敗 `ResultCode != 0x0`);提供 `include_user_logon_4624` 設定開關(預設 `false`,開啟時只收非 `$` 結尾的真人帳號 `4624`) | 沿用 `adlog.js` 事件定義並補齊 V-d 需求 |
 | **AD6** | **回傳頻率與本機離線水位續傳** | 每 **3–5 秒**(或滿 500 筆)批次 `POST /ad/v1/logs`,每 **15 秒** `POST /ad/v1/heartbeat`。本機 `state\bookmarks.json` 記錄各 Channel 已獲後端 HTTP 200 ACK 的最後 `RecordID` 與**世代 `log_epoch`**(2026-11-23 審查補充 H4);斷線重連後直接以 `EventRecordID > last_acked_record_id` 從 Windows Event Log 增量補讀。**未 ACK 前重送「同一批」,不加入新事件**(M2,見 §4.3.1) | — |
 | **AD7** | **資料儲存與保留期限** | **核准 AD 事件進 Redis、ClickHouse 與 NAS Parquet 冷歸檔**(為 `AGENT.md` §7.2 與 D20 / D36 的正式核准例外):<br/>• `netops-redis` Stream `netops:ad:log:events`:保留 **2 天**<br/>• `netops-clickhouse` 原始表 `netops.ad_events`:正式區保留 **90 天**、測試區 **3 天**<br/>• `netops-clickhouse` 彙總表 `ad_heat_5m` / `1h` / `1d`:正式區保留 **1 年 / 5 年 / 5 年**、測試區 **3 天**<br/>• NAS Parquet 冷歸檔 `/mnt/nas-docker/giga-netops/{env}/ad-archive/YYYY/`:每日 02:30 匯出前一天,正式區保留至少 **1 年**、測試區 **14 天** | 對齊 D21、D27–D30、D34–D36 |
@@ -158,7 +159,7 @@ stateDiagram-v2
 1. **本機具名管道(`\\.\pipe\netops-ad-agent-v1`)**:
    - 建立管道時以 Windows Security Descriptor (SDDL) 限制只有 `LocalSystem (SY)` 與 `Builtin Administrators (BA)` 可讀寫,防止同機一般權限行程干擾或偽造指令。
    - Watchdog 每 **15 秒**連線管道送出 `{"type":"get_status"}`(讀寫逾時 5 秒)。
-   - Agent 回傳 `{"type":"status","pid":1234,"version":"0.1.0","startedAt":"...","lastCollectTickMs":1763616000000,"lastSendOkAt":"...","lastError":"","bookmarks":{...}}`。
+   - Agent 回傳 `{"type":"status","pid":1234,"version":"0.1.0","startedAt":"...","lastCollectTickMs":1763616000000,"tickAgeMs":1200,"lastSendOkAt":"...","lastError":"","pendingEvents":0,"bookmarks":{...}}`。**`tickAgeMs`(AD-2 審查 M3 新增)**:Agent 以單調時鐘算出的「距上次採集 tick 幾毫秒」,Watchdog 以它判斷停滯(> 90,000),不受系統校時(NTP / PDC)跳動影響;舊版 Agent 沒有此欄位時,Watchdog 沿用 `now - lastCollectTickMs` 壁鐘判斷。
 2. **判定「停止回應(Hung)」的條件**:
    - 管道連線/讀取失敗連續 **3 次**(約 45 秒),**或**回傳的 `now - lastCollectTickMs > 90_000`(採集主迴圈已卡死超過 90 秒)。
    - 注意:**網路斷線或後端 503 不算卡死**!後端連不上時,Agent 的採集與退避迴圈仍在運作,會持續推進 `lastCollectTickMs` 並更新 `lastError`,因此 Watchdog 不會在後端停機時誤殺 Agent。
@@ -175,7 +176,7 @@ stateDiagram-v2
      - 其他 3 個 Channel:`*[System[EventRecordID > {last_record_id}]]`。
    - **首次啟動基準(2026-11-23 審查補充 M8)**:若 `bookmarks.json` 尚無該 Channel 的 `RecordID`,**預設往回推 60 分鐘**開始收(`initial_lookback_minutes = 60`,可在 `agent.toml` 調整),不採「只從最新一筆開始」。安裝當天 60 分鐘以前的事件,要到**隔天 08:10 FTP 對帳**才會補齊(安裝當天的 DC 排程會在隔天凌晨匯出整天 CSV)。
    - **Event Log 被清除(1102)或覆蓋重置的處理(2026-11-23 審查補充 H4)**:若查詢發現目前 Channel 的最大 `RecordID` 小於本機記錄的 `last_record_id`(代表 Event Log 被清空重編),Agent 將該 Channel 的**世代 `log_epoch` 加 1**、水位重設為 `0` 從頭讀取,並附帶一筆 `log_record_id_reset` 警告。`log_epoch` 寫入 `bookmarks.json`,隨每筆事件(`logEpoch`)與心跳送出,後端寫入 `ad_events.log_epoch`。去重與補漏的鍵是 `(computer, channel, log_epoch, record_id)`,清除前後同號的事件不會互相誤判。
-   - **`bookmarks.json` 遺失 / 重新安裝時 `log_epoch` 怎麼延續**:**未確認**,AD-2 設計時定案(候選:由後端心跳回應帶回該 `(computer, channel)` 目前最大 `log_epoch`)。
+   - **`bookmarks.json` 遺失 / 重新安裝時 `log_epoch` 怎麼延續(定案)**:Agent 沒有某記錄的本機水位時,**等心跳回應的 `channels`(接收端各記錄水位)再決定起點**。後端讀不到水位時心跳回 `503 NETOPS_AD_UNAVAILABLE`(需求方 2026-11-24 同意),Agent **不決定起點、不送事件,等下一次心跳**;回應缺 `channels` 或格式錯誤也一樣不決定起點。
    - **AD-2 DC 實測項目**:「清除 Security Log 後 `RecordID` 是否從 1 重新編號」要在測試 DC 實測並記錄在測試報告;實測結果決定 `log_epoch` 偵測是否足夠。
 2. **Security Log 覆蓋健康度檢查(每 15 秒心跳時執行)**:
    - 讀取 `Security` Channel 的 `FileSize`、`MaxSize`(bytes)、`RecordCount`,以及最舊一筆事件的 `TimeCreated`(`EvtQuery` `EvtQueryForwardDirection` 取第 1 筆)。
@@ -184,7 +185,7 @@ stateDiagram-v2
 ### 3.4 DC 維護暫停與 Agent 執行檔驗證(2026-11-23 審查補充 M5、M6)
 
 - **維護時暫停 Agent(M5)**:Agent 服務被停會被 Watchdog 自動拉起(AD3 防護 3),因此 DC 維護(修補、重開機前、調整 Event Log 大小)不能直接停 Agent。`Install-NetOpsAdAgent.ps1` 提供 `-Pause`(先把 Watchdog 設為 Manual 並停止,再停 Agent)與 `-Resume`(依序恢復),或用 `Uninstall-NetOpsAdAgent.ps1` 移除。**暫停期間心跳中斷,超過 `AD_HEARTBEAT_OFFLINE_SEC`(180 秒)會觸發規則 10(V-c 完成後才有告警)**;規則 10 是否支援「維護中」標記以免誤報:**未確認**,列入 V-c / AD-5 設計。
-- **執行檔簽章與雜湊(M6)**:見 AD10。安裝腳本驗證通過才複製執行檔、註冊服務。
+- **執行檔簽章與雜湊(M6)**:見 AD10。安裝腳本驗證通過才複製執行檔、註冊服務。**DC 資料目錄 `installed.sha256`(AD-2 資安審查 M-2)**:安裝成功後把執行檔的 SHA-256 記在 DC 資料目錄的 `installed.sha256`;`-Resume` 啟動前以它驗證執行檔,被換掉就不啟動;換檔失敗時,服務路徑上雜湊不符(既不是新版也不是記錄值)的檔案會被刪除,舊版還在就恢復監控。
 
 ---
 
@@ -194,9 +195,10 @@ stateDiagram-v2
 
 新增獨立小容器 `netops-ad-receiver`(暫名),**只寫 `netops-redis`**,**不放進 `netops-pa`、不改 `pa-collector/`**(理由見 AD4:避免改 AD 接收時重建 `netops-pa` 而斷 PA Syslog)。反過來,PA 收集器的修改也不會讓 DC Agent 斷線。
 
-- **埠號**:新增,需在 Gateway `BACKEND-GUIDE` §3.3 登記後再定,本計畫不自行指定。
-- **傳輸**:明文 HTTP(需求方 2026-11-23 決定);來源限制由主機 Windows 防火牆列出 DC IP(見 §7)。對外暴露方式(直接發佈或經主機轉入):**未確認**,AD-1 設計時依部署環境決定。
-- **實作語言與映像**:**未確認**。審查提出的候選為(a)沿用 `netops-pa` 的映像另起一個容器、(b)用 `backend/` 的 TypeScript 寫成小程式;不論哪種,都**不改 `pa-collector/` 的程式**。AD-1 開工時由實作者說明並經 Claude 審查。
+- **埠號(AD-1 定案)**:**51295**(Gateway `BACKEND-GUIDE` §3.3 已登記,Gateway !34;`backend/src/ad-receiver/config.ts` 的 `AD_RECEIVER_PORT`)。
+- **傳輸**:明文 HTTP(需求方 2026-11-23 決定)。**對外開放方式(AD-1 定案)**:Compose 只發佈在 WSL 的 `127.0.0.1:51295`,主機 Windows 以 **portproxy** 帶進來,**Windows 防火牆只放行 DC 的 IP**(見 §7、`deploy/RUNBOOK-ad.md`)。容器看到的來源是 Docker 閘道,所以不做 `AD_ALLOWED_SOURCES`;也不信任任何轉送標頭。
+- **實作語言與映像(AD-1 定案)**:**TypeScript**,放 `backend/src/ad-receiver/`(Fastify;`app.ts`、`config.ts`、`main.ts`、`payload.ts`、`tokens.ts`),與 `netops-api` **同一個映像、不同進入點**(`node dist/src/ad-receiver/main.js`);**不改 `pa-collector/`**,所以只重建 `netops-ad-receiver` 時 `netops-pa` 不重啟、PA Syslog 不中斷。Agent 端是 Rust(`ad-agent/`,§3)。
+- 設定:`GW_ENV`、`REDIS_URL`、`AD_AGENT_TOKENS_FILE`(Docker secret `ad_agent_tokens`,每行 `computer domain sha256(token)`,只含雜湊;不接受明文環境變數)、`RELEASE_SHA`。改了對應表要重建容器才生效(CI `deploy-api-test` 每次都 `--force-recreate netops-ad-receiver`)。
 - Compose 與 `.env*` 範本、機密腳本都屬敏感變更,合併前需 Claude 審查紀錄。
 
 | 路徑 | 標頭認證 | 用途 | 寫入 Redis |
@@ -267,7 +269,13 @@ stateDiagram-v2
 | `netops:ad:log:events` group `ch-writer` | Stream group | `netops-ingest` 讀取並解析寫入 `netops.ad_events`,成功後 `XACK` | 跟 Stream |
 | `netops:ad:computers` | Set | 已回報過的 DC `computer` 名稱清單 | 無。DC 下線 / 汰換時由維運人員以 `redis-cli` 清除(`SREM` 與 `DEL netops:ad:heartbeat:{computer}`),**第一版不提供管理 API**(2026-11-23 審查補充 L3) |
 | `netops:ad:heartbeat:{computer}` | Hash | 該台 DC 最新心跳 JSON、`updatedAt`(伺服器收到時間)、累計收到的 `received` 筆數 | 無(由 `updatedAt` 距今 > `AD_HEARTBEAT_STALE_SEC`(90 秒)畫面顯示「停止更新」、> `AD_HEARTBEAT_OFFLINE_SEC`(180 秒)判定離線,保留最後狀態供畫面顯示「最後連線於…」) |
+| `netops:ad:recv:hwm:{computer}` | Hash | 每個「`channel:logEpoch`」接收端已接受的最大 RecordID(重送去重,AD-1 定案):RecordID 不大於它的事件視為重複,不進 Stream;心跳回應的 `channels` 也由它而來 | 無 |
+| `netops:ad:agent-events` | List | 心跳附帶的 Watchdog 事件(新的在前,有筆數上限;`GET /ad/agents` 與規則 10 用) | 筆數上限 |
 | `netops:ad:backfill:queue` / `job:{id}` | List / Hash | AD FTP 補漏工作佇列與狀態(同 PA `netops:backfill:*` 結構) | job 7 天 TTL |
+
+**去重做法(AD-1 定案,取代 §4.3.1 的候選)**:① Agent 未收到 200 前重送「同一批」;② 接收端依 `recv:hwm` 擋掉 RecordID 不大於已接受最大值的事件;③ `netops-ingest` 以 `insert_deduplication_token` 擋重讀的同一批(表與 MV 目標表都開去重視窗,見 `deploy/clickhouse/migrations/005-ad1-ad-events.sql`)。`ad_events` 維持一般 MergeTree(不用 `ReplacingMergeTree`,`ad_heat_*` 的計數才不會重複)。
+
+**水位只採信 ClickHouse(AD-3 定案)**:FTP 補漏的水位保護用 ClickHouse 該世代 Agent 已寫入的最大 RecordID,**不用接收端水位**:接收端水位在「收到」時就前進,事件可能還在 Stream;且 `netops-redis` 沒有 ACL,竄改水位會讓缺口永遠補不回來。同一個 Stream 依序寫入,ClickHouse 有 X 就表示 X 之前收到的都已寫入;Redis 遺失的事件也因此能由 FTP 補回。
 
 ### 4.3 ClickHouse 資料表 DDL(`deploy/clickhouse/`)
 
@@ -356,16 +364,22 @@ SETTINGS non_replicated_deduplication_window = 1000;
 完全對齊 PA-560 的 `reconcile.ts` + `backfill.ts`(ARCHITECTURE D33、D43):
 
 1. **每日 08:10 自動對帳**:
-   - `netops-api` 在每日 08:10 對帳排程中,列出 FTP `/AD_Log_Backup/yyyyMMdd/` 最近 3 天(或 FTP 保留期內)的 CSV 檔。
-   - 解析 CSV 計算各 `(day, computer, channel)` 的事件筆數,與 ClickHouse `netops.ad_events` 同一天同一 `(computer, channel)` 的 `count()` 比對。
+   - **AD-3 實作**:FTP 端用 AC1 每日同步已匯入本機的 AD 資料(不另外掃 FTP),計算各 `(day, computer, channel)` 的 CSV 筆數,與 ClickHouse `netops.ad_events` 同一天同一 `(computer, channel)` 的 `count()` 比對。DC 名稱比對忽略大小寫與網域後段。對帳結果**即時計算、不存檔**(PA 才存檔),只對帳 `ad_events` 與 FTP 保留期內、昨天以前的日子;API 為 `/v1/ad/reconciliations`、`/v1/ad/backfills(/:id)`(需求方 2026-11-24 D4,與 PA 一致,不是原先寫的 `/ad/reconcile`、`/ad/backfill`)。
    - **事件範圍要對齊(2026-11-23 審查補充 M1)**:FTP CSV 的 `Security` 只有 `ADLog-FtpBackup-3.ps1` 的 `$SecurityEventIds`(23 種);Agent 另收 `4672`、`4776`、`4768` 失敗(選用 `4624`)。**ClickHouse 端的 `count()` 只計與 CSV 同一組 EventID**(Security 限 23 種 ID,其他 Channel 以 CSV 涵蓋的為準),否則每天都對不起來。
    - **CSV 與 Agent 資料格式差異(AD-3 測試必須比對)**:已確認 CSV 有 `RecordID`、`Computer` 欄,補漏鍵可行;但 CSV 時間只到秒、沒有時區,`Message` 是 DC 本地化文字,補寫列與 Agent 寫入列的欄位值可能不同(時間精度、時區、訊息格式)。
 2. **自動補漏**:
-   - 若某個 `(day, computer, channel)` 在 ClickHouse 筆數少於 FTP(差異 > 0 筆),自動建立 AD 補漏工作推入 `netops:ad:backfill:queue`。
-   - `netops-ingest` 讀取 FTP 上的該 CSV 檔,先向 ClickHouse 查詢該日已存在的 `(computer, channel, log_epoch, record_id)` 集合(一天幾千~幾萬個 `UInt64`,記憶體 < 1 MB),**只將缺漏的列以 `source = 'ftp'` 寫入 `netops.ad_events`**。FTP CSV 沒有 `log_epoch`:補寫列的世代怎麼判定(候選:取同 `(computer, channel)` 在該事件時間之前最近一筆 Agent 列的 `log_epoch`,查無則 0;已存在判斷可輔以 `event_time` 取到秒),**未確認**,AD-3 設計時定案並寫入測試(含 11-23 審查 H4 的「清除後重編號」情境)。
+   - 若某個 `(day, computer, channel)` 在 ClickHouse 筆數少於 FTP(差異 > 0 筆),自動建立 AD 補漏工作推入 `netops:ad:backfill:queue`(自動對帳每個日子每天最多送 1 次;`NETOPS_RECON_AUTO_BACKFILL=0` 關閉;手動 `POST /v1/ad/backfills` 不受限)。
+   - `netops-ingest`(`backend/src/ingest/ad-backfill.ts`、`ad-epoch.ts`)讀取該日 CSV,向 ClickHouse 查詢已存在的 `(computer, channel, log_epoch, record_id)`,**只將缺漏的列以 `source = 'ftp'` 寫入 `netops.ad_events`**。
+   - **世代判定(AD-3 定案,需求方 2026-11-24 D1、D2、D5)**:FTP CSV 沒有 `log_epoch`,用「**CSV 分段錨定 + 水位保護**」:
+     1. **分段**:同一台 DC、同一記錄的 CSV 列依 (時間, RecordID) 排序,RecordID 大幅下降處切段(容許 `REORDER_TOLERANCE` = 10,000 的小幅倒序,因為 RecordID 是寫入順序、時間是事件產生時間);一段 = 一個實體 Event Log 世代(清除重編號後是新的一段)。
+     2. **錨定**:段內有任一列在 ClickHouse 找得到 Agent 列且「RecordID、時間(秒)、EventID」相同 → 該段世代 = 那筆 Agent 列的 `log_epoch`。
+     3. **沒有錨點的段**:這台 DC 這個記錄在 ClickHouse **完全沒有 Agent 列**(D2:還沒裝 Agent 的 DC)→ 世代 0、全部可補;有 Agent 資料時,取段開始前最近一筆 Agent 列(RecordID 比它大 → 同世代),或段結束後最早一筆(Agent 安裝前的同一份 log);都不成立(中間被清除重編號、無法確定)→ **`ambiguous`,不寫入**,需人工確認。
+     4. **水位保護**:世代 e 是該記錄目前最新的世代時,只補 `RecordID ≤ H(e)` 的列(H(e) = ClickHouse 該世代 Agent 已寫入的最大 RecordID,見 §4.2「水位只採信 ClickHouse」);更大的列 Agent 之後還會送(接收端不知道 FTP 補寫過,先補會重複),標 **`waiting-agent`**(工作的 `waitingAgent`),隔天對帳再看。比目前世代舊的世代不受水位限制。
+   - **剩餘風險(D5)**:Agent 長期離線時,`waiting-agent` 的列不會補,直到 Agent 恢復或人工處理。
+   - **補寫列與 Agent 列的格式差異**:時間只到秒、沒有時區,`Message` 是 DC 本地化文字,所以錨點只比 RecordID、時間(秒)、EventID。
    - **補漏只寫缺漏列,`ad_heat_5m` / `1h` / `1d` 由物化檢視在 INSERT 時自然累加**(2026-11-23 審查補充 M3):**不需要、也不可以**停用或重建分桶,重建反而會重複計數。
 3. **相容過渡期**:
-   - 新增環境變數 `NETOPS_AD_SOURCE=clickhouse|ftp`(未設定時:測試區預設 `clickhouse`,正式區在 AD Agent 上線前預設 `ftp`)。切換為 `clickhouse` 後,AD 總覽、明細、AI 問答一律查 ClickHouse。
+   - 環境變數 `NETOPS_AD_SOURCE=clickhouse|ftp`(**AD-3 定案,需求方 2026-11-24 D3:未設定一律 `ftp`**,不分部署區;原先「測試區預設 `clickhouse`」作廢)。測試區目前由需求方在主機 `netops.env` 設為 `clickhouse`(改檔後重跑 `deploy-api-test`,`RUNBOOK-ad.md` §8.1);`clickhouse` 但沒設 `CLICKHOUSE_URL` 時啟動失敗。切換為 `clickhouse` 後,AD 總覽、明細、匯出、AI 問答一律查 ClickHouse;ClickHouse 失敗回 503,不改查 FTP(D43)。實作在 `backend/src/modules/ad/source.ts`。
 
 ---
 
@@ -380,8 +394,10 @@ SETTINGS non_replicated_deduplication_window = 1000;
 | GET | `/ad/overview` | `netops.ad.read` | — | **升級**:改由 ClickHouse `ad_events` 即時聚合(含今天即時資料),並在 `failIps` 等欄位透過 `preSerialization` 附帶 **IP 對照表 `names`**(AC3) |
 | GET | `/ad/events` | `netops.ad-log.read` | `meta` | **升級**:改查 ClickHouse `ad_events`(支援 `computer`、`domain` 篩選,以及用 IP 對照表「員工姓名 / 部門」反查來源 IP);附帶 `names` |
 | GET | `/ad/events/export` | `netops.ad-log.read` | `meta` | **升級**:從 ClickHouse 匯出 CSV,新增「來源名稱 / 部門」欄位 |
-| GET | `/ad/reconcile` | `netops.ftp.read` | — | **新增**:查看 AD ClickHouse vs FTP 每日對帳結果與補漏工作狀態 |
-| POST | `/ad/backfill` | `netops.ftp.write` | `body` | **新增**:手動觸發指定日期的 AD FTP 補漏 |
+| GET | `/ad/reconciliations` | `netops.ftp.read` | — | **新增(AD-3 實作,取代原 `/ad/reconcile`)**:AD ClickHouse vs FTP 每日對帳結果(即時計算) |
+| POST | `/ad/reconciliations` | `netops.ftp.write` | `meta` | **新增(AD-3)**:立即對帳一天 |
+| GET | `/ad/backfills/{id}` | `netops.ftp.read` | — | **新增(AD-3)**:補漏工作狀態 |
+| POST | `/ad/backfills` | `netops.ftp.write` | `body` | **新增(AD-3 實作,取代原 `/ad/backfill`)**:手動觸發指定日期的 AD FTP 補漏(可帶 `scope` 限定 DC 與記錄) |
 | GET | `/ad/heatmap` | `netops.ad.read` | — | **V-d 解鎖**:查詢 `ad_heat_5m` / `1h` / `1d`(年 / 月 / 日三級熱力圖,指標 `ad`),回傳格式同 `GET /pa/heatmap` |
 | GET | `/ad/slice` | `netops.ad-log.read` | `meta` | **V-d 解鎖**:AD 時段明細(≤ 89 天查 `ad_events` 熱表,> 89 天查 NAS Parquet 冷歸檔;30 秒內同步、超過轉工作模式 `GET /ad/slices/{id}`) |
 | GET | `/ad/insight` | `netops.ad.read` | — | **V-d 解鎖**:分析儀表板「AD 網域」Tab 資料(登入失敗/鎖定時序、失敗來源 IP Top 10、失敗帳號 Top 10、失敗原因分布、各 DC 事件量、特權異動清單) |
@@ -451,7 +467,7 @@ SETTINGS non_replicated_deduplication_window = 1000;
 | --- | --- | --- | --- | --- |
 | **AD-1** | `feature/ad-1-collector-ingest` | **獨立接收容器 + ClickHouse DDL + Ingest 寫入與冷歸檔**:<br/>1. 新增獨立小容器 `netops-ad-receiver`(**不放進 `netops-pa`、不改 `pa-collector/`**;埠號新增,需先在 Gateway `BACKEND-GUIDE` §3.3 登記後再定):`POST /ad/v1/logs`、`/ad/v1/heartbeat`,每台 DC 專屬 Token、核對 `computer` / `domain`,只寫 Redis `netops:ad:log:events`、`netops:ad:heartbeat:{computer}`、`netops:ad:computers`;Compose 服務與 env 範本一併新增(來源限制由主機 Windows 防火牆處理,不做 `AD_ALLOWED_SOURCES`)。<br/>2. `deploy/clickhouse/`:新增 `ad_events`(含 `log_epoch`)、`ad_heat_5m` / `1h` / `1d` 與 3 個 MV(`schema.sql` + migration、`apply-schema.sh` 加 `{{TTL_AD_RAW}}`)。<br/>3. `netops-ingest`:Consumer Group 批次解析(`adlog.js`)寫入 `ad_events`、每日 02:30 匯出 `ad-archive/YYYY/ad_events_YYYY-MM-DD.parquet`。<br/>4. 主機機密腳本補每台 DC 的 Token 與對應表 | **Gemini** 實作<br/>**Claude** 審查(含敏感變更:DDL、Compose、env 範本) | • 接收容器單元測試通過(依實作語言用 `pytest` + `ruff` 或 `backend` 的 `npm test`;含 Token 驗證、payload `computer` / `domain` 與 Token 不一致拒收、Payload 上限測試)<br/>• `backend` 單元測試與 `test:int`(真 Redis + ClickHouse 寫入、MV 聚合、Parquet 歸檔核對、**重送同一批與 ingest 重啟重讀無重複**)通過<br/>• **部署只重建 `netops-ad-receiver` 時 `netops-pa` 不重啟、PA Syslog 不中斷**(測試區驗證)<br/>• Claude 審查無 Critical / High |
 | **AD-2** | `feature/ad-2-rust-agent` | **Rust AD Agent + Watchdog 雙服務與安裝腳本**:<br/>1. `ad-agent/`:Windows Event Log 增量讀取(`Security` 白名單 + `System` + `Directory Service` + `DNS Server`)、`bookmarks.json` 水位續傳、Security Log 容量與 `wrapRisk` 檢查。<br/>2. 本機具名管道 `get_status`、`NetOpsAdWatchdog` 每 15 秒看守(逾時 / 停滯 > 90 秒強制 Kill + 重啟 + 上報 `hung`;服務被停自動拉起)。<br/>3. `Install-NetOpsAdAgent.ps1`(含 `-Pause` / `-Resume`、**簽章或雜湊驗證**)/ `Uninstall-NetOpsAdAgent.ps1` 與單元測試。<br/>4. `log_epoch` 世代偵測與 `bookmarks.json` 寫入;`host2-windows` Runner 的 Rust Windows 建置 CI job(敏感變更) | **Gemini** 實作<br/>**Claude** 審查(安全與資源看守) | • `cargo test`、`cargo clippy` 通過(含 Bookmark 續傳、EventID 過濾、Watchdog 逾時判定與冷卻邏輯、**後端 503 時不誤殺**、`ERROR_SERVICE_ALREADY_RUNNING` 處理、`log_epoch` 加 1 測試)<br/>• 測試機 / DC 實測:強制凍結或結束 Agent 行程,Watchdog 能在 90 秒內重啟並上報後端;常駐記憶體 < 20 MB<br/>• **DC 實測「清除 Security Log 後 `RecordID` 是否從 1 重新編號」並記錄在測試報告**(H4);同時實測 `include_user_logon_4624` 開啟時的事件量(L4) |
-| **AD-3** | `feature/ad-3-api-reconcile` | **AD 查詢切換 ClickHouse + DC 狀態 API + FTP 對帳補漏**:<br/>1. `netops-api`:`GET /v1/ad/agents`、升級 `/v1/ad/days`、`/v1/ad/overview`、`/v1/ad/events`、`/v1/ad/events/export` 支援 `NETOPS_AD_SOURCE=clickhouse` 並結合 IP 對照表 `names`(AC3);AI 問答 AD 來源支援 ClickHouse。<br/>2. 每日 08:10 AD FTP 對帳與 `netops-ingest` 自動補漏(`/v1/ad/reconcile`、`/v1/ad/backfill`)。<br/>3. 前端 `AD 事件總覽` 頂部新增「DC Agent 即時狀態列」、`AD 明細查詢` 支援 DC 篩選與名稱顯示、`AD › FTP Log 檔案` 新增對帳補漏卡片 | **Gemini** 實作<br/>**Claude** 審查 | • `backend` 與 `frontend` 測試、型別檢查、OpenAPI 必填欄位檢查全部通過<br/>• 對帳補漏整合測試證明 FTP 補寫不會產生重複 `(computer, channel, log_epoch, record_id)`,且對帳 `count()` 只比 CSV 涵蓋的同一組 EventID(M1)<br/>• 測試比對 CSV 補寫列與 Agent 寫入列的時間精度 / 時區 / `Message` 格式差異;補漏後 `ad_heat_*` 沒有重複計數(M3) |
+| **AD-3** | `feature/ad-3-api-reconcile` | **AD 查詢切換 ClickHouse + DC 狀態 API + FTP 對帳補漏**:<br/>1. `netops-api`:`GET /v1/ad/agents`、升級 `/v1/ad/days`、`/v1/ad/overview`、`/v1/ad/events`、`/v1/ad/events/export` 支援 `NETOPS_AD_SOURCE=clickhouse` 並結合 IP 對照表 `names`(AC3);AI 問答 AD 來源支援 ClickHouse。<br/>2. 每日 08:10 AD FTP 對帳與 `netops-ingest` 自動補漏(`/v1/ad/reconciliations`、`/v1/ad/backfills`,路徑與 PA 一致)。<br/>3. 前端 `AD 事件總覽` 頂部新增「DC Agent 即時狀態列」、`AD 明細查詢` 支援 DC 篩選與名稱顯示、`AD › FTP Log 檔案` 新增對帳補漏卡片 | **Claude** 實作後端(!187)<br/>**Gemini** 實作前端(!189,需求方 2026-11-24 決定:後端做完交 Gemini 做前端)<br/>互相審查(Gemini 審後端、Claude 審前端) | • `backend` 與 `frontend` 測試、型別檢查、OpenAPI 必填欄位檢查全部通過<br/>• 對帳補漏整合測試證明 FTP 補寫不會產生重複 `(computer, channel, log_epoch, record_id)`,且對帳 `count()` 只比 CSV 涵蓋的同一組 EventID(M1)<br/>• 測試比對 CSV 補寫列與 Agent 寫入列的時間精度 / 時區 / `Message` 格式差異;補漏後 `ad_heat_*` 沒有重複計數(M3) |
 | **AD-6**(2026-11-24 新增) | `feature/ad-6-event-ids` | **擴充 Agent 收集的事件範圍**(§9):Agent 過濾規則與設定開關、`adlog.js` 事件名稱與欄位解析、`RUNBOOK-ad.md` 稽核原則前提、GSMC-DC1 事件量實測。從 AD-3 分支(含 Gemini 審查修正)堆疊,在 AD-4 之前 | **Gemini** 實作<br/>**Claude** 審查(含 `deploy/` 敏感變更) | 見 §9.5 |
 | **AD-4** | `feature/ad-4-vd-viz-ai` | **V-d 熱力圖 AD 指標、分析儀表板 AD 視角與 AI 解讀**:<br/>1. 後端:`GET /v1/ad/heatmap`、`GET /v1/ad/slice`(熱/冷自動路由)、`GET /v1/ad/slices/{id}`、`GET /v1/ad/insight`;`POST /v1/ai/explanations` 支援 `ad-insight`、`ad-slice`、`ad-events`。<br/>2. 前端:解鎖熱力圖 `metric=ad` 與 `SliceDrawer` AD 欄位;解鎖 `Insight.vue`「AD 網域」Tab 圖表與 AI 摘要面板 | **Gemini** 實作<br/>**Claude** 審查 | • 熱力圖與時段明細熱/冷路由整合測試通過<br/>• 前端元件掛載測試(`vitest`)與 `vite build` 通過,四種主題風格與 `prefers-reduced-motion` 正常 |
 | **AD-5** | `feature/ad-5-vd-detect-docs` | **【前置:V-c 偵測規則引擎完成後才做】V-d 偵測規則(規則 8、9、10)與全專案文件同步**:<br/>0. **開工前提(2026-11-23 審查 H2,需求方同意)**:V-c 的規則引擎、`detect_alerts`、告警頁與 `netops.alert.*` / `netops.detect.*` 權限已實作並登記;V-c 本身仍等網段清單(X11)。<br/>1. `netops-ingest`:每分鐘執行規則 8(`AD_BRUTE_FORCE_ACCOUNT`、`AD_PASSWORD_SPRAY`)、規則 9(`AD_ACCOUNT_LOCKOUT`、`AD_PRIVILEGED_CHANGE`、`AD_OFF_HOURS_PRIV_LOGON`)、規則 10(`AD_AGENT_HEALTH`),掛在 V-c 的引擎上。<br/>2. 偵測設定頁與告警頁支援 AD 規則門檻調整與點擊告警開啟 AD 時段明細。<br/>3. 同步更新 `docs/IMPL-PLAN.md`、`docs/API.md`、`docs/PA-LIVE-PLAN.md` §4、`docs/PROJECT-MAP.md` 與 `docs/test-reports/`(`AGENT.md` §7.2 與 `ARCHITECTURE.md` 的決策已在 D49 先行完成,不在此批) | **Gemini** 實作<br/>**Claude** 審查 | • 規則 8、9、10「剛好超過 / 剛好未超過門檻」與 30 分鐘冷卻測試全部通過<br/>• 文件與架構完整同步,測試報告齊備 |

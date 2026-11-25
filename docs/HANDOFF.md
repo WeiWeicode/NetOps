@@ -4,6 +4,40 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-11-25:AD-1 ~ AD-3、AD-6 都已合併並上測試區,下一步 AD-2 實測
+
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-25」接手」。計畫書 `docs/AD-AGENT-PLAN.md`(§9 為 AD-6),決策 ARCHITECTURE D49。下方「2026-11-24 收工」段的需求方決定仍有效;該段「已完成」「下一步」已被本段取代。
+
+### 已合併 develop 並部署測試區(2026-11-24)
+
+| MR | 內容 |
+| --- | --- |
+| !184、!186、!187 | AD-1 接收容器與 ClickHouse 寫入、AD-2 Rust Agent、AD-3 後端(查詢切 ClickHouse、DC 狀態、對帳補漏);Gemini 審查的 M / L 項目都已修(Claude 複審,紀錄 !192) |
+| !189 | AD-3 前端(Gemini):DC Agent 狀態列、總覽 IP 名稱、明細 DC / 名稱篩選、對帳補漏卡片 |
+| !190、!191 | AD-6 擴充事件範圍(計畫書 §9;4769 / 4662 / 5136 開關預設關,等 GSMC-DC1 實測);需求方決定 `is_issue` 只留高風險 ID、接受既有事件解析改變 |
+| !193 | CI `deploy-api-test` 只檢查 `ad_agent_tokens` 存在,不讀內容 |
+| !194 | 測試區驗收報告 `docs/test-reports/2026-11-24-ad-acceptance.md`:項目 0、1、3 通過,2 部分通過(補漏按鈕沒有缺口可測),4 需求方決定不做 |
+| !195 | 驗收修正(Gemini,Claude 審查通過):`RUNBOOK-ad.md` §4、§7.1、§8.1 改為「改 `/srv/giganexus/deploy/netops.env` → 重跑 `deploy-api-test`」;防火牆 FTP 頁移除 AD 列;ftp 來源不顯示資料來源徽章 |
+
+- 部署 pipeline 1325 / 1326、1335;`netops-ad-receiver` healthz 正常,`netops-pa` 沿用原容器。
+- 測試區 `NETOPS_AD_SOURCE=clickhouse`(需求方決定維持)。
+- develop 比 main 多 76 個 commit,AD 尚未上正式區。
+
+### 2026-11-25 檢查
+
+- 再看一次 !195:通過。CI 的 `netops-ad-receiver` 每次都 `--force-recreate`(`.gitlab-ci.yml` 約 261 行),所以改 Token 對應表後重跑 `deploy-api-test` 會生效。
+- 小問題(Low,待排):
+  - `deploy/host2-set-ad-secrets.sh` 第 16 行註解仍是手動 `docker compose ... up` 指令,和 RUNBOOK 不一致。
+  - 防火牆 FTP 頁「每日自動同步」的整體狀態(完成 / 失敗)仍算入 AD,只是 AD 列隱藏。
+- 11/25 08:10 的對帳與自動補漏:`netops-api` 容器日誌不記每日工作,主機唯讀查不到;要在測試區「AD › FTP Log 檔案」對帳卡片看 11/24 那一列。
+
+### 下一步(依序)
+
+1. **AD 系列 docs MR**(`docs/ad-series`,本段同一個 MR):API.md §6、AD-AGENT-PLAN、ARCHITECTURE D49、PROJECT-MAP、IMPL-PLAN、DevelopmentProcess(清單見下方「2026-11-24 收工」第 7 項)。
+2. **AD-2 實測**(需求方在 GitLab 操作):`host2-windows` Runner 指派給 `giganexus/NetOps`;`netops-ad-v*` 設為 Protected tag;打 tag 建 exe → `RUNBOOK-ad.md` §7.1 Hyper-V VM 清除記錄實測 → §7.2 GSMC-DC1 試裝(量 4624 事件量、Agent 記憶體)。同時驗補漏流程與 DC 狀態列(有回報、停止更新、離線)。
+3. **正式區上架**(AD-2 實測後):主機 3 `ad_agent_tokens`、正式區 ClickHouse AD schema、portproxy 與防火牆;develop → main 由 Maintainer 合併,看 `deploy-prod` 日誌 `netops-pa` 是否重建(重建要網通重 Commit Syslog)。
+4. **待需求方決定**:名稱表是否加 7036、3150、37、3041(驗收觀察 2);AD-4 分工;是否接 RustIt S1 簽章;`netops-redis` ACL 排程。AD-5 等 V-c。
+
 ## 2026-11-24 收工:AD-1 ~ AD-3 後端都已開 MR,前端交 Gemini
 
 **接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-24 收工」接手」,用主討論串協調模式(skill `coordinator`)。計畫書 `docs/AD-AGENT-PLAN.md`,決策 ARCHITECTURE D49。本段之後的「2026-11-23 收工」是前一天的紀錄。

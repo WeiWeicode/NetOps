@@ -125,9 +125,7 @@ impl WinEventLog {
     }
 
     fn stopping(&self) -> bool {
-        self.stop
-            .as_ref()
-            .is_some_and(|s| s.load(Ordering::Relaxed))
+        self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
     }
 
     /// None = Channel 不存在
@@ -669,6 +667,9 @@ impl EventSource for WinEventLog {
             Err(e) if self.stopping() => Err(e),
             Err(e) => {
                 // 搜尋期間 Log 被覆寫、RecordID 有跳號等:改依第幾筆二分搜尋(審查 4)
+                if count == 0 {
+                    return Err(format!("{e};且 {} 取不到筆數", c.log_name()));
+                }
                 log::warn!("{e};往回找起點改依第幾筆搜尋(共 {count} 筆)");
                 let pos = seek::lower_bound(0, count, |p| -> Result<bool, String> {
                     Self::seek_to_position(&rs, c, p)?;
@@ -821,7 +822,7 @@ mod tests {
             w.read_after(Channel::System, newest.saturating_sub(3), 2)
                 .is_ok()
         );
-        stop.store(true, Ordering::Relaxed);
+        stop.store(true, Ordering::SeqCst);
         let t = std::time::Instant::now();
         assert_eq!(
             w.read_after(Channel::System, newest.saturating_sub(10), 5),

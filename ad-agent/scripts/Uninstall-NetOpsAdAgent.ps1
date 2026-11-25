@@ -61,21 +61,38 @@ function Test-FailureActionsNone {
 # sc.exe 一律用完整路徑(不從目前目錄找執行檔;資安審查 M-1)
 function Get-ScExePath { Join-Path $env:SystemRoot 'System32\sc.exe' }
 
-# actions= "" 清除失敗復原動作。以 Start-Process 傳整段參數字串:PowerShell 5.1 呼叫外部程式時會丟掉空字串參數
+# actions= "" 清除失敗復原動作。以 ProcessStartInfo 傳整段參數字串並同步持有 handle:
+# PowerShell 5.1 呼叫外部程式會丟掉空字串參數,而 Start-Process -PassThru 在 sc.exe 秒結束時 ExitCode 會是 $null
 function Get-RecoveryNoneArguments {
     param([Parameter(Mandatory = $true)][string]$Name)
     Assert-AdServiceName $Name
     "failure $Name reset= 0 actions= `"`""
 }
 
+function Invoke-ScRaw {
+    param([Parameter(Mandatory = $true)][string]$Arguments)
+    $sc = Get-ScExePath
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $sc
+    $psi.Arguments = $Arguments
+    $psi.WorkingDirectory = Split-Path -Parent $sc
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    try {
+        $p.WaitForExit()
+        return [int]$p.ExitCode
+    } finally {
+        $p.Dispose()
+    }
+}
+
 function Disable-AdServiceRecovery {
     param([Parameter(Mandatory = $true)][string]$Name)
     Assert-AdServiceName $Name
     $sc = Get-ScExePath
-    $p = Start-Process -FilePath $sc -ArgumentList (Get-RecoveryNoneArguments -Name $Name) -WorkingDirectory (Split-Path -Parent $sc) -NoNewWindow -PassThru
-    $null = $p.Handle
-    $p.WaitForExit()
-    if ($p.ExitCode -ne 0) { throw "關閉 $Name 的失敗復原動作失敗($($p.ExitCode))" }
+    $code = Invoke-ScRaw -Arguments (Get-RecoveryNoneArguments -Name $Name)
+    if ($code -ne 0) { throw "關閉 $Name 的失敗復原動作失敗($code)" }
     $out = & $sc failureflag $Name 0 2>&1
     if ($LASTEXITCODE -ne 0) { throw "sc.exe failureflag $Name 0 失敗($LASTEXITCODE):$out" }
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"

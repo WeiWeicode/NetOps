@@ -166,11 +166,12 @@ Assert-Throws { Assert-AdServiceName 'Spooler' } '只處理 NetOps AD 服務' '*
 Assert-Throws { Assert-AdServiceName 'netopsadagent' } '服務名稱大小寫也要相符' '*拒絕*'
 Assert-Throws { Disable-AdServiceRecovery -Name 'W32Time' } '關閉失敗復原拒絕其他服務' '*拒絕*'
 Assert-Throws { Stop-AdServiceSafely -Name 'W32Time' -ExpectedExe 'C:\x.exe' } '安全停止拒絕其他服務' '*拒絕*'
-Assert-True ((Get-RecoveryNoneArguments -Name 'NetOpsAdAgent') -ceq 'failure NetOpsAdAgent reset= 0 actions= ""') '關閉失敗復原用 actions= ""(Start-Process 整段參數傳空字串)'
+Assert-True ((Get-RecoveryNoneArguments -Name 'NetOpsAdAgent') -ceq 'failure NetOpsAdAgent reset= 0 actions= ""') '關閉失敗復原用 actions= ""(ProcessStartInfo 整段參數傳空字串)'
 Assert-True ((Get-ScExePath) -ieq (Join-Path $env:SystemRoot 'System32\sc.exe')) 'sc.exe 用完整路徑(資安 M-1)'
+Assert-True ((Invoke-ScRaw -Arguments 'query NetOpsAdAgent-NotExist-Test') -eq 1060) 'Invoke-ScRaw 同步取得整數 ExitCode(不會因秒結束而變 null)'
 foreach ($p2 in @($install, $uninstall)) {
     $raw2 = Get-Content -LiteralPath $p2 -Raw
-    Assert-True (-not ($raw2 -match '&\s+sc\.exe') -and -not ($raw2 -match 'cmd\.exe')) "$(Split-Path -Leaf $p2) 不經 cmd.exe、不以相對名稱呼叫 sc.exe"
+    Assert-True (-not ($raw2 -match '&\s+sc\.exe') -and -not ($raw2 -match 'cmd\.exe') -and -not ($raw2 -match 'Start-Process\s+-FilePath\s+\$sc')) "$(Split-Path -Leaf $p2) 不經 cmd.exe、不用相對 sc.exe、不用 Start-Process -PassThru 讀 ExitCode"
 }
 $ra = @(Get-RecoveryArguments -Name 'NetOpsAdWatchdog')
 Assert-True ($ra.Count -eq 2 -and ($ra[0] -join ' ') -eq 'failure NetOpsAdWatchdog reset= 86400 actions= restart/10000/restart/30000/restart/60000' -and ($ra[1] -join ' ') -eq 'failureflag NetOpsAdWatchdog 1') '恢復失敗復原:10 / 30 / 60 秒與 failureflag 1'

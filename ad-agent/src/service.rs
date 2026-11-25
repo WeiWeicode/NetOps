@@ -4,6 +4,8 @@
 //!   `-Pause` 把它改成手動,維護期間不會被拉起,M5)
 //! - `--mode watchdog`:每 15 秒看守 Agent(Monitor 判斷,這裡執行 SCM 動作與上報)
 //! - 設定錯誤時以非 0 結束代碼停止(安裝腳本設定 failureflag,SCM 失敗復原照樣重試)
+//! - 停止(0.1.1,DC1 實測 0.1.0 停不下來):收到 Stop 立即回報 STOP_PENDING;Event Log 讀取每 0.5 秒檢查停止訊號。
+//!   [`STOP_DEADLINE_MS`] 內主迴圈還沒結束(例:卡在 wevtapi 或 HTTP 呼叫)就回報 STOPPED(結束代碼 0,不觸發 SCM 失敗復原)後結束行程
 
 use crate::agent::{Agent, AgentSettings, VERSION};
 use crate::config::Config;
@@ -25,11 +27,99 @@ use std::time::Duration;
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
 };
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_control_handler::{
+    self, ServiceControlHandlerResult, ServiceStatusHandle,
+};
 use windows_service::{define_windows_service, service_dispatcher};
 
 static MODE: OnceLock<(String, PathBuf)> = OnceLock::new();
 const REVERSE_WATCH_MS: i64 = 60_000;
+/// 收到 Stop 後最多等主迴圈多久(毫秒);要小於 SCM 等待服務停止的時間(關機時預設 20 秒)
+pub const STOP_DEADLINE_MS: u64 = 15_000;
+/// 回報 STOP_PENDING 的 wait hint(毫秒):比期限多一點,SCM 不會先判定停止失敗
+pub const STOP_WAIT_HINT_MS: u64 = STOP_DEADLINE_MS + 5_000;
+// SCM 關機時等服務停止預設 20 秒;期限要在那之前
+const _: () = assert!(STOP_DEADLINE_MS < 20_000 && STOP_WAIT_HINT_MS > STOP_DEADLINE_MS);
+
+fn service_status(
+    state: ServiceState,
+    accept: ServiceControlAccept,
+    exit: ServiceExitCode,
+    checkpoint: u32,
+    wait_hint_ms: u64,
+) -> ServiceStatus {
+    ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: state,
+        controls_accepted: accept,
+        exit_code: exit,
+        checkpoint,
+        wait_hint: Duration::from_millis(wait_hint_ms),
+        process_id: None,
+    }
+}
+
+/// 停止期限:`deadline_ms` 內 `done` 沒設定就執行 `on_expire`(服務:回報 STOPPED 並結束行程)。
+/// 回傳執行緒,測試用來等結果
+fn spawn_stop_deadline(
+    done: Arc<AtomicBool>,
+    deadline_ms: u64,
+    on_expire: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut left = deadline_ms;
+        while left > 0 && !done.load(Ordering::Relaxed) {
+            let d = left.min(200);
+            std::thread::sleep(Duration::from_millis(d));
+            left -= d;
+        }
+        if !done.load(Ordering::Relaxed) {
+            on_expire();
+        }
+    })
+}
+
+/// 期限到:回報 STOPPED(結束代碼 0,SCM 不執行失敗復原)後結束行程。bookmarks.json、outbox 都是原子寫入,中途結束只會留下舊檔或新檔
+fn expire_stop(handle: Arc<OnceLock<ServiceStatusHandle>>) {
+    log::warn!(
+        "收到停止後 {} 秒主迴圈仍未結束(可能卡在 Event Log 或網路呼叫),直接結束行程",
+        STOP_DEADLINE_MS / 1000
+    );
+    if let Some(h) = handle.get()
+        && let Err(e) = h.set_service_status(service_status(
+            ServiceState::Stopped,
+            ServiceControlAccept::empty(),
+            ServiceExitCode::Win32(0),
+            0,
+            0,
+        ))
+    {
+        log::error!("回報 STOPPED 失敗:{e}");
+    }
+    // 不呼叫 logger().flush():要拿 logger 的鎖,卡住的執行緒持有時會停在這裡(日誌寫入沒有緩衝,不需要 flush;資安複審 1)
+    // TerminateProcess:不跑 DLL_PROCESS_DETACH。卡住的執行緒可能持有 wevtapi / RPC 內部的鎖,
+    // ExitProcess 會因此卡住,舊行程留著時新行程又被啟動(資安審查 M-2)
+    // SAFETY:結束自己的行程
+    unsafe {
+        windows_sys::Win32::System::Threading::TerminateProcess(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            0,
+        )
+    };
+    std::process::exit(0);
+}
+
+fn report_stop_pending(h: &ServiceStatusHandle) {
+    if let Err(e) = h.set_service_status(service_status(
+        ServiceState::StopPending,
+        ServiceControlAccept::empty(),
+        ServiceExitCode::Win32(0),
+        1,
+        STOP_WAIT_HINT_MS,
+    )) {
+        log::warn!("回報 STOP_PENDING 失敗:{e}");
+    }
+}
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -77,10 +167,21 @@ fn service_main(_args: Vec<OsString>) {
         WATCHDOG_SERVICE
     };
     let stop = Arc::new(AtomicBool::new(false));
-    let s = stop.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let cell: Arc<OnceLock<ServiceStatusHandle>> = Arc::new(OnceLock::new());
+    let (s, d, hc) = (stop.clone(), done.clone(), cell.clone());
     let handler = move |c| match c {
         ServiceControl::Stop | ServiceControl::Shutdown => {
-            s.store(true, Ordering::Relaxed);
+            // 第一次收到才回報 STOP_PENDING 並啟動期限;取消進行中的 EvtNext(Event Log 服務端掃大型 Log 時不受分段等待影響),
+            // 主迴圈在讀取中也會在 0.5 秒內看到停止訊號
+            if !s.swap(true, Ordering::Relaxed) {
+                if let Some(h) = hc.get() {
+                    report_stop_pending(h);
+                }
+                crate::winlog::cancel_active_read();
+                let hc2 = hc.clone();
+                spawn_stop_deadline(d.clone(), STOP_DEADLINE_MS, move || expire_stop(hc2));
+            }
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -89,30 +190,32 @@ fn service_main(_args: Vec<OsString>) {
     let Ok(h) = service_control_handler::register(name, handler) else {
         return;
     };
-    let status = |state, accept, exit| ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: state,
-        controls_accepted: accept,
-        exit_code: exit,
-        checkpoint: 0,
-        wait_hint: Duration::from_secs(10),
-        process_id: None,
-    };
-    let _ = h.set_service_status(status(
+    let _ = h.set_service_status(service_status(
         ServiceState::Running,
         ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
         ServiceExitCode::Win32(0),
+        0,
+        0,
     ));
+    // 先回報 Running 再存 handle:Stop 若在這之前到達(handler 拿不到 handle),這裡補報 STOP_PENDING,
+    // 不會被 Running 蓋掉(審查 1);之後到達的由 handler 自己回報
+    let _ = cell.set(h);
+    if stop.load(Ordering::Relaxed) {
+        report_stop_pending(&h);
+    }
     let code = run_mode(&mode, &config, &stop, false);
+    done.store(true, Ordering::Relaxed);
     let exit = if code == 0 {
         ServiceExitCode::Win32(0)
     } else {
         ServiceExitCode::ServiceSpecific(code as u32)
     };
-    let _ = h.set_service_status(status(
+    let _ = h.set_service_status(service_status(
         ServiceState::Stopped,
         ServiceControlAccept::empty(),
         exit,
+        0,
+        0,
     ));
 }
 
@@ -173,7 +276,7 @@ fn run_agent(cfg: &Config, stop: &Arc<AtomicBool>) -> i32 {
     });
     let mut agent = match Agent::new(
         AgentSettings::from_config(cfg),
-        WinEventLog::new(),
+        WinEventLog::new().with_stop(stop.clone()),
         HttpTransport::new(&cfg.server_url, &cfg.token),
         status,
         now_ms(),
@@ -355,4 +458,36 @@ fn run_watchdog(cfg: &Config, stop: &Arc<AtomicBool>) -> i32 {
         sleep_unless_stopped(stop, PROBE_INTERVAL_MS as u64);
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 期限內主迴圈結束就不執行期限動作() {
+        let done = Arc::new(AtomicBool::new(false));
+        let fired = Arc::new(AtomicBool::new(false));
+        let f = fired.clone();
+        let t = spawn_stop_deadline(done.clone(), 2_000, move || {
+            f.store(true, Ordering::Relaxed)
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        done.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+        assert!(!fired.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn 期限到主迴圈沒結束就執行期限動作() {
+        let done = Arc::new(AtomicBool::new(false));
+        let fired = Arc::new(AtomicBool::new(false));
+        let f = fired.clone();
+        let start = std::time::Instant::now();
+        spawn_stop_deadline(done, 300, move || f.store(true, Ordering::Relaxed))
+            .join()
+            .unwrap();
+        assert!(fired.load(Ordering::Relaxed));
+        assert!(start.elapsed() >= Duration::from_millis(300));
+    }
 }

@@ -726,7 +726,7 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 
 ```jsonc
 { "items": [ { "computer": "GSMC-DC1", "dcDomain": "gsmc.com.tw", "state": "ok", "updatedAt": "…", "ageSec": 12, "reportedAt": "…",
-               "agentVersion": "0.4.0", "watchdogVersion": "0.4.0", "received": 123456,
+               "agentVersion": "0.1.0", "watchdogVersion": "0.1.0", "received": 123456,
                "agent": { "pid": 4120, "serviceState": "running", "startType": "auto", "statusOk": true, "lastCollectTickAt": "…", "lastSendOkAt": "…",
                           "lastError": "", "restarts24h": 0, "cpuPct": 0.4, "rssMb": 11.2, "pendingEvents": 0, "skippedEvents": 0, "sendRejectStreak": 0 },
                "channels": { "Security": { "lastRecordId": 98765432, "logEpoch": 0, "fileSizeMb": 1024, "maxSizeMb": 4096, "oldestEventAt": "…", "coverageHours": 200.9, "wrapRisk": false } },

@@ -360,8 +360,12 @@ describe('GET /v1/ad/slice', () => {
       assert.equal(r.statusCode, 202);
       const id = r.json().id;
       assert.equal((await t.call({ url: `/v1/ad/slices/${id}`, emp: 'S999999' })).statusCode, 404);
-      await new Promise((x) => setTimeout(x, 300));
-      const done = (await t.call({ url: `/v1/ad/slices/${id}` })).json();
+      // 輪詢到完成(不靠固定等待時間:CI 主機忙的時候 300ms 不一定夠)
+      let done = (await t.call({ url: `/v1/ad/slices/${id}` })).json();
+      for (let i = 0; i < 100 && done.status !== 'done' && done.status !== 'failed'; i++) {
+        await new Promise((x) => setTimeout(x, 50));
+        done = (await t.call({ url: `/v1/ad/slices/${id}` })).json();
+      }
       assert.equal(done.status, 'done');
       assert.equal(done.result.source, 'hot');
       assert.equal((await t.call({ method: 'DELETE', url: `/v1/ad/slices/${id}` })).statusCode, 204);

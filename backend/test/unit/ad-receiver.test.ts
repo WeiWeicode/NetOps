@@ -476,7 +476,7 @@ describe('AD 冷歸檔(AD7):ad-archive/YYYY/ad_events_YYYY-MM-DD.parquet', () =>
     const c = loadIngestConfig(env).archive!;
     assert.equal(c.adDir, '/archive-ad');
     assert.equal(c.ttlDays.ad, 90);
-    assert.equal(loadIngestConfig({ ...env, GW_ENV: 'test' }).archive!.ttlDays.ad, 3);
+    assert.equal(loadIngestConfig({ ...env, GW_ENV: 'test' }).archive!.ttlDays.ad, 14);
     assert.throws(() => loadIngestConfig({ ...env, GW_ENV: 'test', NETOPS_TTL_AD_DAYS: '30', INGEST_ARCHIVE_KEEP_DAYS: '14' }), /不能少於原始表保留天數 30/);
     assert.throws(() => loadIngestConfig({ ...env, INGEST_AD_ARCHIVE_DIR: 'relative' }), /絕對路徑/);
   });

@@ -3,14 +3,14 @@
 #   sh deploy/clickhouse/apply-schema.sh <test|prod> <容器名稱>
 #   例:sh deploy/clickhouse/apply-schema.sh test giganexus-netops-test-netops-clickhouse-1
 # 以容器內 default 帳號(只允許容器本機連線,deploy/clickhouse/users.d/default.xml)執行,不需要密碼。
-# TTL 依部署區(手冊 §10.3、決策 CQ2 / CQ12):測試區全部 3 天;正式區 TRAFFIC 30 天、威脅類 90 天、App 彙總 13 個月、來源彙總 90 天。
+# TTL 依部署區(手冊 §10.3、決策 CQ2 / CQ12):測試區除 ad_events(14 天)外都是 3 天;正式區 TRAFFIC 30 天、威脅類 90 天、App 彙總 13 個月、來源彙總 90 天。
 # 熱力圖彙總(V-a,D34 / V1、X4):正式區 5 分鐘 1 年、每小時與每天 5 年;測試區 3 天。
-# AD 事件(AD-1,D49 / AD7):ad_events 正式區 90 天、測試區 3 天;ad_heat_5m / 1h / 1d 同 PA 熱力圖(migrations/005)。
+# AD 事件(AD-1,D49 / AD7):ad_events 正式區 90 天、測試區 14 天(需求方 2026-12-01:AV-2 圖表驗收要看 7 天以上;彙總表仍 3 天);ad_heat_5m / 1h / 1d 同 PA 熱力圖(migrations/005)。
 set -eu
 ENV="${1:?用法:apply-schema.sh <test|prod> <容器名稱>}"
 CONTAINER="${2:?缺少容器名稱}"
 case "$ENV" in
-  test) T_TRAFFIC='3 DAY'; T_THREAT='3 DAY'; T_APP='3 DAY'; T_SRC='3 DAY'; T_H5='3 DAY'; T_H1='3 DAY'; T_HD='3 DAY'; T_AD='3 DAY' ;;
+  test) T_TRAFFIC='3 DAY'; T_THREAT='3 DAY'; T_APP='3 DAY'; T_SRC='3 DAY'; T_H5='3 DAY'; T_H1='3 DAY'; T_HD='3 DAY'; T_AD='14 DAY' ;;
   prod) T_TRAFFIC='30 DAY'; T_THREAT='90 DAY'; T_APP='13 MONTH'; T_SRC='90 DAY'; T_H5='1 YEAR'; T_H1='5 YEAR'; T_HD='5 YEAR'; T_AD='90 DAY' ;;
   *) echo "部署區只能是 test 或 prod:$ENV" >&2; exit 2 ;;
 esac

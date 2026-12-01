@@ -285,7 +285,7 @@ services:
       CLICKHOUSE_COLD_PASSWORD_FILE: /run/secrets/ch_cold_password
       # AD 事件(AD-1):Stream netops:ad:log:events 由另一個寫入迴圈寫 netops.ad_events(失敗不卡住 PA;心跳欄位 adState、read:ad…);
       #   冷歸檔開啟時每天 02:30 起把前一天匯出成 ad_events_YYYY-MM-DD.parquet 到 /archive-ad(心跳 adArchiveState)
-      #   NETOPS_TTL_AD_DAYS:ad_events 保留天數(重試範圍;不設 = 正式區 90、測試區 3,要和 apply-schema.sh 一致)
+      #   NETOPS_TTL_AD_DAYS:ad_events 保留天數(重試範圍;不設 = 正式區 90、測試區 14,要和 apply-schema.sh 一致)
       INGEST_AD_ARCHIVE_DIR: /archive-ad
       NETOPS_TTL_AD_DAYS: ${NETOPS_TTL_AD_DAYS:-}
     volumes:

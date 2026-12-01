@@ -44,7 +44,7 @@ describe('AD-3 設定', () => {
     assert.throws(() => loadAd({ NETOPS_AD_SOURCE: 'redis' }, 'test', true), /只能是/);
     const d = loadAd({}, 'prod', false);
     assert.deepEqual([d.heartbeatStaleSec, d.heartbeatOfflineSec, d.ttlDays], [90, 180, 90]);
-    assert.equal(loadAd({}, 'test', false).ttlDays, 3);
+    assert.equal(loadAd({}, 'test', false).ttlDays, 14);
     assert.throws(() => loadAd({ AD_HEARTBEAT_STALE_SEC: '200', AD_HEARTBEAT_OFFLINE_SEC: '100' }, 'test', false), /必須大於/);
   });
 });

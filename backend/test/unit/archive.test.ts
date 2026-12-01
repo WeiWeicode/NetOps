@@ -25,7 +25,7 @@ import {
 } from '../../src/infra/clickhouse/archive.js';
 import { ClickHouseError } from '../../src/infra/clickhouse/index.js';
 import { COLD_RESERVE_KEY, createColdLock, type ColdLock } from '../../src/infra/redis/cold-lock.js';
-import { ARCHIVE_MARKER, archiveHeartbeatFields, Archiver, brief, defaultAlertDays, MIN_FREE_BYTES } from '../../src/ingest/archive.js';
+import { ARCHIVE_MARKER, archiveHeartbeatFields, Archiver, brief, defaultAlertDays, keepReason, MIN_FREE_BYTES } from '../../src/ingest/archive.js';
 import { IngestConfigError, loadIngestConfig } from '../../src/ingest/config.js';
 import { createColdSlice, missingDays } from '../../src/modules/pa-heat/cold.js';
 
@@ -315,11 +315,57 @@ describe('Archiver.tick', () => {
     assert.equal(f.manifest.get('traffic:2026-11-11')?.rows, 5);
     assert.equal(f.manifest.get('traffic:2026-11-11')?.status, 'ok');
     assert.equal(logs.filter((x) => x.level === 'warn' && x.msg.includes('保留既有歸檔')).length - warnsBefore, 2, 'traffic、threat 各記一次');
-    // 來源只是變少(去重)仍照常重新歸檔
-    f.rows['traffic:2026-11-11'] = 4;
+  });
+
+  it('keepReason:0 列、快到期(age ≥ ttl − 2)變少不覆寫;較新的日子變少、變多照常覆寫', () => {
+    // (來源, 既有歸檔, age, ttl)
+    assert.equal(keepReason(0, 5, 0, 14), 'empty');
+    assert.equal(keepReason(3, 5, 12, 14), 'near-expiry', '剛好 ttl − 2');
+    assert.equal(keepReason(3, 5, 13, 14), 'near-expiry');
+    assert.equal(keepReason(3, 5, 11, 14), null, 'ttl − 3:去重,照常覆寫');
+    assert.equal(keepReason(7, 5, 13, 14), null, '變多(補漏)照常覆寫');
+    assert.equal(keepReason(5, 5, 13, 14), null);
+    assert.equal(keepReason(0, 0, 13, 14), null, '既有歸檔本來就空');
+    assert.equal(keepReason(0, -1, 13, 14), null, '既有檔讀不到');
+  });
+
+  it('快到期的日子來源變少:不縮小、只記一次 warn;較新的日子變少照常重新歸檔(去重);變多照常;寫入前同一規則(需求方 2026-12-01)', async () => {
+    const d = dirs();
+    // TTL 5 天:今天 11-12,範圍 11-08 ~ 11-11;11-09 age 3 = ttl − 2(快到期)、11-10 age 2 = ttl − 3
+    const f = fakeCh({ 'traffic:2026-11-09': 10, 'traffic:2026-11-10': 10, 'threat:2026-11-09': 1, 'threat:2026-11-10': 1 });
+    let now = T0;
+    const o = { ...opts(d), ttlDays: { traffic: 5, threat: 5 } };
+    const a = new Archiver({ ch: f.ch, cold: f.cold, lock: memLock(), log, pauseMs: 0, freeBytes: async () => Infinity, now: () => now }, o);
+    await a.tick(signal);
+    assert.equal(f.manifest.get('traffic:2026-11-09')?.rows, 10);
+    const file09 = path.join(d.dir, archiveRelPath('traffic', '2026-11-09'));
+    const before09 = readFileSync(file09);
+    const warnsBefore = logs.filter((x) => x.level === 'warn' && x.msg.includes('不縮小')).length;
+    f.rows['traffic:2026-11-09'] = 6;
+    f.rows['traffic:2026-11-10'] = 6;
+    now = T0 + 61 * 60_000;
+    await a.tick(signal);
+    now = T0 + 122 * 60_000;
+    await a.tick(signal);
+    assert.equal(f.manifest.get('traffic:2026-11-09')?.rows, 10, 'ttl − 2:不縮小');
+    assert.deepEqual(readFileSync(file09), before09);
+    assert.equal(f.manifest.get('traffic:2026-11-10')?.rows, 6, 'ttl − 3:跟著去重');
+    assert.equal(logs.filter((x) => x.level === 'warn' && x.msg.includes('不縮小')).length - warnsBefore, 1, '每類型每天一次');
+    // 快到期的日子變多(補漏)照常重新歸檔
+    f.rows['traffic:2026-11-09'] = 12;
     now = T0 + 183 * 60_000;
     await a.tick(signal);
-    assert.equal(f.manifest.get('traffic:2026-11-11')?.rows, 4);
+    assert.equal(f.manifest.get('traffic:2026-11-09')?.rows, 12);
+    // 寫入前同一規則:manifest 找不到、快到期、NAS 既有檔 12 列、來源變 8 列 → 不覆寫、不記 failed
+    f.manifest.delete('traffic:2026-11-09');
+    f.rows['traffic:2026-11-09'] = 8;
+    f.parquetRows['traffic:2026-11-09'] = 12;
+    const exportsBefore = f.exports.length;
+    now = T0 + 244 * 60_000;
+    await a.tick(signal);
+    assert.equal(f.exports.slice(exportsBefore).filter((x) => x === 'traffic:2026-11-09').length, 0);
+    assert.notEqual(f.manifest.get('traffic:2026-11-09')?.status, 'failed');
+    assert.notEqual(a.status.state, 'failing');
   });
 
   it('寫入端防線:manifest 找不到(或失敗)但 NAS 已有非空正式檔、來源 0 列:不覆蓋、不記 failed(資安審查 L)', async () => {
@@ -348,6 +394,76 @@ describe('Archiver.tick', () => {
     await a2.tick(signal);
     assert.equal(f2.manifest.get('traffic:2026-11-11')?.status, 'ok');
     assert.equal(f2.manifest.get('traffic:2026-11-11')?.rows, 0);
+  });
+
+  it('既有正式檔讀不到列數:不覆寫、不記 failed、1 小時後再試;保留既有歸檔時清掉逾期告警(Gemini 複審 note 1407)', async () => {
+    const d = dirs();
+    const f = fakeCh({ 'traffic:2026-11-10': 5, 'threat:2026-11-10': 2, 'traffic:2026-11-11': 5, 'threat:2026-11-11': 2 });
+    let now = T0;
+    const a = new Archiver({ ch: f.ch, cold: f.cold, lock: memLock(), log, pauseMs: 0, freeBytes: async () => Infinity, now: () => now }, opts(d));
+    await a.tick(signal);
+    const file = path.join(d.dir, archiveRelPath('traffic', '2026-11-10'));
+    const before = readFileSync(file);
+    // ① manifest 遺失、netops_cold 暫時讀不到既有檔:不覆寫
+    f.manifest.delete('traffic:2026-11-10');
+    const realCount = f.cold.parquetCount;
+    f.cold.parquetCount = async (kind, day, tmp) => {
+      if (!tmp && kind === 'traffic' && day === '2026-11-10') throw new ClickHouseError('ClickHouse 連線失敗:逾時', undefined, undefined);
+      return realCount(kind, day, tmp);
+    };
+    f.rows['traffic:2026-11-10'] = 7;
+    const exportsBefore = f.exports.length;
+    const warnsBefore = logs.filter((x) => x.msg.includes('讀不到列數')).length;
+    now = T0 + 11 * 60_000;
+    await a.tick(signal);
+    assert.equal(f.exports.slice(exportsBefore).filter((x) => x === 'traffic:2026-11-10').length, 0, '讀不到既有檔時不匯出、不覆寫');
+    assert.deepEqual(readFileSync(file), before);
+    assert.notEqual(f.manifest.get('traffic:2026-11-10')?.status, 'failed');
+    assert.notEqual(a.status.state, 'failing');
+    assert.equal(logs.filter((x) => x.msg.includes('讀不到列數')).length - warnsBefore, 1);
+    // 1 小時內不再試;恢復後照常(來源變多 → 重新歸檔)
+    f.cold.parquetCount = realCount;
+    now = T0 + 21 * 60_000;
+    await a.tick(signal);
+    assert.equal(f.manifest.get('traffic:2026-11-10'), undefined);
+    now = T0 + 72 * 60_000;
+    await a.tick(signal);
+    assert.equal(f.manifest.get('traffic:2026-11-10')?.rows, 7);
+    // ② manifest 遺失、逾 alertDays(late)、來源 0 列 → 保留既有歸檔並清掉 late
+    f.manifest.delete('traffic:2026-11-10');
+    f.rows['traffic:2026-11-10'] = 0;
+    f.parquetRows['traffic:2026-11-10'] = 7;
+    const a2 = new Archiver({ ch: f.ch, cold: f.cold, lock: memLock(), log, pauseMs: 0, freeBytes: async () => Infinity, now: () => now }, opts(d, { alertDays: 1 }));
+    await a2.tick(signal);
+    assert.ok(!a2.status.late.includes('traffic:2026-11-10'), `late 應清掉:${a2.status.late.join(',')}`);
+  });
+
+  it('匯出期間快到期的日子又被 TTL 刪掉一部分:改名前再判斷一次,不覆寫(資安審查 L3)', async () => {
+    const d = dirs();
+    const f = fakeCh({ 'traffic:2026-11-09': 10, 'threat:2026-11-09': 1 });
+    let now = T0;
+    const a = new Archiver({ ch: f.ch, cold: f.cold, lock: memLock(), log, pauseMs: 0, freeBytes: async () => Infinity, now: () => now }, { ...opts(d), ttlDays: { traffic: 5, threat: 5 } });
+    await a.tick(signal);
+    const file = path.join(d.dir, archiveRelPath('traffic', '2026-11-09'));
+    const before = readFileSync(file);
+    // 補漏讓來源變多(12,通過匯出前檢查);匯出時 TTL 又刪到 6
+    f.rows['traffic:2026-11-09'] = 12;
+    f.parquetRows['traffic:2026-11-09'] = 12;
+    const exp = f.ch.exportParquet;
+    f.ch.exportParquet = async (kind, day, sig) => {
+      const body = await exp(kind, day, sig);
+      if (kind === 'traffic' && day === '2026-11-09') {
+        f.rows['traffic:2026-11-09'] = 6;
+        delete f.parquetRows['traffic:2026-11-09'];
+      }
+      return body;
+    };
+    now = T0 + 61 * 60_000;
+    await a.tick(signal);
+    assert.deepEqual(readFileSync(file), before, '正式檔不變');
+    assert.equal(f.manifest.get('traffic:2026-11-09')?.rows, 10);
+    assert.ok(!existsSync(`${file}.tmp`));
+    assert.notEqual(a.status.state, 'failing');
   });
 
   it('原始表重新歸檔後,依賴它的彙總表下一輪跟著重做;之後不再重做', async () => {

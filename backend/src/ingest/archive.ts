@@ -166,10 +166,32 @@ async function sha256File(p: string): Promise<string> {
 /** 告警天數預設:min(25, TRAFFIC 保留天數 − 1),至少 1(測試區 TTL 3 天 → 2) */
 export const defaultAlertDays = (ttlTraffic: number) => Math.max(1, Math.min(25, ttlTraffic - 1));
 
-/** 來源 0 列、NAS 已有非空正式檔:不覆蓋(rows = 既有檔的列數) */
+/** 距離原始表到期幾天以內算「快到期」(需求方 2026-12-01:快到期的日子不縮小) */
+export const NEAR_EXPIRY_DAYS = 2;
+/** unreadable:NAS 已有正式檔但讀不到列數(netops_cold 暫時無法連線等),這次不覆寫、下一輪再試(fail safe;Gemini 複審 note 1407) */
+export type KeepReason = 'empty' | 'near-expiry' | 'unreadable';
+
+/**
+ * 保留既有歸檔、不用目前來源覆寫的理由(純函式;核對階段與寫入前共用,PA、AD 都適用;MR !205):
+ *   empty        來源 0 列而既有歸檔有資料(已被 TTL 刪光)
+ *   near-expiry  來源比歸檔少,且這一天距離原始表到期只剩 NEAR_EXPIRY_DAYS 天以內(age ≥ ttlDays − 2):多半是 TTL 正在刪,不是去重
+ *   null         可以覆寫:來源不變或變多(補漏),或較新的日子變少(去重,歸檔跟著去重)
+ * age:這一天距今天幾天;ttlDays:該類型原始表的保留天數
+ */
+export function keepReason(src: number, archived: number, age: number, ttlDays: number): Exclude<KeepReason, 'unreadable'> | null {
+  if (archived <= 0 || src >= archived) return null;
+  if (src <= 0) return 'empty';
+  return age >= ttlDays - NEAR_EXPIRY_DAYS ? 'near-expiry' : null;
+}
+
+/** 保留既有歸檔(不覆蓋):rows = 既有歸檔列數、src = 目前來源列數 */
 export class ArchiveKeptError extends Error {
-  constructor(readonly rows: number) {
-    super(`來源已無資料,保留既有 ${rows} 列的歸檔`);
+  constructor(
+    readonly reason: KeepReason,
+    readonly rows: number,
+    readonly src: number,
+  ) {
+    super(`來源 ${src} 列少於既有歸檔 ${rows} 列(${reason}),保留既有歸檔`);
   }
 }
 
@@ -210,6 +232,27 @@ export class Archiver {
     const t = Math.max(this.now(), (this.stamps.get(key(kind, day)) ?? 0) + 1);
     this.stamps.set(key(kind, day), t);
     return t;
+  }
+
+  /** 類型的原始表保留天數(彙總表跟著 derived.window) */
+  private ttlOf(kind: ArchiveKind): number {
+    return this.o.ttlDays[kindDef(kind).derived?.window ?? (kind as WindowKind)]!;
+  }
+
+  /** 保留既有歸檔:每類型每天只記一次 warn(只含類型:日期與列數) */
+  private logKept(kind: ArchiveKind, day: string, reason: KeepReason, rows: number, src: number) {
+    // 讀不到既有檔是暫時狀況:每次都記(1 小時一次);其他每項只記一次
+    if (reason !== 'unreadable') {
+      if (this.keepLogged.has(key(kind, day))) return;
+      this.keepLogged.add(key(kind, day));
+    }
+    const msg =
+      reason === 'empty'
+        ? '來源已無資料(可能已被 TTL 刪除),保留既有歸檔、不重新歸檔'
+        : reason === 'near-expiry'
+          ? '快到期的日子來源列數變少(TTL 刪除中),保留既有歸檔、不縮小'
+          : '既有歸檔讀不到列數(冷查詢暫時無法使用?),這次不覆寫,1 小時後再試';
+    this.d.log('warn', msg, { item: key(kind, day), reason, rows, src });
   }
 
   private fail(where: string, e: unknown) {
@@ -259,13 +302,10 @@ export class Archiver {
             // 歸檔後來源列數變了(補漏、去重)、依賴的原始表重新歸檔過,或上次改名後沒寫完:重新歸檔
             const rawNewer = def.derived?.deps.some((dep) => (rawOk.get(key(dep, day)) ?? 0) > e.updatedAt) ?? false;
             const src = counts && day >= recheckFrom ? (counts.get(day) ?? 0) : null;
-            // 來源已經 0 列(被 TTL 刪除,例如保留天數調大後重新核對到已刪的日子)但歸檔有資料:不可用 0 列檔覆寫 NAS 上唯一的備份
-            // (MR !205 Gemini 審查 M2-1;PA、AD 共用)。只記一次 warn,略過這一天
-            if (src === 0 && e.rows > 0) {
-              if (!this.keepLogged.has(key(kind, day))) {
-                this.keepLogged.add(key(kind, day));
-                this.d.log('warn', '來源已無資料(可能已被 TTL 刪除),保留既有歸檔、不重新歸檔', { item: key(kind, day), rows: e.rows });
-              }
+            // 來源被 TTL 刪光,或快到期的日子來源變少:不可用較少的資料覆寫 NAS 上的備份(MR !205;keepReason)。每項只記一次 warn,略過這一天
+            const keep = src === null ? null : keepReason(src, e.rows, ageDays(day, today), this.ttlOf(kind));
+            if (keep) {
+              this.logKept(kind, day, keep, e.rows, src!);
               continue;
             }
             if (this.redo.has(key(kind, day)) || rawNewer || (src !== null && src !== e.rows)) pending.push({ kind, day, stale: true });
@@ -336,14 +376,13 @@ export class Archiver {
         } catch (e) {
           // 關機中止:不算失敗(下次啟動再做),不寫 failed
           if (signal.aborted) break;
-          // 來源 0 列、保留既有非空歸檔:不算失敗、不改 manifest,只記一次 warn,1 小時後再看
+          // 保留既有歸檔(寫入前檢查):不算失敗、不改 manifest,只記一次 warn,1 小時後再看
           if (e instanceof ArchiveKeptError) {
             this.redo.delete(key(p.kind, p.day));
             this.nextTry.set(key(p.kind, p.day), this.now() + RETRY_MS);
-            if (!this.keepLogged.has(key(p.kind, p.day))) {
-              this.keepLogged.add(key(p.kind, p.day));
-              this.d.log('warn', '來源已無資料(可能已被 TTL 刪除),保留既有歸檔、不重新歸檔', { item: key(p.kind, p.day), rows: e.rows });
-            }
+            // 保留既有歸檔也算這一天已處理:清掉逾期告警(Gemini 複審 note 1407);讀不到既有檔時仍待處理,不清
+            if (e.reason !== 'unreadable') this.status.late = this.status.late.filter((k) => k !== key(p.kind, p.day));
+            this.logKept(p.kind, p.day, e.reason, e.rows, e.src);
             continue;
           }
           failed = true;
@@ -430,11 +469,22 @@ export class Archiver {
     const yearDir = path.join(this.o.dir, day.slice(0, 4));
     const tmp = path.join(yearDir, `${name}.tmp`);
     const final = path.join(yearDir, name);
-    // 寫入端的最後防線(MR !205 資安審查 L):來源已 0 列(被 TTL 刪除)而 NAS 已有非空正式檔,不論從哪條路徑進來(redo、manifest 失敗 / 找不到)都不覆蓋
-    if ((await exists(final)) && (await this.d.ch.countDay(kind, day)) === 0) {
-      const existing = await this.d.cold.parquetCount(kind, day, false).catch(() => -1);
-      if (existing > 0) throw new ArchiveKeptError(existing);
+    // 寫入前的最後防線(MR !205):NAS 已有正式檔時,和核對階段同一個規則(keepReason)再判斷一次,
+    // 不論從哪條路徑進來(redo、manifest 失敗 / 找不到)都不用較少的資料覆寫;既有檔讀不到時照常歸檔
+    /** 既有正式檔的列數(沒有既有檔為 null);改名前再用同一規則判斷一次 */
+    let existing: number | null = null;
+    if (await exists(final)) {
+      const src = await this.d.ch.countDay(kind, day);
+      try {
+        existing = await this.d.cold.parquetCount(kind, day, false);
+      } catch {
+        // 檔案在、列數讀不到:不當成「沒有既有檔」放行覆寫(fail safe);只有檔案確實不存在才照常歸檔
+        throw new ArchiveKeptError('unreadable', -1, src);
+      }
+      const keep = keepReason(src, existing, ageDays(day, taipeiDay(this.now())), this.ttlOf(kind));
+      if (keep) throw new ArchiveKeptError(keep, existing, src);
     }
+    const ageNow = () => ageDays(day, taipeiDay(this.now()));
     await mkdir(this.o.staging, { recursive: true });
     try {
       // 1) 匯出到本機暫存,同時算雜湊
@@ -467,6 +517,11 @@ export class Archiver {
       const expected = await this.d.ch.countDay(kind, day);
       const actual = await this.d.cold.parquetCount(kind, day, true);
       if (expected !== actual) throw new Error(`列數不一致:來源 ${expected}、Parquet ${actual}`);
+      // 匯出期間來源可能又被 TTL 刪掉一部分:改名前用剛核對的列數再判斷一次(資安審查 L3,不多查詢)
+      if (existing !== null) {
+        const keep = keepReason(expected, existing, ageNow(), this.ttlOf(kind));
+        if (keep) throw new ArchiveKeptError(keep, existing, expected);
+      }
       // 鎖已遺失(或關機)時不覆蓋正式檔:netops-api 可能正在讀
       signal.throwIfAborted();
       // 4) 改名成正式檔(重新歸檔時覆蓋舊檔)、寫 .sha256、記 manifest;改名後任何一步失敗,下一輪強制重做

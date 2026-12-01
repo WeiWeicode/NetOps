@@ -170,6 +170,21 @@ export function coldSource(kind: RawKind, days: readonly string[]): string {
   return `(${days.map(one).join(' UNION ALL ')})`;
 }
 
+/** AD 冷查詢讀回的欄位(明列;要涵蓋 ad-charts.ts runAdSlice / adWhere 用到的欄位,理由同 COLD_COLUMNS) */
+const AD_COLD_COLUMNS = ['event_time', 'computer', 'ad_domain', 'channel', 'event_id', 'record_id', 'level', 'account', 'actor', 'target', 'group_name', 'privileged', 'is_issue', 'src_ip', 'src_ip_raw', 'workstation', 'reason', 'message', 'source'] as const;
+
+/**
+ * AD 事件冷查詢的資料來源(AV-2;AD-1 的 ad-archive/YYYY/ad_events_YYYY-MM-DD.parquet):IP 轉回 IPv6、時間轉回台灣時區。
+ * days 必須是驗證過的日期;路徑字串只由常數與日期組成
+ */
+export function adColdSource(days: readonly string[]): string {
+  if (!days.length) throw new Error('沒有指定日期');
+  const dir = kindDef('ad').userDir ?? USER_FILES_DIR;
+  const cols = AD_COLD_COLUMNS.map((c) => (c === 'src_ip' ? `toIPv6(${c}) AS ${c}` : c === 'event_time' ? `toDateTime(${c}, 'Asia/Taipei') AS ${c}` : c)).join(', ');
+  const one = (day: string) => `SELECT ${cols} FROM file('${dir}/${archiveRelPath('ad', mustDay(day))}', 'Parquet')`;
+  return `(${days.map(one).join(' UNION ALL ')})`;
+}
+
 const sec = (ms: number) => Math.floor(ms / 1000);
 const num = (v: unknown) => Number(v ?? 0) || 0;
 

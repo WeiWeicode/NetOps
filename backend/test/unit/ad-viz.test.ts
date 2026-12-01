@@ -480,6 +480,13 @@ describe('AD 冷資料與失敗處理', () => {
         new Promise((_r, rej) => signal?.addEventListener('abort', () => rej(new ClickHouseError('ClickHouse 連線失敗:已取消', undefined, undefined)))),
     } as unknown as AdChartReader;
     const svc = createAdInsightService({ reader: hang, cache: createDashboardCache(null), linker: fakeLinker([]), rawTtlDays: 3, log: { warn: () => undefined }, now: () => NOW, deadlineMs: 30 });
-    await assert.rejects(svc.insight({ from: '2026-12-01', to: '2026-12-01' }), (e: AppError) => e.status === 503 && e.code === 'NETOPS_CLICKHOUSE_UNAVAILABLE');
+    // AbortSignal.timeout 的計時器不會讓事件迴圈繼續(unref):測試期間沒有其他工作時,node:test 會判定「Promise 還沒完成但事件迴圈已結束」
+    // 而取消這個測試(CI pipeline 1369 / 1371 cancelled 1)。正式環境有 HTTP 伺服器撐住事件迴圈;這裡用一個 ref 的計時器撐到結束
+    const keepAlive = setInterval(() => undefined, 1000);
+    try {
+      await assert.rejects(svc.insight({ from: '2026-12-01', to: '2026-12-01' }), (e: AppError) => e.status === 503 && e.code === 'NETOPS_CLICKHOUSE_UNAVAILABLE');
+    } finally {
+      clearInterval(keepAlive);
+    }
   });
 });

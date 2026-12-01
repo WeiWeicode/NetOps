@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { AppError } from '../../errors.js';
 import type { IpNameStore } from '../../infra/store/index.js';
 import { buildEmployeeIndex, linkAccount, type AccountLink, type EmployeeIndex } from './account.js';
+import { isNewerSeen } from './smartit.js';
 import {
   buildIndex,
   collectIps,
@@ -205,6 +206,44 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
     },
     match: (keyword: string): NameMatch => current().index.match(keyword),
     lookup: (ip: string) => current().index.lookup(ip),
+    /** 目前的版本與全部列(SmartIT 比對用;回傳的陣列不可修改) */
+    snapshot(): { version: number; entries: readonly IpNameEntry[] } {
+      const c = current();
+      return { version: c.version, entries: c.entries };
+    },
+    /**
+     * 寫入確認過的同步結果(AV-1):依 IP 新增或取代整列。baseVersion 和目前版本不同(比對後被改過)回 409;
+     * 同一個 IP 已改成別的 id(比對後被刪除再新增)也視為被改過
+     */
+    upsertFromSync(baseVersion: number, upserts: IpNameEntry[]): { total: number } {
+      const c = current();
+      if (c.version !== baseVersion) throw new AppError(409, 'NETOPS_SMARTIT_STALE', '比對之後對照表已被修改,請重新比對');
+      const byIp = new Map(upserts.map((e) => [e.ip, e]));
+      const next = c.entries.map((e) => byIp.get(e.ip) ?? e);
+      const have = new Set(c.entries.map((e) => e.ip));
+      for (const e of upserts) if (!have.has(e.ip)) next.push(e);
+      if (next.length > MAX_ENTRIES) throw new AppError(409, 'NETOPS_IP_NAME_LIMIT', `對照表最多 ${MAX_ENTRIES} 筆`);
+      save(c.version + 1, next);
+      return { total: next.length };
+    },
+    /**
+     * SmartIT 比對時內容相同、只有回報時間較新的列:直接更新 lastSeenAt(AV-1,需求方 2026-12-01「自動更新時間」)。
+     * 不改其他欄位、不改修改時間與修改人;IP 已不在對照表或時間不比較新的略過。有更新才寫檔(版本 +1)
+     */
+    touchLastSeen(touches: { ip: string; lastSeenAt: string }[]): { touched: number; version: number } {
+      const c = current();
+      const byIp = new Map(touches.map((t) => [t.ip, t.lastSeenAt]));
+      let n = 0;
+      const next = c.entries.map((e) => {
+        const at = byIp.get(e.ip);
+        if (!at || !isNewerSeen(at, e.lastSeenAt)) return e;
+        n++;
+        return { ...e, lastSeenAt: at };
+      });
+      if (!n) return { touched: 0, version: c.version };
+      save(c.version + 1, next);
+      return { touched: n, version: c.version + 1 };
+    },
     /** AD 帳號 + 來源 IP → 帳號擁有者、來源持有者與關係(AD-VIZ-PLAN §5;AV-2 的 AD 圖表 API 使用) */
     linkAccount(account: string | null | undefined, sourceIp?: string | null): AccountLink {
       const c = current();

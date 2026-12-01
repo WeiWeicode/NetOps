@@ -8,7 +8,8 @@
 #   在 GigaItApp「服務與路由」審查發佈後才生效
 # 機密(NETOPS_SECRETS_DIR,uid 1000 可讀;deploy/host2-set-secrets.sh 產生):
 #   gw_api_key(Gateway CLI client:create --code netops-api)、monitor_api_key(giga-observe ingest Key,服務 netops-api;D1)、
-#   ftp_password(FTP 10.10.130.66 唯讀帳號;B1)、qdrant_api_key(AI 主機 Qdrant 的 API Key,與舊版 IIS 相同;A1)
+#   ftp_password(FTP 10.10.130.66 唯讀帳號;B1)、qdrant_api_key(AI 主機 Qdrant 的 API Key,與舊版 IIS 相同;A1)、
+#   smartit_db_password(SmartIT / NaNa 唯讀帳號;AV-1,deploy/host2-set-smartit-secrets.sh;沒有時功能關閉)
 # 資料目錄(B1):主機 NETOPS_DATA_HOST_DIR(/srv/giga-netops/test,WSL 檔案系統、uid 1000 可寫)掛到容器 /data;只經 infra/store 存取
 # FTP 目錄與同步:FTP_ROOT、FTP_LOG_DIR、FTP_AD_DIR、FTP_*_DIR 未設定時用程式預設值(backend/src/config.ts,與舊版相同)
 # 單一容器(ARCHITECTURE D9):背景工作在程序內執行,不要加 replicas
@@ -113,9 +114,23 @@ services:
       NETOPS_ARCHIVE_ENABLED: ${NETOPS_ARCHIVE_ENABLED:-1}
       CLICKHOUSE_COLD_USER: netops_cold
       CLICKHOUSE_COLD_PASSWORD_FILE: /run/secrets/ch_cold_password
+      # SmartIT / NaNa 比對(AV-1,docs/AD-VIZ-PLAN.md §4.2):唯讀帳號連 SQL Server,每天 SMARTIT_SYNC_HOUR 點比對 IP 對照表、只產生待確認結果。
+      #   SMARTIT_DB_HOST 空白或密碼檔是空的 = 功能關閉(netops-api 照常啟動);設定由 deploy/host2-set-smartit-secrets.sh 補進 netops.env
+      SMARTIT_DB_HOST: ${SMARTIT_DB_HOST:-}
+      SMARTIT_DB_PORT: ${SMARTIT_DB_PORT:-1433}
+      SMARTIT_DB_USER: ${SMARTIT_DB_USER:-}
+      SMARTIT_DB_NAME: ${SMARTIT_DB_NAME:-SmartIT}
+      NANA_DB_NAME: ${NANA_DB_NAME:-NaNa}
+      SMARTIT_DB_PASSWORD_FILE: /run/secrets/smartit_db_password
+      SMARTIT_SYNC_HOUR: ${SMARTIT_SYNC_HOUR:-7}
+      # TLS:預設加密、信任自簽憑證;伺服器換成公司 CA 憑證後在 netops.env 設 SMARTIT_DB_TRUST_SERVER_CERT=0(security-auditor M1:要傳進容器才有效)
+      SMARTIT_DB_ENCRYPT: ${SMARTIT_DB_ENCRYPT:-1}
+      SMARTIT_DB_TRUST_SERVER_CERT: ${SMARTIT_DB_TRUST_SERVER_CERT:-1}
+      SMARTIT_DB_CONNECT_TIMEOUT_MS: ${SMARTIT_DB_CONNECT_TIMEOUT_MS:-15000}
+      SMARTIT_DB_REQUEST_TIMEOUT_MS: ${SMARTIT_DB_REQUEST_TIMEOUT_MS:-30000}
     volumes:
       - ${NETOPS_DATA_HOST_DIR:?NETOPS_DATA_HOST_DIR 必須設定}:/data
-    secrets: [gw_api_key, monitor_api_key, ftp_password, qdrant_api_key, ch_reader_password, ch_cold_password]
+    secrets: [gw_api_key, monitor_api_key, ftp_password, qdrant_api_key, ch_reader_password, ch_cold_password, smartit_db_password]
     networks:
       gateway:
         aliases: [netops-api]
@@ -479,6 +494,12 @@ secrets:
   # DC Token 對應表(AD-1;deploy/host2-set-ad-secrets.sh 產生,只含 Token 的 SHA-256)。Compose 載入時就要有這個檔(所有服務共用設定)
   ad_agent_tokens:
     file: ${NETOPS_SECRETS_DIR}/ad_agent_tokens
+  # SmartIT / NaNa 唯讀帳號密碼(AV-1;deploy/host2-set-smartit-secrets.sh 產生,主機 2、3 共用;0 byte 空檔 = 功能關閉,比照 pa_api_key)。
+  #   Compose 載入時就要有這個檔:主機還沒執行該腳本時,CI 把 SMARTIT_DB_PASSWORD_HOST_FILE 設成 /dev/null(deploy/ci-smartit-secret.sh),
+  #   不讓其他服務的部署受影響;手動執行 docker compose(回滾、重建其他服務)前先執行該腳本(沒有密碼就直接 Enter 建空檔),
+  #   或在指令前加 SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null
+  smartit_db_password:
+    file: ${SMARTIT_DB_PASSWORD_HOST_FILE:-${NETOPS_SECRETS_DIR}/smartit_db_password}
   # 建置用:GitLab npm Registry 讀取 Token(環境變數 GITLAB_NPM_TOKEN;CI 由主機機密檔讀入)
   npm_token:
     environment: GITLAB_NPM_TOKEN

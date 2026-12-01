@@ -74,6 +74,9 @@ import paSignatureRoutes from './modules/pa-signature/routes.js';
 import { createPaSignatureService, type NewSignatureEntry } from './modules/pa-signature/service.js';
 import { connectPaSignatureRedis, type PaSignatureRedis } from './infra/redis/pa-signature.js';
 import { createIpNameService, type IpNameService } from './modules/ip-names/service.js';
+import smartItRoutes from './modules/ip-names/smartit-routes.js';
+import { createSmartItSync } from './modules/ip-names/smartit-sync.js';
+import { createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -131,6 +134,8 @@ export async function buildApp(
     paPolicy?: { redis?: PaPolicyRedis | null; now?: () => number; syncMs?: number };
     /** PA 威脅特徵碼(TS-2);測試注入,null = 沒有 Redis */
     paSignature?: { redis?: PaSignatureRedis | null; now?: () => number; syncMs?: number; syncWaitMs?: number };
+    /** SmartIT 比對(AV-1);測試注入假資料來源(null = 未啟用)與排程時間(-1 = 不自動) */
+    smartit?: { source?: SmartItSource | null; syncHour?: number; now?: () => number };
     /** 服務日誌的輸出(測試檢查日誌內容用;預設 stdout) */
     logStream?: { write(msg: string): void };
   } = {},
@@ -371,6 +376,18 @@ export async function buildApp(
   const kb = createKbService(app.store.kb, app.log);
   await app.register(kbRoutes, { kb });
   await app.register(ipNameRoutes, { svc: app.ipNames });
+  // SmartIT / NaNa 比對(AV-1):每天 SMARTIT_SYNC_HOUR 點比對、只產生待確認結果;未設定 SMARTIT_DB_HOST 時關閉(API 回 NETOPS_SMARTIT_DISABLED)
+  const smartIt = createSmartItSync({
+    source: deps.smartit?.source !== undefined ? deps.smartit.source : config.smartit ? createSmartItSource(config.smartit.db) : null,
+    ipNames: app.ipNames,
+    store: app.store.ipNames,
+    log: app.log,
+    syncHour: deps.smartit?.syncHour ?? config.smartit?.syncHour ?? -1,
+    now: deps.smartit?.now,
+  });
+  await app.register(smartItRoutes, { sync: smartIt });
+  app.addHook('onReady', async () => smartIt.start());
+  app.addHook('onClose', async () => smartIt.stop());
   // PA 安全規則(PR-2):只讀 netops-pa 寫的快照;內容雜湊變了存版本(每 5 分鐘也檢查一次,沒人開頁面時版本也不漏)
   const paPolicyRedis = deps.paPolicy?.redis !== undefined ? deps.paPolicy.redis : config.redisUrl ? connectPaPolicyRedis(config.redisUrl) : null;
   if (paPolicyRedis) app.addHook('onClose', async () => paPolicyRedis.close());

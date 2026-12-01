@@ -194,6 +194,9 @@ deploy-api-test:
     #   只檢查檔案存在(同 deploy-prod):檔案是 uid 1000、400,gitlab-runner(uid 999)讀不到內容。
     #   還沒有任何 DC 時 netops-ad-receiver 啟動失敗,由它的 --wait 報錯(只重建它自己,不影響 netops-pa)
     - test -f "$NETOPS_SECRETS_DIR/ad_agent_tokens" || { echo "缺少 ad_agent_tokens(先在主機 2 執行 sudo sh deploy/host2-set-ad-secrets.sh add GSMC-DC1 gsmc.com.tw,deploy/RUNBOOK-ad.md §2)" >&2; exit 1; }
+    # AV-1:SmartIT 唯讀帳號密碼(deploy/host2-set-smartit-secrets.sh)。主機還沒設定時用 /dev/null(空內容 = 比對功能關閉),不讓部署失敗;
+    #   只檢查檔案存在(檔案是 uid 1000、400,gitlab-runner 讀不到內容)
+    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; echo "INFO 沒有 smartit_db_password:SmartIT 比對維持關閉"; fi
     - export IMAGE_TAG=$CI_COMMIT_SHORT_SHA RELEASE_SHA=$CI_COMMIT_SHORT_SHA COMPOSE_ENV_FILES="$NETOPS_ENV_FILE"
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
     - C="docker compose -f deploy/docker-compose.yml"
@@ -288,6 +291,8 @@ deploy-web-test:
     - test -f "$NETOPS_ENV_FILE" || { echo "缺少 $NETOPS_ENV_FILE(先在主機 2 執行 deploy/host2-set-secrets.sh)" >&2; exit 1; }
     - export IMAGE_TAG=$CI_COMMIT_SHORT_SHA RELEASE_SHA=$CI_COMMIT_SHORT_SHA COMPOSE_ENV_FILES="$NETOPS_ENV_FILE"
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
+    # AV-1:同 deploy-api-test(Compose 載入時就要有 smartit_db_password 的檔;沒有時用 /dev/null)
+    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; fi
     - P="docker compose -f deploy/docker-compose.yml --profile publish"
     # --pull:同 deploy-api-test
     - $P build --pull spa-netops
@@ -329,6 +334,8 @@ build-prod:
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
     # 以主機 2 的 netops.env 解析 compose(必要變數、機密路徑);上面 export 的變數優先,映像名稱與 tag 指向 Registry
     - export COMPOSE_ENV_FILES="$NETOPS_ENV_FILE"
+    # AV-1:同 deploy-api-test(Compose 載入時就要有 smartit_db_password 的檔;沒有時用 /dev/null)
+    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; fi
     - P="docker compose -f deploy/docker-compose.yml --profile publish"
     # netops-pa 第一段不啟動,仍建置推送:第二段(C6)只改開關,用的是同一個 SHA 的映像
     - $P build --pull netops-api netops-kb-backup netops-pa spa-netops
@@ -395,6 +402,9 @@ deploy-prod:
       echo "OK   PA 憑證目錄 $TLSR"
     # 機密檔(host3-set-secrets.sh、host3-set-clickhouse-secrets.sh、host3-set-pa-secrets.sh 產生;第一段也要有:compose 的 secrets 定義指向這些檔)
     - for f in gw_api_key monitor_api_key ftp_password qdrant_api_key ch_reader_password ch_cold_password ch_writer_password pa_api_key pa_http_token ad_agent_tokens clickhouse/netops-users.xml; do test -f "$NETOPS_SECRETS_DIR/$f" || { echo "缺少機密 $f(主機 3 依 deploy/RUNBOOK-prod.md §2 執行 host3-set-*.sh;ad_agent_tokens 見 deploy/RUNBOOK-ad.md §3)" >&2; exit 1; }; done
+    # AV-1:SmartIT 唯讀帳號密碼(deploy/host2-set-smartit-secrets.sh)。主機還沒設定時用 /dev/null(空內容 = 比對功能關閉),不讓部署失敗;
+    #   只檢查檔案存在(檔案是 uid 1000、400,gitlab-runner 讀不到內容)
+    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; echo "INFO 沒有 smartit_db_password:SmartIT 比對維持關閉"; fi
     # PA log 管線開關(第一段 0;第二段 C6 改 1):只認 netops.env 的 NETOPS_PA_PIPELINE
     - PIPE="$(sed -n 's/^NETOPS_PA_PIPELINE=//p' "$NETOPS_ENV_FILE" | tail -n 1)"; PIPE="${PIPE:-0}"
     - case "$PIPE" in 0|1) echo "NETOPS_PA_PIPELINE=$PIPE" ;; *) echo "FAIL NETOPS_PA_PIPELINE 只能是 0 或 1:$PIPE" >&2; exit 1 ;; esac

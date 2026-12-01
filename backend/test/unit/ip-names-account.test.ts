@@ -35,6 +35,14 @@ describe('normalizeAdAccount', () => {
     }
   });
 
+  it('工號格式:1–2 個英文字母 + 6 位數字(需求方 2026-12-01)', () => {
+    assert.equal(normalizeAdAccount('S101027').employeeId, 'S101027');
+    assert.equal(normalizeAdAccount('GV112001').employeeId, 'GV112001');
+    assert.equal(normalizeAdAccount('gsmc\\gv112001').employeeId, 'GV112001', '小寫轉大寫');
+    assert.equal(normalizeAdAccount('ABC112001').employeeId, null, '3 個字母不接受');
+    assert.equal(normalizeAdAccount('GV11200').employeeId, null);
+  });
+
   it('電腦帳號與非工號格式回「查不到」(employeeId null),不猜', () => {
     assert.deepEqual(normalizeAdAccount('GSMC\\PC-001$'), { account: 'PC-001$', employeeId: null, machine: true });
     assert.deepEqual(normalizeAdAccount('S101027$'), { account: 'S101027$', employeeId: null, machine: true });

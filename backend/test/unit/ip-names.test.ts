@@ -128,6 +128,22 @@ describe('核心', () => {
     assert.equal(chg.next[0]!.deptCode, 'S1710');
   });
 
+  it('diffImport:已有的 IP 儲存格空白 = 不變更(合併與取代都一樣);新增的列空白就是空白', () => {
+    const cur = [entry('10.1.1.1', 'A', '資訊處', { employeeId: 'S101027', deptCode: 'S1710', device: 'NB-1', deviceType: '筆電', note: 'n' })];
+    const blank = { ...entry('10.1.1.1', ''), department: '' };
+    for (const mode of ['merge', 'replace'] as const) {
+      const r = diffImport(cur, [blank], { at: 't', by: 'x', newId: () => 'n' }, { mode });
+      assert.equal(r.diff.unchanged, 1, mode);
+      assert.deepEqual(r.diff.changed, [], mode);
+      assert.equal(r.next[0], cur[0], mode);
+    }
+    const part = diffImport(cur, [{ ...blank, device: 'NB-2' }], { at: 't', by: 'x', newId: () => 'n' });
+    assert.deepEqual(part.diff.changed[0]!.fields, ['device']);
+    assert.deepEqual([part.next[0]!.name, part.next[0]!.employeeId, part.next[0]!.deptCode, part.next[0]!.note, part.next[0]!.device], ['A', 'S101027', 'S1710', 'n', 'NB-2']);
+    const add = diffImport([], [{ ...blank, ip: '10.1.1.2', name: 'B' }], { at: 't', by: 'x', newId: () => 'n' });
+    assert.deepEqual([add.diff.added[0]!.employeeId, add.diff.added[0]!.department], ['', '']);
+  });
+
   it('rowsToInputs:依欄名對應;舊範本(沒有工號、部門代號)可匯入;工號存大寫、格式不符列為錯誤', () => {
     const oldFile = rowsToInputs([OLD_COLUMNS, ['192.0.2.10', '王小明(範例)', '資訊處', 'IT-NB-001', '筆電', '範例列,匯入時會略過'], ['10.1.1.5', '王小明', '資訊處', 'NB-1', '筆電', '']]);
     assert.equal(oldFile.skipped, 1, '舊範本的範例列也略過');
@@ -416,6 +432,13 @@ describe('API', () => {
     await t.call({ method: 'POST', url: `/v1/ip-name-imports/${p2.id}/confirm` });
     const e3 = (await t.call({ method: 'POST', url: '/v1/ip-name-searches', payload: { q: 's101027' } })).json().items;
     assert.deepEqual(e3.map((e: IpNameEntry) => [e.ip, e.employeeId, e.deptCode, e.device]), [['10.10.1.3', 'S101027', 'S1711', 'NB-03']], '工號可搜尋、舊範本不清空工號');
+    // 新範本有工號欄但儲存格空白 → 不變更,預覽也不列為變更
+    const blankFile = csvOf([row('10.10.1.3', '王小明', '', '', '', '', '', ''), row('10.10.4.4', '林小美', '品保部', '', '', '', 'gv112001', '')]);
+    const p3 = (await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'blank.csv', format: 'csv', data: b64(blankFile) } })).json();
+    assert.deepEqual(p3.counts, { added: 0, changed: 1, removed: 0, unchanged: 1 });
+    assert.deepEqual(p3.diff.changed[0].fields, ['employeeId']);
+    assert.equal(p3.diff.changed[0].after.employeeId, 'GV112001');
+    assert.equal(p3.diff.changed[0].after.deptCode, 'S1800', '空白的部門代號保留');
   });
 
   it('匯出與範本(Excel / CSV;欄位同範本,可直接再匯入)', async () => {

@@ -283,7 +283,8 @@ const CONTENT_KEYS: ImportField[] = ['employeeId', 'name', 'deptCode', 'departme
  * 匯入差異(AD-VIZ-PLAN §4.3):
  *   - merge(預設):檔案裡的 IP 新增或覆蓋,檔案沒有的不動
  *   - replace:整份取代,檔案沒有的列入 removed
- *   - 只比對、覆蓋檔案有的欄位(fields;省略 = 全部);內容相同的保留原紀錄(含 source、修改人)
+ *   - 只比對、覆蓋檔案有的欄位(fields;省略 = 全部),且已有的 IP 儲存格空白 = 不變更(需求方 2026-12-01;要清除只能從畫面修改)
+ *   - 內容相同的保留原紀錄(含 source、修改人)
  *   - 新增與覆蓋的列 source = import;lastSeenAt 保留原值
  */
 export function diffImport(
@@ -306,13 +307,15 @@ export function diffImport(
       added.push(e);
       continue;
     }
-    const fields = keys.filter((k) => old[k] !== v[k]);
+    // 空白儲存格不變更原值
+    const given = keys.filter((k) => v[k] !== '');
+    const fields = given.filter((k) => old[k] !== v[k]);
     if (!fields.length) {
       diff.unchanged++;
       updated.set(v.ip, old);
       continue;
     }
-    const patch: Partial<IpNameValue> = Object.fromEntries(keys.map((k) => [k, v[k]]));
+    const patch: Partial<IpNameValue> = Object.fromEntries(given.map((k) => [k, v[k]]));
     const e: IpNameEntry = { ...old, ...patch, source: 'import', updatedAt: stamp.at, updatedBy: stamp.by };
     diff.changed.push({ before: old, after: e, fields });
     updated.set(v.ip, e);

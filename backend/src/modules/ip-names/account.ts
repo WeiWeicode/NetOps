@@ -9,8 +9,8 @@
  */
 import type { IpNameEntry, IpNameIndex } from './core.js';
 
-/** 工號格式:1 個英文字母 + 6 位數字(例 S101027;AD 帳號 = 工號) */
-export const EMPLOYEE_ID = /^[A-Z]\d{6}$/;
+/** 工號格式:1–2 個英文字母 + 6 位數字(例 S101027;兼職其他公司為兩個字母,例 GV112001;AD 帳號 = 工號;需求方 2026-12-01) */
+export const EMPLOYEE_ID = /^[A-Z]{1,2}\d{6}$/;
 
 export interface AdAccount {
   /** 正規化後的帳號(大寫、去網域);空字串表示輸入是空的 */

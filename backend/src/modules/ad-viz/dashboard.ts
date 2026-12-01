@@ -1,0 +1,265 @@
+/**
+ * AD 儀表板(AV-2;docs/AD-VIZ-PLAN.md §3.1 C1–C11):一支 API 一次回全部圖表的資料(畫面一個請求、快取一份),同 pa-insight。
+ *   C1 指標(含前一期)、C2 趨勢:彙總表 ad_heat_*(保留 1 / 5 年)
+ *   C3–C11:原始表 ad_events(正式區 90 天、測試區 3 天);期間早於原始表保留的部分不查,coverage.rawFrom / rawPartial 標示
+ * 期間 from / to 為 'YYYY-MM-DD'(含當天),最長 AD_INSIGHT_MAX_DAYS 天;實際計算(沒命中快取)全系統同時 AD_INSIGHT_CONCURRENCY 個,超過回 429。
+ * 快取只存 ClickHouse 的結果(帳號、IP、次數);姓名、部門在回應前才由 IP 對照表連動(對照表改了馬上生效,個資不進 Redis)。
+ */
+import { AppError } from '../../errors.js';
+import type { AdChartReader, AdHeatRow } from '../../infra/clickhouse/ad-charts.js';
+import type { HeatGrain } from '../../infra/clickhouse/heat.js';
+import { ClickHouseError } from '../../infra/clickhouse/index.js';
+import type { DashboardCache } from '../../infra/redis/cache.js';
+import { ACCOUNT_CHANGES, SECURITY_EVENTS } from '../ad/core/adlog.js';
+import { dayText, isoTaipei, parseDay, taipeiDayOf } from '../pa-heat/heat.js';
+import { accountInfo, adUnavailable, deptOf, holderOfIp, max24h, REPEATED_LOCKOUTS, type AdLinker, type DeptGroup } from './link.js';
+
+const DAY_MS = 86_400_000;
+/** 期間上限(同 pa-insight;原始表正式區保留 90 天) */
+export const AD_INSIGHT_MAX_DAYS = 90;
+/** 可查的最早日期(每天彙總保留 5 年) */
+const EARLIEST_DAYS = 5 * 365;
+export const AD_INSIGHT_CONCURRENCY = 2;
+export const AD_INSIGHT_RETRY_AFTER_SEC = 5;
+/**
+ * 一個儀表板全部查詢的總期限(毫秒;路由 x-timeout-ms 40000):逾時中止所有查詢(ClickHouse 也停止),回 503,
+ * 不讓 BFF 逾時累積斷路器失敗(資安審查 M1)
+ */
+export const AD_INSIGHT_DEADLINE_MS = 35_000;
+const GRAIN_MS: Record<HeatGrain, number> = { '5m': 300_000, '1h': 3600_000, '1d': DAY_MS };
+/** C3 / C4 / C6 排行筆數 */
+export const AD_TOP = 15;
+/** 帳號統計最多幾個(C8 部門彙總的範圍) */
+export const ACCOUNT_LIMIT = 5000;
+/** C7 散佈圖最多幾個來源 IP */
+export const SPRAY_LIMIT = 200;
+/** C9 特權異動最多幾筆 */
+export const PRIV_LIMIT = 200;
+const SEC_NAMES = SECURITY_EVENTS as Record<number, string>;
+const ACTIONS = ACCOUNT_CHANGES as Record<number, string>;
+
+export interface AdInsightDeps {
+  reader: AdChartReader | null;
+  cache: DashboardCache;
+  linker: AdLinker;
+  /** ad_events 保留天數(config.ad.ttlDays) */
+  rawTtlDays: number;
+  log: { warn(o: object, m: string): void };
+  now?: () => number;
+  /** 總期限(測試縮短) */
+  deadlineMs?: number;
+}
+
+export interface AdInsightQuery {
+  from: string;
+  to: string;
+  includeMachine?: boolean;
+}
+
+/** C2 趨勢粒度:≤ 31 天每小時,其他每天(AD-VIZ-PLAN §3.1) */
+export const adTrendGrain = (days: number): '1h' | '1d' => (days <= 31 ? '1h' : '1d');
+/** C10 / C11 粒度:≤ 2 天每小時,其他每天 */
+export const adDetailGrain = (days: number): '1h' | '1d' => (days <= 2 ? '1h' : '1d');
+
+const sumHeat = (rows: AdHeatRow[]) =>
+  rows.reduce(
+    (s, r) => ({ total: s.total + r.total, issue: s.issue + r.issue, fail: s.fail + r.fail, lockout: s.lockout + r.lockout, priv: s.priv + r.priv, accountChanges: s.accountChanges + r.accountChanges }),
+    { total: 0, issue: 0, fail: 0, lockout: 0, priv: 0, accountChanges: 0 },
+  );
+
+/**
+ * 每格的時間(只到現在);沒有列的格子:since 之後 0、之前 null。
+ * AD 事件量小,一格沒有事件是常態(和 PA TRAFFIC 不同),所以 since 之後缺列當 0,不列成缺口
+ */
+export function fillSeries<R extends { t: number }, V>(fromMs: number, toMs: number, stepMs: number, rows: R[], since: number | null, now: number, pick: (r: R | null) => V): { t: number; v: V | null }[] {
+  const by = new Map(rows.map((x) => [x.t, x]));
+  const out: { t: number; v: V | null }[] = [];
+  for (let t = fromMs; t < toMs && t <= now; t += stepMs) {
+    const r = by.get(t) ?? null;
+    out.push({ t, v: r ? pick(r) : since !== null && t >= since ? pick(null) : null });
+  }
+  return out;
+}
+
+export function createAdInsightService(d: AdInsightDeps) {
+  const now = d.now ?? Date.now;
+
+  function range(q: AdInsightQuery) {
+    const bad = (field: string, message: string) => new AppError(400, 'VALIDATION_FAILED', '參數驗證失敗', [{ field, message }]);
+    const fromMs = parseDay(q.from);
+    const toDay = parseDay(q.to);
+    if (Number.isNaN(fromMs) || dayText(fromMs) !== q.from) throw bad('from', '日期不正確');
+    if (Number.isNaN(toDay) || dayText(toDay) !== q.to) throw bad('to', '日期不正確');
+    const today = taipeiDayOf(now());
+    if (fromMs < today - EARLIEST_DAYS * DAY_MS) throw bad('from', `最早只能查 ${EARLIEST_DAYS / 365} 年內`);
+    if (toDay < fromMs) throw bad('to', '結束日期不可早於開始日期');
+    if (toDay > today) throw bad('to', '結束日期不可晚於今天');
+    const days = Math.round((toDay - fromMs) / DAY_MS) + 1;
+    if (days > AD_INSIGHT_MAX_DAYS) throw bad('to', `期間最長 ${AD_INSIGHT_MAX_DAYS} 天`);
+    return { from: q.from, to: q.to, fromMs, toMs: toDay + DAY_MS, days };
+  }
+
+  /** 原始表最早可查的時間(今天 00:00 −(保留天數 − 1)天;同 pa-heat hotFloor) */
+  const rawFloor = () => taipeiDayOf(now()) - (Math.max(1, d.rawTtlDays) - 1) * DAY_MS;
+
+  const reader = () => {
+    if (!d.reader) throw adUnavailable();
+    return d.reader;
+  };
+
+  let running = 0;
+  async function load<T>(key: object, live: boolean, run: () => Promise<T>): Promise<T> {
+    const limited = async () => {
+      if (running >= AD_INSIGHT_CONCURRENCY)
+        throw new AppError(429, 'NETOPS_INSIGHT_BUSY', `儀表板查詢較多,請 ${AD_INSIGHT_RETRY_AFTER_SEC} 秒後再試`, { retryAfter: AD_INSIGHT_RETRY_AFTER_SEC });
+      running++;
+      try {
+        return await run();
+      } finally {
+        running--;
+      }
+    };
+    try {
+      return await d.cache.cached('ad-insight', key, live ? 60 : 600, limited, { longTtl: !live });
+    } catch (err) {
+      if (!(err instanceof ClickHouseError)) throw err;
+      d.log.warn({ code: err.code, status: err.status }, 'ClickHouse AD 儀表板查詢失敗');
+      throw adUnavailable({ code: err.code, status: err.status });
+    }
+  }
+
+  async function insight(q: AdInsightQuery) {
+    const r = range(q);
+    const h = reader();
+    const t = now();
+    const includeMachine = q.includeMachine === true;
+    const g = adTrendGrain(r.days);
+    const dg = adDetailGrain(r.days);
+    const len = r.toMs - r.fromMs;
+    const floor = rawFloor();
+    const rawFrom = Math.max(r.fromMs, floor);
+    const hasRaw = rawFrom < r.toMs;
+    const live = r.toMs > t - 3600_000;
+    // 查詢依序執行(一個儀表板最多同時佔 ClickHouse 1 個查詢名額)
+    const data = await load({ from: r.from, to: r.to, includeMachine, rawFrom }, live, async () => {
+      const sg = AbortSignal.timeout(d.deadlineMs ?? AD_INSIGHT_DEADLINE_MS);
+      return {
+        trend: await h.heatRows(g, r.fromMs, r.toMs, sg),
+        since: await h.heatEarliest(g, sg),
+        day: g === '1d' ? null : await h.heatRows('1d', r.fromMs, r.toMs, sg),
+        prev: await h.heatRows('1d', r.fromMs - len, r.fromMs, sg),
+        daySince: g === '1d' ? null : await h.heatEarliest('1d', sg),
+        accounts: hasRaw ? await h.accountStats(rawFrom, r.toMs, { includeMachine, limit: ACCOUNT_LIMIT }, sg) : [],
+        reasons: hasRaw ? await h.failReasons(rawFrom, r.toMs, 20, sg) : [],
+        sources: hasRaw ? await h.failSources(rawFrom, r.toMs, SPRAY_LIMIT, sg) : [],
+        priv: hasRaw ? await h.privChanges(rawFrom, r.toMs, PRIV_LIMIT + 1, sg) : [],
+        lifecycle: hasRaw ? await h.lifecycle(dg, rawFrom, r.toMs, sg) : [],
+        dc: hasRaw ? await h.dcVolume(dg, rawFrom, r.toMs, sg) : [],
+      };
+    });
+
+    // C1:本期用每天彙總(期間對齊整天);前一期資料不足一整期時 prev 為 null
+    const daySince = g === '1d' ? data.since : data.daySince;
+    const cur = sumHeat(data.day ?? data.trend);
+    const prevComplete = daySince !== null && daySince <= r.fromMs - len;
+    // C2
+    const trend = fillSeries(r.fromMs, r.toMs, GRAIN_MS[g], data.trend, data.since, t, (x) => ({ fail: x?.fail ?? 0, lockout: x?.lockout ?? 0, priv: x?.priv ?? 0, accountChanges: x?.accountChanges ?? 0, total: x?.total ?? 0 }));
+    // C3 / C4 / C8:帳號連動(回應前才查對照表)
+    const infos = new Map(data.accounts.map((a) => [a.account, accountInfo(d.linker, a.account, a.fails ? a.failSrcIps : a.lockSrcIps)]));
+    const topFail = data.accounts
+      .filter((a) => a.fails > 0)
+      .sort((a, b) => b.fails - a.fails || (b.lastFailAt ?? 0) - (a.lastFailAt ?? 0) || a.account.localeCompare(b.account))
+      .slice(0, AD_TOP)
+      .map((a) => {
+        const info = infos.get(a.account)!;
+        return { ...info, fails: a.fails, failSources: a.failSources, topReason: a.topReason, lastFailAt: a.lastFailAt === null ? null : isoTaipei(a.lastFailAt) };
+      });
+    const topLock = data.accounts
+      .filter((a) => a.lockouts > 0)
+      .sort((a, b) => b.lockouts - a.lockouts || (b.lastLockAt ?? 0) - (a.lastLockAt ?? 0) || a.account.localeCompare(b.account))
+      .slice(0, AD_TOP)
+      .map((a) => {
+        const info = accountInfo(d.linker, a.account, a.lockSrcIps);
+        // 鎖定時間最多取 LOCK_TIMES_MAX 筆(ad-charts.ts);超過時 90 天內任一 24 小時至少有 11 次,反覆鎖定的判斷不受影響
+        const max = max24h(a.lockTimes);
+        return {
+          ...info,
+          lockouts: a.lockouts,
+          lastLockAt: a.lastLockAt === null ? null : isoTaipei(a.lastLockAt),
+          workstations: a.lockWorkstations,
+          max24h: max,
+          repeated: max >= REPEATED_LOCKOUTS,
+        };
+      });
+    const depts = new Map<string, { group: DeptGroup; deptCode: string; department: string; fails: number; lockouts: number; accounts: number }>();
+    for (const a of data.accounts) {
+      const dp = deptOf(infos.get(a.account)!);
+      const agg = depts.get(dp.key) ?? { group: dp.group, deptCode: dp.deptCode, department: dp.department, fails: 0, lockouts: 0, accounts: 0 };
+      agg.fails += a.fails;
+      agg.lockouts += a.lockouts;
+      agg.accounts += 1;
+      depts.set(dp.key, agg);
+    }
+    const dcs = [...new Set(data.dc.map((x) => x.computer))].sort();
+    const lifeFrom = hasRaw ? taipeiAligned(rawFrom, dg) : r.toMs;
+
+    return {
+      from: r.from,
+      to: r.to,
+      includeMachine,
+      bucketSeconds: GRAIN_MS[g] / 1000,
+      detailBucketSeconds: GRAIN_MS[dg] / 1000,
+      coverage: { since: data.since === null ? null : isoTaipei(data.since), rawFrom: isoTaipei(floor), rawPartial: r.fromMs < floor },
+      kpi: {
+        ...cur,
+        prev: prevComplete ? sumHeat(data.prev) : null,
+        prevFrom: dayText(r.fromMs - len),
+        prevTo: dayText(r.fromMs - DAY_MS),
+      },
+      trend: trend.map((p) => ({ t: isoTaipei(p.t), fail: p.v?.fail ?? null, lockout: p.v?.lockout ?? null, priv: p.v?.priv ?? null, accountChanges: p.v?.accountChanges ?? null, total: p.v?.total ?? null })),
+      topFailAccounts: topFail,
+      topLockouts: topLock,
+      failReasons: data.reasons.map((x) => ({ reason: x.reason || '未知', count: x.count })),
+      topFailSources: data.sources.slice(0, AD_TOP).map((x) => ({ ...x, holder: holderOfIp(d.linker, x.ip) })),
+      spray: data.sources.map((x) => ({ ip: x.ip, accounts: x.accounts, fails: x.fails })),
+      sprayTruncated: data.sources.length >= SPRAY_LIMIT,
+      departments: [...depts.values()].sort((a, b) => b.fails + b.lockouts - (a.fails + a.lockouts) || (a.deptCode || a.department || a.group).localeCompare(b.deptCode || b.department || b.group)),
+      accountsTruncated: data.accounts.length >= ACCOUNT_LIMIT,
+      privChanges: data.priv.slice(0, PRIV_LIMIT).map((x) => ({
+        time: isoTaipei(x.t),
+        eventId: x.eventId,
+        action: ACTIONS[x.eventId] ?? SEC_NAMES[x.eventId] ?? '',
+        actor: x.actor,
+        target: x.target,
+        group: x.group,
+        computer: x.computer,
+        privileged: x.privileged,
+      })),
+      privChangesTruncated: data.priv.length > PRIV_LIMIT,
+      lifecycle: fillSeries(lifeFrom, r.toMs, GRAIN_MS[dg], data.lifecycle, lifeFrom, t, (x) => ({
+        created: x?.created ?? 0,
+        deleted: x?.deleted ?? 0,
+        disabled: x?.disabled ?? 0,
+        enabled: x?.enabled ?? 0,
+        passwordReset: x?.passwordReset ?? 0,
+      })).map((p) => ({ t: isoTaipei(p.t), ...p.v! })),
+      dcVolume: { computers: dcs, points: data.dc.map((x) => ({ t: isoTaipei(x.t), computer: x.computer, count: x.count })) },
+      notes: [
+        'DC Agent 狀態(C1 第 6 張卡)請用 GET /ad/agents',
+        ...(r.fromMs < floor ? [`C3–C11 只含原始事件保留期限內(${dayText(floor)} 起)的資料;C1、C2 來自彙總表`] : []),
+        ...(includeMachine ? [] : ['C3、C4、C8 已排除電腦帳號(結尾 $);includeMachine=true 可顯示。C5–C7 一律含電腦帳號']),
+        ...(data.accounts.length >= ACCOUNT_LIMIT ? [`帳號超過 ${ACCOUNT_LIMIT} 個,C4、C8 只依失敗 + 鎖定最多的 ${ACCOUNT_LIMIT} 個帳號計算`] : []),
+      ],
+      generatedAt: new Date(t).toISOString(),
+    };
+  }
+
+  return { insight, rawFloor };
+}
+
+/** 對齊到格子開始(台灣時間整點 / 整天) */
+function taipeiAligned(ms: number, grain: '1h' | '1d'): number {
+  return grain === '1d' ? taipeiDayOf(ms) : Math.floor(ms / 3600_000) * 3600_000;
+}
+
+export type AdInsightService = ReturnType<typeof createAdInsightService>;

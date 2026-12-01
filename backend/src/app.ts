@@ -26,6 +26,10 @@ import { connectAdStatusRedis, type AdStatusRedis } from './infra/redis/ad-statu
 import { connectAdBackfillQueue, type AdBackfillQueue } from './infra/redis/ad-backfill.js';
 import { ACCOUNT_CHANGES, CHANNEL_EVENTS, SECURITY_EVENTS } from './modules/ad/core/adlog.js';
 import adFtpRoutes from './modules/ftp/ad-routes.js';
+import { createAdChartReader, type AdChartReader } from './infra/clickhouse/ad-charts.js';
+import { createAdInsightService } from './modules/ad-viz/dashboard.js';
+import { createAdColdSlice, createAdHeatService, type AdColdSlice } from './modules/ad-viz/heat.js';
+import adVizRoutes from './modules/ad-viz/routes.js';
 import ftpRoutes from './modules/ftp/routes.js';
 import kbRoutes from './modules/kb/routes.js';
 import { createKbService } from './modules/kb/service.js';
@@ -125,7 +129,16 @@ export async function buildApp(
     /** FTP 補漏佇列(C3);測試注入 */
     backfillQueue?: BackfillQueue | null;
     /** AD-3:AD 的 ClickHouse 查詢、DC Agent 心跳、AD 補漏佇列;測試注入(null = 不使用) */
-    ad?: { reader?: AdChReader | null; status?: AdStatusRedis | null; backfillQueue?: AdBackfillQueue | null; now?: () => number };
+    ad?: {
+      reader?: AdChReader | null;
+      status?: AdStatusRedis | null;
+      backfillQueue?: AdBackfillQueue | null;
+      now?: () => number;
+      /** AV-2:AD 圖表查詢、冷資料(null = 不使用)、時段明細同步等待(測試縮短) */
+      charts?: AdChartReader | null;
+      cold?: AdColdSlice | null;
+      syncMs?: number;
+    };
     /** 熱力圖與時段明細(V-a);測試注入假實作。冷資料(C4 前)沒有實作,冷路由回 409 */
     heat?: { reader?: HeatReader | null; cold?: ColdSlice | null; coldLock?: ColdLock | null; now?: () => number; syncMs?: number };
     /** PA 精準查詢(C5);測試注入,null = 沒有 Redis */
@@ -372,6 +385,15 @@ export async function buildApp(
   adRecon = adReconciler;
   await app.register(adRoutes, { ad, source: adSource, status: adStatus, heartbeat: { staleSec: config.ad.heartbeatStaleSec, offlineSec: config.ad.heartbeatOfflineSec }, now: deps.ad?.now });
   await app.register(adReconRoutes, { recon: adReconciler, queue: adQueue });
+  // AV-2:AD 圖表(儀表板 C1–C11、熱力圖、時段明細);只讀 ClickHouse(ad_events、ad_heat_*),冷資料讀 NAS ad-archive(冷查詢鎖和 PA 共用)
+  const adCharts = deps.ad?.charts !== undefined ? deps.ad.charts : config.clickhouse ? createAdChartReader(config.clickhouse) : null;
+  const adCold = deps.ad?.cold !== undefined ? deps.ad.cold : config.clickhouseCold ? createAdColdSlice(createColdFileClient(config.clickhouseCold), app.log) : null;
+  const adLinker = { linkAccount: app.ipNames.linkAccount, lookup: app.ipNames.lookup };
+  await app.register(adVizRoutes, {
+    insight: createAdInsightService({ reader: adCharts, cache, linker: adLinker, rawTtlDays: config.ad.ttlDays, log: app.log, now: deps.ad?.now }),
+    heat: createAdHeatService({ reader: adCharts, cache, linker: adLinker, rawTtlDays: config.ad.ttlDays, cold: adCold, coldLock, log: app.log, now: deps.ad?.now }),
+    syncMs: deps.ad?.syncMs,
+  });
   await app.register(adFtpRoutes, { ad, daily: daily.status });
   const kb = createKbService(app.store.kb, app.log);
   await app.register(kbRoutes, { kb });

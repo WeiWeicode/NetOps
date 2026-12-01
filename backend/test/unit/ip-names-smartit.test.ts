@@ -339,4 +339,22 @@ describe('SmartIT 未啟用', () => {
     const c = loadSmartIt({ SMARTIT_DB_HOST: '10.0.0.1', SMARTIT_DB_USER: 'u', SMARTIT_DB_PASSWORD: 'p' }, 'dev', []);
     assert.deepEqual([c?.db.port, c?.db.smartitDb, c?.db.nanaDb, c?.db.encrypt, c?.db.trustServerCertificate, c?.syncHour], [1433, 'SmartIT', 'NaNa', true, true, 7]);
   });
+
+  it('設定:正式區沒設主機但有明文密碼也啟動失敗;不驗證憑證或不加密時寫啟動提醒(不含密碼)', () => {
+    assert.throws(() => loadSmartIt({ SMARTIT_DB_PASSWORD: 'p' }, 'prod', []), /SMARTIT_DB_PASSWORD_FILE/);
+    assert.equal(loadSmartIt({ SMARTIT_DB_PASSWORD: 'p' }, 'test', []), null);
+    const base = { SMARTIT_DB_HOST: '10.0.0.1', SMARTIT_DB_USER: 'u', SMARTIT_DB_PASSWORD: 'secret-pw' };
+    const w1: string[] = [];
+    assert.ok(loadSmartIt(base, 'dev', w1));
+    assert.equal(w1.length, 1);
+    assert.match(w1[0]!, /SMARTIT_DB_TRUST_SERVER_CERT=1/);
+    const w2: string[] = [];
+    assert.equal(loadSmartIt({ ...base, SMARTIT_DB_ENCRYPT: '0' }, 'dev', w2)?.db.encrypt, false);
+    assert.match(w2[0]!, /SMARTIT_DB_ENCRYPT=0/);
+    assert.throws(() => loadSmartIt({ ...base, SMARTIT_DB_PASSWORD: '', SMARTIT_DB_PASSWORD_FILE: '/no/such/file', SMARTIT_DB_ENCRYPT: '0' }, 'prod', []), /SMARTIT_DB_ENCRYPT/);
+    const w3: string[] = [];
+    assert.equal(loadSmartIt({ ...base, SMARTIT_DB_TRUST_SERVER_CERT: '0' }, 'dev', w3)?.db.trustServerCertificate, false);
+    assert.deepEqual(w3, []);
+    assert.ok([...w1, ...w2].every((m) => !m.includes('secret-pw')));
+  });
 });

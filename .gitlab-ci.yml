@@ -194,9 +194,12 @@ deploy-api-test:
     #   只檢查檔案存在(同 deploy-prod):檔案是 uid 1000、400,gitlab-runner(uid 999)讀不到內容。
     #   還沒有任何 DC 時 netops-ad-receiver 啟動失敗,由它的 --wait 報錯(只重建它自己,不影響 netops-pa)
     - test -f "$NETOPS_SECRETS_DIR/ad_agent_tokens" || { echo "缺少 ad_agent_tokens(先在主機 2 執行 sudo sh deploy/host2-set-ad-secrets.sh add GSMC-DC1 gsmc.com.tw,deploy/RUNBOOK-ad.md §2)" >&2; exit 1; }
-    # AV-1:SmartIT 唯讀帳號密碼(deploy/host2-set-smartit-secrets.sh)。主機還沒設定時用 /dev/null(空內容 = 比對功能關閉),不讓部署失敗;
-    #   只檢查檔案存在(檔案是 uid 1000、400,gitlab-runner 讀不到內容)
-    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; echo "INFO 沒有 smartit_db_password:SmartIT 比對維持關閉"; fi
+    # AV-1:SmartIT 唯讀帳號密碼(deploy/host2-set-smartit-secrets.sh)。有檔案就明確指定路徑;主機還沒設定時用 /dev/null(空內容 = 比對功能關閉),
+    #   不讓部署失敗;符號連結或非一般檔則失敗(deploy/ci-smartit-secret.sh,Gemini 審查 M1)
+    #   連線目標、帳號、TLS 只認 netops.env:不讓 pipeline 變數把共用的唯讀帳密送到別的主機(同 deploy-prod;security-auditor 複審 M-a)
+    - unset SMARTIT_DB_HOST SMARTIT_DB_PORT SMARTIT_DB_USER SMARTIT_DB_NAME NANA_DB_NAME SMARTIT_DB_ENCRYPT SMARTIT_DB_TRUST_SERVER_CERT SMARTIT_DB_PASSWORD SMARTIT_DB_PASSWORD_FILE SMARTIT_DB_PASSWORD_HOST_FILE
+    - SMARTIT_DB_PASSWORD_HOST_FILE="$(sh deploy/ci-smartit-secret.sh info)" || exit 1
+    - export SMARTIT_DB_PASSWORD_HOST_FILE
     - export IMAGE_TAG=$CI_COMMIT_SHORT_SHA RELEASE_SHA=$CI_COMMIT_SHORT_SHA COMPOSE_ENV_FILES="$NETOPS_ENV_FILE"
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
     - C="docker compose -f deploy/docker-compose.yml"
@@ -292,7 +295,8 @@ deploy-web-test:
     - export IMAGE_TAG=$CI_COMMIT_SHORT_SHA RELEASE_SHA=$CI_COMMIT_SHORT_SHA COMPOSE_ENV_FILES="$NETOPS_ENV_FILE"
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
     # AV-1:同 deploy-api-test(Compose 載入時就要有 smartit_db_password 的檔;沒有時用 /dev/null)
-    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; fi
+    - SMARTIT_DB_PASSWORD_HOST_FILE="$(sh deploy/ci-smartit-secret.sh)" || exit 1
+    - export SMARTIT_DB_PASSWORD_HOST_FILE
     - P="docker compose -f deploy/docker-compose.yml --profile publish"
     # --pull:同 deploy-api-test
     - $P build --pull spa-netops
@@ -335,7 +339,8 @@ build-prod:
     # 以主機 2 的 netops.env 解析 compose(必要變數、機密路徑);上面 export 的變數優先,映像名稱與 tag 指向 Registry
     - export COMPOSE_ENV_FILES="$NETOPS_ENV_FILE"
     # AV-1:同 deploy-api-test(Compose 載入時就要有 smartit_db_password 的檔;沒有時用 /dev/null)
-    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; fi
+    - SMARTIT_DB_PASSWORD_HOST_FILE="$(sh deploy/ci-smartit-secret.sh)" || exit 1
+    - export SMARTIT_DB_PASSWORD_HOST_FILE
     - P="docker compose -f deploy/docker-compose.yml --profile publish"
     # netops-pa 第一段不啟動,仍建置推送:第二段(C6)只改開關,用的是同一個 SHA 的映像
     - $P build --pull netops-api netops-kb-backup netops-pa spa-netops
@@ -385,11 +390,16 @@ deploy-prod:
     - test "$(grep -cE '^[[:space:]]*(export[[:space:]]+)?GW_ENV=' "$NETOPS_ENV_FILE")" = 1 && grep -qx 'GW_ENV=prod' "$NETOPS_ENV_FILE" || { echo "FAIL $NETOPS_ENV_FILE 的 GW_ENV 要只有一行 GW_ENV=prod" >&2; exit 1; }
     # 執行 pipeline 時帶的變數優先於 netops.env:正式區的端點、主機路徑、網路一律由 netops.env(root 管理)或 compose 預設提供(資安審查 M1)
     - unset GW_BASE_URL GW_JWKS_URL GW_NETWORK GW_WWW_VOLUME MONITOR_URL LLM_URL LLM_MODEL EMBED_URL QDRANT_URL QDRANT_COLLECTION VECTOR_SYNC IPLEARN_HOUR FTP_HOST FTP_USER FTP_PATTERN NETOPS_DATA_HOST_DIR NETOPS_KB_BACKUP_HOST_DIR NETOPS_ARCHIVE_HOST_DIR NETOPS_AD_ARCHIVE_HOST_DIR NETOPS_PA_TLS_HOST_DIR PA_RECEIVE_PLAINTEXT PA_CA_FILE PA_TLS_CERT_FILE PA_TLS_KEY_FILE PA_TLS_CLIENT_CA_FILE PA_ALLOWED_SOURCES PA_HOST
+    #   AV-1 SmartIT / NaNa(Gemini 審查 H1):連線目標、帳號、TLS 一律由 netops.env 提供,不讓 pipeline 變數把密碼送到別的主機或改成明文連線
+    - unset SMARTIT_DB_HOST SMARTIT_DB_PORT SMARTIT_DB_USER SMARTIT_DB_NAME NANA_DB_NAME SMARTIT_SYNC_HOUR SMARTIT_DB_ENCRYPT SMARTIT_DB_TRUST_SERVER_CERT SMARTIT_DB_CONNECT_TIMEOUT_MS SMARTIT_DB_REQUEST_TIMEOUT_MS SMARTIT_DB_PASSWORD SMARTIT_DB_PASSWORD_FILE SMARTIT_DB_PASSWORD_HOST_FILE
     - export GW_ENV=prod NETOPS_SECRETS_DIR=/srv/giganexus/netops-secrets
     - for k in FTP_ROOT FTP_LOG_DIR FTP_AD_DIR FTP_THREAT_DIR FTP_URL_DIR FTP_DATA_FILTER_DIR FTP_WILDFIRE_DIR FTP_DECRYPTION_DIR FTP_GLOBALPROTECT_DIR FTP_USERID_DIR; do eval "v=\${$k:-}"; [ -n "$v" ] || { echo "FAIL 缺少正式區 FTP 目錄 $k(.gitlab-ci.yml deploy-prod variables)" >&2; exit 1; }; done
     # 正式區 FTP 不可略過憑證驗證(netops-api 啟動時也會擋;這裡提早失敗)。PA_TLS_INSECURE 由 netops.env 決定(需求方 2026-11-17 正式區也不驗證 PA-560 管理介面憑證)
     - if grep -qE '^[[:space:]]*(export[[:space:]]+)?FTP_TLS_INSECURE=.' "$NETOPS_ENV_FILE"; then echo "FAIL 正式區 netops.env 不可設定 FTP_TLS_INSECURE" >&2; exit 1; fi
     - unset PA_TLS_INSECURE
+    # AV-1(Gemini 審查 M1):正式區 SmartIT 密碼只接受機密檔、連線一定要加密(netops-api 啟動時也會擋明文密碼;這裡提早失敗)
+    - if grep -qE '^[[:space:]]*(export[[:space:]]+)?SMARTIT_DB_PASSWORD=' "$NETOPS_ENV_FILE"; then echo "FAIL 正式區 netops.env 不可設定 SMARTIT_DB_PASSWORD(密碼放 $NETOPS_SECRETS_DIR/smartit_db_password)" >&2; exit 1; fi
+    - if grep -qiE '^[[:space:]]*(export[[:space:]]+)?SMARTIT_DB_ENCRYPT=.?(0|false)' "$NETOPS_ENV_FILE"; then echo "FAIL 正式區 netops.env 不可設定 SMARTIT_DB_ENCRYPT=0(SmartIT 連線要加密)" >&2; exit 1; fi
     - export FTP_TLS_INSECURE=
     # netops-pa 掛載的憑證目錄不可指到 NetOps PA CA 目錄(或其上層、或含 ca.key 的目錄):CA 私鑰不可掛進容器(需求方 2026-11-16;RUNBOOK-prod.md §4.1)
     - |
@@ -402,9 +412,9 @@ deploy-prod:
       echo "OK   PA 憑證目錄 $TLSR"
     # 機密檔(host3-set-secrets.sh、host3-set-clickhouse-secrets.sh、host3-set-pa-secrets.sh 產生;第一段也要有:compose 的 secrets 定義指向這些檔)
     - for f in gw_api_key monitor_api_key ftp_password qdrant_api_key ch_reader_password ch_cold_password ch_writer_password pa_api_key pa_http_token ad_agent_tokens clickhouse/netops-users.xml; do test -f "$NETOPS_SECRETS_DIR/$f" || { echo "缺少機密 $f(主機 3 依 deploy/RUNBOOK-prod.md §2 執行 host3-set-*.sh;ad_agent_tokens 見 deploy/RUNBOOK-ad.md §3)" >&2; exit 1; }; done
-    # AV-1:SmartIT 唯讀帳號密碼(deploy/host2-set-smartit-secrets.sh)。主機還沒設定時用 /dev/null(空內容 = 比對功能關閉),不讓部署失敗;
-    #   只檢查檔案存在(檔案是 uid 1000、400,gitlab-runner 讀不到內容)
-    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; echo "WARN 正式區沒有 $NETOPS_SECRETS_DIR/smartit_db_password:SmartIT 比對關閉(其他功能照常部署;要啟用請執行 deploy/host2-set-smartit-secrets.sh)"; fi
+    # AV-1:SmartIT 唯讀帳號密碼(deploy/host2-set-smartit-secrets.sh,主機 2、3 共用)。同 deploy-api-test;正式區沒有檔案時印 WARN
+    - SMARTIT_DB_PASSWORD_HOST_FILE="$(sh deploy/ci-smartit-secret.sh warn)" || exit 1
+    - export SMARTIT_DB_PASSWORD_HOST_FILE
     # PA log 管線開關(第一段 0;第二段 C6 改 1):只認 netops.env 的 NETOPS_PA_PIPELINE
     - PIPE="$(sed -n 's/^NETOPS_PA_PIPELINE=//p' "$NETOPS_ENV_FILE" | tail -n 1)"; PIPE="${PIPE:-0}"
     - case "$PIPE" in 0|1) echo "NETOPS_PA_PIPELINE=$PIPE" ;; *) echo "FAIL NETOPS_PA_PIPELINE 只能是 0 或 1:$PIPE" >&2; exit 1 ;; esac

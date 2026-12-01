@@ -355,10 +355,14 @@ function loadDataDir(env: NodeJS.ProcessEnv, gwEnv: GwEnv): string {
 
 /** SmartIT 比對設定(見 Config.smartit);缺設定時回 null 並把原因加到 warnings(不含機密) */
 export function loadSmartIt(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: string[]): Config['smartit'] {
+  // 正式區用明文密碼是設定錯誤(不是缺少),照其他機密的規則啟動失敗;沒設主機也要擋(Gemini 審查 L2)
+  if (gwEnv === 'prod' && str(env, 'SMARTIT_DB_PASSWORD')) readSecret(env, 'SMARTIT_DB_PASSWORD', gwEnv);
   const host = str(env, 'SMARTIT_DB_HOST');
   if (!host) return null;
-  // 正式區用明文密碼是設定錯誤(不是缺少),照其他機密的規則啟動失敗
-  if (gwEnv === 'prod' && str(env, 'SMARTIT_DB_PASSWORD')) readSecret(env, 'SMARTIT_DB_PASSWORD', gwEnv);
+  const encrypt = boolDefault(env, 'SMARTIT_DB_ENCRYPT', true);
+  const trustServerCertificate = boolDefault(env, 'SMARTIT_DB_TRUST_SERVER_CERT', true);
+  // 正式區一定要加密(設定錯誤不是缺少,密碼檔還沒建也擋;CI 的 grep 只是提早失敗;security-auditor 複審 L-a)
+  if (gwEnv === 'prod' && !encrypt) throw new GatewayEnvError('正式區 SMARTIT_DB_ENCRYPT 不可為 0(SmartIT 連線要加密)');
   let password = '';
   try {
     password = readSecret(env, 'SMARTIT_DB_PASSWORD', gwEnv);
@@ -372,6 +376,9 @@ export function loadSmartIt(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: stri
     warnings.push(`SmartIT 比對未啟用:缺少 ${missing.join('、')}`);
     return null;
   }
+  // 啟動提醒(不含機密):伺服器換成公司 CA 憑證後要改回驗證(Gemini 審查 L2)
+  if (!encrypt) warnings.push('SmartIT 連線未加密(SMARTIT_DB_ENCRYPT=0):帳號密碼與資料以明文傳送,請改回 1');
+  else if (trustServerCertificate) warnings.push('SmartIT 連線不驗證伺服器憑證(SMARTIT_DB_TRUST_SERVER_CERT=1,自簽憑證);換成公司 CA 憑證後請設 0');
   return {
     db: {
       host,
@@ -380,8 +387,8 @@ export function loadSmartIt(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: stri
       password,
       smartitDb: str(env, 'SMARTIT_DB_NAME', 'SmartIT'),
       nanaDb: str(env, 'NANA_DB_NAME', 'NaNa'),
-      encrypt: boolDefault(env, 'SMARTIT_DB_ENCRYPT', true),
-      trustServerCertificate: boolDefault(env, 'SMARTIT_DB_TRUST_SERVER_CERT', true),
+      encrypt,
+      trustServerCertificate,
       connectTimeoutMs: int(env, 'SMARTIT_DB_CONNECT_TIMEOUT_MS', 15000, 1000, 60000),
       requestTimeoutMs: int(env, 'SMARTIT_DB_REQUEST_TIMEOUT_MS', 30000, 1000, 120000),
     },

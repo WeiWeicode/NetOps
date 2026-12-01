@@ -87,7 +87,7 @@ services:
       # AD-3(docs/AD-AGENT-PLAN.md §5):AD 總覽 / 明細 / 匯出 / AI 問答的資料來源。空白 = ftp(需求方 2026-11-24 D3);
       #   clickhouse = 查 netops.ad_events(要有 CLICKHOUSE_URL)。只有 netops-api 讀這兩個設定,改 .env 只重建 netops-api(deploy/RUNBOOK-ad.md §8)
       NETOPS_AD_SOURCE: ${NETOPS_AD_SOURCE:-}
-      #   ad_events 保留天數(AD 對帳 / 補漏只做保留期內的日子;空白 = 正式區 90、測試區 3,要和 apply-schema.sh 一致)
+      #   ad_events 保留天數(AD 對帳 / 補漏只做保留期內的日子;空白 = 正式區 90、測試區 14,要和 apply-schema.sh 一致)
       NETOPS_TTL_AD_DAYS: ${NETOPS_TTL_AD_DAYS:-}
       # PA log 查詢切換(C3,ARCHITECTURE D29、D42):唯讀帳號 netops_reader(readonly=2,上限由 users.d constraints 固定)
       #   ClickHouse 停止時只有用到它的查詢受影響:來源 auto 改查 FTP、指定 clickhouse 回 503(/readyz 不受影響)

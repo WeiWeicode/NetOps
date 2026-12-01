@@ -166,11 +166,20 @@ async function sha256File(p: string): Promise<string> {
 /** 告警天數預設:min(25, TRAFFIC 保留天數 − 1),至少 1(測試區 TTL 3 天 → 2) */
 export const defaultAlertDays = (ttlTraffic: number) => Math.max(1, Math.min(25, ttlTraffic - 1));
 
+/** 來源 0 列、NAS 已有非空正式檔:不覆蓋(rows = 既有檔的列數) */
+export class ArchiveKeptError extends Error {
+  constructor(readonly rows: number) {
+    super(`來源已無資料,保留既有 ${rows} 列的歸檔`);
+  }
+}
+
 export class Archiver {
   readonly status: ArchiveStatus = { state: 'starting', late: [], lastOk: {}, lastError: null, lastRunAt: null, archived: 0 };
   private readonly nextTry = new Map<string, number>();
   /** 逾期告警每個項目只記一次日誌 */
   private readonly lateLogged = new Set<string>();
+  /** 來源 0 列、保留既有歸檔的項目只記一次日誌 */
+  private readonly keepLogged = new Set<string>();
   private lastRecheck = 0;
   private retentionDay = '';
   /** 正式檔已改名、但 .sha256 或 manifest 沒寫成功:下一輪強制重做(code review #8) */
@@ -249,7 +258,17 @@ export class Archiver {
             this.status.lastOk[kind] = !this.status.lastOk[kind] || day > this.status.lastOk[kind]! ? day : this.status.lastOk[kind];
             // 歸檔後來源列數變了(補漏、去重)、依賴的原始表重新歸檔過,或上次改名後沒寫完:重新歸檔
             const rawNewer = def.derived?.deps.some((dep) => (rawOk.get(key(dep, day)) ?? 0) > e.updatedAt) ?? false;
-            if (this.redo.has(key(kind, day)) || rawNewer || (counts && day >= recheckFrom && (counts.get(day) ?? 0) !== e.rows)) pending.push({ kind, day, stale: true });
+            const src = counts && day >= recheckFrom ? (counts.get(day) ?? 0) : null;
+            // 來源已經 0 列(被 TTL 刪除,例如保留天數調大後重新核對到已刪的日子)但歸檔有資料:不可用 0 列檔覆寫 NAS 上唯一的備份
+            // (MR !205 Gemini 審查 M2-1;PA、AD 共用)。只記一次 warn,略過這一天
+            if (src === 0 && e.rows > 0) {
+              if (!this.keepLogged.has(key(kind, day))) {
+                this.keepLogged.add(key(kind, day));
+                this.d.log('warn', '來源已無資料(可能已被 TTL 刪除),保留既有歸檔、不重新歸檔', { item: key(kind, day), rows: e.rows });
+              }
+              continue;
+            }
+            if (this.redo.has(key(kind, day)) || rawNewer || (src !== null && src !== e.rows)) pending.push({ kind, day, stale: true });
             continue;
           }
           pending.push({ kind, day, stale: false });
@@ -317,6 +336,16 @@ export class Archiver {
         } catch (e) {
           // 關機中止:不算失敗(下次啟動再做),不寫 failed
           if (signal.aborted) break;
+          // 來源 0 列、保留既有非空歸檔:不算失敗、不改 manifest,只記一次 warn,1 小時後再看
+          if (e instanceof ArchiveKeptError) {
+            this.redo.delete(key(p.kind, p.day));
+            this.nextTry.set(key(p.kind, p.day), this.now() + RETRY_MS);
+            if (!this.keepLogged.has(key(p.kind, p.day))) {
+              this.keepLogged.add(key(p.kind, p.day));
+              this.d.log('warn', '來源已無資料(可能已被 TTL 刪除),保留既有歸檔、不重新歸檔', { item: key(p.kind, p.day), rows: e.rows });
+            }
+            continue;
+          }
           failed = true;
           this.nextTry.set(key(p.kind, p.day), this.now() + RETRY_MS);
           this.fail(`歸檔 ${p.kind} ${p.day}`, e);
@@ -401,6 +430,11 @@ export class Archiver {
     const yearDir = path.join(this.o.dir, day.slice(0, 4));
     const tmp = path.join(yearDir, `${name}.tmp`);
     const final = path.join(yearDir, name);
+    // 寫入端的最後防線(MR !205 資安審查 L):來源已 0 列(被 TTL 刪除)而 NAS 已有非空正式檔,不論從哪條路徑進來(redo、manifest 失敗 / 找不到)都不覆蓋
+    if ((await exists(final)) && (await this.d.ch.countDay(kind, day)) === 0) {
+      const existing = await this.d.cold.parquetCount(kind, day, false).catch(() => -1);
+      if (existing > 0) throw new ArchiveKeptError(existing);
+    }
     await mkdir(this.o.staging, { recursive: true });
     try {
       // 1) 匯出到本機暫存,同時算雜湊

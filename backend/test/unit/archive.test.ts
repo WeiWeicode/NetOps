@@ -294,6 +294,62 @@ describe('Archiver.tick', () => {
     assert.equal(f.manifest.get('traffic:2026-11-11')?.rows, 7);
   });
 
+  it('來源已被 TTL 刪除(0 列)但歸檔有資料:不用 0 列檔覆寫,保留既有檔與 manifest,只記一次 warn(MR !205 M2-1)', async () => {
+    const d = dirs();
+    const f = fakeCh({ 'traffic:2026-11-11': 5, 'threat:2026-11-11': 3 });
+    let now = T0;
+    const a = new Archiver({ ch: f.ch, cold: f.cold, lock: memLock(), log, pauseMs: 0, freeBytes: async () => Infinity, now: () => now }, opts(d));
+    await a.tick(signal);
+    const file = path.join(d.dir, archiveRelPath('traffic', '2026-11-11'));
+    const before = readFileSync(file);
+    const exportsBefore = f.exports.length;
+    const warnsBefore = logs.filter((x) => x.level === 'warn' && x.msg.includes('保留既有歸檔')).length;
+    f.rows['traffic:2026-11-11'] = 0;
+    f.rows['threat:2026-11-11'] = 0;
+    now = T0 + 61 * 60_000;
+    await a.tick(signal);
+    now = T0 + 122 * 60_000;
+    await a.tick(signal);
+    assert.equal(raw(f.exports.slice(exportsBefore)).length, 0, '不可重新匯出 0 列');
+    assert.deepEqual(readFileSync(file), before);
+    assert.equal(f.manifest.get('traffic:2026-11-11')?.rows, 5);
+    assert.equal(f.manifest.get('traffic:2026-11-11')?.status, 'ok');
+    assert.equal(logs.filter((x) => x.level === 'warn' && x.msg.includes('保留既有歸檔')).length - warnsBefore, 2, 'traffic、threat 各記一次');
+    // 來源只是變少(去重)仍照常重新歸檔
+    f.rows['traffic:2026-11-11'] = 4;
+    now = T0 + 183 * 60_000;
+    await a.tick(signal);
+    assert.equal(f.manifest.get('traffic:2026-11-11')?.rows, 4);
+  });
+
+  it('寫入端防線:manifest 找不到(或失敗)但 NAS 已有非空正式檔、來源 0 列:不覆蓋、不記 failed(資安審查 L)', async () => {
+    const d = dirs();
+    const f = fakeCh({ 'traffic:2026-11-11': 5, 'threat:2026-11-11': 3 });
+    let now = T0;
+    const a = new Archiver({ ch: f.ch, cold: f.cold, lock: memLock(), log, pauseMs: 0, freeBytes: async () => Infinity, now: () => now }, opts(d));
+    await a.tick(signal);
+    const file = path.join(d.dir, archiveRelPath('traffic', '2026-11-11'));
+    const before = readFileSync(file);
+    // manifest 表重建(紀錄不見)、來源已被 TTL 刪光;NAS 上的正式檔還在(讀回 5 列)
+    f.manifest.delete('traffic:2026-11-11');
+    f.rows['traffic:2026-11-11'] = 0;
+    f.parquetRows['traffic:2026-11-11'] = 5;
+    const exportsBefore = f.exports.length;
+    now = T0 + 11 * 60_000;
+    await a.tick(signal);
+    assert.equal(f.exports.slice(exportsBefore).filter((x) => x === 'traffic:2026-11-11').length, 0);
+    assert.deepEqual(readFileSync(file), before);
+    assert.notEqual(f.manifest.get('traffic:2026-11-11')?.status, 'failed');
+    assert.notEqual(a.status.state, 'failing');
+    // 既有檔是空的(或讀不到)時照常歸檔
+    const d2 = dirs();
+    const f2 = fakeCh({ 'traffic:2026-11-11': 0, 'threat:2026-11-11': 0 });
+    const a2 = new Archiver({ ch: f2.ch, cold: f2.cold, lock: memLock(), log, pauseMs: 0, freeBytes: async () => Infinity, now: () => T0 }, opts(d2));
+    await a2.tick(signal);
+    assert.equal(f2.manifest.get('traffic:2026-11-11')?.status, 'ok');
+    assert.equal(f2.manifest.get('traffic:2026-11-11')?.rows, 0);
+  });
+
   it('原始表重新歸檔後,依賴它的彙總表下一輪跟著重做;之後不再重做', async () => {
     const d = dirs();
     const f = fakeCh({ 'traffic:2026-11-11': 5, 'threat:2026-11-11': 2 });

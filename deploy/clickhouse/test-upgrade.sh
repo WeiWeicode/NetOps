@@ -32,6 +32,15 @@ ck --query "SELECT engine_full FROM system.tables WHERE database = 'netops' AND 
 for t in ad_heat_5m ad_heat_1h ad_heat_1d; do
   ck --query "SELECT engine_full FROM system.tables WHERE database = 'netops' AND name = '$t'" | grep -q 'toIntervalDay(3)' || fail "netops.$t 不存在或 TTL 不是 3 天"
 done
+# 既有測試區 ad_events 是 3 天:先改回 3 天模擬舊狀態,再套 apply-schema.sh,要由 modify() 的 ALTER 改成 14 天(MR !205 Gemini 審查 M1)
+ck --query "ALTER TABLE netops.ad_events MODIFY TTL event_time + INTERVAL 3 DAY DELETE"
+ck --query "SELECT engine_full FROM system.tables WHERE database = 'netops' AND name = 'ad_events'" | grep -q 'toIntervalDay(3)' || fail "模擬舊狀態失敗:ad_events TTL 沒有改成 3 天"
+OUT=$(sh "$DIR/apply-schema.sh" test "$C") || fail "apply-schema.sh 第 3 次(ad_events 3 → 14 天)失敗"
+echo "$OUT" | grep -q 'netops.ad_events TTL → 14 DAY' || fail "apply-schema.sh 沒有走 modify() 改 ad_events 的 TTL"
+ck --query "SELECT engine_full FROM system.tables WHERE database = 'netops' AND name = 'ad_events'" | grep -q 'toIntervalDay(14)' || fail "modify() 之後 ad_events TTL 不是 14 天"
+for t in ad_heat_5m ad_heat_1h ad_heat_1d; do
+  ck --query "SELECT engine_full FROM system.tables WHERE database = 'netops' AND name = '$t'" | grep -q 'toIntervalDay(3)' || fail "modify() 之後 netops.$t TTL 不是 3 天"
+done
 ck --query "SELECT create_table_query FROM system.tables WHERE database = 'netops' AND name = 'pa_traffic_hourly_src_mv'" | grep -q bytes_recv \
   || fail "pa_traffic_hourly_src_mv 沒有改成新的查詢(migrations/003 沒執行?)"
 

@@ -1,7 +1,7 @@
 -- AD-1(2026-11-23;docs/AD-AGENT-PLAN.md §4.3、ARCHITECTURE D49):AD 事件原始表、熱力圖彙總 5m / 1h / 1d 與 3 個物化檢視。
 --   netops-ingest(netops_writer)從 Redis Stream netops:ad:log:events 批次寫入 ad_events;netops-api 在 AD-3 起以 netops_reader 查詢。
 --   apply-schema.sh 代入 TTL(migrations/ 也會代入佔位符):
---     {{TTL_AD_RAW}}   ad_events   測試區 3 DAY、正式區 90 DAY(AD7)
+--     {{TTL_AD_RAW}}   ad_events   測試區 14 DAY(2026-12-01 起;原 3 DAY)、正式區 90 DAY(AD7)
 --     {{TTL_HEAT_5M}}  ad_heat_5m  測試區 3 DAY、正式區 1 YEAR(同 pa_heat_5m)
 --     {{TTL_HEAT_1H}}  ad_heat_1h  測試區 3 DAY、正式區 5 YEAR
 --     {{TTL_HEAT_1D}}  ad_heat_1d  測試區 3 DAY、正式區 5 YEAR

@@ -2,24 +2,46 @@
  * IP 對照表的核心(IMPL-PLAN AC3,ARCHITECTURE D45;純函式,不依賴 Fastify 與 store):
  *   - 一筆 = IPv4 或 IPv4 CIDR → 使用者姓名、部門、設備名稱、設備類型、備註;以最新為準,不記歷史
  *   - 網段重疊時範圍最小的優先(/32 > /24 > /16 …)
- *   - 匯入檔欄位依序:IP或網段、使用者姓名、部門、設備名稱、設備類型、備註;第一列欄名,範例列(TEMPLATE_SAMPLES)略過
- * 姓名、部門是個資:這裡的錯誤訊息只帶列號與 IP,不帶姓名與部門(服務日誌、稽核內容不可出現,AGENT.md、IMPL-PLAN AC 共通規則)。
+ *   - 匯入檔第一列欄名,依欄名對應(不依順序;舊範本沒有工號、部門代號兩欄也可匯入),範例列(TEMPLATE_SAMPLES)略過
+ *   - AV-0(AD-VIZ-PLAN §4.1):加工號 employeeId(存大寫)、部門代號 deptCode、來源 source、SmartIT 最後回報 lastSeenAt;
+ *     JSON 檔不做 migration,舊資料讀取時經 upgradeEntry 補成空白 / manual / null
+ *   - 匯入預設合併(檔案沒有的不刪除),整份取代要明確指定(§4.3)
+ * 姓名、部門、工號是個資:這裡的錯誤訊息只帶列號與 IP,不帶姓名、部門與工號(服務日誌、稽核內容不可出現,AGENT.md、IMPL-PLAN AC 共通規則)。
  */
 
 export const DEVICE_TYPES = ['筆電', '桌機', '伺服器', '印表機', '網路設備', '其他'] as const;
 export type DeviceType = (typeof DEVICE_TYPES)[number] | '';
 
-/** 匯入 / 匯出 / 範本的欄名(順序固定) */
-export const COLUMNS = ['IP或網段', '使用者姓名', '部門', '設備名稱', '設備類型', '備註'] as const;
+/** 對照的來源:人工(畫面單筆)、檔案匯入、SmartIT 自動匯入(AV-1) */
+export const SOURCES = ['manual', 'import', 'smartit'] as const;
+export type IpNameSource = (typeof SOURCES)[number];
 
-/** 範本的 2 列填寫範例(文件用位址 RFC 5737,匯入時整列相同就略過) */
+/** 匯入 / 匯出 / 範本的欄名(匯出與範本依這個順序;匯入依欄名對應) */
+export const COLUMNS = ['IP或網段', '工號', '使用者姓名', '部門代號', '部門', '設備名稱', '設備類型', '備註'] as const;
+/** 欄名 → 欄位 */
+const COLUMN_FIELDS: Record<(typeof COLUMNS)[number], keyof IpNameValue> = {
+  IP或網段: 'ip',
+  工號: 'employeeId',
+  使用者姓名: 'name',
+  部門代號: 'deptCode',
+  部門: 'department',
+  設備名稱: 'device',
+  設備類型: 'deviceType',
+  備註: 'note',
+};
+/** 設備類型欄在範本中的位置(Excel 下拉清單用) */
+export const DEVICE_TYPE_COL = COLUMNS.indexOf('設備類型');
+
+/** 範本的 2 列填寫範例(文件用位址 RFC 5737;匯入時 IP 與姓名都相同就略過,舊範本的範例列也會略過) */
 export const TEMPLATE_SAMPLES: string[][] = [
-  ['192.0.2.10', '王小明(範例)', '資訊處', 'IT-NB-001', '筆電', '範例列,匯入時會略過'],
-  ['198.51.100.0/24', '', '機房', '伺服器網段', '伺服器', '範例列,匯入時會略過'],
+  ['192.0.2.10', 'S000000', '王小明(範例)', 'S0000', '資訊處', 'IT-NB-001', '筆電', '範例列,匯入時會略過'],
+  ['198.51.100.0/24', '', '', '', '機房', '伺服器網段', '伺服器', '範例列,匯入時會略過'],
 ];
 
 /** 欄位長度上限 */
-export const LIMITS = { name: 50, department: 50, device: 100, note: 200 } as const;
+export const LIMITS = { name: 50, department: 50, device: 100, note: 200, employeeId: 20, deptCode: 20 } as const;
+/** 工號、部門代號允許的字元(英數、底線、連字號;工號存大寫) */
+const CODE = /^[A-Za-z0-9_-]*$/;
 /** 對照表筆數上限(記憶體與回應大小;超過請分網段) */
 export const MAX_ENTRIES = 20_000;
 
@@ -30,10 +52,12 @@ export interface IpNameInput {
   device?: string;
   deviceType?: string;
   note?: string;
+  employeeId?: string;
+  deptCode?: string;
 }
 
-export interface IpNameEntry {
-  id: string;
+/** 可由人工 / 匯入填寫的內容 */
+export interface IpNameValue {
   /** 正規化後的 IPv4 或 CIDR(網路位址;/32 寫成單一 IP) */
   ip: string;
   name: string;
@@ -41,8 +65,39 @@ export interface IpNameEntry {
   device: string;
   deviceType: DeviceType;
   note: string;
+  /** 工號(大寫,例 S101027);沒有為空字串 */
+  employeeId: string;
+  /** 部門代號(例 S1710);沒有為空字串 */
+  deptCode: string;
+}
+
+export interface IpNameEntry extends IpNameValue {
+  id: string;
+  source: IpNameSource;
+  /** SmartIT 最後回報時間(ISO 8601);不是 SmartIT 來的或還沒回報為 null */
+  lastSeenAt: string | null;
   updatedAt: string;
   updatedBy: string;
+}
+
+/** 舊資料(AV-0 之前沒有工號、部門代號、來源、最後回報)讀取時補成預設值;不改寫檔案 */
+export function upgradeEntry(e: Partial<Record<keyof IpNameEntry, unknown>> & { id: string; ip: string }): IpNameEntry {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  return {
+    id: e.id,
+    ip: e.ip,
+    name: str(e.name),
+    department: str(e.department),
+    device: str(e.device),
+    deviceType: str(e.deviceType) as DeviceType,
+    note: str(e.note),
+    employeeId: str(e.employeeId).toUpperCase(),
+    deptCode: str(e.deptCode),
+    source: (SOURCES as readonly string[]).includes(e.source as string) ? (e.source as IpNameSource) : 'manual',
+    lastSeenAt: typeof e.lastSeenAt === 'string' && e.lastSeenAt ? e.lastSeenAt : null,
+    updatedAt: str(e.updatedAt),
+    updatedBy: str(e.updatedBy),
+  };
 }
 
 /** PA 回應附帶的名稱(不含備註與修改人) */
@@ -90,8 +145,8 @@ const clean = (v: unknown, max: number) => String(v ?? '').replace(/[\r\n\t]+/g,
 
 export type FieldError = { field: string; message: string };
 
-/** 單筆驗證與整理(畫面單筆編輯、匯入共用);錯誤訊息不含姓名與部門 */
-export function normalizeInput(input: IpNameInput): { value?: Omit<IpNameEntry, 'id' | 'updatedAt' | 'updatedBy'>; errors: FieldError[] } {
+/** 單筆驗證與整理(畫面單筆編輯、匯入共用);錯誤訊息不含姓名、部門與工號 */
+export function normalizeInput(input: IpNameInput): { value?: IpNameValue; errors: FieldError[] } {
   const errors: FieldError[] = [];
   const p = parseIp(input.ip);
   if (!p) errors.push({ field: 'ip', message: '不是合法的 IPv4 或網段(例 10.10.1.5、10.10.1.0/24)' });
@@ -101,15 +156,22 @@ export function normalizeInput(input: IpNameInput): { value?: Omit<IpNameEntry, 
     const v = String((input as unknown as Record<string, unknown>)[k] ?? '').trim();
     if (v.length > max) errors.push({ field: k, message: `最多 ${max} 字` });
   }
-  const value = {
+  const employeeId = clean(input.employeeId, LIMITS.employeeId).toUpperCase();
+  const deptCode = clean(input.deptCode, LIMITS.deptCode);
+  if (!CODE.test(employeeId)) errors.push({ field: 'employeeId', message: '工號只能有英文、數字、底線與連字號' });
+  if (!CODE.test(deptCode)) errors.push({ field: 'deptCode', message: '部門代號只能有英文、數字、底線與連字號' });
+  const value: IpNameValue = {
     ip: p?.key ?? '',
     name: clean(input.name, LIMITS.name),
     department: clean(input.department, LIMITS.department),
     device: clean(input.device, LIMITS.device),
     deviceType: deviceType as DeviceType,
     note: clean(input.note, LIMITS.note),
+    employeeId,
+    deptCode,
   };
-  if (!errors.length && !value.name && !value.department && !value.device) errors.push({ field: 'name', message: '使用者姓名、部門、設備名稱至少填一項' });
+  if (!errors.length && !value.name && !value.department && !value.device && !value.employeeId)
+    errors.push({ field: 'name', message: '工號、使用者姓名、部門、設備名稱至少填一項' });
   return errors.length ? { errors } : { value, errors };
 }
 
@@ -125,28 +187,62 @@ export interface ImportRowError {
 /** CSV 轉出時為防公式加的 ' 前綴,匯入時拿掉 */
 const unquoteFormula = (s: string) => (/^'[=+\-@＝＋－＠\t\r]/.test(s) ? s.slice(1) : s);
 
+/** 匯入檔可帶的欄位 */
+export type ImportField = keyof IpNameValue;
+
+export interface ParsedImport {
+  inputs: IpNameValue[];
+  errors: ImportRowError[];
+  skipped: number;
+  /** 檔案有的欄位(含 ip);沒有的欄位在合併 / 取代時保留原本的值(例如舊範本沒有工號欄,不會把工號清空) */
+  fields: ImportField[];
+}
+
 /**
- * 匯入檔的列(含欄名列)→ 對照表輸入:第一列必須是欄名(前 2 欄名稱相符);空白列、範例列略過;
- * 同一 IP 出現多次以最後一列為準並列為錯誤提醒
+ * 匯入檔的列(含欄名列)→ 對照表輸入:第一列必須是欄名,第一欄是「IP或網段」且有「使用者姓名」欄;
+ * 其他欄依欄名對應,可省略或換順序(舊範本沒有工號、部門代號也可匯入),不認得的欄名忽略。
+ * 空白列、範例列略過;同一 IP 出現多次以最後一列為準並列為錯誤提醒
  */
-export function rowsToInputs(rows: string[][]): { inputs: (Omit<IpNameEntry, 'id' | 'updatedAt' | 'updatedBy'>)[]; errors: ImportRowError[]; skipped: number } {
+export function rowsToInputs(rows: string[][]): ParsedImport {
   const errors: ImportRowError[] = [];
-  const head = (rows[0] ?? []).map((c) => String(c ?? '').replace(/^﻿/, '').replace(/\s+/g, ''));
-  if (head[0] !== COLUMNS[0] || head[1] !== COLUMNS[1]) {
-    return { inputs: [], errors: [{ row: 1, ip: '', message: `第一列必須是欄名:${COLUMNS.join('、')}(請用頁面提供的範本)` }], skipped: 0 };
+  const head = (rows[0] ?? []).map((c) => String(c ?? '').replace(/^\uFEFF/, '').replace(/\s+/g, ''));
+  if (head[0] !== COLUMNS[0] || !head.includes('使用者姓名')) {
+    return { inputs: [], errors: [{ row: 1, ip: '', message: `第一列必須是欄名:${COLUMNS.join('、')}(請用頁面提供的範本)` }], skipped: 0, fields: [] };
   }
-  const byIp = new Map<string, { value: Omit<IpNameEntry, 'id' | 'updatedAt' | 'updatedBy'>; row: number }>();
+  // 欄位 → 檔案中的欄位置(同名欄出現多次以第一個為準)
+  const colOf = new Map<ImportField, number>();
+  head.forEach((h, i) => {
+    if (!Object.hasOwn(COLUMN_FIELDS, h)) return;
+    const f = COLUMN_FIELDS[h as (typeof COLUMNS)[number]];
+    if (!colOf.has(f)) colOf.set(f, i);
+  });
+  const byIp = new Map<string, { value: IpNameValue; row: number }>();
   let skipped = 0;
-  const samples = new Set(TEMPLATE_SAMPLES.map((r) => `${r[0]}\u0000${r[1]}`));
+  const ipCol = COLUMNS.indexOf('IP或網段');
+  const nameCol = COLUMNS.indexOf('使用者姓名');
+  const samples = new Set(TEMPLATE_SAMPLES.map((r) => `${r[ipCol]}\u0000${r[nameCol]}`));
   for (let i = 1; i < rows.length; i++) {
     const cells = (rows[i] ?? []).map((c) => unquoteFormula(String(c ?? '').trim()));
     if (!cells.some(Boolean)) continue;
-    if (samples.has(`${cells[0]}\u0000${cells[1]}`)) {
+    const get = (f: ImportField) => {
+      const c = colOf.get(f);
+      return c === undefined ? '' : (cells[c] ?? '');
+    };
+    const ip = get('ip');
+    if (samples.has(`${ip}\u0000${get('name')}`)) {
       skipped++;
       continue;
     }
-    const [ip = '', name, department, device, deviceType, note] = cells;
-    const r = normalizeInput({ ip, name, department, device, deviceType, note });
+    const r = normalizeInput({
+      ip,
+      name: get('name'),
+      department: get('department'),
+      device: get('device'),
+      deviceType: get('deviceType'),
+      note: get('note'),
+      employeeId: get('employeeId'),
+      deptCode: get('deptCode'),
+    });
     if (!r.value) {
       errors.push({ row: i + 1, ip: ip.slice(0, 64), message: r.errors.map((e) => e.message).join(';') });
       continue;
@@ -155,45 +251,80 @@ export function rowsToInputs(rows: string[][]): { inputs: (Omit<IpNameEntry, 'id
     if (prev) errors.push({ row: i + 1, ip: r.value.ip, message: `和第 ${prev.row} 列是同一個 IP / 網段,以這一列為準` });
     byIp.set(r.value.ip, { value: r.value, row: i + 1 });
   }
-  return { inputs: [...byIp.values()].map((v) => v.value), errors, skipped };
+  return { inputs: [...byIp.values()].map((v) => v.value), errors, skipped, fields: [...colOf.keys()] };
+}
+
+/** 匯入模式:合併(預設;檔案沒有的不刪除)、整份取代(檔案沒有的刪除;要明確指定) */
+export const IMPORT_MODES = ['merge', 'replace'] as const;
+export type ImportMode = (typeof IMPORT_MODES)[number];
+
+export interface ImportChange {
+  /** 原本 */
+  before: IpNameEntry;
+  /** 新值 */
+  after: IpNameEntry;
+  /** 有改變的欄位 */
+  fields: ImportField[];
 }
 
 export interface ImportDiff {
   added: IpNameEntry[];
-  changed: { before: IpNameEntry; after: IpNameEntry }[];
+  /** 會被覆蓋的列(原本 → 新值) */
+  changed: ImportChange[];
+  /** 會被刪除的列(只有整份取代才有) */
   removed: IpNameEntry[];
   unchanged: number;
 }
 
-const SAME_KEYS = ['name', 'department', 'device', 'deviceType', 'note'] as const;
+/** 比對與覆蓋的內容欄位(ip 是鍵) */
+const CONTENT_KEYS: ImportField[] = ['employeeId', 'name', 'deptCode', 'department', 'device', 'deviceType', 'note'];
 
-/** 匯入 = 整份取代:檔案沒有的 IP 視為刪除;內容相同的保留原 id 與修改紀錄 */
+/**
+ * 匯入差異(AD-VIZ-PLAN §4.3):
+ *   - merge(預設):檔案裡的 IP 新增或覆蓋,檔案沒有的不動
+ *   - replace:整份取代,檔案沒有的列入 removed
+ *   - 只比對、覆蓋檔案有的欄位(fields;省略 = 全部);內容相同的保留原紀錄(含 source、修改人)
+ *   - 新增與覆蓋的列 source = import;lastSeenAt 保留原值
+ */
 export function diffImport(
   current: IpNameEntry[],
-  inputs: Omit<IpNameEntry, 'id' | 'updatedAt' | 'updatedBy'>[],
+  inputs: IpNameValue[],
   stamp: { at: string; by: string; newId: () => string },
+  opts: { mode?: ImportMode; fields?: readonly ImportField[] } = {},
 ): { diff: ImportDiff; next: IpNameEntry[] } {
+  const mode = opts.mode ?? 'merge';
+  const keys = CONTENT_KEYS.filter((k) => !opts.fields || opts.fields.includes(k));
   const cur = new Map(current.map((e) => [e.ip, e]));
   const diff: ImportDiff = { added: [], changed: [], removed: [], unchanged: 0 };
-  const next: IpNameEntry[] = [];
-  const seen = new Set<string>();
+  const updated = new Map<string, IpNameEntry>();
+  const added: IpNameEntry[] = [];
   for (const v of inputs) {
-    seen.add(v.ip);
     const old = cur.get(v.ip);
     if (!old) {
-      const e = { ...v, id: stamp.newId(), updatedAt: stamp.at, updatedBy: stamp.by };
+      const e: IpNameEntry = { ...v, id: stamp.newId(), source: 'import', lastSeenAt: null, updatedAt: stamp.at, updatedBy: stamp.by };
       diff.added.push(e);
-      next.push(e);
-    } else if (SAME_KEYS.every((k) => old[k] === v[k])) {
-      diff.unchanged++;
-      next.push(old);
-    } else {
-      const e = { ...old, ...v, updatedAt: stamp.at, updatedBy: stamp.by };
-      diff.changed.push({ before: old, after: e });
-      next.push(e);
+      added.push(e);
+      continue;
     }
+    const fields = keys.filter((k) => old[k] !== v[k]);
+    if (!fields.length) {
+      diff.unchanged++;
+      updated.set(v.ip, old);
+      continue;
+    }
+    const patch: Partial<IpNameValue> = Object.fromEntries(keys.map((k) => [k, v[k]]));
+    const e: IpNameEntry = { ...old, ...patch, source: 'import', updatedAt: stamp.at, updatedBy: stamp.by };
+    diff.changed.push({ before: old, after: e, fields });
+    updated.set(v.ip, e);
   }
-  for (const e of current) if (!seen.has(e.ip)) diff.removed.push(e);
+  const next: IpNameEntry[] = [];
+  for (const e of current) {
+    const u = updated.get(e.ip);
+    if (u) next.push(u);
+    else if (mode === 'replace') diff.removed.push(e);
+    else next.push(e);
+  }
+  next.push(...added);
   return { diff, next };
 }
 

@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '../../errors.js';
 import type { IpNameStore } from '../../infra/store/index.js';
+import { buildEmployeeIndex, linkAccount, type AccountLink, type EmployeeIndex } from './account.js';
 import {
   buildIndex,
   collectIps,
@@ -17,7 +18,9 @@ import {
   MAX_ENTRIES,
   normalizeInput,
   rowsToInputs,
+  upgradeEntry,
   type ImportDiff,
+  type ImportMode,
   type ImportRowError,
   type IpNameEntry,
   type IpNameIndex,
@@ -31,6 +34,10 @@ const PREVIEW_TTL_MS = 15 * 60_000;
 export interface ImportPreview {
   id: string;
   fileName: string;
+  /** merge(預設,檔案沒有的不刪除)或 replace(整份取代) */
+  mode: ImportMode;
+  /** 檔案有的欄位;沒有的欄位(例如舊範本沒有工號)保留原本的值 */
+  fields: string[];
   total: number;
   skipped: number;
   errors: ImportRowError[];
@@ -46,7 +53,7 @@ export const PREVIEW_LIST = 500;
 export type IpNameService = ReturnType<typeof createIpNameService>;
 
 export function createIpNameService(store: IpNameStore, now: () => number = Date.now) {
-  let cache: { mtime: number | null; version: number; entries: IpNameEntry[]; index: IpNameIndex } | null = null;
+  let cache: { mtime: number | null; version: number; entries: IpNameEntry[]; index: IpNameIndex; employees: EmployeeIndex } | null = null;
   const previews = new Map<string, { owner: string; at: number; baseVersion: number; next: IpNameEntry[]; view: ImportPreview }>();
 
   /** 對照表與索引(檔案被換掉時重讀) */
@@ -54,13 +61,15 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
     const mtime = store.mtime();
     if (!cache || cache.mtime !== mtime) {
       const f = store.listIpNames<IpNameEntry>();
-      cache = { mtime, version: f.version, entries: f.entries, index: buildIndex(f.entries) };
+      // 舊資料(AV-0 之前)讀取時補新欄位;不改寫檔案,下次寫入才以新格式存
+      const entries = f.entries.map(upgradeEntry);
+      cache = { mtime, version: f.version, entries, index: buildIndex(entries), employees: buildEmployeeIndex(entries) };
     }
     return cache;
   }
   function save(version: number, entries: IpNameEntry[]) {
     store.saveIpNames({ version, entries });
-    cache = { mtime: store.mtime(), version, entries, index: buildIndex(entries) };
+    cache = { mtime: store.mtime(), version, entries, index: buildIndex(entries), employees: buildEmployeeIndex(entries) };
   }
   const stampNow = () => new Date(now()).toISOString();
   const invalid = (errors: { field: string; message: string }[]) => new AppError(400, 'VALIDATION_FAILED', '參數驗證失敗', errors);
@@ -71,11 +80,11 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
   };
 
   return {
-    /** 查詢(關鍵字比對 IP、姓名、部門、設備名稱、設備類型、備註;依 IP 排序) */
+    /** 查詢(關鍵字比對 IP、工號、姓名、部門代號、部門、設備名稱、設備類型、備註;依 IP 排序) */
     list(q = '', page = 1, pageSize = 50) {
       const c = current();
       const k = q.trim().toLowerCase();
-      const all = (k ? c.entries.filter((e) => [e.ip, e.name, e.department, e.device, e.deviceType, e.note].some((v) => v.toLowerCase().includes(k))) : c.entries).slice().sort(byIp);
+      const all = (k ? c.entries.filter((e) => [e.ip, e.employeeId, e.name, e.deptCode, e.department, e.device, e.deviceType, e.note].some((v) => v.toLowerCase().includes(k))) : c.entries).slice().sort(byIp);
       return { items: all.slice((page - 1) * pageSize, page * pageSize), total: all.length, page, pageSize, version: c.version };
     },
     /** 全部(匯出) */
@@ -87,18 +96,20 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
       const c = current();
       if (c.entries.some((e) => e.ip === r.value!.ip)) throw duplicate();
       if (c.entries.length >= MAX_ENTRIES) throw new AppError(409, 'NETOPS_IP_NAME_LIMIT', `對照表最多 ${MAX_ENTRIES} 筆`);
-      const e: IpNameEntry = { ...r.value, id: randomUUID(), updatedAt: stampNow(), updatedBy: by };
+      const e: IpNameEntry = { ...r.value, id: randomUUID(), source: 'manual', lastSeenAt: null, updatedAt: stampNow(), updatedBy: by };
       save(c.version + 1, [...c.entries, e]);
       return e;
     },
     update(id: string, input: IpNameInput, by: string): IpNameEntry {
-      const r = normalizeInput(input);
-      if (!r.value) throw invalid(r.errors);
       const c = current();
       const old = c.entries.find((e) => e.id === id);
       if (!old) throw notFound();
+      // 請求沒帶工號、部門代號(AV-0 之前的前端)時沿用原值,不清空;帶空字串才清除
+      const r = normalizeInput({ ...input, employeeId: input.employeeId ?? old.employeeId, deptCode: input.deptCode ?? old.deptCode });
+      if (!r.value) throw invalid(r.errors);
       if (c.entries.some((e) => e.id !== id && e.ip === r.value!.ip)) throw duplicate();
-      const e: IpNameEntry = { ...old, ...r.value, updatedAt: stampNow(), updatedBy: by };
+      // 人工修改後來源改為 manual;lastSeenAt(SmartIT 最後回報)保留
+      const e: IpNameEntry = { ...old, ...r.value, source: 'manual', updatedAt: stampNow(), updatedBy: by };
       save(c.version + 1, c.entries.map((x) => (x.id === id ? e : x)));
       return e;
     },
@@ -110,23 +121,32 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
       return true;
     },
 
-    /** 匯入預覽:解析好的列(含欄名列)→ 差異;不寫入 */
-    preview(rows: string[][], fileName: string, owner: string, by: string): ImportPreview {
+    /** 匯入預覽:解析好的列(含欄名列)→ 差異;不寫入。mode 預設 merge(檔案沒有的不刪除),replace 要明確指定 */
+    preview(rows: string[][], fileName: string, owner: string, by: string, mode: ImportMode = 'merge'): ImportPreview {
       sweep();
       const parsed = rowsToInputs(rows);
       if (!parsed.inputs.length && parsed.errors.length && parsed.errors[0]!.row === 1)
         throw new AppError(400, 'NETOPS_IP_NAME_IMPORT_INVALID', parsed.errors[0]!.message);
-      // 空檔(只有欄名或全部有問題)會把對照表整份刪光:不接受,要清空請逐筆刪除
+      // 空檔(只有欄名或全部有問題):取代模式會把對照表整份刪光、合併模式沒有作用,都不接受;要清空請逐筆刪除
       if (!parsed.inputs.length) throw new AppError(400, 'NETOPS_IP_NAME_IMPORT_INVALID', parsed.errors.length ? `檔案沒有可匯入的資料(${parsed.errors.length} 列有問題,第一個在第 ${parsed.errors[0]!.row} 列)` : '檔案沒有任何資料列');
       if (parsed.inputs.length > MAX_ENTRIES) throw new AppError(400, 'NETOPS_IP_NAME_IMPORT_INVALID', `對照表最多 ${MAX_ENTRIES} 筆,檔案有 ${parsed.inputs.length} 筆`);
+      // 整份取代時,驗證失敗的列(IP 不在可匯入清單)會被當成「檔案沒有」而刪除:有這種列就不接受,請修正後再上傳
+      if (mode === 'replace') {
+        const ok = new Set(parsed.inputs.map((v) => v.ip));
+        const bad = parsed.errors.filter((e) => e.row > 1 && !ok.has(e.ip));
+        if (bad.length) throw new AppError(400, 'NETOPS_IP_NAME_IMPORT_INVALID', `整份取代時檔案不能有錯誤列(${bad.length} 列有問題,第一個在第 ${bad[0]!.row} 列),請修正後再上傳,或改用合併`);
+      }
       const c = current();
-      const { diff, next } = diffImport(c.entries, parsed.inputs, { at: stampNow(), by, newId: randomUUID });
+      const { diff, next } = diffImport(c.entries, parsed.inputs, { at: stampNow(), by, newId: randomUUID }, { mode, fields: parsed.fields });
+      if (next.length > MAX_ENTRIES) throw new AppError(400, 'NETOPS_IP_NAME_IMPORT_INVALID', `對照表最多 ${MAX_ENTRIES} 筆,匯入後會有 ${next.length} 筆`);
       // 每人只保留最新一份預覽
       for (const [id, p] of previews) if (p.owner === owner) previews.delete(id);
       const id = randomUUID();
       const view: ImportPreview = {
         id,
         fileName,
+        mode,
+        fields: parsed.fields,
         total: parsed.inputs.length,
         skipped: parsed.skipped,
         errors: parsed.errors.slice(0, 200),
@@ -137,7 +157,7 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
       previews.set(id, { owner, at: now(), baseVersion: c.version, next, view });
       return view;
     },
-    /** 確認匯入(整份取代);預覽不存在 / 逾期 / 別人的回 404,預覽後對照表被改過回 409 */
+    /** 確認匯入(依預覽的模式:合併或整份取代);預覽不存在 / 逾期 / 別人的回 404,預覽後對照表被改過回 409 */
     confirm(id: string, owner: string) {
       sweep();
       const p = previews.get(id);
@@ -149,7 +169,7 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
       }
       save(c.version + 1, p.next);
       previews.delete(id);
-      return { ...p.view.counts, total: p.next.length };
+      return { ...p.view.counts, total: p.next.length, mode: p.view.mode };
     },
     /** 取消預覽(冪等) */
     discard(id: string, owner: string) {
@@ -185,6 +205,11 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
     },
     match: (keyword: string): NameMatch => current().index.match(keyword),
     lookup: (ip: string) => current().index.lookup(ip),
+    /** AD 帳號 + 來源 IP → 帳號擁有者、來源持有者與關係(AD-VIZ-PLAN §5;AV-2 的 AD 圖表 API 使用) */
+    linkAccount(account: string | null | undefined, sourceIp?: string | null): AccountLink {
+      const c = current();
+      return linkAccount(c.index, c.employees, account, sourceIp);
+    },
     size: () => current().index.size,
   };
 }

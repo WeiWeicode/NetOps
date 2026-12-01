@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 import { trafficWhere } from '../../src/infra/clickhouse/reader.js';
-import { buildIndex, collectIps, diffImport, ipsInText, parseIp, rowsToInputs, TEMPLATE_SAMPLES, COLUMNS, type IpNameEntry } from '../../src/modules/ip-names/core.js';
+import { buildIndex, collectIps, diffImport, ipsInText, parseIp, rowsToInputs, upgradeEntry, TEMPLATE_SAMPLES, COLUMNS, type IpNameEntry } from '../../src/modules/ip-names/core.js';
 import { aiNamesSection } from '../../src/modules/ip-names/service.js';
 import { parseCsv, readXlsx, writeXlsx, XlsxError } from '../../src/shared/xlsx.js';
 import { createFakeReader, trafficRecord, type FakeReader } from '../fixtures/fake-ch.js';
@@ -25,10 +25,18 @@ const entry = (ip: string, name: string, department = '', extra: Partial<IpNameE
   device: '',
   deviceType: '',
   note: '',
+  employeeId: '',
+  deptCode: '',
+  source: 'manual',
+  lastSeenAt: null,
   updatedAt: '',
   updatedBy: '',
   ...extra,
 });
+/** AV-0 之前的匯入檔欄位(沒有工號、部門代號) */
+const OLD_COLUMNS = ['IP或網段', '使用者姓名', '部門', '設備名稱', '設備類型', '備註'];
+/** 依新範本欄序組一列:[ip, 姓名, 部門, 設備, 類型, 備註, 工號?, 部門代號?] → COLUMNS 順序 */
+const row = (ip: string, name: string, dept = '', device = '', type = '', note = '', emp = '', code = '') => [ip, emp, name, code, dept, device, type, note];
 
 describe('核心', () => {
   it('parseIp:正規化網段、/32 寫成單一 IP、不合法回 null', () => {
@@ -65,11 +73,11 @@ describe('核心', () => {
     const r = rowsToInputs([
       [...COLUMNS],
       ...TEMPLATE_SAMPLES,
-      ['10.1.1.5', '王小明', '資訊處', 'NB-1', '筆電', ''],
-      ['', '', '', '', '', ''],
-      ['10.1.1.999', '機密姓名', '機密部門', '', '', ''],
-      ['10.1.1.6', '陳小華', '', '', '平板', ''],
-      ['10.1.1.5', '王小明', '資訊處', 'NB-2', '筆電', "'=SUM(A1)"],
+      row('10.1.1.5', '王小明', '資訊處', 'NB-1', '筆電', ''),
+      row('', '', '', '', '', ''),
+      row('10.1.1.999', '機密姓名', '機密部門', '', '', ''),
+      row('10.1.1.6', '陳小華', '', '', '平板', ''),
+      row('10.1.1.5', '王小明', '資訊處', 'NB-2', '筆電', "'=SUM(A1)"),
     ]);
     assert.equal(r.skipped, 2);
     assert.equal(r.inputs.length, 1);
@@ -80,15 +88,68 @@ describe('核心', () => {
     assert.equal(rowsToInputs([['IP', '姓名']]).errors[0]!.row, 1);
   });
 
-  it('diffImport:檔案沒有的視為刪除,內容相同保留原紀錄', () => {
+  it('diffImport 整份取代(mode replace):檔案沒有的視為刪除,內容相同保留原紀錄', () => {
     const cur = [entry('10.1.1.1', 'A'), entry('10.1.1.2', 'B'), entry('10.1.1.3', 'C')];
-    const { diff, next } = diffImport(cur, [{ ...entry('10.1.1.1', 'A') }, { ...entry('10.1.1.2', 'B2') }, { ...entry('10.1.1.4', 'D') }], { at: 't', by: 'x', newId: () => 'new' });
+    const { diff, next } = diffImport(cur, [{ ...entry('10.1.1.1', 'A') }, { ...entry('10.1.1.2', 'B2') }, { ...entry('10.1.1.4', 'D') }], { at: 't', by: 'x', newId: () => 'new' }, { mode: 'replace' });
     assert.equal(diff.unchanged, 1);
     assert.deepEqual(diff.changed.map((c) => c.after.name), ['B2']);
     assert.deepEqual(diff.added.map((e) => e.ip), ['10.1.1.4']);
     assert.deepEqual(diff.removed.map((e) => e.ip), ['10.1.1.3']);
     assert.equal(next.length, 3);
     assert.equal(next[0], cur[0]);
+  });
+
+  it('diffImport 預設合併:檔案沒有的不刪除;覆蓋列出原本 → 新值與改變的欄位;source 改 import、lastSeenAt 保留', () => {
+    const cur = [entry('10.1.1.1', 'A'), entry('10.1.1.2', 'B', '', { source: 'smartit', lastSeenAt: '2026-11-30T07:00:00+08:00' }), entry('10.1.1.3', 'C')];
+    const { diff, next } = diffImport(cur, [{ ...entry('10.1.1.1', 'A') }, { ...entry('10.1.1.2', 'B2', '', { employeeId: 'S101027' }) }, { ...entry('10.1.1.4', 'D') }], { at: 't', by: 'x', newId: () => 'new' });
+    assert.equal(diff.unchanged, 1);
+    assert.deepEqual(diff.removed, []);
+    assert.equal(diff.changed.length, 1);
+    const c = diff.changed[0]!;
+    assert.equal(c.before.name, 'B');
+    assert.equal(c.after.name, 'B2');
+    assert.deepEqual(c.fields, ['employeeId', 'name']);
+    assert.equal(c.after.source, 'import');
+    assert.equal(c.after.lastSeenAt, '2026-11-30T07:00:00+08:00');
+    assert.equal(c.after.id, '10.1.1.2', '覆蓋保留原 id');
+    assert.deepEqual(diff.added.map((e) => [e.ip, e.source, e.lastSeenAt]), [['10.1.1.4', 'import', null]]);
+    assert.deepEqual(next.map((e) => e.ip), ['10.1.1.1', '10.1.1.2', '10.1.1.3', '10.1.1.4']);
+    assert.equal(next[0], cur[0]);
+    assert.equal(next[2], cur[2], '檔案沒有的列原樣保留');
+  });
+
+  it('diffImport:檔案沒有的欄位(舊範本沒有工號、部門代號)不比對也不清空', () => {
+    const cur = [entry('10.1.1.1', 'A', '', { employeeId: 'S101027', deptCode: 'S1710' })];
+    const same = diffImport(cur, [{ ...entry('10.1.1.1', 'A') }], { at: 't', by: 'x', newId: () => 'n' }, { fields: ['ip', 'name', 'department', 'device', 'deviceType', 'note'] });
+    assert.equal(same.diff.unchanged, 1);
+    const chg = diffImport(cur, [{ ...entry('10.1.1.1', 'A2') }], { at: 't', by: 'x', newId: () => 'n' }, { fields: ['ip', 'name', 'department', 'device', 'deviceType', 'note'] });
+    assert.deepEqual(chg.diff.changed[0]!.fields, ['name']);
+    assert.equal(chg.next[0]!.employeeId, 'S101027');
+    assert.equal(chg.next[0]!.deptCode, 'S1710');
+  });
+
+  it('rowsToInputs:依欄名對應;舊範本(沒有工號、部門代號)可匯入;工號存大寫、格式不符列為錯誤', () => {
+    const oldFile = rowsToInputs([OLD_COLUMNS, ['192.0.2.10', '王小明(範例)', '資訊處', 'IT-NB-001', '筆電', '範例列,匯入時會略過'], ['10.1.1.5', '王小明', '資訊處', 'NB-1', '筆電', '']]);
+    assert.equal(oldFile.skipped, 1, '舊範本的範例列也略過');
+    assert.deepEqual(oldFile.fields.sort(), ['department', 'device', 'deviceType', 'ip', 'name', 'note']);
+    assert.deepEqual(oldFile.inputs[0], { ip: '10.1.1.5', name: '王小明', department: '資訊處', device: 'NB-1', deviceType: '筆電', note: '', employeeId: '', deptCode: '' });
+    const r = rowsToInputs([[...COLUMNS], row('10.1.1.5', '王小明', '資訊處', '', '', '', ' s101027 ', 'S1710'), row('10.1.1.6', '機密姓名', '', '', '', '', 'S10 1027'), row('10.1.1.7', '', '', '', '', '', 'S101027')]);
+    assert.equal(r.inputs[0]!.employeeId, 'S101027');
+    assert.equal(r.inputs[0]!.deptCode, 'S1710');
+    assert.equal(r.inputs[1]!.ip, '10.1.1.7', '只有工號也可以');
+    assert.deepEqual(r.errors.map((e) => e.row), [3]);
+    assert.ok(!JSON.stringify(r.errors).includes('S10 1027') && !JSON.stringify(r.errors).includes('機密'), '錯誤訊息不含工號與姓名');
+    // 換順序、多出不認得的欄也可以
+    const shuffled = rowsToInputs([['IP或網段', '其他', '工號', '使用者姓名'], ['10.1.1.8', 'x', 's000123', '林小美']]);
+    assert.deepEqual([shuffled.inputs[0]!.employeeId, shuffled.inputs[0]!.name], ['S000123', '林小美']);
+    assert.equal(rowsToInputs([['IP或網段', '__proto__', '使用者姓名'], ['10.1.1.9', 'x', 'y']]).inputs[0]!.name, 'y');
+  });
+
+  it('upgradeEntry:舊資料新欄位視為空白 / manual / null', () => {
+    const old = { id: 'a', ip: '10.1.1.1', name: 's101027(李淑真)', department: 'S1710(人資課)', device: '', deviceType: '', note: '', updatedAt: 't', updatedBy: 'x' };
+    assert.deepEqual(upgradeEntry(old), { ...old, deviceType: '', employeeId: '', deptCode: '', source: 'manual', lastSeenAt: null });
+    assert.equal(upgradeEntry({ ...old, source: 'bogus' as never, employeeId: 's1' }).source, 'manual');
+    assert.equal(upgradeEntry({ ...old, employeeId: 's1' }).employeeId, 'S1');
   });
 
   it('collectIps / ipsInText:只收整個值是 IPv4 的字串;文字中的 IP 不含版本號', () => {
@@ -120,10 +181,10 @@ describe('核心', () => {
 function excelLike(): Buffer {
   const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-  const strings = [...COLUMNS, '10.20.1.5', '<r><t>林</t></r><r><rPr><b/></rPr><t>小美</t></r><rPh><t>リン</t></rPh>', '品保部', 'QA-PC-07', '桌機'];
+  const strings = [...OLD_COLUMNS, '10.20.1.5', '<r><t>林</t></r><r><rPr><b/></rPr><t>小美</t></r><rPh><t>リン</t></rPh>', '品保部', 'QA-PC-07', '桌機'];
   const ss = strings.map((x) => (x.startsWith('<') ? `<si>${x}</si>` : `<si><t>${x}</t></si>`)).join('');
   const c = (ref: string, i: number) => `<c r="${ref}" t="s"><v>${i}</v></c>`;
-  const row1 = COLUMNS.map((_, k) => c(`${String.fromCharCode(65 + k)}1`, k)).join('');
+  const row1 = OLD_COLUMNS.map((_, k) => c(`${String.fromCharCode(65 + k)}1`, k)).join('');
   const row2 = `${c('A3', 6)}${c('B3', 7)}${c('C3', 8)}${c('D3', 9)}${c('E3', 10)}<c r="F3"><v>12</v></c>`;
   const files: [string, string][] = [
     ['xl/workbook.xml', `<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="資料" sheetId="1" r:id="rId3"/></sheets></workbook>`],
@@ -176,7 +237,7 @@ describe('Excel / CSV', () => {
 
   it('readXlsx 讀 deflate 壓縮、sharedStrings 的檔(Excel 存檔格式)', () => {
     const rows = readXlsx(excelLike());
-    assert.deepEqual(rows[0], [...COLUMNS]);
+    assert.deepEqual(rows[0], OLD_COLUMNS);
     assert.deepEqual(rows[1], [], '空白列(<row/>)不可吃掉下一列');
     assert.equal(rows[2]![0], '10.20.1.5');
     assert.equal(rows[2]![1], '林小美');
@@ -196,8 +257,8 @@ describe('API', () => {
   let reader: FakeReader;
   const logs: string[] = [];
   const b64 = (s: string | Buffer) => Buffer.from(s).toString('base64');
-  const csvOf = (rows: string[][]) => [COLUMNS.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
-  const PERSONAL = ['王小明', '資訊處', '陳業務', '業務部'];
+  const csvOf = (rows: string[][], head: readonly string[] = COLUMNS) => [head.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+  const PERSONAL = ['王小明', '資訊處', '陳業務', '業務部', '林小美', 'S000123', 'S101027'];
 
   before(async () => {
     reader = createFakeReader(Array.from({ length: 30 }, (_, i) => trafficRecord(`2026/11/11 00:${String(i).padStart(2, '0')}:00`, i)));
@@ -290,22 +351,26 @@ describe('API', () => {
     assert.ok(first!.endsWith(',王小明 / 資訊處,'));
   });
 
-  it('匯入:預覽不寫入、確認後整份取代;別人不能確認;預覽後被改過 409;欄名不符 400', async () => {
-    const file = csvOf([['10.10.1.3', '王小明', '資訊處', 'NB-02', '筆電', ''], ['10.10.2.0/24', '', '研發部', '研發網段', '網路設備', ''], ['bad', 'x', '', '', '', '']]);
-    const pre = await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'a.csv', format: 'csv', data: b64(file) } });
+  it('匯入(mode replace):預覽不寫入、確認後整份取代;別人不能確認;預覽後被改過 409;欄名不符 400', async () => {
+    const file = csvOf([row('10.10.1.3', '王小明', '資訊處', 'NB-02', '筆電', ''), row('10.10.2.0/24', '', '研發部', '研發網段', '網路設備', ''), row('bad', 'x', '', '', '', '')]);
+    const rejected = await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'a.csv', format: 'csv', data: b64(file), mode: 'replace' } });
+    assert.equal(rejected.json().code, 'NETOPS_IP_NAME_IMPORT_INVALID', '整份取代不接受有錯誤列的檔案(錯誤列的 IP 會被誤刪)');
+    const goodFile = csvOf([row('10.10.1.3', '王小明', '資訊處', 'NB-02', '筆電', ''), row('10.10.2.0/24', '', '研發部', '研發網段', '網路設備', ''), row('10.10.2.0/24', '', '研發部', '研發網段', '網路設備', '')]);
+    const pre = await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'a.csv', format: 'csv', data: b64(goodFile), mode: 'replace' } });
     assert.equal(pre.statusCode, 200, pre.body);
     const p = pre.json();
     assert.deepEqual(p.counts, { added: 1, changed: 1, removed: 1, unchanged: 0 });
-    assert.equal(p.errors.length, 1);
+    assert.equal(p.mode, 'replace');
+    assert.equal(p.errors.length, 1, '同一 IP 重複只提醒,不擋');
     assert.equal((await t.call({ url: '/v1/ip-names' })).json().total, 2, '預覽不寫入');
     assert.equal((await t.call({ method: 'POST', url: `/v1/ip-name-imports/${p.id}/confirm`, emp: 'S999999' })).statusCode, 404);
     const ok = await t.call({ method: 'POST', url: `/v1/ip-name-imports/${p.id}/confirm` });
-    assert.deepEqual(ok.json(), { added: 1, changed: 1, removed: 1, unchanged: 0, total: 2 });
+    assert.deepEqual(ok.json(), { added: 1, changed: 1, removed: 1, unchanged: 0, total: 2, mode: 'replace' });
     assert.deepEqual((await t.call({ url: '/v1/ip-names' })).json().items.map((e: IpNameEntry) => e.ip), ['10.10.1.3', '10.10.2.0/24']);
     assert.equal((await t.call({ method: 'POST', url: `/v1/ip-name-imports/${p.id}/confirm` })).statusCode, 404, '確認過不能再確認');
     // Excel 匯入 + 預覽後有人改過
-    const xlsx = writeXlsx([[...COLUMNS], ...TEMPLATE_SAMPLES, ['10.10.1.3', '王小明', '資訊處', 'NB-02', '筆電', '']]);
-    const p2 = (await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'b.xlsx', format: 'xlsx', data: b64(xlsx) } })).json();
+    const xlsx = writeXlsx([[...COLUMNS], ...TEMPLATE_SAMPLES, row('10.10.1.3', '王小明', '資訊處', 'NB-02', '筆電', '')]);
+    const p2 = (await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'b.xlsx', format: 'xlsx', data: b64(xlsx), mode: 'replace' } })).json();
     assert.equal(p2.skipped, 2);
     assert.deepEqual(p2.counts, { added: 0, changed: 0, removed: 1, unchanged: 1 });
     await t.call({ method: 'POST', url: '/v1/ip-names', payload: { ip: '10.10.3.3', name: '新同仁' } });
@@ -318,6 +383,39 @@ describe('API', () => {
     const p3 = (await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'a.csv', format: 'csv', data: b64(file) } })).json();
     assert.equal((await t.call({ method: 'DELETE', url: `/v1/ip-name-imports/${p3.id}` })).statusCode, 204);
     assert.equal((await t.call({ method: 'POST', url: `/v1/ip-name-imports/${p3.id}/confirm` })).statusCode, 404);
+    assert.equal((await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'a.csv', format: 'csv', data: b64(file), mode: 'delete-all' } })).statusCode, 400);
+  });
+
+  it('匯入預設合併:檔案沒有的不刪除、覆蓋列出原本 → 新值;舊範本不清空工號;單筆編輯可帶工號、部門代號', async () => {
+    const before = (await t.call({ url: '/v1/ip-names?pageSize=100' })).json();
+    assert.deepEqual(before.items.map((e: IpNameEntry) => e.ip), ['10.10.1.3', '10.10.2.0/24', '10.10.3.3']);
+    const id3 = before.items[0].id;
+    const upd = await t.call({ method: 'PUT', url: `/v1/ip-names/${id3}`, payload: { ip: '10.10.1.3', name: '王小明', department: '資訊處', device: 'NB-02', deviceType: '筆電', employeeId: 's101027', deptCode: 'S1710' } });
+    assert.equal(upd.statusCode, 200, upd.body);
+    assert.deepEqual([upd.json().employeeId, upd.json().deptCode, upd.json().source, upd.json().lastSeenAt], ['S101027', 'S1710', 'manual', null]);
+    assert.equal((await t.call({ method: 'POST', url: '/v1/ip-names', payload: { ip: '10.10.9.1', employeeId: 'S1 2' } })).statusCode, 400);
+    // 新範本:覆蓋 10.10.1.3(改部門)、新增 10.10.4.4;10.10.3.3 不在檔案裡 → 保留
+    const file = csvOf([row('10.10.1.3', '王小明', '資訊課', 'NB-02', '筆電', '', 'S101027', 'S1711'), row('10.10.4.4', '林小美', '品保部', '', '', '', 's000123', 'S1800')]);
+    const p = (await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'm.csv', format: 'csv', data: b64(file) } })).json();
+    assert.equal(p.mode, 'merge');
+    assert.deepEqual(p.counts, { added: 1, changed: 1, removed: 0, unchanged: 0 });
+    assert.deepEqual(p.diff.removed, []);
+    assert.equal(p.diff.changed[0].before.department, '資訊處');
+    assert.equal(p.diff.changed[0].after.department, '資訊課');
+    assert.deepEqual(p.diff.changed[0].fields, ['deptCode', 'department']);
+    assert.equal(p.diff.changed[0].before.source, 'manual', '覆蓋人工建立的列可由 before.source 看出');
+    const ok = (await t.call({ method: 'POST', url: `/v1/ip-name-imports/${p.id}/confirm` })).json();
+    assert.deepEqual(ok, { added: 1, changed: 1, removed: 0, unchanged: 0, total: 4, mode: 'merge' });
+    const after = (await t.call({ url: '/v1/ip-names?pageSize=100' })).json().items;
+    assert.deepEqual(after.map((e: IpNameEntry) => [e.ip, e.employeeId, e.source]), [['10.10.1.3', 'S101027', 'import'], ['10.10.2.0/24', '', 'import'], ['10.10.3.3', '', 'manual'], ['10.10.4.4', 'S000123', 'import']]);
+    // 舊範本(沒有工號欄)合併:工號、部門代號保留
+    const oldFile = csvOf([['10.10.1.3', '王小明', '資訊課', 'NB-03', '筆電', '']], OLD_COLUMNS);
+    const p2 = (await t.call({ method: 'POST', url: '/v1/ip-name-imports', payload: { fileName: 'old.csv', format: 'csv', data: b64(oldFile) } })).json();
+    assert.deepEqual(p2.counts, { added: 0, changed: 1, removed: 0, unchanged: 0 });
+    assert.deepEqual(p2.diff.changed[0].fields, ['device']);
+    await t.call({ method: 'POST', url: `/v1/ip-name-imports/${p2.id}/confirm` });
+    const e3 = (await t.call({ method: 'POST', url: '/v1/ip-name-searches', payload: { q: 's101027' } })).json().items;
+    assert.deepEqual(e3.map((e: IpNameEntry) => [e.ip, e.employeeId, e.deptCode, e.device]), [['10.10.1.3', 'S101027', 'S1711', 'NB-03']], '工號可搜尋、舊範本不清空工號');
   });
 
   it('匯出與範本(Excel / CSV;欄位同範本,可直接再匯入)', async () => {
@@ -326,15 +424,16 @@ describe('API', () => {
     assert.match(String(x.headers['content-type']), /spreadsheetml/);
     const rows = readXlsx(x.rawPayload);
     assert.deepEqual(rows[0], [...COLUMNS]);
-    assert.equal(rows.length, 4);
+    assert.equal(rows.length, 5);
+    assert.deepEqual(rows.find((r) => r[0] === '10.10.4.4'), ['10.10.4.4', 'S000123', '林小美', 'S1800', '品保部', '', '', '']);
     const c = await t.call({ url: '/v1/ip-names?format=csv' });
     assert.match(String(c.headers['content-type']), /text\/csv/);
-    assert.equal(rowsToInputs(parseCsv(c.body)).inputs.length, 3);
+    assert.equal(rowsToInputs(parseCsv(c.body)).inputs.length, 4);
     const tpl = readXlsx((await t.call({ url: '/v1/ip-name-template' })).rawPayload);
     assert.deepEqual(tpl, [[...COLUMNS], ...TEMPLATE_SAMPLES]);
     assert.deepEqual(rowsToInputs(tpl).inputs, [], '範本的範例列匯入時略過');
     assert.ok(readXlsx((await t.call({ url: '/v1/ip-name-template' })).rawPayload));
-    assert.match((await t.call({ url: '/v1/ip-name-template?format=csv' })).body, /^﻿IP或網段,使用者姓名/);
+    assert.match((await t.call({ url: '/v1/ip-name-template?format=csv' })).body, /^﻿IP或網段,工號,使用者姓名,部門代號/);
   });
 
   it('服務日誌不含姓名與部門', () => {

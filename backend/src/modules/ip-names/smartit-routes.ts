@@ -26,7 +26,7 @@ const smartItRoutes: FastifyPluginAsync<{ sync: SmartItSyncService }> = async (a
         summary: '查詢 SmartIT 比對狀態',
         description:
           'SmartIT / NaNa 比對(AV-1)的狀態:enabled(主機是否設定 SmartIT 資料庫)、scheduleAt(每天自動比對時間)、nextRunAt、running、lastRunAt、lastSuccessAt、' +
-          'lastError({ code, message, at },連線失敗時)、pending(待確認摘要 { id, createdAt, trigger, counts: { added, changed, unchanged, warnings }, stale });沒有待確認時 pending 為 null。' +
+          'lastError({ code, message, at },連線失敗時)、lastResult(最近一次成功比對的 counts、stats,沒有待確認時也保留)、pending(待確認摘要 { id, createdAt, trigger, counts: { added, changed, unchanged, touched, warnings }, stale });沒有待確認時 pending 為 null。' +
           '頁面上方用它顯示「SmartIT 有 N 筆差異待確認」。未啟用時 enabled = false(不是錯誤)。不改變資料。',
         tags: TAG,
         'x-permission': 'netops.ip-name.read',
@@ -49,7 +49,7 @@ const smartItRoutes: FastifyPluginAsync<{ sync: SmartItSyncService }> = async (a
           '  當 呼叫 GET /api/netops/ip-name-smartit-status',
           '  那麼 回應 403',
         ].join('\n'),
-        response: { 200: looseObject('{ enabled, scheduleAt, nextRunAt, running, lastRunAt, lastSuccessAt, lastError, pending }') },
+        response: { 200: looseObject('{ enabled, scheduleAt, nextRunAt, running, lastRunAt, lastSuccessAt, lastError, lastResult, pending }') },
       },
     },
     async () => sync.status(),
@@ -62,9 +62,10 @@ const smartItRoutes: FastifyPluginAsync<{ sync: SmartItSyncService }> = async (a
         operationId: 'netops.ip-name-smartit.compare',
         summary: '立即比對 SmartIT',
         description:
-          '在背景讀 SmartIT(電腦、IP、UserID、最後回報)與 NaNa(姓名、部門代號、部門名稱),和對照表比對,產生待確認結果(不寫入對照表)。' +
+          '在背景讀 SmartIT(電腦、IP、UserID、最後回報)與 NaNa(姓名、部門代號、部門名稱),和對照表比對,內容不同的產生待確認結果(不寫入對照表);' +
+          '內容相同、只有最後回報時間較新的列直接更新 lastSeenAt(不需確認、不改其他欄位,counts.touched)。' +
           '回 202 與目前狀態(running = true);用 GET /ip-name-smartit-status 查完成與錯誤。已在比對中時不重複執行。' +
-          '新的比對會取代舊的待確認結果。主機沒有設定 SmartIT 時回 503 NETOPS_SMARTIT_DISABLED。',
+          '新的比對會取代舊的待確認結果。主機沒有設定 SmartIT 時回 503 NETOPS_SMARTIT_DISABLED;上一次比對結束 60 秒內回 429 NETOPS_SMARTIT_TOO_SOON。',
         tags: TAG,
         'x-permission': 'netops.ip-name.write',
         'x-audit-level': 'meta',
@@ -74,12 +75,24 @@ const smartItRoutes: FastifyPluginAsync<{ sync: SmartItSyncService }> = async (a
           '  當 呼叫 POST /api/netops/ip-name-smartit-comparisons',
           '  那麼 回應 202',
           '  而且 比對完成後 GET /api/netops/ip-name-smartit-status 的 pending 有差異筆數',
-          '  而且 對照表還沒有改變',
+          '  而且 對照表的姓名、部門、設備還沒有改變',
+          '',
+          '場景: 只有回報時間較新時直接更新',
+          '  假如 對照表 10.1.2.3 的工號、姓名、部門、設備都和 SmartIT 相同',
+          '  而且 SmartIT 的最後回報時間比對照表的 lastSeenAt 新',
+          '  當 比對完成',
+          '  那麼 10.1.2.3 的 lastSeenAt 更新為 SmartIT 的回報時間',
+          '  而且 其他欄位不變、不進待確認清單',
           '',
           '場景: 未啟用',
           '  假如 netops-api 沒有 SMARTIT_DB_HOST',
           '  當 呼叫 POST /api/netops/ip-name-smartit-comparisons',
           '  那麼 回應 503 NETOPS_SMARTIT_DISABLED',
+          '',
+          '場景: 剛比對完又按立即比對',
+          '  假如 上一次比對在 60 秒內結束',
+          '  當 呼叫 POST /api/netops/ip-name-smartit-comparisons',
+          '  那麼 回應 429 NETOPS_SMARTIT_TOO_SOON',
         ].join('\n'),
         response: { 202: looseObject('比對狀態(同 GET /ip-name-smartit-status)') },
       },

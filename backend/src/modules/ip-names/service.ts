@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { AppError } from '../../errors.js';
 import type { IpNameStore } from '../../infra/store/index.js';
 import { buildEmployeeIndex, linkAccount, type AccountLink, type EmployeeIndex } from './account.js';
+import { isNewerSeen } from './smartit.js';
 import {
   buildIndex,
   collectIps,
@@ -224,6 +225,24 @@ export function createIpNameService(store: IpNameStore, now: () => number = Date
       if (next.length > MAX_ENTRIES) throw new AppError(409, 'NETOPS_IP_NAME_LIMIT', `對照表最多 ${MAX_ENTRIES} 筆`);
       save(c.version + 1, next);
       return { total: next.length };
+    },
+    /**
+     * SmartIT 比對時內容相同、只有回報時間較新的列:直接更新 lastSeenAt(AV-1,需求方 2026-12-01「自動更新時間」)。
+     * 不改其他欄位、不改修改時間與修改人;IP 已不在對照表或時間不比較新的略過。有更新才寫檔(版本 +1)
+     */
+    touchLastSeen(touches: { ip: string; lastSeenAt: string }[]): { touched: number; version: number } {
+      const c = current();
+      const byIp = new Map(touches.map((t) => [t.ip, t.lastSeenAt]));
+      let n = 0;
+      const next = c.entries.map((e) => {
+        const at = byIp.get(e.ip);
+        if (!at || !isNewerSeen(at, e.lastSeenAt)) return e;
+        n++;
+        return { ...e, lastSeenAt: at };
+      });
+      if (!n) return { touched: 0, version: c.version };
+      save(c.version + 1, next);
+      return { touched: n, version: c.version + 1 };
     },
     /** AD 帳號 + 來源 IP → 帳號擁有者、來源持有者與關係(AD-VIZ-PLAN §5;AV-2 的 AD 圖表 API 使用) */
     linkAccount(account: string | null | undefined, sourceIp?: string | null): AccountLink {

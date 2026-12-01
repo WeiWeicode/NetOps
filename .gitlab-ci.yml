@@ -404,7 +404,7 @@ deploy-prod:
     - for f in gw_api_key monitor_api_key ftp_password qdrant_api_key ch_reader_password ch_cold_password ch_writer_password pa_api_key pa_http_token ad_agent_tokens clickhouse/netops-users.xml; do test -f "$NETOPS_SECRETS_DIR/$f" || { echo "缺少機密 $f(主機 3 依 deploy/RUNBOOK-prod.md §2 執行 host3-set-*.sh;ad_agent_tokens 見 deploy/RUNBOOK-ad.md §3)" >&2; exit 1; }; done
     # AV-1:SmartIT 唯讀帳號密碼(deploy/host2-set-smartit-secrets.sh)。主機還沒設定時用 /dev/null(空內容 = 比對功能關閉),不讓部署失敗;
     #   只檢查檔案存在(檔案是 uid 1000、400,gitlab-runner 讀不到內容)
-    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; echo "INFO 沒有 smartit_db_password:SmartIT 比對維持關閉"; fi
+    - if [ -f "$NETOPS_SECRETS_DIR/smartit_db_password" ]; then unset SMARTIT_DB_PASSWORD_HOST_FILE; else export SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null; echo "WARN 正式區沒有 $NETOPS_SECRETS_DIR/smartit_db_password:SmartIT 比對關閉(其他功能照常部署;要啟用請執行 deploy/host2-set-smartit-secrets.sh)"; fi
     # PA log 管線開關(第一段 0;第二段 C6 改 1):只認 netops.env 的 NETOPS_PA_PIPELINE
     - PIPE="$(sed -n 's/^NETOPS_PA_PIPELINE=//p' "$NETOPS_ENV_FILE" | tail -n 1)"; PIPE="${PIPE:-0}"
     - case "$PIPE" in 0|1) echo "NETOPS_PA_PIPELINE=$PIPE" ;; *) echo "FAIL NETOPS_PA_PIPELINE 只能是 0 或 1:$PIPE" >&2; exit 1 ;; esac

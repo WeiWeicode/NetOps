@@ -47,20 +47,27 @@ export interface SmartItSource {
   fetch(): Promise<{ rows: SmartItRow[]; people: NanaPerson[] }>;
 }
 
-/** 只讀需要的欄位;NVARCHAR 轉字串,isdelete 原樣交給核心判斷 */
-const SMARTIT_SQL = `SELECT CAST(computername AS NVARCHAR(200)) AS computername, CAST(userid AS NVARCHAR(100)) AS userid,
+/** SmartIT 最多讀幾列(約 400 台,含已刪除的列;超過視為異常,不比對,security-auditor L1) */
+export const MAX_SMARTIT_ROWS = 50_000;
+
+/** 只讀需要的欄位;NVARCHAR 轉字串,isdelete 原樣交給核心判斷;多讀一列用來判斷是否超過上限 */
+const SMARTIT_SQL = `SELECT TOP (${MAX_SMARTIT_ROWS + 1}) CAST(computername AS NVARCHAR(200)) AS computername, CAST(userid AS NVARCHAR(100)) AS userid,
   CAST(ip AS NVARCHAR(64)) AS ip, CAST(audit_date AS NVARCHAR(20)) AS audit_date, CAST(isdelete AS NVARCHAR(10)) AS isdelete
 FROM dbo.smartit`;
 
-/** @ids:逗號分隔的工號(只含英數,呼叫前過濾);STRING_SPLIT 需要 SQL Server 2016 以上 */
-const NANA_SQL = `SELECT u.id AS employee_id, u.userName AS user_name, o.id AS dept_code, o.organizationUnitName AS dept_name
+/**
+ * NaNa 查詢:工號以參數 @id0..@idN 傳入(SQL 只有參數名稱由程式產生,內容都是參數)。
+ * 不用 STRING_SPLIT:它需要資料庫相容性層級 ≥ 130,舊系統資料庫不一定符合(code-reviewer #1)
+ */
+const NANA_SQL = (n: number) => `SELECT u.id AS employee_id, u.userName AS user_name, o.id AS dept_code, o.organizationUnitName AS dept_name
 FROM dbo.Users u
 JOIN dbo.Functions f ON f.occupantOID = u.OID AND f.isMain = 1
 JOIN dbo.OrganizationUnit o ON o.OID = f.organizationUnitOID
-WHERE u.id IN (SELECT value FROM STRING_SPLIT(@ids, ','))`;
+WHERE u.id IN (${Array.from({ length: n }, (_, i) => `@id${i}`).join(', ')})`;
 
-/** 一次查詢最多帶幾個工號(SmartIT 約 400 台) */
+/** 一次查詢最多帶幾個工號(SmartIT 約 400 台);每批參數數(SQL Server 上限 2100) */
 const MAX_IDS = 5000;
+const BATCH = 500;
 
 function classify(err: unknown): SmartItDbError {
   const code = String((err as { code?: string })?.code ?? '');
@@ -107,6 +114,7 @@ export function createSmartItSource(cfg: SmartItDbConfig): SmartItSource {
   return {
     async fetch() {
       const raw = await query<Record<string, unknown>>(cfg.smartitDb, (r) => r.query(SMARTIT_SQL));
+      if (raw.length > MAX_SMARTIT_ROWS) throw new SmartItDbError('query', `SmartIT 資料超過 ${MAX_SMARTIT_ROWS} 列,不比對`);
       const rows: SmartItRow[] = raw.map((x) => ({
         computername: text(x.computername),
         userid: text(x.userid),
@@ -117,7 +125,16 @@ export function createSmartItSource(cfg: SmartItDbConfig): SmartItSource {
       // 工號只取英數(參數內容固定格式;仍以參數傳遞)
       const ids = [...new Set(rows.map((r) => String(r.userid ?? '').trim().toUpperCase().replace(/^.*\\/, '').replace(/@.*$/, '')).filter((s) => /^[A-Z0-9]{1,20}$/.test(s)))].slice(0, MAX_IDS);
       if (!ids.length) return { rows, people: [] };
-      const ppl = await query<Record<string, unknown>>(cfg.nanaDb, (r) => r.input('ids', sql.NVarChar(sql.MAX), ids.join(',')).query(NANA_SQL));
+      const ppl: Record<string, unknown>[] = [];
+      for (let i = 0; i < ids.length; i += BATCH) {
+        const batch = ids.slice(i, i + BATCH);
+        ppl.push(
+          ...(await query<Record<string, unknown>>(cfg.nanaDb, (r) => {
+            batch.forEach((id, j) => r.input(`id${j}`, sql.NVarChar(20), id));
+            return r.query(NANA_SQL(batch.length));
+          })),
+        );
+      }
       const people: NanaPerson[] = ppl.map((x) => ({
         employeeId: String(x.employee_id ?? ''),
         name: String(x.user_name ?? ''),

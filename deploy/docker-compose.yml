@@ -123,6 +123,11 @@ services:
       NANA_DB_NAME: ${NANA_DB_NAME:-NaNa}
       SMARTIT_DB_PASSWORD_FILE: /run/secrets/smartit_db_password
       SMARTIT_SYNC_HOUR: ${SMARTIT_SYNC_HOUR:-7}
+      # TLS:預設加密、信任自簽憑證;伺服器換成公司 CA 憑證後在 netops.env 設 SMARTIT_DB_TRUST_SERVER_CERT=0(security-auditor M1:要傳進容器才有效)
+      SMARTIT_DB_ENCRYPT: ${SMARTIT_DB_ENCRYPT:-1}
+      SMARTIT_DB_TRUST_SERVER_CERT: ${SMARTIT_DB_TRUST_SERVER_CERT:-1}
+      SMARTIT_DB_CONNECT_TIMEOUT_MS: ${SMARTIT_DB_CONNECT_TIMEOUT_MS:-15000}
+      SMARTIT_DB_REQUEST_TIMEOUT_MS: ${SMARTIT_DB_REQUEST_TIMEOUT_MS:-30000}
     volumes:
       - ${NETOPS_DATA_HOST_DIR:?NETOPS_DATA_HOST_DIR 必須設定}:/data
     secrets: [gw_api_key, monitor_api_key, ftp_password, qdrant_api_key, ch_reader_password, ch_cold_password, smartit_db_password]

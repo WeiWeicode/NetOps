@@ -135,7 +135,7 @@ export async function buildApp(
     /** PA 威脅特徵碼(TS-2);測試注入,null = 沒有 Redis */
     paSignature?: { redis?: PaSignatureRedis | null; now?: () => number; syncMs?: number; syncWaitMs?: number };
     /** SmartIT 比對(AV-1);測試注入假資料來源(null = 未啟用)與排程時間(-1 = 不自動) */
-    smartit?: { source?: SmartItSource | null; syncHour?: number; now?: () => number };
+    smartit?: { source?: SmartItSource | null; syncHour?: number; now?: () => number; cooldownMs?: number };
     /** 服務日誌的輸出(測試檢查日誌內容用;預設 stdout) */
     logStream?: { write(msg: string): void };
   } = {},
@@ -384,6 +384,7 @@ export async function buildApp(
     log: app.log,
     syncHour: deps.smartit?.syncHour ?? config.smartit?.syncHour ?? -1,
     now: deps.smartit?.now,
+    cooldownMs: deps.smartit?.cooldownMs,
   });
   await app.register(smartItRoutes, { sync: smartIt });
   app.addHook('onReady', async () => smartIt.start());

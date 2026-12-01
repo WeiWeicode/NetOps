@@ -15,6 +15,8 @@ F="$D/smartit_db_password"
 [ -d "$D" ] || { echo "找不到 $D(先執行 deploy/host2-set-secrets.sh 或 host3-set-secrets.sh)" >&2; exit 1; }
 
 # ---------- 密碼檔 ----------
+# 不跟隨符號連結(避免 chown 把別的檔案交給 uid 1000;security-auditor L5)
+[ ! -L "$F" ] || { echo "$F 是符號連結,拒絕處理" >&2; exit 1; }
 if [ ! -s "$F" ]; then
   [ -t 0 ] || { echo "請在終端機執行(要隱藏輸入密碼)" >&2; exit 1; }
   printf 'SmartIT 唯讀帳號 netops_reader 的密碼(輸入時不顯示):'
@@ -27,7 +29,7 @@ if [ ! -s "$F" ]; then
 else
   echo "smartit_db_password 已存在,不覆寫"
 fi
-chown 1000:1000 "$F"; chmod 400 "$F"
+chown -h 1000:1000 "$F"; chmod 400 "$F"
 
 # ---------- Compose 變數(只補缺少的;值已存在就不動) ----------
 touch "$ENV_FILE"

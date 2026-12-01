@@ -4,6 +4,7 @@
  *   - 同一 IP 多列取最後回報的一筆;UserID 不同時列警告
  *   - UserID 不是工號格式(EMPLOYEE_ID)、NaNa 查不到的人:只列警告,不提議
  *   - 新 IP → added;IP 相同、內容不同 → changed(原本 → 新值);相同 → unchanged;對照表有、SmartIT 沒有的**不動**(不刪除)
+ *   - 內容相同、只有回報時間較新 → touched:直接更新 lastSeenAt,不需確認、不改其他欄位(需求方 2026-12-01「自動更新時間」)
  *   - 只產生「提議」,寫入要網管確認(Q5);人工建立(source=manual)的列會被覆蓋時列警告(R5 鎖定開關待決)
  * 姓名、部門、工號是個資:警告訊息不含姓名與部門;這裡不寫日誌。
  */
@@ -62,10 +63,19 @@ export interface SmartItChange {
   fields: (keyof IpNameValue)[];
 }
 
+/** 內容相同、只更新最後回報時間的列 */
+export interface SmartItTouch {
+  ip: string;
+  lastSeenAt: string;
+}
+
 export interface SmartItDiff {
   added: IpNameEntry[];
   changed: SmartItChange[];
+  /** 內容相同的列數(含 touched) */
   unchanged: number;
+  /** 內容相同、回報時間比對照表新:直接更新 lastSeenAt(不進待確認) */
+  touched: SmartItTouch[];
   warnings: SmartItWarning[];
   /** rows:讀到的列;live:扣掉已刪除;ips:有效且不重複的 IP;proposed:added + changed */
   stats: { rows: number; live: number; ips: number; proposed: number };
@@ -80,6 +90,12 @@ const cut = (v: string | null | undefined, max: number) =>
     .replace(/[\r\n\t]+/g, ' ')
     .trim()
     .slice(0, max);
+
+/** 回報時間 at 是否比對照表的 lastSeenAt 新(原值沒有或無法解析時視為較新) */
+export function isNewerSeen(at: string, old: string | null | undefined): boolean {
+  const o = old ? Date.parse(old) : NaN;
+  return Number.isNaN(o) || Date.parse(at) > o;
+}
 
 /** isdelete:NULL / '' / 0 / '0' / false 為有效列 */
 export function isLive(v: SmartItRow['isdelete']): boolean {
@@ -159,6 +175,7 @@ export function compareSmartIt(
   const cur = new Map(current.map((e) => [e.ip, e]));
   const added: IpNameEntry[] = [];
   const changed: SmartItChange[] = [];
+  const touched: SmartItTouch[] = [];
   let unchanged = 0;
   const multiWarned = new Set<string>();
 
@@ -191,13 +208,15 @@ export function compareSmartIt(
       continue;
     }
     const fields = COMPARE_KEYS.filter((k) => old[k] !== value[k]);
-    // 只有回報時間不同不算變更(不需要確認);寫入要經確認(Q5)
+    // 內容相同:只有回報時間較新時直接更新 lastSeenAt(不需確認,需求方 2026-12-01);內容不同的寫入要經確認(Q5)
     if (!fields.length) {
       unchanged++;
+      if (isNewerSeen(at, old.lastSeenAt)) touched.push({ ip, lastSeenAt: at });
       continue;
     }
     if (old.source === 'manual') warn('overwrite-manual', ip, acc.account, '會覆蓋人工建立的對照');
-    changed.push({ before: old, after: { ...old, ...value, source: 'smartit', lastSeenAt: at, updatedAt: stamp.at, updatedBy: stamp.by }, fields });
+    // 回報時間不倒退(code-reviewer #6)
+    changed.push({ before: old, after: { ...old, ...value, source: 'smartit', lastSeenAt: isNewerSeen(at, old.lastSeenAt) ? at : old.lastSeenAt, updatedAt: stamp.at, updatedBy: stamp.by }, fields });
   }
-  return { added, changed, unchanged, warnings, stats: { rows: rows.length, live: live.length, ips: byIp.size, proposed: added.length + changed.length } };
+  return { added, changed, unchanged, touched, warnings, stats: { rows: rows.length, live: live.length, ips: byIp.size, proposed: added.length + changed.length } };
 }

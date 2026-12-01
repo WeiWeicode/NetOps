@@ -8,7 +8,7 @@ import { SmartItDbError, type SmartItSource } from '../../src/infra/mssql/smarti
 import { nextRunMs } from '../../src/modules/ip-names/smartit-sync.js';
 import { createTestApp, waitFor, type TestApp } from '../helpers.js';
 import type { IpNameEntry } from '../../src/modules/ip-names/core.js';
-import { auditToIso, compareSmartIt, indexPeople, isLive, type NanaPerson, type SmartItRow } from '../../src/modules/ip-names/smartit.js';
+import { auditToIso, compareSmartIt, indexPeople, isLive, isNewerSeen, type NanaPerson, type SmartItRow } from '../../src/modules/ip-names/smartit.js';
 
 const row = (ip: string, userid: string, auditDate: string, extra: Partial<SmartItRow> = {}): SmartItRow => ({ computername: `PC-${ip.split('.').pop()}`, userid, ip, auditDate, isdelete: 0, ...extra });
 const person = (employeeId: string, name: string, deptCode: string, deptName: string): NanaPerson => ({ employeeId, name, deptCode, deptName });
@@ -41,6 +41,15 @@ describe('SmartIT 欄位轉換', () => {
     for (const bad of ['2026120109193', '2026-12-01 09:19:34', '20260230120000', '20261201250000', '', null]) assert.equal(auditToIso(bad), null, String(bad));
   });
 
+  it('isNewerSeen:原值沒有或無法解析視為較新;相同或較舊不算', () => {
+    const at = '2026-12-01T09:19:34+08:00';
+    assert.equal(isNewerSeen(at, null), true);
+    assert.equal(isNewerSeen(at, 'bad'), true);
+    assert.equal(isNewerSeen(at, '2026-11-30T00:00:00+08:00'), true);
+    assert.equal(isNewerSeen(at, at), false);
+    assert.equal(isNewerSeen(at, '2026-12-01T02:00:00Z'), false, '不同時區表示也以時間比較');
+  });
+
   it('NaNa 多個主要部門取部門代號最小的,並記下', () => {
     const { byId, multi } = indexPeople([person('s101027', '李淑真', 'S1720', '品保課'), person('S101027', '李淑真', 'S1710', '人資課'), person('S112009', '王小明', 'S1800', '資訊課')]);
     assert.equal(byId.get('S101027')!.deptCode, 'S1710');
@@ -68,6 +77,7 @@ describe('compareSmartIt', () => {
     ];
     const r = compareSmartIt(cur, [row('10.1.1.5', 'S101027', '20261201091934'), row('10.1.1.6', 'S112009', '20261201091934')], people, stamp);
     assert.equal(r.unchanged, 1);
+    assert.deepEqual(r.touched, [{ ip: '10.1.1.6', lastSeenAt: '2026-12-01T09:19:34+08:00' }], '只有回報時間較新 → 直接更新時間');
     assert.equal(r.changed.length, 1);
     const c = r.changed[0]!;
     assert.deepEqual(c.fields, ['employeeId', 'name', 'deptCode', 'department', 'device']);
@@ -75,6 +85,31 @@ describe('compareSmartIt', () => {
     assert.deepEqual([c.after.name, c.after.department, c.after.deviceType, c.after.note, c.after.id, c.after.source], ['李淑真', '人資課', '筆電', '三樓', 'id-10.1.1.5', 'smartit']);
     assert.deepEqual(r.warnings.map((w) => [w.kind, w.ip]), [['overwrite-manual', '10.1.1.5']]);
     assert.ok(!r.added.some((e) => e.ip === '10.9.9.9') && !r.changed.some((x) => x.before.ip === '10.9.9.9'), '對照表有、SmartIT 沒有的不動');
+  });
+
+  it('只有回報時間不同:較新才更新時間(不進待確認);時間與內容都不同仍進待確認', () => {
+    const same = { employeeId: 'S112009', name: '王小明', deptCode: 'S1800', department: '資訊課', source: 'smartit' as const };
+    const cur = [
+      entry('10.1.1.6', { ...same, device: 'PC-6', lastSeenAt: '2026-11-01T00:00:00+08:00' }),
+      entry('10.1.1.7', { ...same, device: 'PC-7', lastSeenAt: null }),
+      entry('10.1.1.8', { ...same, device: 'PC-8', lastSeenAt: '2026-12-31T00:00:00+08:00' }),
+      entry('10.1.1.9', { ...same, device: 'OLD-PC', lastSeenAt: '2026-11-01T00:00:00+08:00' }),
+    ];
+    const rows = ['10.1.1.6', '10.1.1.7', '10.1.1.8', '10.1.1.9'].map((ip) => row(ip, 'S112009', '20261201091934'));
+    const r = compareSmartIt(cur, rows, people, stamp);
+    assert.deepEqual(r.touched, [
+      { ip: '10.1.1.6', lastSeenAt: '2026-12-01T09:19:34+08:00' },
+      { ip: '10.1.1.7', lastSeenAt: '2026-12-01T09:19:34+08:00' },
+    ], '較舊的回報時間(10.1.1.8)不更新');
+    assert.equal(r.unchanged, 3);
+    assert.deepEqual(r.added, []);
+    assert.equal(r.changed.length, 1);
+    assert.deepEqual([r.changed[0]!.before.ip, r.changed[0]!.fields, r.changed[0]!.after.lastSeenAt], ['10.1.1.9', ['device'], '2026-12-01T09:19:34+08:00']);
+    assert.ok(!r.touched.some((x) => x.ip === '10.1.1.9'), '內容不同的不自動更新時間');
+    assert.equal(r.stats.proposed, 1);
+    // 內容不同但 SmartIT 回報時間較舊:確認後回報時間不倒退
+    const r2 = compareSmartIt([entry('10.1.1.9', { ...same, device: 'OLD-PC', lastSeenAt: '2026-12-31T00:00:00+08:00' })], [row('10.1.1.9', 'S112009', '20261201091934')], people, stamp);
+    assert.equal(r2.changed[0]!.after.lastSeenAt, '2026-12-31T00:00:00+08:00');
   });
 
   it('同 IP 多列取最後回報;UserID 不同列警告', () => {
@@ -146,7 +181,7 @@ describe('SmartIT 比對 API', () => {
   let t: TestApp;
   const logs: string[] = [];
   before(async () => {
-    t = await createTestApp({ smartit: { source, syncHour: -1 }, env: { LOG_LEVEL: 'trace' }, logStream: { write: (m: string) => void logs.push(m) } });
+    t = await createTestApp({ smartit: { source, syncHour: -1, cooldownMs: 0 }, env: { LOG_LEVEL: 'trace' }, logStream: { write: (m: string) => void logs.push(m) } });
   });
   after(async () => t.close());
 
@@ -174,7 +209,7 @@ describe('SmartIT 比對 API', () => {
     assert.equal(st.enabled, true);
     assert.equal(st.lastError, null);
     assert.ok(st.lastSuccessAt);
-    assert.deepEqual(st.pending.counts, { added: 2, changed: 1, unchanged: 0, warnings: 2 });
+    assert.deepEqual(st.pending.counts, { added: 2, changed: 1, unchanged: 0, touched: 0, warnings: 2 });
     assert.equal(st.pending.stale, false);
     const p = (await t.call({ url: '/v1/ip-name-smartit-pending' })).json();
     assert.deepEqual(p.added.map((e: IpNameEntry) => e.ip), ['10.1.1.6', '10.1.1.7']);
@@ -219,6 +254,33 @@ describe('SmartIT 比對 API', () => {
     assert.equal((await t.call({ url: '/v1/ip-name-smartit-status' })).json().pending, null);
   });
 
+  it('只有回報時間較新:比對時直接更新 lastSeenAt,不進待確認、不改其他欄位與修改人', async () => {
+    const run = async () => {
+      await t.call({ method: 'POST', url: '/v1/ip-name-smartit-comparisons' });
+      await waitFor(async () => !(await t.call({ url: '/v1/ip-name-smartit-status' })).json().running);
+    };
+    const get = async () => (await t.call({ url: '/v1/ip-names' })).json().items.find((e: IpNameEntry) => e.ip === '10.1.1.6') as IpNameEntry;
+    const old = await get();
+    assert.equal(old.lastSeenAt, '2026-12-01T09:19:34+08:00');
+    rows = rows.map((r) => (r.ip === '10.1.1.6' ? { ...r, auditDate: '20261202080000' } : r));
+    await run();
+    const now = await get();
+    assert.equal(now.lastSeenAt, '2026-12-02T08:00:00+08:00');
+    assert.deepEqual({ ...now, lastSeenAt: null }, { ...old, lastSeenAt: null }, '其他欄位(含修改時間、修改人)不變');
+    const st = (await t.call({ url: '/v1/ip-name-smartit-status' })).json();
+    assert.equal(st.pending, null, '只有時間不同不進待確認');
+    assert.equal(st.lastResult.counts.touched, 1, '沒有待確認時狀態仍有自動更新筆數');
+    // 時間與內容都不同:時間不自動更新,進待確認
+    rows = rows.map((r) => (r.ip === '10.1.1.6' ? { ...r, auditDate: '20261203080000', computername: 'NEW-PC' } : r));
+    await run();
+    assert.equal((await get()).lastSeenAt, '2026-12-02T08:00:00+08:00');
+    const p = (await t.call({ url: '/v1/ip-name-smartit-pending' })).json();
+    assert.equal(p.stale, false, '自動更新時間後的版本是待確認的基準');
+    assert.deepEqual(p.changed.map((c: { after: IpNameEntry }) => [c.after.ip, c.after.device, c.after.lastSeenAt]), [['10.1.1.6', 'NEW-PC', '2026-12-03T08:00:00+08:00']]);
+    await t.call({ method: 'DELETE', url: `/v1/ip-name-smartit-pending/${p.id}` });
+    rows = rows.map((r) => (r.ip === '10.1.1.6' ? { ...r, computername: 'PC-6' } : r));
+  });
+
   it('連線失敗:狀態有錯誤、保留最後成功時間,對照表照常可用;日誌不含個資與原始錯誤', async () => {
     const before = (await t.call({ url: '/v1/ip-name-smartit-status' })).json().lastSuccessAt;
     fail = new SmartItDbError('login', 'SmartIT 資料庫登入失敗(帳號、密碼或權限)', { cause: new Error('Login failed for user netops_reader secret-detail') });
@@ -232,6 +294,26 @@ describe('SmartIT 比對 API', () => {
     const text = logs.join('');
     for (const s of ['李淑真', '王小明', '人資課', 'secret-detail', 'netops_reader']) assert.ok(!text.includes(s), `日誌含:${s}`);
     assert.ok(calls >= 4);
+  });
+});
+
+describe('SmartIT 立即比對冷卻', () => {
+  it('上一次比對結束 60 秒內再按「立即比對」→ 429 NETOPS_SMARTIT_TOO_SOON;過了冷卻可再比對', async () => {
+    let ms = Date.parse('2026-12-02T00:00:00Z');
+    const source: SmartItSource = { fetch: async () => ({ rows: [], people: [] }) };
+    const t = await createTestApp({ smartit: { source, syncHour: -1, now: () => ms } });
+    try {
+      assert.equal((await t.call({ method: 'POST', url: '/v1/ip-name-smartit-comparisons' })).statusCode, 202);
+      await waitFor(async () => !(await t.call({ url: '/v1/ip-name-smartit-status' })).json().running);
+      ms += 30_000;
+      const r = await t.call({ method: 'POST', url: '/v1/ip-name-smartit-comparisons' });
+      assert.equal(r.statusCode, 429, r.body);
+      assert.equal(r.json().code, 'NETOPS_SMARTIT_TOO_SOON');
+      ms += 31_000;
+      assert.equal((await t.call({ method: 'POST', url: '/v1/ip-name-smartit-comparisons' })).statusCode, 202);
+    } finally {
+      await t.close();
+    }
   });
 });
 

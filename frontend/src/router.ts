@@ -193,6 +193,20 @@ const PAGES: PageDef[] = [
     view: page(() => import('./pages/ai/PaAsk.vue')),
   },
   {
+    // AV-4:AD 分析儀表板(儀表板 C1–C11 + 熱力圖;sort 5,含姓名、部門個資只給網管;ECharts 只在這頁動態載入,D40)
+    path: 'ad/insight',
+    meta: {
+      permission: NETOPS.adInsight,
+      requires: [API.adRead],
+      title: 'AD 分析儀表板',
+      subtitle: 'AD Insight',
+      icon: 'dashboard',
+      group: 'ad',
+      description: 'AD 登入失敗、帳號鎖定、特權異動圖表與活動熱力圖;點擊圖表下鑽或檢視時段明細',
+    },
+    view: page(() => import('./pages/ad/Insight.vue')),
+  },
+  {
     path: 'ad/events',
     meta: {
       permission: NETOPS.adEvents,

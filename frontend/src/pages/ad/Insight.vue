@@ -1,0 +1,125 @@
+<script setup lang="ts">
+/**
+ * AD 網域 › AD 分析儀表板(AV-4;docs/AD-VIZ-PLAN.md §3):
+ *   - 兩個分頁:「儀表板」(C1–C11)與「熱力圖」(年 / 月 / 日 / 星期 × 小時 + 時段明細抽屜)
+ *   - 權限節點:netops.ad-insight.read(僅網管 netops-admin,含姓名、部門個資);不將個資寫入網址或瀏覽器儲存
+ *   - ECharts 只經由子元件 GEChart 動態載入(D40)
+ *   - AV-3 AI 解析按鈕尚未實作,標題列右側已預留插槽位置
+ */
+import { computed, ref } from 'vue';
+import AdDashboardTab from './AdDashboardTab.vue';
+import AdHeatmapTab from './AdHeatmapTab.vue';
+
+type AdTab = 'dashboard' | 'heatmap';
+
+const activeTab = ref<AdTab>('dashboard');
+const dashRef = ref<InstanceType<typeof AdDashboardTab> | null>(null);
+const heatRef = ref<InstanceType<typeof AdHeatmapTab> | null>(null);
+
+const activeLoading = computed(() =>
+  activeTab.value === 'dashboard' ? Boolean(dashRef.value?.loading) : Boolean(heatRef.value?.loading),
+);
+
+const includesToday = computed(() => activeTab.value === 'dashboard' && Boolean(dashRef.value?.includesToday));
+
+function refreshActive() {
+  if (activeTab.value === 'dashboard') dashRef.value?.refresh();
+  else heatRef.value?.refresh();
+}
+</script>
+
+<template>
+  <div class="ad-insight stack">
+    <GPageHeader
+      title="AD 分析儀表板"
+      subtitle="AD 網域登入失敗、帳號鎖定、特權異動多維度分析與活動熱力圖；點擊圖表可下鑽查詢或開啟時段明細"
+    >
+      <span v-if="includesToday" class="faint xs">含今日資料 · 每 60 秒自動更新</span>
+      <GButton size="sm" variant="secondary" icon="refresh" :loading="activeLoading" @click="refreshActive">
+        重新整理
+      </GButton>
+      <!-- AV-3 預留位置:日後 AI 摘要 / AI 解析按鈕放置於此 -->
+      <span class="ad-insight__ai-slot" data-slot="ai-actions-reserved" aria-hidden="true" />
+    </GPageHeader>
+
+    <!-- 分頁切換:儀表板 / 熱力圖 -->
+    <div class="ad-insight__top">
+      <nav class="ad-tabs glass" role="tablist" aria-label="AD 分析儀表板分頁">
+        <button
+          type="button"
+          role="tab"
+          class="ad-tabs__tab"
+          :class="{ active: activeTab === 'dashboard' }"
+          :aria-selected="activeTab === 'dashboard'"
+          @click="activeTab = 'dashboard'"
+        >
+          <GIcon name="dashboard" :size="16" />
+          <span>儀表板</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="ad-tabs__tab"
+          :class="{ active: activeTab === 'heatmap' }"
+          :aria-selected="activeTab === 'heatmap'"
+          @click="activeTab = 'heatmap'"
+        >
+          <GIcon name="activity" :size="16" />
+          <span>熱力圖</span>
+        </button>
+      </nav>
+    </div>
+
+    <AdDashboardTab v-if="activeTab === 'dashboard'" ref="dashRef" />
+    <AdHeatmapTab v-else ref="heatRef" />
+  </div>
+</template>
+
+<style scoped>
+.ad-insight__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.ad-insight__ai-slot {
+  display: inline-flex;
+  align-items: center;
+}
+.ad-tabs {
+  display: inline-flex;
+  padding: 4px;
+  gap: 4px;
+  border-radius: var(--radius-md);
+}
+.ad-tabs__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--dur) var(--ease);
+}
+.ad-tabs__tab:hover {
+  color: var(--text);
+}
+.ad-tabs__tab.active {
+  color: var(--on-primary);
+  background: var(--grad-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-tabs__tab {
+    transition: none;
+  }
+}
+</style>

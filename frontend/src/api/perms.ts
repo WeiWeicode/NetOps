@@ -17,6 +17,8 @@ export const NETOPS = {
   // TS-2 / TS-4:威脅特徵碼(清單、版本差異、命中比對、規則覆蓋)
   paSignaturePage: 'netops.pa-signature-page.read',
   paFiles: 'netops.pa-files.read',
+  // AV-4:AD 分析儀表板(儀表板 + 熱力圖;含姓名、部門個資只給網管,時段明細要 netops.ad-log.read,節點已 includes)
+  adInsight: 'netops.ad-insight.read',
   adEvents: 'netops.ad-events.read',
   adSearch: 'netops.ad-search.read',
   adFiles: 'netops.ad-files.read',

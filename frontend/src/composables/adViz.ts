@@ -31,7 +31,13 @@ import { API } from '@/api/perms';
 import type { SliceSource } from '@/api/slice';
 import { useJob } from './useJob';
 import { HIDDEN_FACTOR } from './usePolling';
-import { addDays, addMonths, dayStartMs, plusSeconds, spanDays, taipeiDay } from './vizTime';
+import { addDays, addMonths, clampSliceEnd, dayStartMs, spanDays, taipeiDay } from './vizTime';
+
+/** 特權群組異動相關事件 ID(對應後端 backend/src/infra/clickhouse/ad-charts.ts PRIV / adlog.js) */
+export const AD_PRIV_EVENT_IDS = '4727,4728,4729,4730,4731,4732,4733,4734,4735,4737,4754,4755,4756,4757,4758,1102,4794';
+/** 帳號異動事件 ID(對應後端 backend/src/infra/clickhouse/ad-reader.ts ACCOUNT_CHANGE_IDS) */
+export const AD_ACCOUNT_CHANGE_EVENT_IDS =
+  '4720,4722,4725,4726,4724,4738,4781,4767,4741,4743,4727,4731,4754,4728,4729,4732,4733,4756,4757,4704,4794';
 
 export type AdRangePreset = 'today' | '7d' | '30d' | 'custom';
 export const AD_INSIGHT_MAX_DAYS = 90;
@@ -274,7 +280,8 @@ export function latestSlotForWeekCell(
     if (cellDow === dow && d.getUTCHours() === hour) {
       const pad = (n: number) => String(n).padStart(2, '0');
       const start = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(hour)}:00:00+08:00`;
-      return { start, end: plusSeconds(start, 3600) };
+      const { end } = clampSliceEnd(start, 3600, nowMs);
+      return { start, end };
     }
   }
   return null;
@@ -525,9 +532,10 @@ export function useAdHeatmap(opts: UseAdHeatmapOptions = {}) {
           : granularity.value === 'month'
             ? 3600
             : 300;
+    const { end } = clampSliceEnd(cell.t, sec, now());
     return {
       start: cell.t,
-      end: plusSeconds(cell.t, sec),
+      end,
       metric: metric.value as AdSliceMetric,
     };
   }

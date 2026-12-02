@@ -13,7 +13,7 @@ import { can } from '@/api/gateway';
 import { heatmap, type HeatCell, type HeatGranularity, type HeatmapResponse, type PaHeatMetric } from '@/api/heatmap';
 import { API } from '@/api/perms';
 import type { SliceQuery } from '@/api/slice';
-import { addDays, addMonths, plusSeconds, taipeiDay } from './vizTime';
+import { addDays, addMonths, clampSliceEnd, taipeiDay } from './vizTime';
 
 export const METRIC_OPTIONS: readonly { value: PaHeatMetric; label: string; disabled?: boolean; hint?: string }[] = [
   { value: 'threat', label: '威脅等級' },
@@ -87,10 +87,11 @@ export function useHeatmap(opts: UseHeatmapOptions = {}) {
     return true;
   }
 
-  /** 格子 → 時段明細條件(威脅指標查威脅類;阻擋數只看非 allow;其他查 TRAFFIC) */
+  /** 格子 → 時段明細條件(威脅指標查威脅類;阻擋數只看非 allow;其他查 TRAFFIC;進行中時段截到現在) */
   function sliceQuery(cell: HeatCell): SliceQuery {
     const sec = data.value?.bucketSeconds ?? (granularity.value === 'year' ? 86400 : granularity.value === 'month' ? 3600 : 300);
-    const q: SliceQuery = { start: cell.t, end: plusSeconds(cell.t, sec), type: metric.value === 'threat' ? 'threat' : 'traffic' };
+    const { end } = clampSliceEnd(cell.t, sec, now());
+    const q: SliceQuery = { start: cell.t, end, type: metric.value === 'threat' ? 'threat' : 'traffic' };
     if (metric.value === 'deny') q.action = 'block';
     return q;
   }

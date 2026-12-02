@@ -63,6 +63,13 @@ vi.mock('@/ui/feedback', async (orig) => {
   const real = await orig<typeof import('@/ui/feedback')>();
   return { ...real, confirm: fb.confirm, toast: fb.toast };
 });
+// CR-05:mock 網段配對查詢,不連線 localhost:3000
+vi.mock('@/composables/useSegmentPairing', () => ({
+  useSegmentLookup: () => ({
+    available: false,
+    segmentOf: () => null,
+  }),
+}));
 
 const L = (name: string, department = '', device = '', deviceType = '') => ({ name, department, device, deviceType });
 const provide = { [IP_LABEL_KEY as symbol]: ipLabel };
@@ -471,6 +478,70 @@ describe('IP 對照表頁', () => {
     await input.trigger('change');
     await flushPromises();
     expect(api.preview).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it('AC-10 / CR-02 / CR-03 / CR-04:更新回報時間文案、輪詢連錯 3 次停止提示、缺單欄提示、關閉/確認匯入重設整份取代', async () => {
+    vi.useFakeTimers();
+    api.smartItStatus
+      .mockResolvedValueOnce(
+        statusObj({
+          pending: { id: 'sp-1', createdAt: '2026-12-02T07:00:05+08:00', trigger: 'schedule', counts: { added: 1, changed: 1, unchanged: 5, touched: 2, warnings: 0 }, stale: false },
+        }),
+      )
+      .mockRejectedValueOnce(new Error('network 1'))
+      .mockRejectedValueOnce(new Error('network 2'))
+      .mockRejectedValueOnce(new Error('network 3'));
+    api.smartItPending.mockResolvedValueOnce(pendingObj({ counts: { added: 1, changed: 1, unchanged: 5, touched: 2, warnings: 0 } }));
+
+    const w = await mountPage();
+    // AC-10:狀態區與待確認視窗同步用詞
+    expect(w.text()).toContain('僅更新最後回報時間 2 筆(不需確認)');
+    await button(w, '檢視差異')!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('僅更新最後回報時間(不需確認)');
+    await w.findAll('.g-modal button').find((b) => b.text() === '關閉')!.trigger('click');
+    await flushPromises();
+
+    // CR-03:只缺部門代號欄時精準組字;CR-04:關閉預覽後 importReplace 重設為 false
+    const replaceCheck = w.find('input[type="checkbox"]');
+    await replaceCheck.setValue(true);
+    expect((replaceCheck.element as HTMLInputElement).checked).toBe(true);
+    api.preview.mockResolvedValueOnce(
+      preview({
+        id: 'p-dept',
+        mode: 'replace',
+        fields: ['ip', 'employeeId', 'name', 'department', 'device', 'deviceType', 'note'],
+      }),
+    );
+    const input = w.find('input[type="file"]');
+    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.xlsx')], configurable: true });
+    await input.trigger('change');
+    await flushPromises();
+    expect(w.text()).toContain('此檔案沒有「部門代號」欄,部門代號不會變更。');
+    expect(w.text()).not.toContain('工號、部門代號不會變更');
+    await w.findAll('.g-modal button').find((b) => b.text() === '取消')!.trigger('click');
+    await flushPromises();
+    expect((replaceCheck.element as HTMLInputElement).checked).toBe(false);
+
+    // CR-02:SmartIT 輪詢遇錯不馬上停,連續失敗 3 次才停並提示「無法取得比對狀態,請重新整理」
+    api.smartItCompare.mockResolvedValueOnce(statusObj({ running: true }));
+    await button(w, '立即比對')!.trigger('click');
+    await flushPromises();
+    // 第 1 次失敗(run 立即執行):仍在輪詢中
+    expect(fb.toast.warning).not.toHaveBeenCalledWith('無法取得比對狀態,請重新整理');
+    expect(w.text()).toContain('比對中');
+    // 第 2 次失敗:仍在輪詢中
+    await vi.advanceTimersByTimeAsync(2100);
+    await flushPromises();
+    expect(fb.toast.warning).not.toHaveBeenCalledWith('無法取得比對狀態,請重新整理');
+    expect(w.text()).toContain('比對中');
+    // 第 3 次失敗:停止輪詢、解除比對中並顯示提示
+    await vi.advanceTimersByTimeAsync(2100);
+    await flushPromises();
+    expect(fb.toast.warning).toHaveBeenCalledWith('無法取得比對狀態,請重新整理');
+    expect(w.text()).toContain('無法取得比對狀態,請重新整理');
+    expect(w.text()).not.toContain('比對中');
     w.unmount();
   });
 });

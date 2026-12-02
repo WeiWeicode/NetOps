@@ -91,7 +91,9 @@ const smartItComparing = ref(false);
 const smartItModalOpen = ref(false);
 const smartItPendingData = shallowRef<SmartItPending | null>(null);
 const smartItPendingLoading = ref(false);
+const smartItPollFailed = ref(false);
 let wasRunning = false;
+let smartItPollErrors = 0;
 
 const smartItPendingCount = computed(() => {
   const p = smartItStatus.value?.pending;
@@ -102,9 +104,16 @@ const smartItPoller = usePolling(
   () => ipNames.smartItStatus(),
   (r) => {
     if (r instanceof Error) {
+      smartItPollErrors++;
+      if (smartItPollErrors < 3) return true;
       wasRunning = false;
+      smartItPollFailed.value = true;
+      if (smartItStatus.value) smartItStatus.value = { ...smartItStatus.value, running: false };
+      toast.warning('無法取得比對狀態,請重新整理');
       return false;
     }
+    smartItPollErrors = 0;
+    smartItPollFailed.value = false;
     const prevRunning = wasRunning;
     smartItStatus.value = r;
     wasRunning = r.running;
@@ -127,6 +136,8 @@ const smartItPoller = usePolling(
 async function loadSmartItStatus() {
   try {
     const r = await ipNames.smartItStatus();
+    smartItPollErrors = 0;
+    smartItPollFailed.value = false;
     smartItStatus.value = r;
     wasRunning = r.running;
     if (r.running) void smartItPoller.run();
@@ -138,6 +149,8 @@ async function loadSmartItStatus() {
 async function triggerSmartItCompare() {
   if (!canWrite.value || !smartItStatus.value?.enabled) return;
   smartItComparing.value = true;
+  smartItPollErrors = 0;
+  smartItPollFailed.value = false;
   try {
     const r = await ipNames.smartItCompare();
     smartItStatus.value = r;
@@ -346,10 +359,15 @@ const hasChanges = computed(() => {
   const c = preview.value?.counts;
   return !!c && c.added + c.changed + c.removed > 0;
 });
-const missingEmpOrDept = computed(() => {
+const missingEmpOrDeptText = computed(() => {
   const f = preview.value?.fields;
-  if (!f || !f.length) return false;
-  return !f.includes('employeeId') || !f.includes('deptCode');
+  if (!f || !f.length) return '';
+  const missing: string[] = [];
+  if (!f.includes('employeeId')) missing.push('工號');
+  if (!f.includes('deptCode')) missing.push('部門代號');
+  if (!missing.length) return '';
+  const joined = missing.join('、');
+  return `此檔案沒有「${joined}」欄,${joined}不會變更。`;
 });
 const isReplacePreview = computed(() => preview.value?.mode === 'replace');
 
@@ -375,6 +393,7 @@ async function confirmImport() {
     toast.success('已匯入對照表', summary);
     preview.value = null;
     previewOpen.value = false;
+    importReplace.value = false;
     await load(1);
     void loadSmartItStatus();
   } catch (e) {
@@ -383,9 +402,11 @@ async function confirmImport() {
     confirming.value = false;
   }
 }
-/** 關閉預覽(取消、Esc、右上角關閉;沒確認):丟棄伺服器上的預覽 */
+/** 關閉預覽(取消、Esc、右上角關閉;沒確認):丟棄伺服器上的預覽並恢復預設合併模式 */
 watch(previewOpen, (open) => {
-  if (open || !preview.value) return;
+  if (open) return;
+  importReplace.value = false;
+  if (!preview.value) return;
   const id = preview.value.id;
   preview.value = null;
   void ipNames.discard(id).catch(() => {});
@@ -457,7 +478,7 @@ function importFieldDiffs(c: ImportChange) {
             <span>最後成功比對:{{ smartItStatus.lastSuccessAt ? fmtTime(smartItStatus.lastSuccessAt) : '尚未比對' }}</span>
             <span v-if="smartItStatus.nextRunAt">下次排程:{{ fmtTime(smartItStatus.nextRunAt) }}</span>
             <span v-else-if="smartItStatus.scheduleAt">排程:每日 {{ smartItStatus.scheduleAt }}</span>
-            <span v-if="smartItStatus.lastResult?.counts.touched">上次自動更新回報時間 {{ fmtNum(smartItStatus.lastResult.counts.touched) }} 筆</span>
+            <span v-if="smartItStatus.lastResult?.counts.touched">僅更新最後回報時間 {{ fmtNum(smartItStatus.lastResult.counts.touched) }} 筆(不需確認)</span>
           </span>
           <span v-else class="small muted">主機尚未設定 SmartIT 資料庫連線,不影響對照表手動維護與檔案匯入。</span>
         </div>
@@ -473,6 +494,10 @@ function importFieldDiffs(c: ImportChange) {
           </GButton>
         </div>
       </div>
+
+      <GAlert v-if="smartItPollFailed" tone="warning" class="mt-sm">
+        無法取得比對狀態,請重新整理
+      </GAlert>
 
       <GAlert v-if="smartItStatus.enabled && smartItStatus.lastError" tone="danger" class="mt-sm">
         {{ smartItStatus.lastError.message }}({{ fmtTime(smartItStatus.lastError.at) }})
@@ -617,7 +642,7 @@ function importFieldDiffs(c: ImportChange) {
         <p class="small muted note">
           檔案共 {{ fmtNum(preview.total) }} 筆有效資料{{ preview.skipped ? `,已略過 ${preview.skipped} 列範例` : '' }}。留白的欄位不會變更;要清除請在表格中編輯。預覽保留到 {{ fmtTime(preview.expiresAt) }}。
         </p>
-        <GAlert v-if="missingEmpOrDept" tone="info">此檔案未包含工號或部門代號欄,工號、部門代號不會變更。</GAlert>
+        <GAlert v-if="missingEmpOrDeptText" tone="info">{{ missingEmpOrDeptText }}</GAlert>
         <GAlert v-if="preview.counts.removed" tone="warning">整份取代模式:檔案裡沒有的 {{ fmtNum(preview.counts.removed) }} 筆會被刪除,無法復原;若不需刪除請取消並改用「合併」模式。</GAlert>
         <GAlert v-if="!hasChanges && !preview.errors.length" tone="info">檔案內容和目前的對照表相同,不需要匯入。</GAlert>
         <GSegmented v-model="view" :options="viewOptions" size="sm" />

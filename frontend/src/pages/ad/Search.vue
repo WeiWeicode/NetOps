@@ -11,7 +11,7 @@ import { AD_EXPORT_MAX, AD_LEVEL, AD_SEARCH_MAX_DAYS, ad, adLog, type AdDays, ty
 import { describeError, download } from '@/api/gateway';
 import { fmtNum, fmtTime } from '@/api/format';
 import { collectDcOptions, fieldValidationError, isClickHouseUnavailable, isDcToken } from '@/composables/adEvents';
-import { cameFromApp, isEventIds, localToIso, pickQuery, toLocalInput } from '@/composables/searchQuery';
+import { isEventIds, localToIso, pickQuery, toLocalInput } from '@/composables/searchQuery';
 import { toast } from '@/ui';
 
 const PAGE_SIZE = 50;
@@ -161,8 +161,8 @@ onMounted(async () => {
   if (from) {
     // 只有日期時補上 00:00 / 23:59
     Object.assign(form, { from, to: toLocalInput(q.to || q.from, true) || toLocalInput(q.from, true) });
-    // 從總覽點選進來才自動查詢;外部連結只填條件
-    if (cameFromApp()) search();
+    // AC-07:帶條件參數(從儀表板點入或直接開深連結)且表單合法時自動查詢
+    if (!formError.value) search();
   } else {
     const day = meta.value?.days[0]?.day;
     if (day) Object.assign(form, { from: `${day}T00:00`, to: `${day}T23:59` });

@@ -21,6 +21,7 @@ const h = useAdHeatmap();
 const s = useAdSlice();
 
 const drawer = ref(false);
+const drawerOngoing = ref(false);
 const selectedTimeCell = ref<AdHeatCell | null>(null);
 const selectedKey = ref<string | null>(null);
 const weekHint = ref('');
@@ -139,8 +140,12 @@ function onSelectTime(cell: AdHeatCell) {
     toast.info('沒有時段明細權限', '需要「AD Log 明細查詢」權限才能開啟時段明細');
     return;
   }
+  const q = h.sliceQuery(cell);
+  const d = h.data.value;
+  const sec = d && d.granularity !== 'week' ? d.bucketSeconds : h.granularity.value === 'year' ? 86400 : h.granularity.value === 'month' ? 3600 : 300;
+  drawerOngoing.value = Date.parse(q.end) < Date.parse(cell.t) + sec * 1000;
   drawer.value = true;
-  void s.open(h.sliceQuery(cell));
+  void s.open(q);
 }
 
 function onSelectWeek(cell: AdHeatWeekCell) {
@@ -156,6 +161,7 @@ function onSelectWeek(cell: AdHeatWeekCell) {
     toast.info('找不到對應的最近時段');
     return;
   }
+  drawerOngoing.value = Date.parse(q.end) < Date.parse(q.start) + 3600_000;
   weekHint.value = `${AD_DOW_LABELS[cell.dow]} ${String(cell.hour).padStart(2, '0')}:00 最近一次時段`;
   drawer.value = true;
   void s.open(q);
@@ -341,6 +347,7 @@ defineExpose({ refresh: h.refresh, loading: h.loading });
       :cell="selectedTimeCell"
       :can-drill="canDrillSelected"
       :week-hint="weekHint"
+      :ongoing="drawerOngoing"
       :ai-perm="UI.adInsightAi"
       @drill="drillFromDrawer"
     />

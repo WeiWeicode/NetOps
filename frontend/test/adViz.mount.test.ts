@@ -24,7 +24,7 @@ import type {
 } from '@/api/adViz';
 import { ApiError } from '@/api/gateway';
 import { API, NETOPS } from '@/api/perms';
-import { buildAdSearchQuery, useAdSlice } from '@/composables/adViz';
+import { buildAdSearchQuery, useAdHeatmap, useAdSlice } from '@/composables/adViz';
 import { decideGuard } from '@/composables/guard';
 import { buildMenu, type MenuGroupDef, type MenuPage } from '@/composables/menu';
 import AdHeatmapGrid from '@/pages/ad/AdHeatmapGrid.vue';
@@ -491,12 +491,16 @@ describe('AV-4 AD 儀表板(C1–C11、C3 relation、null vs 0、防 XSS 與下�
     expect(text).toContain('只列前 5,000 個帳號');
     expect(text).toContain('只列前 200 個來源 IP');
 
-    // C3 全部 5 種 relation 標示 + 他人電腦醒目樣式
+    // C3 全部 5 種 relation 標示 + 他人電腦醒目樣式 + AC-12 長條圖圖例
     expect(text).toContain('他人電腦');
     expect(text).toContain('本人電腦');
     expect(text).toContain('對照表無工號');
     expect(text).toContain('未登記');
     expect(text).toContain('非工號帳號');
+    expect(w.find('.ad-c3-legend').exists()).toBe(true);
+    expect(w.find('.ad-c3-legend').text()).toContain('本人電腦 / 其他');
+    expect(w.find('.ad-c3-legend').text()).toContain('未登記');
+    expect(w.find('.ad-c3-legend').text()).toContain('他人電腦');
     expect(w.find('.ad-rel-wrap.is-prominent').exists()).toBe(true);
 
     // C4 反覆鎖定標示
@@ -817,6 +821,47 @@ describe('AV-4 AD 時段明細抽屜(202 輪詢與取消、source、409 / 404 / 
     expect(s.state.value).toBe('done');
     expect(s.source.value).toBe('cold');
 
+    w.unmount();
+  });
+
+  it('AC-05 / 自訂期間:AD 熱力圖進行中 5 分鐘格截到現在並於抽屜註明進行中;自訂期間改日期即套用', async () => {
+    const nowMs = Date.parse('2026-12-02T10:37:20+08:00');
+    const hm = useAdHeatmap({ granularity: 'day', date: '2026-12-02', immediate: false, now: () => nowMs });
+    const ongoingQ = hm.sliceQuery({
+      t: '2026-12-02T10:35:00+08:00',
+      v: 5,
+      level: 2,
+      tip: { total: 5, fail: 5, lockout: 0, priv: 0, accountChanges: 0, issue: 0, topFailSrc: null, topFailAccount: null },
+    });
+    expect(ongoingQ.end).toBe('2026-12-02T10:37:20+08:00');
+
+    mocks.adSlice.mockResolvedValueOnce({ kind: 'result', result: sampleSliceResult('hot') });
+    const s = useAdSlice();
+    await s.open(ongoingQ);
+    const dw = mount(AdSliceDrawer, {
+      props: { modelValue: true, slice: s, ongoing: true },
+      global: { plugins: [ui], stubs: { Teleport: true } },
+    });
+    await flush();
+    expect(dw.text()).toContain('進行中,資料到 10:37');
+    dw.unmount();
+
+    // 自訂期間改日期即套用
+    mocks.adInsight.mockResolvedValue(sampleInsight());
+    const w = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+    const customBtn = w.findAll('button[role="radio"]').find((b) => b.text().trim() === '自訂')!;
+    await customBtn.trigger('click');
+    await flush();
+    const fromInput = w.find('input[aria-label="開始日期"]');
+    const toInput = w.find('input[aria-label="結束日期"]');
+    await fromInput.setValue('2026-11-19');
+    await toInput.setValue('2026-11-25');
+    await flush();
+    expect(w.text()).toContain('2026-11-19 ~ 2026-11-25');
+    expect(mocks.adInsight).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: '2026-11-19', to: '2026-11-25' }),
+    );
     w.unmount();
   });
 });

@@ -209,7 +209,7 @@ async function doDiscard() {
         </div>
         <div role="listitem" class="stat">
           <span class="num big">{{ fmtNum(pending.counts.touched) }}</span>
-          <span class="small muted">已更新時間</span>
+          <span class="small muted">僅更新最後回報時間(不需確認)</span>
         </div>
       </div>
 

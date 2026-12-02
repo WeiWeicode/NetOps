@@ -12,7 +12,7 @@ import { toSliceQuery } from '@/composables/useChartPick';
 import { useHeatmap } from '@/composables/useHeatmap';
 import { useInsight } from '@/composables/useInsight';
 import { searchExtraOf, SliceTimeoutError, topLabelOf, useSlice } from '@/composables/useSlice';
-import { formatRange } from '@/composables/vizTime';
+import { clampSliceEnd, formatRange } from '@/composables/vizTime';
 import { heatmapResponse, sliceResult, threatInsight, trafficInsight } from '../mock/fixtures/viz';
 /** slice.get 的第二個參數(逾時與換條件時中止用) */
 const SIG = { signal: expect.any(AbortSignal) };
@@ -120,6 +120,10 @@ describe('useHeatmap', () => {
     const { h } = setup({ granularity: 'month', metric: 'deny' });
     await flush();
     expect(h.sliceQuery({ t: '2026-11-11T08:00:00+08:00' } as never)).toEqual({ start: '2026-11-11T08:00:00+08:00', end: '2026-11-11T09:00:00+08:00', type: 'traffic', action: 'block' });
+    // AC-05:目前進行中的時段(10:00–11:00,NOW=10:07:30)end 截到現在
+    expect(h.sliceQuery({ t: '2026-11-11T10:00:00+08:00' } as never)).toEqual({ start: '2026-11-11T10:00:00+08:00', end: '2026-11-11T10:07:30+08:00', type: 'traffic', action: 'block' });
+    expect(clampSliceEnd('2026-11-11T10:05:00+08:00', 300, NOW)).toEqual({ end: '2026-11-11T10:07:30+08:00', ongoing: true });
+    expect(clampSliceEnd('2026-11-11T08:00:00+08:00', 300, NOW)).toEqual({ end: '2026-11-11T08:05:00+08:00', ongoing: false });
     expect(h.canSlice.value).toBe(true);
     mocks.perms = new Set();
     const { h: h2 } = setup({ immediate: false });

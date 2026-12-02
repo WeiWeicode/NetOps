@@ -4,9 +4,13 @@
  *   - 兩個分頁:「儀表板」(C1–C11)與「熱力圖」(年 / 月 / 日 / 星期 × 小時 + 時段明細抽屜)
  *   - 權限節點:netops.ad-insight.read(僅網管 netops-admin,含姓名、部門個資);不將個資寫入網址或瀏覽器儲存
  *   - ECharts 只經由子元件 GEChart 動態載入(D40)
- *   - AV-3 AI 解析按鈕尚未實作,標題列右側已預留插槽位置
+ *   - AV-3 / AV-4 AI 功能:按鈕與每日摘要依權限 netops.ad-insight.ai(UI.adInsightAi)顯示
  */
 import { computed, ref } from 'vue';
+import type { ExplainInput } from '@/api/ai';
+import { can } from '@/api/gateway';
+import { UI } from '@/api/perms';
+import AiExplainPanel from '@/components/AiExplainPanel.vue';
 import AdDashboardTab from './AdDashboardTab.vue';
 import AdHeatmapTab from './AdHeatmapTab.vue';
 
@@ -16,11 +20,36 @@ const activeTab = ref<AdTab>('dashboard');
 const dashRef = ref<InstanceType<typeof AdDashboardTab> | null>(null);
 const heatRef = ref<InstanceType<typeof AdHeatmapTab> | null>(null);
 
+const canAi = computed(() => can(UI.adInsightAi));
+const aiOpen = ref(false);
+
 const activeLoading = computed(() =>
   activeTab.value === 'dashboard' ? Boolean(dashRef.value?.loading) : Boolean(heatRef.value?.loading),
 );
 
 const includesToday = computed(() => activeTab.value === 'dashboard' && Boolean(dashRef.value?.includesToday));
+
+const dashAiReady = computed(() => activeTab.value === 'dashboard' && Boolean(dashRef.value?.aiReady));
+
+const aiInput = computed<ExplainInput | null>(() => {
+  const r = dashRef.value?.range;
+  if (!r?.from || !r?.to) return null;
+  return {
+    kind: 'ad-insight',
+    params: {
+      from: r.from,
+      to: r.to,
+      includeMachine: Boolean(dashRef.value?.includeMachine),
+    },
+  };
+});
+
+const aiSubtitle = computed(() => {
+  const r = dashRef.value?.range;
+  if (!r?.from || !r?.to) return '';
+  const period = `${r.from}${r.to !== r.from ? ` ~ ${r.to}` : ''}`;
+  return dashRef.value?.includeMachine ? `${period} · 含電腦帳號` : period;
+});
 
 function refreshActive() {
   if (activeTab.value === 'dashboard') dashRef.value?.refresh();
@@ -38,8 +67,16 @@ function refreshActive() {
       <GButton size="sm" variant="secondary" icon="refresh" :loading="activeLoading" @click="refreshActive">
         重新整理
       </GButton>
-      <!-- AV-3 預留位置:日後 AI 摘要 / AI 解析按鈕放置於此 -->
-      <span class="ad-insight__ai-slot" data-slot="ai-actions-reserved" aria-hidden="true" />
+      <GButton
+        v-if="canAi && activeTab === 'dashboard'"
+        size="sm"
+        variant="primary"
+        icon="sparkles"
+        :disabled="!dashAiReady"
+        @click="aiOpen = true"
+      >
+        AI 摘要本期異常
+      </GButton>
     </GPageHeader>
 
     <!-- 分頁切換:儀表板 / 熱力圖 -->
@@ -72,6 +109,19 @@ function refreshActive() {
 
     <AdDashboardTab v-if="activeTab === 'dashboard'" ref="dashRef" />
     <AdHeatmapTab v-else ref="heatRef" />
+
+    <!-- AV-3:AD 儀表板 AI 摘要(開啟時自動開始;關閉時卸載中止串流) -->
+    <GModal v-if="canAi" v-model:open="aiOpen" title="AI 摘要本期異常" :subtitle="aiSubtitle" icon="sparkles" width="880px">
+      <AiExplainPanel
+        v-if="aiOpen"
+        :input="aiInput"
+        title="本期異常摘要"
+        start-label="開始摘要"
+        hint="只把儀表板的統計、排行與前一期比較（不是事件原文）送到公司內部的 AI 服務，不會傳到外部"
+        frame="plain"
+        auto-start
+      />
+    </GModal>
   </div>
 </template>
 

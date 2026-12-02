@@ -6,6 +6,7 @@
  * 串流開始前的錯誤(400 / 404 / 409 / 429)丟 ApiError;開始後的錯誤是 error 事件(呼叫端丟出 AiStreamError)。
  */
 import { ApiError, readCookie, redirectToLogin, refreshSession } from '@giganexus/web-kit';
+import type { AdSliceQuery } from './adViz';
 import { http, type ApiPath } from './gateway';
 import type { KbNote } from './kb';
 import type { SliceQuery } from './slice';
@@ -64,7 +65,7 @@ export function createSseParser() {
   };
 }
 
-/** 串流開始前的錯誤 → ApiError(同 gateway.ts download) */
+/** 串流開始前的錯誤 → ApiError(同 gateway.ts download;429 時補讀 Retry-After 標頭) */
 async function apiError(res: Response): Promise<ApiError> {
   let e: { code?: string; message?: string; requestId?: string; details?: unknown } = {};
   try {
@@ -72,7 +73,15 @@ async function apiError(res: Response): Promise<ApiError> {
   } catch {
     // 非 JSON 錯誤
   }
-  return new ApiError(res.status, e.code ?? `HTTP_${res.status}`, e.message ?? res.statusText, e.requestId ?? res.headers.get('X-Request-Id'), e.details);
+  let details = e.details;
+  if (res.status === 429) {
+    const retryHeader = Number(res.headers.get('Retry-After'));
+    if (Number.isFinite(retryHeader) && retryHeader > 0) {
+      const obj = details && typeof details === 'object' && !Array.isArray(details) ? (details as Record<string, unknown>) : null;
+      if (!obj || !Number(obj.retryAfter)) details = { ...(obj ?? {}), retryAfter: retryHeader };
+    }
+  }
+  return new ApiError(res.status, e.code ?? `HTTP_${res.status}`, e.message ?? res.statusText, e.requestId ?? res.headers.get('X-Request-Id'), details);
 }
 
 /**
@@ -170,7 +179,13 @@ export type ExplainInput =
   /** PR-5:PA 安全規則排序 AI 判讀(後端依目前快照自己算檢查結果;只送檢查項目與相關規則,不送 IP 對照名稱) */
   | { kind: 'pa-policy'; params: { unusedDays?: number } }
   /** TS-3:PA 威脅特徵碼 AI 摘要(只送統計與前 50 筆新增高危特徵,不含 IP、姓名與原始 log) */
-  | { kind: 'pa-signature'; params: { days?: 7 | 30 | 90 } };
+  | { kind: 'pa-signature'; params: { days?: 7 | 30 | 90 } }
+  /** AV-3:AD 儀表板 AI 摘要(同 GET /ad/insight 條件) */
+  | { kind: 'ad-insight'; params: { from: string; to: string; includeMachine?: boolean } }
+  /** AV-3:AD 單一帳號 AI 解析(期間內登入失敗 / 鎖定彙整,不送事件原文) */
+  | { kind: 'ad-account'; params: { account: string; from: string; to: string } }
+  /** AV-3:AD 熱力圖 / 儀表板時段明細 AI 解讀(同 GET /ad/slice 條件,不送事件列) */
+  | { kind: 'ad-slice'; params: AdSliceQuery };
 
 /** AC6 安全事件 meta.types:四類各自的筆數與狀態 */
 export interface ExplainEventType {
@@ -196,13 +211,13 @@ export interface ExplainCell {
 
 /** AI 解讀的 meta 事件(docs/API.md §10.3) */
 export interface ExplainMeta {
-  kind: 'slice' | 'insight' | 'threat' | 'heatmap' | 'events' | 'pa-policy' | 'pa-signature';
+  kind: 'slice' | 'insight' | 'threat' | 'heatmap' | 'events' | 'pa-policy' | 'pa-signature' | 'ad-insight' | 'ad-account' | 'ad-slice';
   model: string;
   source: 'clickhouse' | 'pa-policy' | 'pa-signature';
-  /** 資料落在已知缺口(對帳發現少資料) */
+  /** 資料落在已知缺口(對帳發現少資料)或 AD 原始事件保留期限 / 截斷限制 */
   partial: boolean;
-  /** false = 尚未完成每日 FTP 對帳 */
-  gapsKnown: boolean;
+  /** false = 尚未完成每日 FTP 對帳(PA 用;AD 不帶此欄) */
+  gapsKnown?: boolean;
   contextChars: number;
   /** 資料太多,後面的排行沒有送 */
   clipped: boolean;
@@ -257,11 +272,34 @@ export interface ExplainMeta {
   hitsAvailable?: boolean;
   appsAvailable?: boolean;
   coverageAvailable?: boolean;
+  /** AV-3 ad-insight / ad-account / ad-slice */
+  includeMachine?: boolean;
+  rawFrom?: string;
+  account?: string;
+  fails?: number;
+  lockouts?: number;
+  countsLowerBound?: boolean;
+  truncated?: boolean;
+  total?: number;
 }
 
-/** AC7 每日摘要(GET /ai/daily-summary;docs/API.md §10.4) */
+/** AC7 / AV-3 每日摘要(GET /ai/daily-summary、GET /ai/ad-daily-summary;docs/API.md §10.4) */
 export type DailySummaryState = 'disabled' | 'waiting' | 'running' | 'retrying' | 'done' | 'failed';
-export interface DailySummaryRecord {
+export interface PaDailySummaryCounts {
+  sessions: number | null;
+  threat: number | null;
+  url: number | null;
+  data: number | null;
+  wildfire: number | null;
+}
+export interface AdDailySummaryCounts {
+  fail: number | null;
+  lockout: number | null;
+  priv: number | null;
+  accountChanges: number | null;
+  issue: number | null;
+}
+export interface DailySummaryRecord<C = PaDailySummaryCounts> {
   day: string;
   state: 'done' | 'failed';
   tries: number;
@@ -272,25 +310,29 @@ export interface DailySummaryRecord {
     partial: boolean;
     clipped: boolean;
     contextChars: number;
-    counts: { sessions: number | null; threat: number | null; url: number | null; data: number | null; wildfire: number | null };
+    counts: C;
   } | null;
   error: { code: string; message: string } | null;
 }
-export interface DailySummaryStatus {
+export interface DailySummaryStatus<C = PaDailySummaryCounts> {
   enabled: boolean;
   at: string | null;
   /** 今天要產生的日子(前一天) */
   target: string;
   state: DailySummaryState;
   error: { code: string; message: string } | null;
-  summary: DailySummaryRecord | null;
+  summary: DailySummaryRecord<C> | null;
   days: { day: string; state: 'done' | 'failed' }[];
 }
+export type AdDailySummaryRecord = DailySummaryRecord<AdDailySummaryCounts>;
+export type AdDailySummaryStatus = DailySummaryStatus<AdDailySummaryCounts>;
 
 export const ai = {
   status: () => http.get<AiStatus>('/api/netops/ai/status'),
   /** AC7 每日摘要:不帶 day = 最近一份完成的摘要 */
   dailySummary: (day?: string) => http.get<DailySummaryStatus>('/api/netops/ai/daily-summary', day ? { query: { day } } : undefined),
+  /** AV-3 AD 每日摘要:不帶 day = 最近一份完成的摘要 */
+  adDailySummary: (day?: string) => http.get<AdDailySummaryStatus>('/api/netops/ai/ad-daily-summary', day ? { query: { day } } : undefined),
   /** 期間分析:from / to 為 YYYY-MM-DD */
   analyze: (body: { from: string; to: string; think: boolean; question: string }, onEvent: (e: SseEvent) => void, signal?: AbortSignal) =>
     streamPost('/api/netops/ai/analyses', body, onEvent, signal),

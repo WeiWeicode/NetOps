@@ -83,6 +83,8 @@ defineExpose({ start: run, stop: x.stop });
     <GAlert v-for="n in x.notices.value" :key="n.text" :tone="n.tone">{{ n.text }}</GAlert>
     <GAlert v-if="x.error.value" tone="danger">{{ x.error.value }}</GAlert>
 
+    <slot name="meta" :meta="x.meta.value" :running="x.running.value" />
+
     <div v-if="x.text.value" class="ai-explain__result" tabindex="0" :aria-label="`${title}的回答`">
       <AiMarkdown :text="x.text.value" />
       <p v-if="x.truncated.value" class="xs c-warning">回答超過長度上限或連線中斷,內容可能不完整</p>

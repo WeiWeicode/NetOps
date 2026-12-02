@@ -62,6 +62,12 @@ permissions:
   # AV-4 AD 分析儀表板(儀表板 + 熱力圖):含姓名、部門個資(同 IP 對照表 AC3 規則),只給 netops-admin 網管,netops-viewer 不列;
   # 時段明細抽屜需要 netops.ad-log.read,一併 includes
   - { code: netops.ad-insight.read, name: AD 分析儀表板, kind: menu, parent: netops.group.ad, sort: 5, includes: [netops.ad.read, netops.ad-log.read] }
+  # AV-3 AD AI 解析(POST /ai/explanations kind ad-insight / ad-account / ad-slice、GET /ai/ad-daily-summary):送 AI 的資料含帳號、姓名、部門(Q6),
+  #   按鈕只給 netops-admin;資料範圍是 AD 儀表板與時段明細的統計 + 知識庫筆記,綁 netops.ad.read、netops.ad-log.read、netops.kb.read
+  # 注意(需求方 2026-12-02 接受):上面兩個節點的「只給網管」目前只在選單 / 按鈕層。BFF 每支 API 只檢查一個 x-permission,
+  #   netops-viewer 經 netops.ad.read、netops.ad-log.read(AD 事件總覽、明細查詢)與 netops.ai.use(PA AI 按鈕、AD AI 問答)
+  #   仍可直接呼叫 AD 圖表 API(/ad/insight、/ad/heatmap、/ad/slice,含姓名、部門)與 AD AI API(/ai/explanations 的 ad-* kind、/ai/ad-daily-summary)
+  - { code: netops.ad-insight.ai, name: AI 摘要 / 解析帳號 / 解讀時段, kind: button, parent: netops.ad-insight.read, sort: 10, includes: [netops.ai.use, netops.ad.read, netops.ad-log.read, netops.kb.read] }
   - { code: netops.ad-events.read, name: AD 事件總覽, kind: menu, parent: netops.group.ad, sort: 10, includes: [netops.ad.read] }
   - { code: netops.ad-search.read, name: Log 明細查詢, kind: menu, parent: netops.group.ad, sort: 20, includes: [netops.ad-log.read] }
   - { code: netops.ad-files.read, name: FTP Log 檔案, kind: menu, parent: netops.group.ad, sort: 30, includes: [netops.ftp.read] }
@@ -125,6 +131,8 @@ roles:
       - netops.pa-files.manage
       # AV-4:AD 分析儀表板(含姓名、部門個資,只給網管)
       - netops.ad-insight.read
+      # AV-3:AD AI 解析(含姓名、部門,只給網管)
+      - netops.ad-insight.ai
       - netops.ad-events.read
       - netops.ad-search.read
       - netops.ad-files.read

@@ -70,7 +70,7 @@ export interface AiDeps {
   hourly?: { sources: HourlySources; store: HourlyInsightStore; now?: () => number };
 }
 
-export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ daily: DailySummaryScheduler }> {
+export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ daily: DailySummaryScheduler; adDaily: DailySummaryScheduler }> {
   const { config, traffic, events, ad, kb, ftp, paStore } = deps;
   const cfg = config.ai;
   const fetchImpl = deps.fetch ?? fetch;
@@ -223,8 +223,21 @@ export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ 
     now: deps.now,
     signal: dailyAbort.signal,
   });
+  // AV-3:AD 每日摘要(同 AC7 的排程與開關 NETOPS_AI_DAILY_SUMMARY;要有 AD 圖表資料來源);
+  //   在 PA 每日摘要之後(PA 產生中時等下一輪),兩份不同時佔用 AI 主機
+  const adDaily = createDailySummary({
+    enabled: cfg.dailySummary && Boolean(llm) && Boolean(deps.daily?.autoRecon) && Boolean(deps.explain?.adInsight),
+    at: config.reconAt,
+    generate: (day) => ai.adDailySummary(day, dailyAbort.signal),
+    store: { saveAiDaily: (day, v) => paStore.saveAdAiDaily(day, v), readAiDaily: (day) => paStore.readAdAiDaily(day), listAiDaily: () => paStore.listAdAiDaily() },
+    ready: () => (deps.daily?.syncReady() ?? true) && daily.status().state !== 'running',
+    log: app.log,
+    now: deps.now,
+    signal: dailyAbort.signal,
+    label: 'AD AI 每日摘要',
+  });
   const hub = createSseHub(app, { maxStreams: cfg.maxStreams, maxPerUser: cfg.maxStreamsPerUser, heartbeatMs: deps.heartbeatMs });
-  await app.register(aiRoutes, { ai, hub, daily });
+  await app.register(aiRoutes, { ai, hub, daily, adDaily });
   // WR-3:每整點分析上一小時(背景,不等結果);手動執行走 SSE
   const hourlyAbort = new AbortController();
   const hourly = createHourlyInsight({
@@ -246,5 +259,5 @@ export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ 
   });
   await app.register(hourlyRoutes, { hourly, hub });
   await app.register(kbAiRoutes, { kb, vector, learner, learnHour: cfg.ipLearn.hour, learnDefaults: { days: cfg.ipLearn.days, max: cfg.ipLearn.max }, log });
-  return { daily };
+  return { daily, adDaily };
 }

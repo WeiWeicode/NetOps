@@ -64,6 +64,21 @@ import type { AiRef } from '../pa-policy/check.js';
 import { verifyAnswer } from '../pa-policy/verify.js';
 import type { PaSignatureForAi } from '../pa-signature/ai.js';
 import type { SigDays } from '../pa-signature/core.js';
+import type { AdAccountActivity, AdAccountQuery, AdInsightQuery } from '../ad-viz/dashboard.js';
+import type { AdSliceQuery, AdSliceResult } from '../ad-viz/heat.js';
+import { adUnavailable } from '../ad-viz/link.js';
+import {
+  AD_ACCOUNT_TASK,
+  AD_DAILY_TASK,
+  AD_EXPLAIN_PROMPT,
+  AD_INSIGHT_TASK,
+  AD_SLICE_TASK,
+  adAccountContext,
+  adDailyContext,
+  adInsightContext,
+  adSliceContext,
+  type AdInsightForAi,
+} from './core/ad-explain.js';
 
 /** 語意搜尋(kb/core/vector.js searchVectors) */
 export interface VectorSearch {
@@ -120,6 +135,12 @@ export interface ExplainSources {
   paPolicy?: (q: PaPolicyParams) => Promise<PaPolicyForAi>;
   /** TS-3:PA 威脅特徵碼 AI 摘要(只送統計與前 50 筆新增高危特徵,不含 IP、姓名與原始 log) */
   paSignature?: (q: PaSignatureParams) => Promise<PaSignatureForAi>;
+  /** AV-3:AD 儀表板(同 GET /ad/insight 的快取;姓名、部門在回應前連動) */
+  adInsight?: (q: AdInsightQuery) => Promise<AdInsightForAi>;
+  /** AV-3:單一帳號期間內的登入失敗 / 鎖定彙整(不含訊息原文) */
+  adAccount?: (q: AdAccountQuery) => Promise<AdAccountActivity>;
+  /** AV-3:同 AdHeatService.slice(200 = 結果,202 = 工作狀態) */
+  adSlice?: (owner: string, q: AdSliceQuery, waitMs: number) => Promise<{ status: 200 | 202; body: unknown }>;
 }
 export type PaPolicyParams = { unusedDays?: number };
 export type PaSignatureParams = { days?: SigDays };
@@ -146,7 +167,10 @@ export type ExplainInput =
   | { kind: 'heatmap'; params: HeatmapParams }
   | { kind: 'events'; params: EventsParams }
   | { kind: 'pa-policy'; params: PaPolicyParams }
-  | { kind: 'pa-signature'; params: PaSignatureParams };
+  | { kind: 'pa-signature'; params: PaSignatureParams }
+  | { kind: 'ad-insight'; params: AdInsightQuery }
+  | { kind: 'ad-account'; params: AdAccountQuery }
+  | { kind: 'ad-slice'; params: AdSliceQuery };
 /** 時段明細工作最多等多久(工作本身 120 秒逾時;再加排隊的餘裕) */
 export const EXPLAIN_SLICE_WAIT_MS = 180_000;
 /** 等時段明細工作時每次等多久 */
@@ -510,7 +534,10 @@ export function createAiService(deps: {
     | { kind: 'heatmap'; data: HeatmapForAi }
     | { kind: 'events'; data: EventsForAi }
     | { kind: 'pa-policy'; unusedDays: number; data: PaPolicyForAi }
-    | { kind: 'pa-signature'; days: SigDays; data: PaSignatureForAi };
+    | { kind: 'pa-signature'; days: SigDays; data: PaSignatureForAi }
+    | { kind: 'ad-insight'; data: AdInsightForAi }
+    | { kind: 'ad-account'; data: AdAccountActivity }
+    | { kind: 'ad-slice'; owner: string; params: AdSliceQuery; first: { status: 200 | 202; body: unknown } };
 
   const noSource = () => new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'PA log 資料庫(ClickHouse)暫時無法使用,請稍後再試');
 
@@ -547,6 +574,19 @@ export function createAiService(deps: {
       const days = input.params.days ?? 30;
       return { kind: 'pa-signature', days, data: await src.paSignature({ days }) };
     }
+    // AV-3 AD:AD 圖表的 ClickHouse 未設定時 503(訊息同 AD 圖表)
+    if (input.kind === 'ad-insight') {
+      if (!src?.adInsight) throw adUnavailable();
+      return { kind: 'ad-insight', data: await src.adInsight(input.params) };
+    }
+    if (input.kind === 'ad-account') {
+      if (!src?.adAccount) throw adUnavailable();
+      return { kind: 'ad-account', data: await src.adAccount(input.params) };
+    }
+    if (input.kind === 'ad-slice') {
+      if (!src?.adSlice) throw adUnavailable();
+      return { kind: 'ad-slice', owner, params: input.params, first: await src.adSlice(owner, input.params, 0) };
+    }
     if (input.kind === 'events') {
       const q = dayRange(input.params);
       if (!src?.events) throw noSource();
@@ -569,7 +609,12 @@ export function createAiService(deps: {
   }
 
   /** 時段明細結果:工作還在查時每 2 秒再取一次(同一個工作),最多 EXPLAIN_SLICE_WAIT_MS;使用者中斷時回 null */
-  async function sliceResult(s: SseStream, ctx: Extract<ExplainCtx, { kind: 'slice' }>): Promise<{ result: SliceForAi; waited: boolean } | null> {
+  async function sliceResult<T = SliceForAi>(
+    s: SseStream,
+    ctx: { first: { status: 200 | 202; body: unknown } },
+    /** 再取一次同一個工作(PA / AD 時段明細各自傳入) */
+    poll: (waitMs: number) => Promise<{ status: 200 | 202; body: unknown }>,
+  ): Promise<{ result: T; waited: boolean } | null> {
     let r = ctx.first;
     let waited = false;
     const t0 = Date.now();
@@ -581,9 +626,9 @@ export function createAiService(deps: {
       if (Date.now() - t0 > EXPLAIN_SLICE_WAIT_MS) throw new AppError(504, 'NETOPS_JOB_TIMEOUT', '時段明細查詢超過時間上限,請縮短時段後再試');
       if (!waited) s.send('scan', { label: '查詢時段明細', source: 'clickhouse', step: 'slice', waiting: true });
       waited = true;
-      r = await deps.explain!.slice!(ctx.owner, ctx.params, SLICE_POLL_MS);
+      r = await poll(SLICE_POLL_MS);
     }
-    return s.signal.aborted ? null : { result: r.body as SliceForAi, waited };
+    return s.signal.aborted ? null : { result: r.body as T, waited };
   }
 
   async function explain(s: SseStream, input: { think: boolean }, ctx: ExplainCtx) {
@@ -673,8 +718,9 @@ ${d.text}`,
       ]);
       return;
     }
+    if (ctx.kind === 'ad-insight' || ctx.kind === 'ad-account' || ctx.kind === 'ad-slice') return explainAd(s, input, ctx);
     if (ctx.kind === 'slice') {
-      const got = await sliceResult(s, ctx);
+      const got = await sliceResult(s, ctx, (w) => deps.explain!.slice!(ctx.owner, ctx.params, w));
       if (!got) return;
       const r = got.result;
       ({ text, clipped } = sliceContext(r));
@@ -728,10 +774,79 @@ ${d.text}`,
     ]);
   }
 
-  /* ───────── AC7 每日摘要(排程呼叫,不經 SSE) ───────── */
+  /**
+   * AV-3 AD 解析:只送統計與彙整、帳號、IP、姓名、部門(Q6),不送訊息原文;
+   * 系統提示用 AD 版,另附 IP 對照(來源 IP 的持有者)與知識庫筆記(同 PA 解讀)
+   */
+  async function explainAd(s: SseStream, input: { think: boolean }, ctx: Extract<ExplainCtx, { kind: 'ad-insight' | 'ad-account' | 'ad-slice' }>) {
+    const llm = llmOf();
+    let text: string;
+    let clipped: boolean;
+    let task: string;
+    let info: Record<string, unknown>;
+    if (ctx.kind === 'ad-slice') {
+      const got = await sliceResult<AdSliceResult>(s, ctx, (w) => deps.explain!.adSlice!(ctx.owner, ctx.params, w));
+      if (!got) return;
+      const r = got.result;
+      ({ text, clipped } = adSliceContext(r));
+      task = AD_SLICE_TASK;
+      info = { kind: 'ad-slice', start: r.start, end: r.end, sliceSource: r.source, total: r.summary.total, partial: false, waited: got.waited };
+    } else if (ctx.kind === 'ad-account') {
+      const a = ctx.data;
+      ({ text, clipped } = adAccountContext(a));
+      task = AD_ACCOUNT_TASK;
+      // meta 不回姓名(畫面已有);只回帳號與次數
+      info = { kind: 'ad-account', account: a.account, from: a.from, to: a.to, fails: a.fails, lockouts: a.lockouts, countsLowerBound: a.countsLowerBound, rawFrom: a.rawFrom, partial: a.rawPartial || a.truncated, truncated: a.truncated };
+    } else {
+      const d = ctx.data;
+      ({ text, clipped } = adInsightContext(d));
+      task = AD_INSIGHT_TASK;
+      info = { kind: 'ad-insight', from: d.from, to: d.to, includeMachine: d.includeMachine, rawFrom: d.coverage.rawFrom, partial: d.coverage.rawPartial, prev: d.kpi.prev !== null };
+    }
+    const model = await llm.model();
+    const kbNotes = await notes({ ips: ipsInText(text, 50), text, query: '' });
+    s.send('meta', { ...info, model, source: 'clickhouse', contextChars: text.length, clipped, notes: kbNotes.used, vectorError: kbNotes.vectorError });
+    if (s.signal.aborted) return;
+    await streamAnswer(s, llm, input.think, [
+      { role: 'system', content: AD_EXPLAIN_PROMPT },
+      { role: 'user', content: `${task}\n\n---\n以下是系統查到的資料：\n\n${text}${deps.ipNames?.(text) ?? ''}${kbSection(kbNotes)}` },
+    ]);
+  }
 
   /** 每日摘要的模型回答上限(字元;超過截斷) */
   const DAILY_TEXT_MAX = 20000;
+  const capDaily = (answer: string) => (answer.length > DAILY_TEXT_MAX ? `${answer.slice(0, DAILY_TEXT_MAX)}\n\n（回答過長，已截斷）` : answer);
+
+  /** AV-3 AD 每日摘要:前一天的 AD 儀表板(同 ad-insight)→ 模型(不經 SSE,排程呼叫);取不到資料時丟出(排程記失敗並重試) */
+  async function adDailySummary(day: string, signal?: AbortSignal): Promise<DailySummaryResult> {
+    const llm = llmOf();
+    const src = deps.explain;
+    if (!src?.adInsight) throw adUnavailable();
+    const d = await src.adInsight({ from: day, to: day });
+    const { text, clipped } = adDailyContext(day, d);
+    const kbNotes = await notes({ ips: ipsInText(text, 50), text, query: '' });
+    const model = await llm.model();
+    const answer = await llm.chatOnce({
+      messages: [
+        { role: 'system', content: AD_EXPLAIN_PROMPT },
+        { role: 'user', content: `${AD_DAILY_TASK}\n\n---\n以下是系統查到的資料：\n\n${text}${deps.ipNames?.(text) ?? ''}${kbSection(kbNotes)}` },
+      ],
+      maxTokens: 3000,
+      signal,
+    });
+    if (!answer.trim()) throw new AppError(502, 'NETOPS_AI_EMPTY', 'AI 沒有回答內容');
+    return {
+      text: capDaily(answer),
+      model,
+      partial: d.coverage.rawPartial || d.kpi.prev === null,
+      clipped,
+      contextChars: text.length,
+      counts: { fail: d.kpi.fail, lockout: d.kpi.lockout, priv: d.kpi.priv, accountChanges: d.kpi.accountChanges, issue: d.kpi.issue },
+    };
+  }
+
+  /* ───────── AC7 每日摘要(排程呼叫,不經 SSE) ───────── */
+
 
   /**
    * 產生某一天(YYYY-MM-DD)的每日摘要:前一天的流量(儀表板快取 + 前一天比較)與四類安全事件(總覽快取)。
@@ -792,7 +907,7 @@ ${d.text}`,
       !traffic.data.coverage.gapsKnown ||
       events.types.some((t) => t.overview && (t.overview.partial || t.overview.missing > 0 || t.overview.topsState !== 'ok'));
     return {
-      text: answer.length > DAILY_TEXT_MAX ? `${answer.slice(0, DAILY_TEXT_MAX)}\n\n（回答過長，已截斷）` : answer,
+      text: capDaily(answer),
       model,
       partial,
       clipped,
@@ -832,6 +947,6 @@ ${d.text}`,
     }
   }
 
-  return { source, enabled: () => Boolean(deps.llm), requireEnabled: () => void llmOf(), prepareAnalysis, analyze, prepareQuestion, ask, prepareExplanation, explain, dailySummary, status, summarize };
+  return { source, enabled: () => Boolean(deps.llm), requireEnabled: () => void llmOf(), prepareAnalysis, analyze, prepareQuestion, ask, prepareExplanation, explain, dailySummary, adDailySummary, status, summarize };
 }
 

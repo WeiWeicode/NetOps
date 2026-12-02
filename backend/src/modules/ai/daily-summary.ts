@@ -30,8 +30,11 @@ export interface DailySummaryResult {
   /** 送給模型的資料超過上限,後面的排行已省略 */
   clipped: boolean;
   contextChars: number;
-  /** 前一天的流量連線數與四類安全事件筆數(畫面顯示用,不含 IP) */
-  counts: { sessions: number | null; threat: number | null; url: number | null; data: number | null; wildfire: number | null };
+  /**
+   * 畫面顯示用的筆數(不含 IP):PA 為前一天的流量連線數與四類安全事件筆數 { sessions, threat, url, data, wildfire };
+   * AD(AV-3)為 { fail, lockout, priv, accountChanges, issue }
+   */
+  counts: Record<string, number | null>;
 }
 
 /** 存檔內容(palogs/ai-daily/YYYYMMDD.json) */
@@ -101,6 +104,7 @@ export function createDailySummary({
   log,
   now = Date.now,
   signal,
+  label = 'AI 每日摘要',
 }: {
   /** NETOPS_AI_DAILY_SUMMARY 開著、有 LLM_URL、有自動對帳 */
   enabled: boolean;
@@ -115,6 +119,8 @@ export function createDailySummary({
   now?: () => number;
   /** 服務關閉時中斷:中斷造成的失敗不算次數、不存檔(下次啟動重做) */
   signal?: AbortSignal;
+  /** 日誌用的名稱(AV-3 AD 每日摘要共用本排程) */
+  label?: string;
 }): DailySummaryScheduler {
   let memDay = '';
   let tries = 0;
@@ -149,7 +155,7 @@ export function createDailySummary({
       const result = await generate(day);
       store.saveAiDaily(compact(day), { day, state: 'done', tries, at: new Date(now()).toISOString(), result, error: null } satisfies DailySummaryRecord);
       lastError = null;
-      log.info({ day, tries, partial: result.partial, chars: result.text.length }, 'AI 每日摘要已產生');
+      log.info({ day, tries, partial: result.partial, chars: result.text.length }, `${label}已產生`);
     } catch (err) {
       if (signal?.aborted) {
         tries--;
@@ -162,11 +168,11 @@ export function createDailySummary({
         try {
           store.saveAiDaily(compact(day), { day, state: 'failed', tries, at: new Date(lastFailMs).toISOString(), result: null, error: lastError } satisfies DailySummaryRecord);
         } catch (e) {
-          log.warn({ day, code: (e as { code?: unknown }).code }, 'AI 每日摘要:失敗紀錄存檔失敗');
+          log.warn({ day, code: (e as { code?: unknown }).code }, `${label}:失敗紀錄存檔失敗`);
         }
-        log.warn({ day, tries, code: lastError.code }, 'AI 每日摘要重試後仍失敗,今天不再自動產生');
+        log.warn({ day, tries, code: lastError.code }, `${label}重試後仍失敗,今天不再自動產生`);
       } else {
-        log.warn({ day, tries, code: lastError.code }, 'AI 每日摘要產生失敗,稍後重試一次');
+        log.warn({ day, tries, code: lastError.code }, `${label}產生失敗,稍後重試一次`);
       }
     } finally {
       running = false;
@@ -174,7 +180,7 @@ export function createDailySummary({
   }
 
   function kick() {
-    run().catch((err: unknown) => log.warn({ code: (err as { code?: unknown }).code }, 'AI 每日摘要發生錯誤'));
+    run().catch((err: unknown) => log.warn({ code: (err as { code?: unknown }).code }, `${label}發生錯誤`));
   }
 
   function status(day?: string): DailySummaryStatus {

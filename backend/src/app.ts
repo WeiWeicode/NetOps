@@ -93,6 +93,8 @@ declare module 'fastify' {
     ipNames: IpNameService;
     /** AI 每日摘要排程(AC7) */
     aiDaily: DailySummaryScheduler;
+    /** AV-3 AD AI 每日摘要排程 */
+    adAiDaily: DailySummaryScheduler;
   }
   interface FastifyRequest {
     identity: GatewayIdentity | null;
@@ -304,12 +306,15 @@ export async function buildApp(
   });
   // AC7:AI 每日摘要在 registerAi 建立(下面);對帳每一輪、每日同步之後在背景觸發,不等 AI 回答(AI 主機無法使用不影響對帳與同步)
   let aiDaily: { kick(): void } | null = null;
+  // AV-3:AD AI 每日摘要(PA 每日摘要之後;PA 產生中時等下一輪)
+  let adAiDaily: { kick(): void } | null = null;
   // AD-3:AD 對帳在每日同步(含 AD 匯入)之後;錯誤只寫日誌
   let adRecon: { run(): Promise<void> } | null = null;
   const afterRecon = async () => {
     await daily.run();
     await adRecon?.run().catch((err) => app.log.warn({ err: (err as Error).name }, '[AD 對帳] 失敗'));
     aiDaily?.kick();
+    adAiDaily?.kick();
   };
   // 對帳發現缺口時自動送補漏(需求方 2026-11-13 決定;NETOPS_RECON_AUTO_BACKFILL=0 關閉)
   const recon =
@@ -389,9 +394,11 @@ export async function buildApp(
   const adCharts = deps.ad?.charts !== undefined ? deps.ad.charts : config.clickhouse ? createAdChartReader(config.clickhouse) : null;
   const adCold = deps.ad?.cold !== undefined ? deps.ad.cold : config.clickhouseCold ? createAdColdSlice(createColdFileClient(config.clickhouseCold), app.log) : null;
   const adLinker = { linkAccount: app.ipNames.linkAccount, lookup: app.ipNames.lookup };
+  const adInsightSvc = createAdInsightService({ reader: adCharts, cache, linker: adLinker, rawTtlDays: config.ad.ttlDays, log: app.log, now: deps.ad?.now });
+  const adHeatSvc = createAdHeatService({ reader: adCharts, cache, linker: adLinker, rawTtlDays: config.ad.ttlDays, cold: adCold, coldLock, log: app.log, now: deps.ad?.now });
   await app.register(adVizRoutes, {
-    insight: createAdInsightService({ reader: adCharts, cache, linker: adLinker, rawTtlDays: config.ad.ttlDays, log: app.log, now: deps.ad?.now }),
-    heat: createAdHeatService({ reader: adCharts, cache, linker: adLinker, rawTtlDays: config.ad.ttlDays, cold: adCold, coldLock, log: app.log, now: deps.ad?.now }),
+    insight: adInsightSvc,
+    heat: adHeatSvc,
     syncMs: deps.ad?.syncMs,
   });
   await app.register(adFtpRoutes, { ad, daily: daily.status });
@@ -455,6 +462,14 @@ export async function buildApp(
     paPolicy: (q: { unusedDays?: number }) => paPolicy.forAi(q.unusedDays ?? 90),
     // TS-3:PA 威脅特徵碼 AI 摘要(只送統計與前 50 筆新增高危特徵,不含 IP、姓名與原始 log)
     paSignature: (q: { days?: 7 | 30 | 90 }) => paSignature.forAi(q.days ?? 30),
+    // AV-3:AD AI 解析(儀表板快取、單一帳號彙整、時段明細工作);沒有 AD 圖表的 ClickHouse 時不提供(AI 回 503,AD 每日摘要不啟用)
+    ...(adCharts
+      ? {
+          adInsight: adInsightSvc.insight,
+          adAccount: adInsightSvc.account,
+          adSlice: adHeatSvc.slice,
+        }
+      : {}),
   };
   // 每日同步這一輪結束(完成 / 停止重試 / 未啟用),或沒有要同步的類型(沒有啟用 PA 三類也沒有 AD)
   const syncReady = () => {
@@ -479,7 +494,9 @@ export async function buildApp(
     ...deps.ai,
   });
   aiDaily = aiReg.daily;
+  adAiDaily = aiReg.adDaily;
   app.decorate('aiDaily', aiReg.daily);
+  app.decorate('adAiDaily', aiReg.adDaily);
   await app.register(ftpRoutes, {
     ftp,
     traffic,

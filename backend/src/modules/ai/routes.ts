@@ -14,6 +14,7 @@ import { SIG_DAYS } from '../pa-signature/core.js';
 import type { AiService, ExplainInput, HeatmapParams, HistoryItem, InsightParams, PaPolicyParams, PaSignatureParams } from './service.js';
 import { SSE_TIMEOUT_MS, type SseHub } from './sse.js';
 import type { DailySummaryScheduler } from './daily-summary.js';
+import { AD_SLICE_QUERY } from '../ad-viz/routes.js';
 
 /** 問答期間上限(天):ftp 來源有 IP 時要從 FTP 重讀原始 log(同明細查詢 §4.3);clickhouse 來源沿用同一個上限 */
 export const ASK_MAX_DAYS = 31;
@@ -73,7 +74,25 @@ const PA_SIGNATURE_PARAMS = {
   additionalProperties: false,
   properties: { days: { type: 'integer', enum: [...SIG_DAYS], default: 30 } },
 } as const;
-const KINDS = ['slice', 'insight', 'threat', 'heatmap', 'events', 'pa-policy', 'pa-signature'] as const;
+/** AV-3 ad-insight 的 params(同 GET /ad/insight) */
+const AD_INSIGHT_PARAMS = {
+  type: 'object',
+  required: ['from', 'to'],
+  additionalProperties: false,
+  properties: { from: DAY, to: DAY, includeMachine: { type: 'boolean', default: false } },
+} as const;
+/** AV-3 ad-account 的 params:帳號(同 C3 / C4 的 account,正規化後比對)與儀表板期間 */
+const AD_ACCOUNT_PARAMS = {
+  type: 'object',
+  required: ['account', 'from', 'to'],
+  additionalProperties: false,
+  properties: {
+    account: { type: 'string', minLength: 2, maxLength: 100, pattern: '^[^\\u0000-\\u001f]*$', description: '帳號(例 S101027;網域前綴與 @ 後綴會去掉、轉大寫)' },
+    from: DAY,
+    to: DAY,
+  },
+} as const;
+const KINDS = ['slice', 'insight', 'threat', 'heatmap', 'events', 'pa-policy', 'pa-signature', 'ad-insight', 'ad-account', 'ad-slice'] as const;
 const PARAMS_OF = {
   slice: SLICE_QUERY,
   insight: INSIGHT_PARAMS,
@@ -82,9 +101,12 @@ const PARAMS_OF = {
   events: EVENTS_PARAMS,
   'pa-policy': PA_POLICY_PARAMS,
   'pa-signature': PA_SIGNATURE_PARAMS,
+  'ad-insight': AD_INSIGHT_PARAMS,
+  'ad-account': AD_ACCOUNT_PARAMS,
+  'ad-slice': AD_SLICE_QUERY,
 } as const;
 
-const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySummaryScheduler | null }> = async (app, { ai, hub, daily }) => {
+const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySummaryScheduler | null; adDaily?: DailySummaryScheduler | null }> = async (app, { ai, hub, daily, adDaily }) => {
   app.get(
     '/v1/ai/status',
     {
@@ -142,6 +164,52 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
     async (req) => {
       if (!daily) return { enabled: false, at: null, target: '', state: 'disabled', error: null, summary: null, days: [] };
       return daily.status(req.query.day);
+    },
+  );
+
+  // AV-3:AD AI 每日摘要(排程產生、存檔;這裡只讀;格式同 /ai/daily-summary)
+  app.get<{ Querystring: { day?: string } }>(
+    '/v1/ai/ad-daily-summary',
+    {
+      schema: {
+        operationId: 'netops.ai.ad-daily-summary',
+        summary: 'AD AI 每日摘要',
+        description:
+          '每天自動對帳、每日同步與 PA AI 每日摘要之後,系統自動產生前一天的 AD AI 摘要(docs/AD-VIZ-PLAN.md §3.3 ad-daily):資料是前一天的 AD 儀表板統計(C1–C11,含帳號、IP、姓名、部門;不送事件原文),存檔並列入 NAS 備份。' +
+          '格式同 GET /ai/daily-summary:不指定 day 時回最近一份完成的摘要;day(YYYY-MM-DD)指定某一天;target 為今天要產生的日子(前一天)與其狀態 state(disabled、waiting、running、retrying、done、failed);summary.result.counts 為 { fail, lockout, priv, accountChanges, issue }。' +
+          '摘要內容含帳號、姓名與部門(Q6),只回給有 netops.ai.use 的人,不寫進日誌與稽核。未啟用(NETOPS_AI_DAILY_SUMMARY=0、沒有 LLM_URL、不自動對帳或沒有 AD 圖表資料來源)時 enabled false、state disabled,仍可讀已存的摘要。',
+        tags: ['AI'],
+        'x-permission': 'netops.ai.use',
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 讀取最近一份 AD 每日摘要',
+          '  假如 使用者擁有 netops.ai.use',
+          '  而且 系統已在今天對帳、每日同步與 PA 每日摘要後產生 2026-12-01 的 AD 摘要',
+          '  當 呼叫 GET /api/netops/ai/ad-daily-summary',
+          '  那麼 回應 200',
+          '  而且 target 為 "2026-12-01" 且 state 為 "done"',
+          '  而且 summary.result.text 為 Markdown 摘要,summary.result.counts 有 fail、lockout',
+          '',
+          '場景: PA 每日摘要產生中時等待',
+          '  假如 PA AI 每日摘要正在產生',
+          '  那麼 AD 每日摘要的 state 為 "waiting",下一輪對帳後才產生',
+          '',
+          '場景: 重試後仍失敗',
+          '  假如 AI 主機無法使用',
+          '  當 系統產生 2026-12-01 的 AD 摘要失敗並重試一次仍失敗',
+          '  那麼 GET /api/netops/ai/ad-daily-summary 的 state 為 "failed"',
+          '',
+          '場景: 日期格式錯誤',
+          '  當 呼叫 GET /api/netops/ai/ad-daily-summary?day=2026/12/01',
+          '  那麼 回應 400 VALIDATION_FAILED',
+        ].join('\n'),
+        querystring: { type: 'object', additionalProperties: false, properties: { day: DAY } },
+        response: { 200: looseObject('{ enabled, at, target, state, error, summary: { day, state, tries, at, result: { text, model, partial, clipped, contextChars, counts } | null, error } | null, days: [{ day, state }] }') },
+      },
+    },
+    async (req) => {
+      if (!adDaily) return { enabled: false, at: null, target: '', state: 'disabled', error: null, summary: null, days: [] };
+      return adDaily.status(req.query.day);
     },
   );
 
@@ -289,7 +357,7 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
       return hub.open(req, reply, owner, (s) => ai.ask(s, { from, to, question, think: req.body.think === true }, p));
     },
   );
-  app.post<{ Body: { kind: (typeof KINDS)[number]; params: SliceQuery | InsightParams | ThreatProfileQuery | HeatmapParams | PaPolicyParams | PaSignatureParams; think?: boolean } }>(
+  app.post<{ Body: { kind: (typeof KINDS)[number]; params: ExplainInput['params']; think?: boolean } }>(
     '/v1/ai/explanations',
     {
       schema: {
@@ -299,6 +367,7 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
           'PA 頁面的 AI 按鈕共用(AC4–AC6,ARCHITECTURE D44 ③;細節見 docs/API.md §10.3)。後端依 params 自己取資料(不接受前端送來的統計),只送統計與排行給模型,以 SSE 回答;不送原始 log。' +
           'kind:slice = 時段明細(params 同 GET /pa/slice,重用同一人同條件的工作);insight = 分析儀表板(params { view, from, to },用儀表板快取);' +
           'threat = 威脅說明與處理建議(params { name, from, to }:名稱完全相同,或只有數字時當威脅 ID 比對名稱結尾;最長 31 天);heatmap = 熱力圖異常格(params 同 GET /pa/heatmap,metric 不含 ad;只送統計與異常格,meta.cells 列出異常時段);events = 安全事件摘要(params { from, to? } 同 GET /pa-events/overview,威脅、URL 過濾、資料過濾、WildFire 四類一起;meta.types 為各類筆數與是否不完整);pa-policy = 安全規則排序判讀(只送檢查結果與相關規則);pa-signature = 威脅特徵碼 AI 摘要(params { days?: 7|30|90 },只送統計與前 50 筆新增高危特徵,不含 IP 與姓名)。' +
+          'AD(AV-3,AD-VIZ-PLAN §3.3,不送事件原文):ad-insight 同 GET /ad/insight;ad-account { account, from, to };ad-slice 同 GET /ad/slice。' +
           '事件:open、meta、scan、thinking、content、done、error、heartbeat。錯誤:參數 400;時段明細照 GET /pa/slice;儀表板 429 NETOPS_INSIGHT_BUSY;威脅整段(events 為四類都)超過保留期限 404 NETOPS_PA_OUT_OF_RETENTION;日視圖超過 1 年 422;ClickHouse 503;未設定 AI 409 NETOPS_AI_DISABLED;名額 429 NETOPS_STREAM_BUSY。',
         tags: ['AI'],
         'x-permission': 'netops.ai.use',
@@ -350,6 +419,32 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
           '  那麼 送給模型的資料只有內容版本、最多 50 筆新增高危特徵(並註明總數)、近 30 天 App 統計、命中統計與規則覆蓋缺口條數',
           '  而且 沒有任何 IP、姓名或原始 log',
           '',
+          '場景: AD 儀表板 AI 摘要不送事件原文',
+          '  假如 使用者擁有 netops.ai.use(AD 分析儀表板的 AI 按鈕 netops.ad-insight.ai)',
+          '  當 呼叫 POST /api/netops/ai/explanations 帶 { kind: "ad-insight", params: { from: "2026-11-25", to: "2026-12-01" } }',
+          '  那麼 回應 200 且 Content-Type 為 text/event-stream',
+          '  而且 送給模型的資料有 C1–C11 的統計、帳號、IP、姓名與部門',
+          '  而且 沒有 AD 事件訊息原文',
+          '',
+          '場景: 帳號 AI 解析判斷來源是否本人電腦',
+          '  假如 S101027 期間內從他人電腦 10.1.2.9 登入失敗 30 次',
+          '  當 呼叫 POST /api/netops/ai/explanations 帶 { kind: "ad-account", params: { account: "S101027", from, to } }',
+          '  那麼 meta 事件的 account 為 "S101027"、fails 為 30',
+          '  而且 送給模型的資料有來源 IP、他人電腦與持有者、失敗原因與時段分布',
+          '',
+          '場景: 帳號期間全部早於原始事件保留期限',
+          '  當 呼叫 POST /api/netops/ai/explanations 帶 { kind: "ad-account", params: { account: "S101027", from: 200 天前, to: 190 天前 } }',
+          '  那麼 回應 400 VALIDATION_FAILED',
+          '',
+          '場景: 帳號期間內沒有登入失敗或鎖定',
+          '  當 呼叫 POST /api/netops/ai/explanations 帶 { kind: "ad-account", params: { account: "S999999", from, to } }',
+          '  那麼 回應 404 NETOPS_AD_NO_DATA,不回擁有者、不送模型',
+          '',
+          '場景: AD 時段明細 AI 解讀',
+          '  假如 使用者剛查過 GET /api/netops/ad/slice?start=…&end=…',
+          '  當 呼叫 POST /api/netops/ai/explanations 帶 { kind: "ad-slice", params: 同樣的條件 }',
+          '  那麼 送給模型的資料只有摘要與 Top 10,沒有事件列',
+          '',
           '場景: 資料有字數上限',
           '  假如 排行的名稱很長',
           '  當 呼叫 POST /api/netops/ai/explanations',
@@ -364,8 +459,8 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
           required: ['kind', 'params'],
           additionalProperties: false,
           properties: {
-            kind: { type: 'string', enum: KINDS, description: 'slice = 時段明細;insight = 分析儀表板;threat = 威脅說明(AC5);heatmap = 熱力圖異常格(AC5);events = 安全事件摘要(AC6);pa-policy = PA 安全規則排序 AI 判讀(PR-5);pa-signature = PA 威脅特徵碼 AI 摘要(TS-3)' },
-            params: { type: 'object', description: 'slice 同 GET /pa/slice 的條件;insight { view, from, to };threat { name, from, to };heatmap 同 GET /pa/heatmap;events { from, to? };pa-policy { unusedDays? };pa-signature { days?: 7|30|90 }' },
+            kind: { type: 'string', enum: KINDS, description: 'slice = 時段明細;insight = 分析儀表板;threat = 威脅說明(AC5);heatmap = 熱力圖異常格(AC5);events = 安全事件摘要(AC6);pa-policy = PA 安全規則排序 AI 判讀(PR-5);pa-signature = PA 威脅特徵碼 AI 摘要(TS-3);ad-insight = AD 儀表板 AI 摘要、ad-account = AD 帳號 AI 解析、ad-slice = AD 時段明細 AI 解讀(AV-3)' },
+            params: { type: 'object', description: 'slice 同 GET /pa/slice 的條件;insight { view, from, to };threat { name, from, to };heatmap 同 GET /pa/heatmap;events { from, to? };pa-policy { unusedDays? };pa-signature { days?: 7|30|90 };ad-insight { from, to, includeMachine? };ad-account { account, from, to };ad-slice 同 GET /ad/slice' },
             think: { type: 'boolean', default: false, description: '深入思考(比較久)' },
           },
           allOf: KINDS.map((k) => ({ if: { properties: { kind: { const: k } } }, then: { properties: { params: PARAMS_OF[k] } } })),

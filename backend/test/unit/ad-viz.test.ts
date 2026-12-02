@@ -21,6 +21,11 @@ import { createFakeFtp } from '../fixtures/fake-ftp.js';
 import { createTestApp, type TestApp } from '../helpers.js';
 
 const NOW = Date.parse('2026-12-01T10:07:30+08:00');
+/**
+ * 原始事件保留天數明確指定 3 天:熱 / 冷分界(2026-11-29)、rawPartial、跨分界合併的日期都以 3 天設計。
+ * 非正式區預設在 MR !205 改成 14 天,測試不依賴預設值(develop pipeline 1382 失敗)
+ */
+const AD_ENV = { NETOPS_TTL_AD_DAYS: '3' };
 const HOUR = 3600_000;
 const D1201 = parseDay('2026-12-01');
 const heatRow = (t: number, x: Partial<AdHeatRow> = {}): AdHeatRow => ({ t, total: 0, issue: 0, fail: 0, lockout: 0, priv: 0, accountChanges: 0, topFailSrc: [], topFailAccount: [], ...x });
@@ -194,7 +199,7 @@ describe('GET /v1/ad/insight', () => {
   let charts: ReturnType<typeof fakeCharts>;
   before(async () => {
     charts = fakeCharts();
-    t = await createTestApp({ ftp: createFakeFtp(), ad: { charts, now: () => NOW } });
+    t = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts, now: () => NOW } });
     await seedNames(t);
   });
   after(() => t.close());
@@ -254,6 +259,19 @@ describe('GET /v1/ad/insight', () => {
     assert.ok(b.notes.some((n: string) => n.includes('2026-11-29')));
   });
 
+  it('非正式區預設保留 14 天(MR !205):原始事件範圍從 2026-11-18 起,11-20 不算超過保留期限', async () => {
+    const d = await createTestApp({ ftp: createFakeFtp(), ad: { charts: fakeCharts(), now: () => NOW } });
+    try {
+      const b = (await d.call({ url: '/v1/ad/insight?from=2026-11-20&to=2026-11-21' })).json();
+      assert.equal(b.coverage.rawFrom, '2026-11-18T00:00:00+08:00');
+      assert.equal(b.coverage.rawPartial, false);
+      const old = (await d.call({ url: '/v1/ad/insight?from=2026-11-10&to=2026-11-20' })).json();
+      assert.equal(old.coverage.rawPartial, true);
+    } finally {
+      await d.close();
+    }
+  });
+
   it('期間 91 天、晚於今天、不存在的日期回 400', async () => {
     assert.equal((await t.call({ url: '/v1/ad/insight?from=2026-09-01&to=2026-11-30' })).statusCode, 400);
     assert.equal((await t.call({ url: '/v1/ad/insight?from=2026-12-01&to=2026-12-02' })).statusCode, 400);
@@ -261,7 +279,7 @@ describe('GET /v1/ad/insight', () => {
   });
 
   it('沒有 ClickHouse 回 503 NETOPS_CLICKHOUSE_UNAVAILABLE', async () => {
-    const n = await createTestApp({ ftp: createFakeFtp(), ad: { charts: null, now: () => NOW } });
+    const n = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts: null, now: () => NOW } });
     try {
       const r = await n.call({ url: '/v1/ad/insight?from=2026-12-01&to=2026-12-01' });
       assert.equal(r.statusCode, 503);
@@ -278,7 +296,7 @@ describe('GET /v1/ad/insight', () => {
     let bothIn!: () => void;
     const both = new Promise<void>((r) => (bothIn = r));
     const slow = fakeCharts({ gate, onStats: () => ++entered === 2 && bothIn() });
-    const s = await createTestApp({ ftp: createFakeFtp(), ad: { charts: slow, now: () => NOW } });
+    const s = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts: slow, now: () => NOW } });
     try {
       const p1 = s.call({ url: '/v1/ad/insight?from=2026-11-30&to=2026-11-30' });
       const p2 = s.call({ url: '/v1/ad/insight?from=2026-11-29&to=2026-11-29' });
@@ -300,7 +318,7 @@ describe('GET /v1/ad/insight', () => {
 describe('GET /v1/ad/heatmap', () => {
   let t: TestApp;
   before(async () => {
-    t = await createTestApp({ ftp: createFakeFtp(), ad: { charts: fakeCharts(), now: () => NOW } });
+    t = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts: fakeCharts(), now: () => NOW } });
   });
   after(() => t.close());
 
@@ -334,7 +352,7 @@ describe('GET /v1/ad/slice', () => {
 
   it('熱資料:200、對照表姓名、事件名稱、ISO 時間;同條件重用快取 / 工作', async () => {
     const charts = fakeCharts();
-    const t = await createTestApp({ ftp: createFakeFtp(), ad: { charts, now: () => NOW } });
+    const t = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts, now: () => NOW } });
     try {
       await seedNames(t);
       const res = await t.call({ url: q('2026-12-01T08:00:00+08:00', '2026-12-01T09:00:00+08:00', '&metric=fail') });
@@ -354,7 +372,7 @@ describe('GET /v1/ad/slice', () => {
   });
 
   it('超過同步等待回 202,之後輪詢完成;別人查不到', async () => {
-    const t = await createTestApp({ ftp: createFakeFtp(), ad: { charts: fakeCharts({ sliceDelayMs: 150 }), now: () => NOW, syncMs: 10 } });
+    const t = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts: fakeCharts({ sliceDelayMs: 150 }), now: () => NOW, syncMs: 10 } });
     try {
       const r = await t.call({ url: q('2026-12-01T08:00:00+08:00', '2026-12-01T09:00:00+08:00') });
       assert.equal(r.statusCode, 202);
@@ -376,7 +394,7 @@ describe('GET /v1/ad/slice', () => {
   });
 
   it('時段超過 1 天、結束早於開始回 400', async () => {
-    const t = await createTestApp({ ftp: createFakeFtp(), ad: { charts: fakeCharts(), now: () => NOW } });
+    const t = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts: fakeCharts(), now: () => NOW } });
     try {
       assert.equal((await t.call({ url: q('2026-11-29T08:00:00+08:00', '2026-11-30T09:00:00+08:00') })).statusCode, 400);
       assert.equal((await t.call({ url: q('2026-12-01T09:00:00+08:00', '2026-12-01T08:00:00+08:00') })).statusCode, 400);
@@ -386,7 +404,7 @@ describe('GET /v1/ad/slice', () => {
   });
 
   it('冷資料:冷歸檔關閉 409;開放時讀冷歸檔、跨分界合併;忙碌 429', async () => {
-    const off = await createTestApp({ ftp: createFakeFtp(), ad: { charts: fakeCharts(), cold: null, now: () => NOW } });
+    const off = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts: fakeCharts(), cold: null, now: () => NOW } });
     try {
       const r = await off.call({ url: q('2026-11-20T08:00:00+08:00', '2026-11-20T09:00:00+08:00') });
       assert.equal(r.statusCode, 409);
@@ -398,7 +416,7 @@ describe('GET /v1/ad/slice', () => {
     const coldLock = createColdLock({ set: async (_k, v) => (held ? null : ((held = v), 'OK')), eval: async (_s, _n, _k, v) => (held === v ? ((held = null), 1) : 0), quit: async () => 'OK' });
     const spans: [number, number][] = [];
     const cold: AdColdSlice = { query: async (f) => (spans.push([f.fromMs, f.toMs]), sliceData()) };
-    const t = await createTestApp({ ftp: createFakeFtp(), heat: { coldLock }, ad: { charts: fakeCharts(), cold, now: () => NOW } });
+    const t = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, heat: { coldLock }, ad: { charts: fakeCharts(), cold, now: () => NOW } });
     try {
       const c = (await t.call({ url: q('2026-11-20T08:00:00+08:00', '2026-11-20T09:00:00+08:00') })).json();
       assert.equal(c.source, 'cold');
@@ -446,7 +464,7 @@ describe('AD 冷資料與失敗處理', () => {
     const coldLock = createColdLock({ set: async (_k, v) => (held ? null : ((held = v), 'OK')), eval: async (_s, _n, _k, v) => (held === v ? ((held = null), 1) : 0), quit: async () => 'OK' });
     let n = 0;
     const cold: AdColdSlice = { query: async () => (n++, await new Promise((r) => setTimeout(r, 50)), sliceData()) };
-    const t = await createTestApp({ ftp: createFakeFtp(), heat: { coldLock }, ad: { charts: fakeCharts(), cold, now: () => NOW } });
+    const t = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, heat: { coldLock }, ad: { charts: fakeCharts(), cold, now: () => NOW } });
     try {
       const url = `/v1/ad/slice?start=${encodeURIComponent('2026-11-20T08:00:00+08:00')}&end=${encodeURIComponent('2026-11-20T09:00:00+08:00')}`;
       const [a, b] = await Promise.all([t.call({ url }), t.call({ url })]);
@@ -460,7 +478,7 @@ describe('AD 冷資料與失敗處理', () => {
   it('工作失敗回原本的錯誤(503),之後可重送', async () => {
     let fail = true;
     const charts = { ...fakeCharts(), slice: async () => (fail ? Promise.reject(new ClickHouseError('x', 241, 500)) : sliceData()) } as AdChartReader;
-    const t = await createTestApp({ ftp: createFakeFtp(), ad: { charts, now: () => NOW } });
+    const t = await createTestApp({ ftp: createFakeFtp(), env: AD_ENV, ad: { charts, now: () => NOW } });
     try {
       const url = `/v1/ad/slice?start=${encodeURIComponent('2026-12-01T08:00:00+08:00')}&end=${encodeURIComponent('2026-12-01T09:00:00+08:00')}`;
       const r = await t.call({ url });

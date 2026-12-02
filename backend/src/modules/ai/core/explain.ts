@@ -23,11 +23,12 @@ const TOP = 10;
 /** 外部可影響的文字:去掉控制字元(含換行),截斷 */
 export const clean = (v: unknown, max = FIELD_MAX): string => {
   const s = String(v ?? '')
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+    // 控制字元、換行,以及零寬與雙向控制字元(AV-3 資安審查 L2)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+/g, ' ')
     .trim();
   return s.length > max ? `${s.slice(0, max)}…` : s;
 };
-const n = (v: unknown) => (Number(v) || 0).toLocaleString('en-US');
+export const n = (v: unknown) => (Number(v) || 0).toLocaleString('en-US');
 export function size(v: unknown): string {
   let x = Number(v) || 0;
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -45,7 +46,7 @@ export function change(cur: number, prev: number): string {
   return `（前一期 ${n(prev)}，${p >= 0 ? '+' : ''}${p.toFixed(0)}%）`;
 }
 /** ISO 時間 → 'yyyy/MM/dd HH:mm'(+08:00 的字串直接取) */
-const hm = (iso: string) => clean(iso, 40).slice(0, 16).replace(/-/g, '/').replace('T', ' ');
+export const hm = (iso: string) => clean(iso, 40).slice(0, 16).replace(/-/g, '/').replace('T', ' ');
 
 /** 把段落接起來,超過上限時截斷並註明(截在整行) */
 export function joinCapped(sections: string[], max = EXPLAIN_MAX_CHARS): { text: string; clipped: boolean } {

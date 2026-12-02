@@ -6,13 +6,14 @@
  * 快取只存 ClickHouse 的結果(帳號、IP、次數);姓名、部門在回應前才由 IP 對照表連動(對照表改了馬上生效,個資不進 Redis)。
  */
 import { AppError } from '../../errors.js';
-import type { AdChartReader, AdHeatRow } from '../../infra/clickhouse/ad-charts.js';
+import type { AdChartReader, AdHeatRow, AdSliceData } from '../../infra/clickhouse/ad-charts.js';
+import { normalizeAdAccount, type SourceRelation } from '../ip-names/account.js';
 import type { HeatGrain } from '../../infra/clickhouse/heat.js';
 import { ClickHouseError } from '../../infra/clickhouse/index.js';
 import type { DashboardCache } from '../../infra/redis/cache.js';
 import { ACCOUNT_CHANGES, SECURITY_EVENTS } from '../ad/core/adlog.js';
 import { dayText, isoTaipei, parseDay, taipeiDayOf } from '../pa-heat/heat.js';
-import { accountInfo, adUnavailable, deptOf, holderOfIp, max24h, REPEATED_LOCKOUTS, type AdLinker, type DeptGroup } from './link.js';
+import { accountInfo, adUnavailable, deptOf, holderOfIp, max24h, ownerView, REPEATED_LOCKOUTS, type AdLinker, type DeptGroup, type Holder, type Owner } from './link.js';
 
 const DAY_MS = 86_400_000;
 /** 期間上限(同 pa-insight;原始表正式區保留 90 天) */
@@ -254,7 +255,145 @@ export function createAdInsightService(d: AdInsightDeps) {
     };
   }
 
-  return { insight, rawFloor };
+  /**
+   * AV-3 ad-account:單一帳號期間內的登入失敗與鎖定(AI 解析用,docs/AD-VIZ-PLAN.md §3.3)。
+   * 沿用時段明細的查詢(reader.slice,不另寫 SQL;帳號是包含比對),再只留帳號正規化後完全相同的事件列;
+   * 只回統計與彙整(時間分布、來源 IP 與持有者、原因、工作站),不回訊息(message)。期間規則同儀表板,只查原始事件保留期限內。
+   */
+  async function account(q: AdAccountQuery): Promise<AdAccountActivity> {
+    const r = range(q);
+    const norm = normalizeAdAccount(q.account);
+    if (!norm.account || norm.account.length > 100) throw new AppError(400, 'VALIDATION_FAILED', '參數驗證失敗', [{ field: 'account', message: '帳號不正確' }]);
+    const h = reader();
+    const t = now();
+    const floor = rawFloor();
+    const rawFrom = Math.max(r.fromMs, floor);
+    if (rawFrom >= r.toMs) throw new AppError(400, 'VALIDATION_FAILED', '參數驗證失敗', [{ field: 'from', message: `期間全部早於 AD 原始事件保留期限(${dayText(floor)} 起),沒有帳號明細可查` }]);
+    const live = r.toMs > t - 3600_000;
+    const data = await load({ kind: 'account', account: norm.account, rawFrom, to: r.to }, live, async () => {
+      const sg = AbortSignal.timeout(d.deadlineMs ?? AD_INSIGHT_DEADLINE_MS);
+      const f = { fromMs: rawFrom, toMs: r.toMs, account: norm.account };
+      // 快取只放彙整需要的欄位:不含訊息摘要(summary)、actor / target 等(code review #2)
+      const slim = (x: AdSliceData) => ({
+        top: { accounts: x.top.accounts },
+        more: x.more,
+        rows: x.rows.map((y) => ({ time: y.time, eventId: y.eventId, account: y.account, ip: y.ip, reason: y.reason, workstation: y.workstation, computer: y.computer })),
+      });
+      return {
+        fail: slim(await h.slice({ ...f, metric: 'fail' }, ACCOUNT_ROWS, ACCOUNT_CH_SECONDS, sg)),
+        lock: slim(await h.slice({ ...f, metric: 'lockout' }, ACCOUNT_ROWS, ACCOUNT_CH_SECONDS, sg)),
+      };
+    });
+    const same = (x: { account: string }) => normalizeAdAccount(x.account).account === norm.account;
+    const fails = data.fail.rows.filter(same);
+    const locks = data.lock.rows.filter(same);
+    // 總數用 Top 帳號裡完全相同的那一列(包含比對可能混入相似帳號);列被截斷時分布只依最近的 ACCOUNT_ROWS 筆。
+    // Top 帳號沒有完全相同的列(被相似帳號擠出 Top 10)且列被截斷時,總數只是下限(code review #4)
+    const exactOf = (s: { top: { accounts: { key: string; count: number }[] }; more: boolean }, rows: number) => {
+      const hit = s.top.accounts.find((x) => x.key === norm.account);
+      return { n: hit?.count ?? rows, lowerBound: !hit && s.more };
+    };
+    const failN = exactOf(data.fail, fails.length);
+    const lockN = exactOf(data.lock, locks.length);
+    // 沒有事件時不回擁有者(避免用工號反查 IP 對照表的姓名與電腦;資安審查 M1),也不送 AI
+    if (!fails.length && !locks.length)
+      throw new AppError(404, 'NETOPS_AD_NO_DATA', `這段期間(${dayText(rawFrom)} 起的原始事件)這個帳號沒有登入失敗或鎖定紀錄`);
+    const base = d.linker.linkAccount(norm.account);
+    const count = <K extends string>(xs: K[]) => {
+      const m = new Map<K, number>();
+      for (const x of xs) if (x) m.set(x, (m.get(x) ?? 0) + 1);
+      return [...m].map(([key, n]) => ({ key, count: n })).sort((a, b) => b.count - a.count || String(a.key).localeCompare(String(b.key)));
+    };
+    const hourOf = (ms: number) => new Date(ms + 8 * 3600_000).getUTCHours();
+    const byHour = (rows: { time: number }[]) => {
+      const out = Array.from({ length: 24 }, () => 0);
+      for (const x of rows) out[hourOf(x.time)]!++;
+      return out;
+    };
+    const byDay = (rows: { time: number }[]) => count(rows.map((x) => dayText(taipeiDayOf(x.time)))).sort((a, b) => a.key.localeCompare(b.key));
+    const sources = count(fails.map((x) => x.ip).filter(Boolean))
+      .slice(0, ACCOUNT_TOP)
+      .map((x) => {
+        const l = d.linker.linkAccount(norm.account, x.key);
+        return { ip: l.sourceIp ?? x.key, count: x.count, relation: l.relation, holder: l.source ? holderOfIp(d.linker, x.key) : null };
+      });
+    return {
+      account: norm.account,
+      employeeId: norm.employeeId,
+      machine: norm.machine,
+      from: r.from,
+      to: r.to,
+      rawFrom: isoTaipei(rawFrom),
+      rawPartial: r.fromMs < floor,
+      owner: ownerView(base),
+      fails: failN.n,
+      lockouts: lockN.n,
+      countsLowerBound: failN.lowerBound || lockN.lowerBound,
+      failRowsUsed: fails.length,
+      lockRowsUsed: locks.length,
+      truncated: data.fail.more || data.lock.more,
+      firstFailAt: fails.length ? isoTaipei(fails[fails.length - 1]!.time) : null,
+      lastFailAt: fails.length ? isoTaipei(fails[0]!.time) : null,
+      failByHour: byHour(fails),
+      failByDay: byDay(fails),
+      lockByDay: byDay(locks),
+      lockTimes: locks.slice(0, 20).map((x) => isoTaipei(x.time)),
+      maxLock24h: max24h(locks.map((x) => x.time).reverse()),
+      sources,
+      reasons: count(fails.map((x) => x.reason)).slice(0, ACCOUNT_TOP),
+      eventIds: count(fails.map((x) => String(x.eventId))).map((x) => ({ eventId: Number(x.key), count: x.count })),
+      workstations: count([...fails, ...locks].map((x) => x.workstation)).slice(0, ACCOUNT_TOP),
+      dcs: count([...fails, ...locks].map((x) => x.computer)).slice(0, ACCOUNT_TOP),
+    };
+  }
+
+  return { insight, account, rawFloor };
+}
+
+/** ad-account 每類事件最多取幾筆(時間分布依這些列計算) */
+export const ACCOUNT_ROWS = 2000;
+/** ad-account 每個查詢的上限(秒) */
+const ACCOUNT_CH_SECONDS = 20;
+/** ad-account 來源 IP、原因、工作站最多列幾個 */
+export const ACCOUNT_TOP = 10;
+
+export interface AdAccountQuery {
+  account: string;
+  from: string;
+  to: string;
+}
+
+/** ad-account 的彙整結果(AI 解析用;不含訊息原文) */
+export interface AdAccountActivity {
+  account: string;
+  employeeId: string | null;
+  machine: boolean;
+  from: string;
+  to: string;
+  rawFrom: string;
+  rawPartial: boolean;
+  owner: Owner | null;
+  fails: number;
+  lockouts: number;
+  /** 總次數只是下限(相似帳號太多,Top 帳號裡找不到完全相同的列,且事件列被截斷) */
+  countsLowerBound: boolean;
+  failRowsUsed: number;
+  lockRowsUsed: number;
+  truncated: boolean;
+  firstFailAt: string | null;
+  lastFailAt: string | null;
+  /** 0–23 時(台灣時間)的登入失敗次數 */
+  failByHour: number[];
+  failByDay: { key: string; count: number }[];
+  lockByDay: { key: string; count: number }[];
+  /** 最近 20 次鎖定時間(新到舊) */
+  lockTimes: string[];
+  maxLock24h: number;
+  sources: { ip: string; count: number; relation: SourceRelation; holder: Holder | null }[];
+  reasons: { key: string; count: number }[];
+  eventIds: { eventId: number; count: number }[];
+  workstations: { key: string; count: number }[];
+  dcs: { key: string; count: number }[];
 }
 
 /** 對齊到格子開始(台灣時間整點 / 整天) */

@@ -9,6 +9,7 @@
  *   palogs/ch/index.json、ch/{kind}/{YYYYMMDDHH}.json.gz   ClickHouse 每小時摘要(C3;新版才有)
  *   palogs/ch/recon/{YYYYMMDD}.json   FTP 與 ClickHouse 每日對帳結果(C3)
  *   palogs/ai-daily/{YYYYMMDD}.json   AI 每日摘要(AC7;內容含 IP 與姓名,視同機密)
+ *   palogs/ad-ai-daily/{YYYYMMDD}.json  AD AI 每日摘要(AV-3;內容含帳號、IP、姓名、部門,視同機密;同在 palogs/ 的 NAS 備份)
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,6 +57,10 @@ export interface PaStore {
   readAiDaily<T>(day: string): T | null;
   /** 有存檔的日子('YYYYMMDD',新的在前) */
   listAiDaily(): string[];
+  /** AD AI 每日摘要(AV-3;格式同 AI 每日摘要):含帳號、姓名、部門,只經本服務 API 給有權限的人看;不存在回 null */
+  saveAdAiDaily(day: string, value: unknown): void;
+  readAdAiDaily<T>(day: string): T | null;
+  listAdAiDaily(): string[];
 }
 
 const CH_KINDS = ['traffic', 'threat', 'url', 'data', 'wildfire'];
@@ -82,6 +87,19 @@ export function createPaStore(root: string, eventTypes: readonly string[]): PaSt
     if (!/^\d{8}$/.test(day)) throw new Error(`不合法的每日摘要日期:${day}`);
     return safeJoin(aiDailyDir, `${day}.json`);
   };
+  const adAiDailyDir = path.join(base, 'ad-ai-daily');
+  ensureDir(adAiDailyDir);
+  const adAiDailyFile = (day: string) => {
+    if (!/^\d{8}$/.test(day)) throw new Error(`不合法的 AD 每日摘要日期:${day}`);
+    return safeJoin(adAiDailyDir, `${day}.json`);
+  };
+  const listDays = (dir: string) =>
+    fs
+      .readdirSync(dir)
+      .map((f) => /^(\d{8})\.json$/.exec(f)?.[1])
+      .filter((d): d is string => Boolean(d))
+      .sort()
+      .reverse();
   const chFile = (kind: string, hour: string) => {
     if (!CH_KINDS.includes(kind) || !/^\d{10}$/.test(hour)) throw new Error(`不合法的 ClickHouse 摘要代號:${kind}/${hour}`);
     return safeJoin(path.join(chDir, kind), `${hour}.json.gz`);
@@ -124,12 +142,9 @@ export function createPaStore(root: string, eventTypes: readonly string[]): PaSt
     removeRecon: (day) => removeFile(reconFile(day)),
     saveAiDaily: (day, value) => writeJson(aiDailyFile(day), value),
     readAiDaily: (day) => readJson(aiDailyFile(day)),
-    listAiDaily: () =>
-      fs
-        .readdirSync(aiDailyDir)
-        .map((f) => /^(\d{8})\.json$/.exec(f)?.[1])
-        .filter((d): d is string => Boolean(d))
-        .sort()
-        .reverse(),
+    listAiDaily: () => listDays(aiDailyDir),
+    saveAdAiDaily: (day, value) => writeJson(adAiDailyFile(day), value),
+    readAdAiDaily: (day) => readJson(adAiDailyFile(day)),
+    listAdAiDaily: () => listDays(adAiDailyDir),
   };
 }

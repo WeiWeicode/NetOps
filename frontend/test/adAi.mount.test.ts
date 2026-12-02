@@ -68,6 +68,32 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.routerPush }) }));
 vi.mock('@/ui/charts/echarts', () => mocks.echartsLib);
+// CR-01:此檔專測 AD AI 互動與串流,避免首次轉譯 marked + DOMPurify 與 9 個 GEChart 重複掛載造成隨機逾時(AiMarkdown 另有 markdownAi.test.ts,GEChart 另有 gechart.mount.test.ts)
+vi.mock('@/components/AiMarkdown.vue', async () => {
+  const { defineComponent, h } = await import('vue');
+  return {
+    default: defineComponent({
+      name: 'AiMarkdown',
+      props: { text: { type: String, default: '' } },
+      setup(props) {
+        return () => h('article', { class: 'ai-md' }, props.text);
+      },
+    }),
+  };
+});
+vi.mock('@/ui/charts/GEChart.vue', async () => {
+  const { defineComponent, h } = await import('vue');
+  return {
+    default: defineComponent({
+      name: 'GEChart',
+      props: { chart: { type: String, default: '' }, option: { type: Object, default: () => ({}) }, height: { type: String, default: '' }, ariaLabel: { type: String, default: '' } },
+      emits: ['pick', 'ready'],
+      setup(props) {
+        return () => h('div', { class: 'g-echart-stub', 'data-chart': props.chart, 'aria-label': props.ariaLabel });
+      },
+    }),
+  };
+});
 vi.mock('@/api/adViz', async (orig) => ({
   ...(await orig<typeof import('@/api/adViz')>()),
   adInsight: mocks.adInsight,
@@ -481,7 +507,7 @@ describe('時段明細抽屜 AI 解讀(kind: ad-slice)與 !206 L4', () => {
       },
     ]);
     const status = document.body.querySelector('[role="status"][aria-live="polite"]');
-    expect(status?.textContent).toContain('查詢中');
+    expect(status?.textContent).toContain('時段明細還在查詢');
 
     // 關閉抽屜 → 中止串流
     await dw.setProps({ modelValue: false });

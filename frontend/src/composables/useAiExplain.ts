@@ -48,11 +48,11 @@ export function explainNotices(m: ExplainMeta | null): { tone: 'warning' | 'info
       out.push({
         tone: 'warning',
         text: m.rawFrom
-          ? `資料不完整：排行與明細只含原始事件保留期限內（${m.rawFrom.slice(0, 10)} 起）的資料，之前的部分沒有資料`
-          : '資料不完整：部分期間早於 AD 原始事件保留期限',
+          ? `資料不完整:排行與明細只含原始事件保留期限內(${m.rawFrom.slice(0, 10)} 起)的資料,之前的部分沒有資料`
+          : '資料不完整:部分期間早於 AD 原始事件保留期限',
       });
     }
-    if (m.prev === false) out.push({ tone: 'info', text: '前一期資料不足，這次不和前一期比較' });
+    if (m.prev === false) out.push({ tone: 'info', text: '前一期資料不足,這次不和前一期比較' });
     return [...out, ...common(m)];
   }
   if (m.kind === 'ad-account') {
@@ -60,27 +60,27 @@ export function explainNotices(m: ExplainMeta | null): { tone: 'warning' | 'info
     if (rawClipped) {
       out.push({
         tone: 'warning',
-        text: `資料不完整：只含原始事件保留期限內（${m.rawFrom!.slice(0, 10)} 起）的資料，之前的部分沒有資料`,
+        text: `資料不完整:只含原始事件保留期限內(${m.rawFrom!.slice(0, 10)} 起)的資料,之前的部分沒有資料`,
       });
     }
     if (m.truncated) {
       out.push({
         tone: 'warning',
         text: m.countsLowerBound
-          ? '事件數量超過上限，時間分布與來源僅依最近事件計算，總次數僅為下限（實際可能更多）'
-          : '事件數量超過上限，時間分布與來源僅依最近事件計算',
+          ? '事件數量超過上限,時間分布與來源僅依最近事件計算,總次數僅為下限(實際可能更多)'
+          : '事件數量超過上限,時間分布與來源僅依最近事件計算',
       });
     }
     if (m.partial && !rawClipped && !m.truncated) {
       out.push({
         tone: 'warning',
-        text: m.rawFrom ? `資料不完整（僅含 ${m.rawFrom.slice(0, 10)} 起的原始事件）` : '資料不完整，AI 看到的數量可能少於實際',
+        text: m.rawFrom ? `資料不完整(僅含 ${m.rawFrom.slice(0, 10)} 起的原始事件)` : '資料不完整,AI 看到的數量可能少於實際',
       });
     }
     return [...out, ...common(m)];
   }
   if (m.kind === 'ad-slice') {
-    if (m.partial) out.push({ tone: 'warning', text: '此時段資料不完整，AI 看到的數量可能少於實際' });
+    if (m.partial) out.push({ tone: 'warning', text: '此時段資料不完整,AI 看到的數量可能少於實際' });
     return [...out, ...common(m)];
   }
   if (m.partial) out.push({ tone: 'warning', text: '資料落在已知缺口內(FTP 對帳發現少資料),AI 看到的數量可能少於實際' });
@@ -162,12 +162,12 @@ export function describeExplainError(err: unknown): string {
   if (err instanceof ApiError) {
     const reqId = err.requestId ? `(requestId ${err.requestId.slice(0, 12)})` : '';
     if (err.code === 'NETOPS_AD_NO_DATA') return `這段期間沒有登入失敗或鎖定${reqId}`;
-    if (err.code === 'NETOPS_AI_DISABLED') return `${err.message || '尚未設定 AI 服務，無法使用 AI 功能'}${reqId}`;
+    if (err.code === 'NETOPS_AI_DISABLED') return `${err.message || '尚未設定 AI 服務,無法使用 AI 功能'}${reqId}`;
     if (err.status === 429 || err.code === 'NETOPS_INSIGHT_BUSY' || err.code === 'NETOPS_STREAM_BUSY') {
       const retrySec = Math.max(0, Math.ceil(Number((err.details as { retryAfter?: number } | undefined)?.retryAfter) || 0));
       const base = err.message || '目前 AI 查詢較多';
       if (retrySec > 0 && !base.includes(`${retrySec} 秒`) && !base.includes(`${retrySec}秒`)) {
-        return `${base}，請 ${retrySec} 秒後再試${reqId}`;
+        return `${base},請 ${retrySec} 秒後再試${reqId}`;
       }
       return `${base}${reqId}`;
     }
@@ -197,7 +197,7 @@ export function useAiExplain() {
 
   const running = computed(() => phase.value === 'preparing' || phase.value === 'thinking' || phase.value === 'writing');
   const statusText = computed(() => {
-    if (phase.value === 'preparing') return waiting.value ? '時段明細還在查詢中，查完後交給 AI...' : '整理統計、等待 AI 回應...';
+    if (phase.value === 'preparing') return waiting.value ? '時段明細還在查詢,查完後交給 AI...' : '整理統計、等待 AI 回應...';
     if (phase.value === 'thinking') return `AI 思考中...(已思考 ${thinkingChars.value.toLocaleString()} 字)`;
     if (phase.value === 'writing') return 'AI 撰寫中...';
     return '';
@@ -243,7 +243,7 @@ export function useAiExplain() {
           if (e.event === 'meta') {
             meta.value = p as unknown as ExplainMeta;
             waiting.value = false;
-          } else if (e.event === 'scan') waiting.value = p.waiting !== false;
+          } else if (e.event === 'scan') waiting.value = p.waiting === true;
           else if (e.event === 'thinking') {
             phase.value = 'thinking';
             thinkingChars.value = Number(p.chars) || 0;

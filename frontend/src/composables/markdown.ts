@@ -8,13 +8,43 @@
  *   (驗收報告 2026-11-16 §3.3-1:模型寫的英文佔位符被清成「如 , 等」)。
  */
 import createDOMPurify, { type DOMPurify } from 'dompurify';
-import { Marked, marked } from 'marked';
+import { Marked, type TokenizerAndRendererExtension } from 'marked';
 
 let purifier: DOMPurify | null = null;
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/**
+ * CommonMark 在中文緊鄰全形標點(例:判斷為**「帳號密碼錯誤」**所致)時,因左/右定界規則不認 ** 為粗體(AC-08.3)。
+ * 補上行內粗體擴充:在 marked 內建 codespan 之後/平級運作(不會改動程式碼區塊與行內程式碼),並遞迴解析內部行內語法。
+ */
+const cjkStrongExtension: TokenizerAndRendererExtension = {
+  name: 'cjkStrong',
+  level: 'inline',
+  start(src: string) {
+    return src.indexOf('**');
+  },
+  tokenizer(src: string) {
+    const match = /^\*\*(?!\*)(?!\s)((?:`[^`\n]+`|[^\n*]|(?<!\*)\*(?!\*))+?)(?<!\s)\*\*(?!\*)/.exec(src);
+    if (!match) return undefined;
+    const text = match[1]!;
+    return {
+      type: 'strong',
+      raw: match[0],
+      text,
+      tokens: this.lexer.inlineTokens(text),
+    };
+  },
+};
+
+/** 知識庫專用 */
+const kbMarked = new Marked({ gfm: true, extensions: [cjkStrongExtension] });
 /** AI 回答專用:原始 HTML(區塊與行內)當文字輸出 */
-const aiMarked = new Marked({ gfm: true, renderer: { html: ({ text, block }) => (block ? `<p>${escapeHtml(text.trim())}</p>\n` : escapeHtml(text)) } });
+const aiMarked = new Marked({
+  gfm: true,
+  extensions: [cjkStrongExtension],
+  renderer: { html: ({ text, block }) => (block ? `<p>${escapeHtml(text.trim())}</p>\n` : escapeHtml(text)) },
+});
 
 function getPurifier(): DOMPurify {
   if (purifier) return purifier;
@@ -45,7 +75,7 @@ function getPurifier(): DOMPurify {
  */
 export function renderMarkdown(text: string | null | undefined, opts: { ai?: boolean } = {}): string {
   const src = (text ?? '').replace(/~/g, '～');
-  const html = opts.ai ? aiMarked.parse(src, { async: false }) : marked.parse(src, { gfm: true, async: false });
+  const html = opts.ai ? aiMarked.parse(src, { async: false }) : kbMarked.parse(src, { async: false });
   const out = getPurifier().sanitize(html, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe', ...(opts.ai ? ['img'] : [])],

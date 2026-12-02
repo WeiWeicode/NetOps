@@ -16,12 +16,10 @@ import { NETOPS } from '@/api/perms';
 import type { AdHeatCell, AdSliceQuery, AdSliceRow } from '@/api/adViz';
 import AiExplainPanel from '@/components/AiExplainPanel.vue';
 import { reasonQuery } from '@/composables/adEvents';
-import { buildAdSearchQuery, classifyAdVizError, type useAdSlice } from '@/composables/adViz';
+import { AD_PRIV_EVENT_IDS, buildAdSearchQuery, classifyAdVizError, type useAdSlice } from '@/composables/adViz';
 import { formatRange, taipeiLocal } from '@/composables/vizTime';
 import type { GBarListItem } from '@/ui/charts/GBarList.vue';
 import type { Column } from '@/ui/components/GTable.vue';
-
-const AD_PRIV_EVENT_IDS = '4727,4728,4729,4730,4731,4732,4733,4734,4735,4737,4754,4755,4756,4757,4758,1102,4794';
 
 const props = withDefaults(
   defineProps<{
@@ -30,6 +28,8 @@ const props = withDefaults(
     cell?: AdHeatCell | null;
     canDrill?: boolean;
     weekHint?: string;
+    /** AC-05:目前進行中的時段(end 已截到現在) */
+    ongoing?: boolean;
     /** AV-3 / AV-4:「AI 解讀這個時段」按鈕權限代碼(UI.adInsightAi);未給或無權限時不顯示 */
     aiPerm?: string;
   }>(),
@@ -37,6 +37,7 @@ const props = withDefaults(
     cell: null,
     canDrill: false,
     weekHint: '',
+    ongoing: false,
     aiPerm: '',
   },
 );
@@ -216,6 +217,9 @@ function onDrawerToggle(open: boolean) {
     <div v-if="filterChips.length || canDrill || canSearch" class="ad-slice__bar">
       <div class="ad-slice__chips">
         <GBadge v-for="chip in filterChips" :key="chip" tone="primary" variant="soft" mono>{{ chip }}</GBadge>
+        <GBadge v-if="ongoing && slice.query.value" tone="info" variant="soft">
+          進行中,資料到 {{ taipeiLocal(slice.query.value.end).slice(11) }}
+        </GBadge>
         <GBadge v-if="weekHint" tone="neutral" variant="soft">{{ weekHint }}</GBadge>
       </div>
       <div class="ad-slice__btns">

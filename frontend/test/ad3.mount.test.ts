@@ -526,6 +526,38 @@ describe('畫面 3:AD 明細查詢(Search.vue)', () => {
     w.unmount();
   });
 
+  it('AC-07:直接開帶條件的 /ad/search?from=…&to=…&eventId=…&account=… 自動查詢(不依賴 history.state.back)', async () => {
+    apiMocks.days.mockResolvedValue(sampleDays('clickhouse'));
+    apiMocks.agents.mockResolvedValue({ items: [sampleAgent()], summary: { total: 1, ok: 1, stale: 0, offline: 0, unknown: 0, wrapRisk: 0 }, staleSec: 90, offlineSec: 180, source: 'clickhouse' });
+    apiMocks.search.mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      scanned: 12,
+      source: 'clickhouse' as const,
+    });
+    mockRoute.query = { from: '2026-12-01', to: '2026-12-02', eventId: '4625,4771', account: 'S101027' };
+    window.history.replaceState(null, '');
+
+    const { default: Search } = await import('@/pages/ad/Search.vue');
+    const w = mount(Search, { global: { plugins: [ui], provide, stubs } });
+    await flushPromises();
+
+    expect(apiMocks.search).toHaveBeenCalledTimes(1);
+    expect(apiMocks.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: '2026-12-01T00:00:00+08:00',
+        to: '2026-12-02T23:59:00+08:00',
+        eventId: '4625,4771',
+        account: 'S101027',
+      }),
+      1,
+      50,
+    );
+    w.unmount();
+  });
+
   it('資料來源徽章:回應頂層 source === clickhouse 時依列顯示「即時」與「FTP 補寫」', async () => {
     apiMocks.days.mockResolvedValue(sampleDays('clickhouse'));
     apiMocks.agents.mockResolvedValue({ items: [sampleAgent()], summary: { total: 1, ok: 1, stale: 0, offline: 0, unknown: 0, wrapRisk: 0 }, staleSec: 90, offlineSec: 180, source: 'clickhouse' });

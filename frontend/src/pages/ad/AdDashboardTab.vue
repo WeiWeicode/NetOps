@@ -27,6 +27,8 @@ import type {
 import { useAdAgents } from '@/composables/adAgents';
 import { reasonQuery } from '@/composables/adEvents';
 import {
+  AD_ACCOUNT_CHANGE_EVENT_IDS,
+  AD_PRIV_EVENT_IDS,
   AD_RELATION_META,
   adDeptLabel,
   buildAdSearchQuery,
@@ -35,7 +37,7 @@ import {
   useAdSlice,
   type AdRangePreset,
 } from '@/composables/adViz';
-import { plusSeconds, taipeiLocal } from '@/composables/vizTime';
+import { clampSliceEnd, plusSeconds, taipeiLocal } from '@/composables/vizTime';
 import { toast } from '@/ui';
 import { escapeHtml } from '@/ui/charts/echarts';
 import GEChart from '@/ui/charts/GEChart.vue';
@@ -70,6 +72,7 @@ function openAccountAi(row: Pick<AdTopFailAccount, 'account' | 'owner'>) {
 }
 
 const drawer = ref(false);
+const drawerOngoing = ref(false);
 const customOpen = ref(false);
 const customFrom = ref(ins.range.value.from);
 const customTo = ref(ins.range.value.to);
@@ -117,10 +120,12 @@ function openBucketSlice(tIso: string, bucketSeconds: number, metric: 'all' | 'f
     toast.info('沒有時段明細權限', '需要「AD Log 明細查詢」權限才能開啟時段明細');
     return;
   }
+  const { end, ongoing } = clampSliceEnd(tIso, bucketSeconds);
+  drawerOngoing.value = ongoing;
   drawer.value = true;
   void slice.open({
     start: tIso,
-    end: plusSeconds(tIso, bucketSeconds),
+    end,
     metric,
   });
 }
@@ -172,11 +177,7 @@ const tableMode = reactive<Record<string, boolean>>({
   c11: false,
 });
 
-/* ───── C1:6 張指標卡(L1:事件 ID 對齊後端 ad-charts.ts / ad-reader.ts / adlog.js) ───── */
-
-const AD_PRIV_EVENT_IDS = '4727,4728,4729,4730,4731,4732,4733,4734,4735,4737,4754,4755,4756,4757,4758,1102,4794';
-const AD_ACCOUNT_CHANGE_EVENT_IDS =
-  '4720,4722,4725,4726,4724,4738,4781,4767,4741,4743,4727,4731,4754,4728,4729,4732,4733,4756,4757,4704,4794';
+/* ───── C1:6 張指標卡(L1 / CR-06:事件 ID 集中於 composables/adViz.ts,對齊後端) ───── */
 
 type KpiKey = 'fail' | 'lockout' | 'priv' | 'accountChanges' | 'issue';
 
@@ -821,12 +822,12 @@ defineExpose({
         </div>
       </div>
 
-      <!-- 自訂期間輸入列 -->
+      <!-- 自訂期間輸入列(變更日期即套用,亦保留按鈕方便重送) -->
       <div v-if="customOpen || ins.activePreset.value === 'custom'" class="ad-dash__custom">
         <span class="small strong">自訂期間（最長 90 天）</span>
-        <input v-model="customFrom" type="date" class="ad-date-input" aria-label="開始日期" />
+        <input v-model="customFrom" type="date" class="ad-date-input" aria-label="開始日期" @change="applyCustomRange" />
         <span class="muted">至</span>
-        <input v-model="customTo" type="date" class="ad-date-input" aria-label="結束日期" />
+        <input v-model="customTo" type="date" class="ad-date-input" aria-label="結束日期" @change="applyCustomRange" />
         <GButton size="sm" variant="primary" @click="applyCustomRange">套用期間</GButton>
         <span v-if="ins.rangeError.value" class="c-danger small" role="alert">{{ ins.rangeError.value }}</span>
       </div>
@@ -985,6 +986,20 @@ defineExpose({
         </template>
         <GEmpty v-if="!ins.data.value.topFailAccounts.length" compact title="此期間無登入失敗帳號紀錄" />
         <div v-else class="stack" style="--gap: 14px">
+          <div class="ad-c3-legend" aria-label="C3 長條圖來源關係圖例">
+            <span class="ad-c3-legend__item">
+              <i class="ad-c3-legend__swatch is-primary" aria-hidden="true" />
+              <span>本人電腦 / 其他</span>
+            </span>
+            <span class="ad-c3-legend__item">
+              <i class="ad-c3-legend__swatch is-warning" aria-hidden="true" />
+              <span>未登記</span>
+            </span>
+            <span class="ad-c3-legend__item">
+              <i class="ad-c3-legend__swatch is-danger" aria-hidden="true" />
+              <span>他人電腦</span>
+            </span>
+          </div>
           <GEChart
             chart="ad-c3"
             :option="c3Option"
@@ -1347,7 +1362,7 @@ defineExpose({
     </template>
 
     <!-- 時段明細抽屜(供 C2 點擊開啟) -->
-    <AdSliceDrawer v-model="drawer" :slice="slice" :ai-perm="UI.adInsightAi" />
+    <AdSliceDrawer v-model="drawer" :slice="slice" :ongoing="drawerOngoing" :ai-perm="UI.adInsightAi" />
 
     <!-- AV-3 / AV-4:C3 / C4 帳號 AI 解析對話框 -->
     <AdAccountAiDialog
@@ -1525,6 +1540,34 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.ad-c3-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+.ad-c3-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ad-c3-legend__swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+.ad-c3-legend__swatch.is-primary {
+  background: var(--chart-1, #0369a1);
+}
+.ad-c3-legend__swatch.is-warning {
+  background: var(--c-warning, #e0901a);
+}
+.ad-c3-legend__swatch.is-danger {
+  background: var(--c-danger, #e0483e);
 }
 .ad-src-list {
   display: flex;

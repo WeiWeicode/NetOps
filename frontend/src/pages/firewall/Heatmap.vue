@@ -26,6 +26,7 @@ const h = useHeatmap();
 const s = useSlice();
 
 const drawer = ref(false);
+const drawerOngoing = ref(false);
 const selectedCell = ref<HeatCell | null>(null);
 
 // 換粒度、換期間後舊的選取格不再對應目前的畫面(程式碼審查 #11)
@@ -113,6 +114,8 @@ function onSelect(cell: HeatCell) {
   selectedCell.value = cell;
   if (!h.canSlice.value) return;
   const q = h.sliceQuery(cell);
+  const sec = h.data.value?.bucketSeconds ?? (h.granularity.value === 'year' ? 86400 : h.granularity.value === 'month' ? 3600 : 300);
+  drawerOngoing.value = Date.parse(q.end) < Date.parse(cell.t) + sec * 1000;
   drawer.value = true;
   void s.open(q);
 }
@@ -317,6 +320,7 @@ const chipAria = (c: AnomalyChip, m: ExplainMeta | null) =>
       :slice="s"
       :cell="selectedCell"
       :can-drill="canDrillSelected"
+      :ongoing="drawerOngoing"
       :ai-perm="UI.paHeatmapAi"
       @drill="drillFromDrawer"
     />

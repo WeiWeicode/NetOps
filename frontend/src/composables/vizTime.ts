@@ -29,11 +29,26 @@ export function taipeiLocal(iso: string): string {
   const d = new Date(Date.parse(iso) + OFFSET_MS);
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
-/** 格子的結束時間(ISO +08:00) */
-export const plusSeconds = (iso: string, sec: number): string => {
-  const d = new Date(Date.parse(iso) + sec * 1000 + OFFSET_MS);
+/** UTC 毫秒 → ISO 8601(+08:00,精確到秒) */
+export function taipeiIso(ms: number): string {
+  const d = new Date(ms + OFFSET_MS);
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}+08:00`;
-};
+}
+/** 格子的結束時間(ISO +08:00) */
+export const plusSeconds = (iso: string, sec: number): string => taipeiIso(Date.parse(iso) + sec * 1000);
+/**
+ * 進行中時段(日視圖當下 5 分鐘、月視圖當下小時、年視圖今天)將 end 截到現在,避免後端 400「結束時間不可晚於現在」(AC-05)。
+ * 若已結束或 start 晚於現在,維持原本的 plusSeconds(startIso, bucketSeconds)。
+ */
+export function clampSliceEnd(startIso: string, bucketSeconds: number, nowMs = Date.now()): { end: string; ongoing: boolean } {
+  const startMs = Date.parse(startIso);
+  const rawEndMs = startMs + bucketSeconds * 1000;
+  if (Number.isFinite(startMs) && startMs < nowMs && rawEndMs > nowMs) {
+    const clampedMs = Math.max(startMs + 1000, Math.floor(nowMs / 1000) * 1000);
+    return { end: taipeiIso(clampedMs), ongoing: true };
+  }
+  return { end: plusSeconds(startIso, bucketSeconds), ongoing: false };
+}
 /** 時段文字:同一天「2026-11-11 08:00–09:00」,跨天「2026-11-10 23:00 – 2026-11-11 01:00」;整天「2026-11-11」 */
 export function formatRange(start: string, end: string): string {
   const a = taipeiLocal(start).replace('T', ' ');

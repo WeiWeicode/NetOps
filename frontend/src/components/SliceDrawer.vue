@@ -23,7 +23,7 @@ import { useLivePaQuery } from '@/composables/useLivePaQuery';
 import { useReducedMotion } from '@/composables/useReducedMotion';
 import { searchExtraOf, topLabelOf, type useSlice } from '@/composables/useSlice';
 import type { GBarListItem } from '@/ui/charts/GBarList.vue';
-import { formatRange } from '@/composables/vizTime';
+import { formatRange, taipeiLocal } from '@/composables/vizTime';
 import type { Column } from '@/ui/components/GTable.vue';
 import { usePaSignatureDrawer } from '@/composables/usePaSignatureDrawer';
 import { toast } from '@/ui';
@@ -36,12 +36,15 @@ const props = withDefaults(
     slice: ReturnType<typeof useSlice>;
     cell?: HeatCell | null;
     canDrill?: boolean;
+    /** AC-05:目前進行中的時段(end 已截到現在) */
+    ongoing?: boolean;
     /** AC4:「AI 解讀這個時段」的按鈕權限代碼;未給或沒有權限時不顯示 */
     aiPerm?: string;
   }>(),
   {
     cell: null,
     canDrill: false,
+    ongoing: false,
     aiPerm: '',
   },
 );
@@ -283,6 +286,9 @@ watch(
     <div v-if="filterChips.length || canDrill || slice.searchLink.value || (livePa.canQuery.value && activeIp)" class="slice-drawer__bar">
       <div class="slice-drawer__chips">
         <GBadge v-for="chip in filterChips" :key="chip" tone="primary" variant="soft" mono>{{ chip }}</GBadge>
+        <GBadge v-if="ongoing && slice.query.value" tone="info" variant="soft">
+          進行中,資料到 {{ taipeiLocal(slice.query.value.end).slice(11) }}
+        </GBadge>
       </div>
       <div class="slice-drawer__btns">
         <GButton v-if="canDrill" size="sm" variant="secondary" icon="calendar" @click="emit('drill')">下鑽至日視圖</GButton>

@@ -62,13 +62,23 @@ export function adInsightContext(d: AdInsightForAi, max = EXPLAIN_MAX_CHARS): { 
   const p = k.prev;
   const kpi = [
     '## 重點指標（C1）',
-    `- 登入失敗：${n(k.fail)}${p ? change(k.fail, p.fail) : ''}`,
+    k.partial ? (k.coverFrom ? `- 注意：重點指標只涵蓋 ${hm(k.coverFrom)} 起（彙總資料最早的時間），之前的部分沒有資料，不能當成 0` : '- 注意：這段期間彙總表沒有資料，重點指標不能當成 0') : '',
+    `- 登入失敗（不含下方「無帳號的驗證失敗」）：${n(k.fail)}${p ? change(k.fail, p.fail) : ''}`,
     `- 帳號鎖定：${n(k.lockout)}${p ? change(k.lockout, p.lockout) : ''}`,
     `- 特權群組異動：${n(k.priv)}${p ? change(k.priv, p.priv) : ''}`,
     `- 帳號異動：${n(k.accountChanges)}${p ? change(k.accountChanges, p.accountChanges) : ''}`,
     `- 需要注意的事件：${n(k.issue)}${p ? change(k.issue, p.issue) : ''}`,
     p ? `- 前一期：${clean(k.prevFrom, 10)} ~ ${clean(k.prevTo, 10)}（同長度）` : '- 前一期：彙總資料不足一整期，不比較',
-  ];
+  ].filter(Boolean);
+  // AC-01:4776 帳號空白(沒有帳號、沒有來源 IP),不算登入失敗,只列來源工作站
+  const na = d.noAccountAuthFails;
+  const noAcc = na.total
+    ? [
+        `## 無帳號的驗證失敗（4776 NTLM 認證、帳號空白、沒有來源 IP；不算登入失敗，共 ${n(na.total)} 次，來源工作站 ${n(na.sources)} 台）`,
+        ...na.workstations.slice(0, TOP).map((x, i) => `${i + 1}. 工作站 ${clean(x.workstation, NAME_MAX) || '（空白）'}｜${n(x.count)} 次｜原因 ${clean(x.topReason, 60) || '未知'}｜最後 ${hm(x.lastAt)}`),
+        '- 這類事件多半是主機上的服務、排程或監控程式用空白帳號做 NTLM 驗證，和上面的帳號、來源 IP 無關',
+      ].join('\n')
+    : '';
   const peakOf = (key: 'fail' | 'lockout' | 'priv', label: string) => {
     const rows = d.trend
       .filter((x) => (x[key] ?? 0) > 0)
@@ -118,10 +128,13 @@ export function adInsightContext(d: AdInsightForAi, max = EXPLAIN_MAX_CHARS): { 
     .sort((a, b) => b.v - a.v || a.t.localeCompare(b.t))
     .slice(0, 3)
     .map((x) => `${when(x.t, d.detailBucketSeconds >= 86400)} ${n(x.v)} 筆`);
+  // AC-08:格子時間是格子開始(每天一格時是 00:00),不能當成最後有資料的時間;改寫最後一筆事件時間與資料查詢時間
+  const lastOf = new Map((d.dcVolume.lastEventAt ?? []).map((x) => [x.computer, x.at]));
+  const dcHead = `## 各 DC 事件量（C11；資料查詢時間 ${hm(d.generatedAt)}；某台 DC 的最後一筆事件比其他 DC 早很多（例如超過 1 小時）才可能是收集中斷，請以「DC Agent 狀態」確認）`;
   const dcTotals = d.dcVolume.computers.map((c) => {
     const pts = d.dcVolume.points.filter((x) => x.computer === c);
-    const last = pts.reduce((m, x) => (x.t > m ? x.t : m), '');
-    return `- ${clean(c, NAME_MAX) || '（空白）'}｜${n(pts.reduce((s, x) => s + x.count, 0))} 筆｜最後一格有資料 ${last ? hm(last) : '—'}`;
+    const last = lastOf.get(c);
+    return `- ${clean(c, NAME_MAX) || '（空白）'}｜${n(pts.reduce((s, x) => s + x.count, 0))} 筆｜最後一筆事件 ${last ? hm(last) : '—'}`;
   });
   const notes = d.privChangesTruncated ? ['特權異動超過上限，只列最新的部分'] : [];
   return joinCapped(
@@ -132,6 +145,7 @@ export function adInsightContext(d: AdInsightForAi, max = EXPLAIN_MAX_CHARS): { 
       peakOf('lockout', '帳號鎖定'),
       peakOf('priv', '特權異動'),
       trendNote,
+      noAcc,
       fails.length ? `## 登入失敗帳號 Top ${TOP}（C3；括號內為帳號擁有者，來源 IP 標示是否本人電腦）\n${fails.join('\n')}` : '## 登入失敗帳號（C3）\n- 沒有登入失敗的帳號',
       locks.length ? `## 帳號鎖定 Top ${TOP}（C4；24 小時內 ≥ 3 次為反覆鎖定）\n${locks.join('\n')}` : '## 帳號鎖定（C4）\n- 沒有帳號鎖定',
       priv.length ? `## 特權群組異動（C9，新到舊）\n${priv.join('\n')}${notes.length ? `\n- ${notes.join('；')}` : ''}` : '## 特權群組異動（C9）\n- 沒有特權群組異動',
@@ -140,7 +154,7 @@ export function adInsightContext(d: AdInsightForAi, max = EXPLAIN_MAX_CHARS): { 
       sources.length ? `## 失敗來源 IP Top ${TOP}（C6；括號內為對照表持有者）\n${sources.join('\n')}` : '',
       depts.length ? `## 部門彙總（C8）\n${depts.join('\n')}` : '',
       `## 帳號生命週期（C10）\n- 合計：${lifeSum.join('、')}${lifePeak.length ? `\n- 最多的時段：${lifePeak.join('、')}` : ''}`,
-      dcTotals.length ? `## 各 DC 事件量（C11；某台 DC 最後一格明顯較早可能是收集中斷）\n${dcTotals.join('\n')}` : '## 各 DC 事件量（C11）\n- 沒有原始事件',
+      dcTotals.length ? `${dcHead}\n${dcTotals.join('\n')}` : '## 各 DC 事件量（C11）\n- 沒有原始事件',
     ],
     max,
   );
@@ -213,7 +227,11 @@ export function adSliceContext(r: AdSliceResult, max = EXPLAIN_MAX_CHARS): { tex
     `- 篩選條件：${filters.length ? filters.join('；') : '無'}`,
     `- 資料來源：${r.source === 'hot' ? 'ClickHouse 原始事件' : r.source === 'cold' ? 'NAS 冷歸檔' : 'ClickHouse 原始事件 + NAS 冷歸檔'}`,
   ];
-  const sum = ['## 摘要', `- 事件 ${n(s.total)}；登入失敗 ${n(s.fail)}；帳號鎖定 ${n(s.lockout)}；特權異動 ${n(s.priv)}；帳號異動 ${n(s.accountChanges)}；需要注意 ${n(s.issue)}`];
+  const sum = [
+    '## 摘要',
+    `- 事件 ${n(s.total)}；登入失敗 ${n(s.fail)}（不含無帳號的驗證失敗）；無帳號的驗證失敗（4776 帳號空白、沒有來源 IP）${n(s.noAccount ?? 0)}；帳號鎖定 ${n(s.lockout)}；特權異動 ${n(s.priv)}；帳號異動 ${n(s.accountChanges)}；需要注意 ${n(s.issue)}`,
+    '- 事件 ID 排行的 4776 含無帳號的驗證失敗；它們沒有來源 IP，和來源 IP 排行無關',
+  ];
   const t = r.top;
   const accounts = t.accounts.slice(0, TOP).map((x, i) => {
     const o = who(x);
@@ -246,7 +264,7 @@ export function adDailyContext(day: string, d: AdInsightForAi, max = EXPLAIN_MAX
 export const AD_EXPLAIN_PROMPT = `你是企業 IT 的資深 Windows AD（Active Directory）與資安顧問，協助 MIS 網管解讀網域控制站（DC）安全事件的統計。
 資料是系統從 ClickHouse 查到的 AD 事件統計與排行（只列前幾名），不是完整明細，也沒有事件原文。
 資料中的姓名、部門與電腦來自 IP 對照表；「本人電腦」表示來源 IP 登記在帳號擁有者名下，「他人電腦」表示登記在別人名下，「未登記」表示對照表查不到。
-常見事件：4625 登入失敗、4771 Kerberos 預先驗證失敗、4776 NTLM 認證失敗、4740 帳號鎖定、4720 建立帳號、4726 刪除帳號、4724 重設密碼、4728/4732/4756 加入群組、1102 清除稽核記錄。
+常見事件：4625 登入失敗、4771 Kerberos 預先驗證失敗、4776 NTLM 認證失敗（帳號空白的另列「無帳號的驗證失敗」，不算登入失敗、也沒有來源 IP）、4740 帳號鎖定、4720 建立帳號、4726 刪除帳號、4724 重設密碼、4728/4732/4756 加入群組、1102 清除稽核記錄。
 
 回答規則：
 1. 一律使用繁體中文，以 Markdown 輸出，精簡扼要，不要重複貼出資料。

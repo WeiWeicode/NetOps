@@ -56,7 +56,7 @@ import { connectDashboardCache, createDashboardCache, type DashboardCache } from
 import { createChSummaryBuilder, type ChSummaryBuilder } from './modules/pa/ch-summary.js';
 import { eventsForAi, type ChOverviewDeps } from './modules/pa/ch-overview.js';
 import { createReconciler } from './modules/pa/reconcile.js';
-import { createDailySync } from './modules/ftp/daily-sync.js';
+import { adDayReady, createDailySync } from './modules/ftp/daily-sync.js';
 import reconRoutes from './modules/pa/recon-routes.js';
 import { connectBackfillQueue, type BackfillQueue } from './infra/redis/backfill.js';
 import { connectPaQueryStore, type PaQueryStore } from './infra/redis/pa-query.js';
@@ -476,6 +476,9 @@ export async function buildApp(
     const s = daily.status();
     return s.categories.length === 0 || ['done', 'gave-up', 'disabled'].includes(s.state);
   };
+  // AC-06(2026-12-02):AD 每日摘要只要每日同步的 AD 類別「前一天」已匯入(或沒有 AD 類別、AD 判定中斷)就可以產生,
+  //   不等 PA 解密 / GlobalProtect / User-ID:PA 前一天的檔晚到時每日同步會一直重試到約 23:00,AD 摘要原本也跟著延到那時
+  const adSyncReady = () => syncReady() || adDayReady(daily.status());
   const aiReg = await registerAi(app, {
     config,
     traffic,
@@ -489,7 +492,7 @@ export async function buildApp(
     chBuilder,
     now: deps.chNow,
     explain,
-    daily: { autoRecon: Boolean(recon) && config.reconAt >= 0, syncReady },
+    daily: { autoRecon: Boolean(recon) && config.reconAt >= 0, syncReady, adSyncReady },
     hourly: { sources: warroom, store: app.store.warroom, now: deps.warroomNow },
     ...deps.ai,
   });

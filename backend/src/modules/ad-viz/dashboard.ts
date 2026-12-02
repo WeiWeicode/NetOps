@@ -1,6 +1,7 @@
 /**
  * AD 儀表板(AV-2;docs/AD-VIZ-PLAN.md §3.1 C1–C11):一支 API 一次回全部圖表的資料(畫面一個請求、快取一份),同 pa-insight。
- *   C1 指標(含前一期)、C2 趨勢:彙總表 ad_heat_*(保留 1 / 5 年)
+ *   C1 指標(含前一期)、C2 趨勢:彙總表 ad_heat_*(保留 1 / 5 年);C1 本期和 C2 同粒度加總,kpi.coverFrom / partial 標示實際涵蓋起點(AC-02)
+ *   無帳號的驗證失敗(4776 帳號空白,AC-01):不算登入失敗,另列 noAccountAuthFails(原始表)
  *   C3–C11:原始表 ad_events(正式區 90 天、測試區 3 天);期間早於原始表保留的部分不查,coverage.rawFrom / rawPartial 標示
  * 期間 from / to 為 'YYYY-MM-DD'(含當天),最長 AD_INSIGHT_MAX_DAYS 天;實際計算(沒命中快取)全系統同時 AD_INSIGHT_CONCURRENCY 個,超過回 429。
  * 快取只存 ClickHouse 的結果(帳號、IP、次數);姓名、部門在回應前才由 IP 對照表連動(對照表改了馬上生效,個資不進 Redis)。
@@ -34,6 +35,8 @@ export const AD_TOP = 15;
 export const ACCOUNT_LIMIT = 5000;
 /** C7 散佈圖最多幾個來源 IP */
 export const SPRAY_LIMIT = 200;
+/** 無帳號的驗證失敗最多列幾個來源工作站 */
+export const NO_ACCOUNT_LIMIT = 50;
 /** C9 特權異動最多幾筆 */
 export const PRIV_LIMIT = 200;
 const SEC_NAMES = SECURITY_EVENTS as Record<number, string>;
@@ -142,12 +145,12 @@ export function createAdInsightService(d: AdInsightDeps) {
     const hasRaw = rawFrom < r.toMs;
     const live = r.toMs > t - 3600_000;
     // 查詢依序執行(一個儀表板最多同時佔 ClickHouse 1 個查詢名額)
-    const data = await load({ from: r.from, to: r.to, includeMachine, rawFrom }, live, async () => {
+    // v:快取內容的版本(2026-12-02 AC-01 / AC-02 / AC-08 改了欄位,舊快取不沿用)
+    const data = await load({ v: 2, from: r.from, to: r.to, includeMachine, rawFrom }, live, async () => {
       const sg = AbortSignal.timeout(d.deadlineMs ?? AD_INSIGHT_DEADLINE_MS);
       return {
         trend: await h.heatRows(g, r.fromMs, r.toMs, sg),
         since: await h.heatEarliest(g, sg),
-        day: g === '1d' ? null : await h.heatRows('1d', r.fromMs, r.toMs, sg),
         prev: await h.heatRows('1d', r.fromMs - len, r.fromMs, sg),
         daySince: g === '1d' ? null : await h.heatEarliest('1d', sg),
         accounts: hasRaw ? await h.accountStats(rawFrom, r.toMs, { includeMachine, limit: ACCOUNT_LIMIT }, sg) : [],
@@ -156,12 +159,16 @@ export function createAdInsightService(d: AdInsightDeps) {
         priv: hasRaw ? await h.privChanges(rawFrom, r.toMs, PRIV_LIMIT + 1, sg) : [],
         lifecycle: hasRaw ? await h.lifecycle(dg, rawFrom, r.toMs, sg) : [],
         dc: hasRaw ? await h.dcVolume(dg, rawFrom, r.toMs, sg) : [],
+        noAccount: hasRaw ? await h.noAccountFails(rawFrom, r.toMs, NO_ACCOUNT_LIMIT, sg) : { total: 0, sources: 0, items: [] },
       };
     });
 
-    // C1:本期用每天彙總(期間對齊整天);前一期資料不足一整期時 prev 為 null
+    // C1:本期和 C2 同一份彙總(≤ 31 天每小時、其他每天;期間對齊整天)。彙總表最早的格子晚於期間開始時(測試區彙總只留 3 天),
+    //   數字只涵蓋 coverFrom 起,partial = true(AC-02;原本用每天彙總,最早的一天常被 TTL 刪掉,比每小時彙總少一段,AC-03)
+    //   前一期資料不足一整期時 prev 為 null
     const daySince = g === '1d' ? data.since : data.daySince;
-    const cur = sumHeat(data.day ?? data.trend);
+    const cur = sumHeat(data.trend);
+    const kpiFrom = data.since === null ? null : Math.max(r.fromMs, data.since);
     const prevComplete = daySince !== null && daySince <= r.fromMs - len;
     // C2
     const trend = fillSeries(r.fromMs, r.toMs, GRAIN_MS[g], data.trend, data.since, t, (x) => ({ fail: x?.fail ?? 0, lockout: x?.lockout ?? 0, priv: x?.priv ?? 0, accountChanges: x?.accountChanges ?? 0, total: x?.total ?? 0 }));
@@ -213,6 +220,8 @@ export function createAdInsightService(d: AdInsightDeps) {
       coverage: { since: data.since === null ? null : isoTaipei(data.since), rawFrom: isoTaipei(floor), rawPartial: r.fromMs < floor },
       kpi: {
         ...cur,
+        coverFrom: kpiFrom === null || kpiFrom >= r.toMs ? null : isoTaipei(kpiFrom),
+        partial: kpiFrom === null || kpiFrom > r.fromMs,
         prev: prevComplete ? sumHeat(data.prev) : null,
         prevFrom: dayText(r.fromMs - len),
         prevTo: dayText(r.fromMs - DAY_MS),
@@ -244,10 +253,23 @@ export function createAdInsightService(d: AdInsightDeps) {
         enabled: x?.enabled ?? 0,
         passwordReset: x?.passwordReset ?? 0,
       })).map((p) => ({ t: isoTaipei(p.t), ...p.v! })),
-      dcVolume: { computers: dcs, points: data.dc.map((x) => ({ t: isoTaipei(x.t), computer: x.computer, count: x.count })) },
+      dcVolume: {
+        computers: dcs,
+        points: data.dc.map((x) => ({ t: isoTaipei(x.t), computer: x.computer, count: x.count })),
+        // 每台 DC 期間內最後一筆事件(格子時間是格子開始,不代表最後有資料的時間;AC-08)
+        lastEventAt: dcs.map((c) => ({ computer: c, at: isoTaipei(data.dc.reduce((m, x) => (x.computer === c && x.last > m ? x.last : m), 0)) })),
+      },
+      noAccountAuthFails: {
+        total: data.noAccount.total,
+        sources: data.noAccount.sources,
+        workstations: data.noAccount.items.map((x) => ({ workstation: x.workstation, count: x.count, topReason: x.topReason || '未知', lastAt: isoTaipei(x.lastAt), dcs: x.dcs })),
+        truncated: data.noAccount.sources > data.noAccount.items.length,
+      },
       notes: [
         'DC Agent 狀態(C1 第 6 張卡)請用 GET /ad/agents',
         ...(r.fromMs < floor ? [`C3–C11 只含原始事件保留期限內(${dayText(floor)} 起)的資料;C1、C2 來自彙總表`] : []),
+        ...(kpiFrom !== null && kpiFrom > r.fromMs ? [`C1、C2 只含彙總資料最早時間(${isoTaipei(kpiFrom)})起的資料`] : []),
+        '登入失敗不含帳號空白的 4776(無帳號的驗證失敗,另列 noAccountAuthFails)',
         ...(includeMachine ? [] : ['C3、C4、C8 已排除電腦帳號(結尾 $);includeMachine=true 可顯示。C5–C7 一律含電腦帳號']),
         ...(data.accounts.length >= ACCOUNT_LIMIT ? [`帳號超過 ${ACCOUNT_LIMIT} 個,C4、C8 只依失敗 + 鎖定最多的 ${ACCOUNT_LIMIT} 個帳號計算`] : []),
       ],

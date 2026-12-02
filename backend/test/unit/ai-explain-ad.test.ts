@@ -82,7 +82,8 @@ function fakeCharts(): AdChartReader & { calls: string[] } {
     calls,
     heatRows: async (grain, from, to) => {
       calls.push(`heat:${grain}`);
-      const rows = grain === '1d' ? [heatRow(D1201, { fail: 5, lockout: 1, priv: 1, total: 20, issue: 2, accountChanges: 1 }), heatRow(D1201 - 86400_000, { fail: 7, lockout: 2, priv: 0, total: 30 })] : [heatRow(D1201 + 8 * HOUR, { fail: 5, lockout: 1, priv: 1, total: 20 })];
+      const rows = grain === '1d' ? [heatRow(D1201, { fail: 5, lockout: 1, priv: 1, total: 20, issue: 2, accountChanges: 1 }), heatRow(D1201 - 86400_000, { fail: 7, lockout: 2, priv: 0, total: 30 })] : // 每小時彙總和每天彙總是同一批事件(加總相同;C1 本期改用 C2 的粒度,AC-02)
+          [heatRow(D1201 - 86400_000 + 8 * HOUR, { fail: 7, lockout: 2, priv: 0, total: 30 }), heatRow(D1201 + 8 * HOUR, { fail: 5, lockout: 1, priv: 1, total: 20, issue: 2, accountChanges: 1 })];
       return rows.filter((r) => r.t >= from && r.t < to);
     },
     heatEarliest: async () => parseDay('2026-11-28'),
@@ -97,14 +98,15 @@ function fakeCharts(): AdChartReader & { calls: string[] } {
     ],
     privChanges: async () => [{ t: D1201 + 2 * HOUR, eventId: 4728, actor: 'ADMIN1', target: 'S101027', group: 'Domain Admins', computer: 'GSMC-DC1', privileged: true }],
     lifecycle: async () => [{ t: D1201, created: 1, deleted: 0, disabled: 0, enabled: 0, passwordReset: 2 }],
-    dcVolume: async () => [{ t: D1201, computer: 'GSMC-DC1', count: 20 }],
+    dcVolume: async () => [{ t: D1201, computer: 'GSMC-DC1', count: 20, last: D1201 + 10 * HOUR + 5 * 60_000 }],
+    noAccountFails: async () => ({ total: 1500, sources: 2, items: [{ workstation: 'MON-01', count: 1400, topReason: '帳號不存在（0xC0000064）', lastAt: D1201 + 9 * HOUR, dcs: ['GSMC-DC1'] }, { workstation: 'NAS-01', count: 100, topReason: '', lastAt: D1201 + 3 * HOUR, dcs: ['GSMC-DC2'] }] }),
     slice: async (f, rowsLimit) => {
       calls.push(`slice:${f.metric}:${f.account ?? ''}:${rowsLimit}`);
       const fails = [row(D1201 + 9 * HOUR), row(D1201 + 2 * HOUR), row(D1201 + 1 * HOUR, { ip: '10.1.2.3', workstation: 'PC-A', eventId: 4625 }), row(D1201 + 3 * HOUR, { account: 'S1010270', ip: '10.9.9.9' })];
       const locks = [row(D1201 + 9 * HOUR + 60_000, { eventId: 4740, ip: '', reason: '' })];
       const rows = f.metric === 'lockout' ? locks : f.metric === 'fail' ? fails : [...fails, ...locks];
       const data: AdSliceData = {
-        summary: { total: rows.length, fail: fails.length, lockout: locks.length, priv: 0, accountChanges: 0, issue: 1 },
+        summary: { total: rows.length, fail: fails.length, noAccount: 0, lockout: locks.length, priv: 0, accountChanges: 0, issue: 1 },
         top: {
           accounts: f.metric === 'lockout' ? [{ key: 'S101027', count: 1 }] : [{ key: 'S101027', count: f.metric === 'fail' ? 40 : 3 }, { key: 'S1010270', count: 1 }],
           sources: [{ key: '10.1.2.4', count: 2 }],
@@ -194,7 +196,11 @@ describe('送模型的資料(AD)', () => {
     const d = (await svc().insight({ from: '2026-12-01', to: '2026-12-01' })) as AdInsightForAi;
     const { text, clipped } = adInsightContext(d);
     assert.equal(clipped, false);
-    assert.match(text, /登入失敗：5（前一期 7，-29%）/);
+    assert.match(text, /登入失敗（不含下方「無帳號的驗證失敗」）：5（前一期 7，-29%）/);
+    // AC-01:無帳號的驗證失敗另列,不混進登入失敗;AC-08:DC 寫最後一筆事件時間,不寫格子開始時間
+    assert.match(text, /## 無帳號的驗證失敗（4776 NTLM 認證、帳號空白、沒有來源 IP；不算登入失敗，共 1,500 次，來源工作站 2 台）\n1\. 工作站 MON-01｜1,400 次｜原因 帳號不存在（0xC0000064）/);
+    assert.match(text, /GSMC-DC1｜20 筆｜最後一筆事件 2026\/12\/01 10:05/);
+    assert.doesNotMatch(text, /最後一格有資料/);
     assert.match(text, /S101027（王小明，部門 IT01 資訊部）｜失敗 5 次/);
     assert.match(text, /10\.1\.2\.4（他人電腦：李小華，部門 FA02 財務部）/);
     assert.match(text, /10\.1\.2\.3（本人電腦）/);
@@ -252,7 +258,7 @@ describe('送模型的資料(AD)', () => {
       start: '2026-12-01T02:00:00+08:00',
       end: '2026-12-01T03:00:00+08:00',
       filters: { metric: 'fail' },
-      summary: { total: 3, fail: 2, lockout: 1, priv: 0, accountChanges: 0, issue: 1 },
+      summary: { total: 3, fail: 2, noAccount: 0, lockout: 1, priv: 0, accountChanges: 0, issue: 1 },
       top: {
         accounts: [{ key: 'S101027', count: 2, employeeId: 'S101027', name: '王小明', deptCode: 'IT01', department: '資訊部' }],
         sources: Array.from({ length: 10 }, (_, i) => ({ key: `10.1.2.${i}`, count: 1 })),

@@ -63,9 +63,10 @@ export interface AiDeps {
   explain?: ExplainSources;
   /**
    * AC7 每日摘要的排程條件:autoRecon = 有自動對帳(ClickHouse + NETOPS_RECON_TIME ≥ 0);
-   * syncReady = 每日同步(AC1)今天這一輪已結束(完成、停止重試或未啟用)
+   * syncReady = 每日同步(AC1)今天這一輪已結束(完成、停止重試或未啟用);
+   * adSyncReady = AD 每日摘要可以產生(每日同步的 AD 類別前一天已匯入;沒有時用 syncReady,AC-06)
    */
-  daily?: { autoRecon: boolean; syncReady(): boolean };
+  daily?: { autoRecon: boolean; syncReady(): boolean; adSyncReady?(): boolean };
   /** WR-3 戰情室 AI 每小時分析:統計來源(WR-1、WR-2)與存檔;沒有時不啟用 */
   hourly?: { sources: HourlySources; store: HourlyInsightStore; now?: () => number };
 }
@@ -230,7 +231,7 @@ export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ 
     at: config.reconAt,
     generate: (day) => ai.adDailySummary(day, dailyAbort.signal),
     store: { saveAiDaily: (day, v) => paStore.saveAdAiDaily(day, v), readAiDaily: (day) => paStore.readAdAiDaily(day), listAiDaily: () => paStore.listAdAiDaily() },
-    ready: () => (deps.daily?.syncReady() ?? true) && daily.status().state !== 'running',
+    ready: () => (deps.daily ? (deps.daily.adSyncReady ? deps.daily.adSyncReady() : deps.daily.syncReady()) : true) && daily.status().state !== 'running',
     log: app.log,
     now: deps.now,
     signal: dailyAbort.signal,

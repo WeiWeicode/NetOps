@@ -209,7 +209,8 @@ describe('SmartIT 比對 API', () => {
     assert.equal(st.enabled, true);
     assert.equal(st.lastError, null);
     assert.ok(st.lastSuccessAt);
-    assert.deepEqual(st.pending.counts, { added: 2, changed: 1, unchanged: 0, touched: 0, warnings: 2 });
+    // 10.1.1.8 shared(非工號)可勾選只寫電腦名稱(optional,AC-09)
+    assert.deepEqual(st.pending.counts, { added: 2, changed: 1, unchanged: 0, touched: 0, warnings: 2, optional: 1 });
     assert.equal(st.pending.stale, false);
     const p = (await t.call({ url: '/v1/ip-name-smartit-pending' })).json();
     assert.deepEqual(p.added.map((e: IpNameEntry) => e.ip), ['10.1.1.6', '10.1.1.7']);
@@ -221,7 +222,7 @@ describe('SmartIT 比對 API', () => {
     assert.equal((await t.call({ method: 'POST', url: `/v1/ip-name-smartit-pending/${p.id}/confirm`, payload: { ips: ['10.9.9.9'] } })).statusCode, 400);
     const ok = await t.call({ method: 'POST', url: `/v1/ip-name-smartit-pending/${p.id}/confirm`, payload: { ips: ['10.1.1.5', '10.1.1.6'] } });
     assert.equal(ok.statusCode, 200, ok.body);
-    assert.deepEqual(ok.json(), { added: 1, changed: 1, skipped: 1, total: 3 });
+    assert.deepEqual(ok.json(), { added: 1, changed: 1, optional: 0, skipped: 2, total: 3 });
     const items = (await t.call({ url: '/v1/ip-names' })).json().items;
     assert.deepEqual(items.map((e: IpNameEntry) => [e.ip, e.employeeId, e.source, e.updatedBy]), [
       ['10.1.1.5', 'S101027', 'smartit', 'S112009 測試S112009'],
@@ -251,7 +252,12 @@ describe('SmartIT 比對 API', () => {
     assert.equal((await t.call({ method: 'POST', url: `/v1/ip-name-smartit-pending/${p2.id}/confirm` })).statusCode, 404);
     rows = rows.filter((r) => r.ip !== '10.1.1.7');
     await run();
+    // 沒有新增 / 覆蓋時,只剩可勾選的警告列(10.1.1.8 非工號帳號,AC-09)仍留待確認;連這個也沒有時才不留
+    assert.deepEqual((await t.call({ url: '/v1/ip-name-smartit-status' })).json().pending.counts, { added: 0, changed: 0, unchanged: 2, touched: 0, warnings: 1, optional: 1 });
+    rows = rows.filter((r) => r.ip !== '10.1.1.8');
+    await run();
     assert.equal((await t.call({ url: '/v1/ip-name-smartit-status' })).json().pending, null);
+    rows.push(row('10.1.1.8', 'shared', '20261201091934'));
   });
 
   it('只有回報時間較新:比對時直接更新 lastSeenAt,不進待確認、不改其他欄位與修改人', async () => {
@@ -268,7 +274,10 @@ describe('SmartIT 比對 API', () => {
     assert.equal(now.lastSeenAt, '2026-12-02T08:00:00+08:00');
     assert.deepEqual({ ...now, lastSeenAt: null }, { ...old, lastSeenAt: null }, '其他欄位(含修改時間、修改人)不變');
     const st = (await t.call({ url: '/v1/ip-name-smartit-status' })).json();
-    assert.equal(st.pending, null, '只有時間不同不進待確認');
+    // 只有時間不同不進待確認(待確認只剩可勾選的非工號警告列 10.1.1.8,AC-09)
+    assert.equal(st.pending.counts.changed, 0, '只有時間不同不進待確認');
+    assert.equal(st.pending.counts.added, 0);
+    assert.equal(st.pending.counts.optional, 1);
     assert.equal(st.lastResult.counts.touched, 1, '沒有待確認時狀態仍有自動更新筆數');
     // 時間與內容都不同:時間不自動更新,進待確認
     rows = rows.map((r) => (r.ip === '10.1.1.6' ? { ...r, auditDate: '20261203080000', computername: 'NEW-PC' } : r));

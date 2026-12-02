@@ -14,7 +14,7 @@ import type { IpNameStore } from '../../infra/store/index.js';
 import { SmartItDbError, type SmartItSource } from '../../infra/mssql/smartit.js';
 import type { IpNameEntry } from './core.js';
 import type { IpNameService } from './service.js';
-import { compareSmartIt, type SmartItChange, type SmartItWarning } from './smartit.js';
+import { compareSmartIt, type SmartItChange, type SmartItOptional, type SmartItWarning } from './smartit.js';
 
 export interface SmartItPending {
   id: string;
@@ -23,12 +23,14 @@ export interface SmartItPending {
   trigger: 'schedule' | 'manual';
   /** 比對時的對照表版本 */
   baseVersion: number;
-  /** touched:已直接更新回報時間的列數(不需確認) */
-  counts: { added: number; changed: number; unchanged: number; touched: number; warnings: number };
+  /** touched:已直接更新回報時間的列數(不需確認);optional:可勾選的警告列(AC-09;舊存檔沒有此欄) */
+  counts: { added: number; changed: number; unchanged: number; touched: number; warnings: number; optional?: number };
   stats: { rows: number; live: number; ips: number; proposed: number };
   added: IpNameEntry[];
   changed: SmartItChange[];
   warnings: SmartItWarning[];
+  /** 可勾選寫入的警告列(非工號帳號,只寫電腦名稱;預設不寫入,AC-09)。AC-09 之前的存檔沒有此欄 */
+  optional?: SmartItOptional[];
 }
 
 /** 最近一次成功比對的筆數(不含個資;沒有待確認時畫面也能顯示自動更新與警告筆數) */
@@ -114,14 +116,15 @@ export function createSmartItSync(deps: {
         createdAt: iso(),
         trigger,
         baseVersion: touch.version,
-        counts: { added: diff.added.length, changed: diff.changed.length, unchanged: diff.unchanged, touched: touch.touched, warnings: diff.warnings.length },
+        counts: { added: diff.added.length, changed: diff.changed.length, unchanged: diff.unchanged, touched: touch.touched, warnings: diff.warnings.length, optional: diff.optional.length },
         stats: diff.stats,
         added: diff.added.slice(0, MAX_ITEMS),
         changed: diff.changed.slice(0, MAX_ITEMS),
         warnings: diff.warnings.slice(0, MAX_ITEMS),
+        optional: diff.optional.slice(0, MAX_ITEMS),
       };
-      // 沒有差異時不留待確認(避免畫面一直顯示「0 筆待確認」)
-      if (pending.stats.proposed) deps.store.saveSmartItPending(pending);
+      // 沒有差異(也沒有可勾選的警告列)時不留待確認(避免畫面一直顯示「0 筆待確認」)
+      if (pending.stats.proposed || diff.optional.length) deps.store.saveSmartItPending(pending);
       else deps.store.removeSmartItPending();
       deps.store.saveSmartItStatus({ lastRunAt: startedAt, lastSuccessAt: pending.createdAt, lastError: null, lastResult: { counts: pending.counts, stats: pending.stats } } satisfies StatusFile);
       deps.log.info({ trigger, ...pending.counts, rows: diff.stats.rows }, 'SmartIT 比對完成');
@@ -184,7 +187,10 @@ export function createSmartItSync(deps: {
       if (!p) throw notFound();
       return { ...p, stale: p.baseVersion !== deps.ipNames.snapshot().version };
     },
-    /** 確認(ips 省略 = 全部);只寫入勾選的 IP,其餘不動 */
+    /**
+     * 確認:ips 省略 = 全部「新增 + 覆蓋」(不含可勾選的警告列 optional);帶 ips 只寫入這些 IP,其餘不動。
+     * 可勾選的警告列(AC-09)只有出現在 ips 時才寫入(預設不勾)
+     */
     confirm(id: string, ips: string[] | undefined, by: string) {
       const p = readPending();
       if (!p || p.id !== id) throw notFound();
@@ -193,17 +199,21 @@ export function createSmartItSync(deps: {
         throw new AppError(409, 'NETOPS_SMARTIT_STALE', '比對之後對照表已被修改,請重新比對');
       }
       const all = new Set([...p.added.map((e) => e.ip), ...p.changed.map((c) => c.after.ip)]);
+      const opt = p.optional ?? [];
+      const optIps = new Set(opt.map((o) => o.ip));
       const pick = ips ? new Set(ips) : all;
-      const unknown = [...pick].filter((ip) => !all.has(ip));
+      const unknown = [...pick].filter((ip) => !all.has(ip) && !optIps.has(ip));
       if (unknown.length) throw new AppError(400, 'VALIDATION_FAILED', '參數驗證失敗', [{ field: 'ips', message: `不在待確認清單:${unknown.slice(0, 5).join('、')}` }]);
       const at = iso();
       const stampIt = (e: IpNameEntry): IpNameEntry => ({ ...e, updatedAt: at, updatedBy: by });
       const added = p.added.filter((e) => pick.has(e.ip)).map(stampIt);
       const changed = p.changed.filter((c) => pick.has(c.after.ip)).map((c) => stampIt(c.after));
-      const r = deps.ipNames.upsertFromSync(p.baseVersion, [...changed, ...added]);
+      const optional = opt.filter((o) => pick.has(o.ip)).map((o) => stampIt(o.after));
+      const r = deps.ipNames.upsertFromSync(p.baseVersion, [...changed, ...added, ...optional]);
       deps.store.removeSmartItPending();
-      deps.log.info({ added: added.length, changed: changed.length }, 'SmartIT 比對結果已確認');
-      return { added: added.length, changed: changed.length, skipped: all.size - pick.size, total: r.total };
+      deps.log.info({ added: added.length, changed: changed.length, optional: optional.length }, 'SmartIT 比對結果已確認');
+      const written = added.length + changed.length + optional.length;
+      return { added: added.length, changed: changed.length, optional: optional.length, skipped: all.size + optIps.size - written, total: r.total };
     },
     /** 取消(冪等;id 不同時不動) */
     discard(id: string) {

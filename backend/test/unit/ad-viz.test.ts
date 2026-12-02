@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { ACCOUNT_KEY, adSliceWhere, type AdAccountStat, type AdChartReader, type AdHeatRow, type AdSliceData } from '../../src/infra/clickhouse/ad-charts.js';
+import { ACCOUNT_KEY, adSliceWhere, FAIL_WHERE, type AdAccountStat, type AdChartReader, type AdHeatRow, type AdSliceData } from '../../src/infra/clickhouse/ad-charts.js';
 import { adColdSource } from '../../src/infra/clickhouse/archive.js';
 import { createColdLock } from '../../src/infra/redis/cold-lock.js';
 import { adDetailGrain, adTrendGrain, createAdInsightService, fillSeries } from '../../src/modules/ad-viz/dashboard.js';
@@ -44,7 +44,7 @@ const stat = (account: string, x: Partial<AdAccountStat> = {}): AdAccountStat =>
   ...x,
 });
 const sliceData = (x: Partial<AdSliceData> = {}): AdSliceData => ({
-  summary: { total: 3, fail: 2, lockout: 1, priv: 0, accountChanges: 0, issue: 1 },
+  summary: { total: 3, fail: 2, noAccount: 0, lockout: 1, priv: 0, accountChanges: 0, issue: 1 },
   top: { accounts: [{ key: 'S101027', count: 2 }], sources: [{ key: '10.1.2.3', count: 2 }], eventIds: [{ key: 4625, count: 2 }], computers: [{ key: 'GSMC-DC1', count: 3 }], reasons: [{ key: '密碼錯誤', count: 2 }] },
   rows: [{ time: D1201 + 8 * HOUR, eventId: 4625, channel: 'Security', level: 'audit_failure', computer: 'GSMC-DC1', account: 's101027', actor: '', target: '', group: '', privileged: false, ip: '10.1.2.3', workstation: 'PC1', reason: '密碼錯誤', summary: '帳戶登入失敗。', source: 'agent' }],
   more: false,
@@ -134,7 +134,9 @@ describe('AD 圖表純函式', () => {
     const { where, params } = adSliceWhere({ fromMs: 0, toMs: HOUR, metric: 'fail', account: "x' OR 1=1 --", ip: '10.1.2.3', computer: 'GSMC-DC1' });
     assert.ok(!where.includes("1=1"));
     assert.ok(Object.values(params).includes("x' OR 1=1 --"));
-    assert.match(where, /event_id IN \(4625, 4771, 4776\)/);
+    // AC-01:4776 只算帳號不空白的(帳號空白的另列「無帳號的驗證失敗」)
+    assert.ok(where.endsWith(`AND ${FAIL_WHERE}`));
+    assert.equal(FAIL_WHERE, "(event_id IN (4625, 4771) OR (event_id = 4776 AND account != ''))");
     assert.match(ACCOUNT_KEY, /splitByChar\('@'/);
     const src = adColdSource(['2026-10-01', '2026-10-02']);
     assert.match(src, /file\('ad-archive\/2026\/ad_events_2026-10-01\.parquet', 'Parquet'\)/);
@@ -160,7 +162,7 @@ function fakeCharts(o: { gate?: Promise<void>; onStats?: () => void; sliceDelayM
     calls,
     heatRows: async (grain, from, to) => {
       calls.push(`heat:${grain}`);
-      const rows = [heatRow(D1201 + 8 * HOUR, { fail: 5, lockout: 1, priv: 1, total: 20 })];
+      const rows = [heatRow(D1201 + 8 * HOUR, { fail: 5, lockout: 1, priv: 1, total: 20, issue: 2, accountChanges: 1 })];
       if (grain === '1d') return [heatRow(D1201, { fail: 5, lockout: 1, priv: 1, total: 20, issue: 2, accountChanges: 1 })].filter((r) => r.t >= from && r.t < to);
       return rows.filter((r) => r.t >= from && r.t < to);
     },
@@ -180,7 +182,8 @@ function fakeCharts(o: { gate?: Promise<void>; onStats?: () => void; sliceDelayM
     failSources: async () => [{ ip: '10.1.2.4', fails: 4, accounts: 1 }, { ip: '10.7.7.7', fails: 3, accounts: 6 }],
     privChanges: async () => [{ t: D1201 + 8 * HOUR, eventId: 4728, actor: 'ADMIN1', target: 'S101027', group: 'Domain Admins', computer: 'GSMC-DC1', privileged: true }],
     lifecycle: async () => [{ t: D1201, created: 1, deleted: 0, disabled: 0, enabled: 0, passwordReset: 2 }],
-    dcVolume: async () => [{ t: D1201, computer: 'GSMC-DC1', count: 20 }],
+    dcVolume: async () => [{ t: D1201, computer: 'GSMC-DC1', count: 20, last: D1201 + 10 * HOUR + 5 * 60_000 }],
+    noAccountFails: async () => ({ total: 1500, sources: 2, items: [{ workstation: 'MON-01', count: 1400, topReason: '帳號不存在（0xC0000064）', lastAt: D1201 + 9 * HOUR, dcs: ['GSMC-DC1'] }, { workstation: 'NAS-01', count: 100, topReason: '', lastAt: D1201 + 3 * HOUR, dcs: ['GSMC-DC2'] }] }),
     slice: async () => {
       calls.push('slice');
       if (o.sliceDelayMs) await new Promise((r) => setTimeout(r, o.sliceDelayMs));
@@ -209,6 +212,15 @@ describe('GET /v1/ad/insight', () => {
     assert.equal(res.statusCode, 200);
     const b = res.json();
     assert.equal(b.kpi.fail, 5);
+    // AC-02:C1 和 C2 同一份彙總;彙總表最早(11-30)早於期間開始,涵蓋完整
+    assert.equal(b.kpi.partial, false);
+    assert.equal(b.kpi.coverFrom, '2026-12-01T00:00:00+08:00');
+    // AC-01:無帳號的驗證失敗另列(工作站去掉開頭反斜線由讀取層處理)
+    assert.equal(b.noAccountAuthFails.total, 1500);
+    assert.deepEqual(b.noAccountAuthFails.workstations[1], { workstation: 'NAS-01', count: 100, topReason: '未知', lastAt: '2026-12-01T03:00:00+08:00', dcs: ['GSMC-DC2'] });
+    assert.equal(b.noAccountAuthFails.truncated, false);
+    // AC-08:每台 DC 的最後一筆事件
+    assert.deepEqual(b.dcVolume.lastEventAt, [{ computer: 'GSMC-DC1', at: '2026-12-01T10:05:00+08:00' }]);
     // 前一期(11-30)在彙總表資料起點之後:有比較值
     assert.deepEqual(b.kpi.prev, { total: 0, issue: 0, fail: 0, lockout: 0, priv: 0, accountChanges: 0 });
     assert.equal(b.kpi.prevFrom, '2026-11-30');

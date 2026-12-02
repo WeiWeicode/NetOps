@@ -53,6 +53,16 @@ export interface DailySyncStatus {
 
 type Log = { info(o: object, m: string): void; warn(o: object, m: string): void };
 
+/**
+ * AD 每日摘要可以產生了嗎(AC-06,2026-12-02):今天這一輪已開始,且 AD 類別前一天已匯入(或沒有 AD 類別、AD 判定中斷)。
+ * 不等 PA 三類:PA 前一天的檔晚到時每日同步會一直重試到約 23:00,AD 摘要不必跟著等。整輪已結束的情況由呼叫端另外判斷(syncReady)
+ */
+export function adDayReady(s: Pick<DailySyncStatus, 'state' | 'categories'>): boolean {
+  if (s.state === 'waiting' || s.state === 'disabled') return false;
+  const c = s.categories.find((x) => x.key === 'ad');
+  return !c || c.stale || c.days[0]?.state === 'done';
+}
+
 export interface DailySync {
   /** 跑一輪(對帳每一輪之後呼叫);錯誤只寫日誌,不丟出 */
   run(): Promise<void>;

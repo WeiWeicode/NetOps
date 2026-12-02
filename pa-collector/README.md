@@ -1,6 +1,6 @@
 # netops-pa(PA-560 即時監控收集器)
 
-NetOps R1。設計依據 [`docs/PA-LIVE-PLAN.md`](../docs/PA-LIVE-PLAN.md)(§3.1、§4、§9),PA-560 端的設定見 [`docs/PA-FORWARDING-SPEC.md`](../docs/PA-FORWARDING-SPEC.md)。
+NetOps R1。設計依據 [`docs/archive/PA-LIVE-PLAN.md`](../docs/archive/PA-LIVE-PLAN.md)(§3.1、§4、§9),PA-560 端的設定見 [`docs/PA-FORWARDING-SPEC.md`](../docs/PA-FORWARDING-SPEC.md)。
 
 | 元件 | 內容 |
 | --- | --- |

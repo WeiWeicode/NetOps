@@ -1,6 +1,6 @@
 # PA-560 Log 轉送設定紀錄(測試區 10.10.130.124)
 
-> 2026-11-09 ~ 2026-11-10。依 [PA-FORWARDING-SPEC.md](../PA-FORWARDING-SPEC.md) B、C、D 節設定 PA-560(PAN-OS 12.1.7-h3,管理介面 `10.10.115.35`)。
+> 2026-11-09 ~ 2026-11-10。依 [PA-FORWARDING-SPEC.md](../../PA-FORWARDING-SPEC.md) B、C、D 節設定 PA-560(PAN-OS 12.1.7-h3,管理介面 `10.10.115.35`)。
 > 操作方式:需求方以自己的帳號(`netops`)在瀏覽器與 SSH CLI 操作,Claude 看截圖逐步指導並核對。Claude 未輸入帳密與 Token。
 > 本文**不含** `X-NetOps-Token` 的值,也不含 HTTP Server Profile 的 Username / Password。
 

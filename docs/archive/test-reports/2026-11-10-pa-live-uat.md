@@ -245,7 +245,7 @@
 - API:威脅新進資料帶 `sport`、`natDport`;URL(新進一筆 `sport 16768`、`natDport 20077`)與資料過濾(`sport 64469`、`natDport 0`)也有。**WildFire 測試區沒有資料,驗不到。**
 - **對 PA Monitor 詳細檢視(需求方貼截圖,Claude 逐欄核對)一致**:`Suspicious HTTP Evasion Found(14984)`,時間 11:58:12;PA 來源 150.241.69.115、Port **18914**、NAT Port 18914;目的 172.16.2.2、Port 443、NAT IP 172.16.2.2、目的 **NAT Port 20077**;Rule `intrazone-default`、App `panos-global-protect`、trust、類型 spyware、嚴重度 informational、Client to Server。NetOps 同一筆:`sport 18914`、`dport 443`、`natDport 20077`。
 
-**!58 `refresh` 403 調查報告**(`docs/test-reports/2026-11-10-refresh-403.md`):403 是 `CSRF_INVALID`,發生在已沒有登入狀態(沒有 `gn_csrf` Cookie)時 `@giganexus/web-kit` 的 `refreshSession()` 仍送出換發、不帶 `X-CSRF-Token`;不是併發換發(55 筆 refresh,間隔小於 1.5 秒的 2 組都是 200 / 200)。NetOps 不需修改;修法在 `giga-api-gateway-bff`(web-kit 無 `gn_csrf` 時不送換發,或 BFF 改回 401),需需求方另開任務。觀測 10 / 62 次與日誌 5 / 38 次的差異未查明。本次驗收沒有重驗這份調查,只引用結論。
+**!58 `refresh` 403 調查報告**(`docs/archive/test-reports/2026-11-10-refresh-403.md`):403 是 `CSRF_INVALID`,發生在已沒有登入狀態(沒有 `gn_csrf` Cookie)時 `@giganexus/web-kit` 的 `refreshSession()` 仍送出換發、不帶 `X-CSRF-Token`;不是併發換發(55 筆 refresh,間隔小於 1.5 秒的 2 組都是 200 / 200)。NetOps 不需修改;修法在 `giga-api-gateway-bff`(web-kit 無 `gn_csrf` 時不送換發,或 BFF 改回 401),需需求方另開任務。觀測 10 / 62 次與日誌 5 / 38 次的差異未查明。本次驗收沒有重驗這份調查,只引用結論。
 
 ## 4. 失敗項目與可能問題
 

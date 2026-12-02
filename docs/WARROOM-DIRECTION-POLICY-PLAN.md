@@ -1,7 +1,7 @@
 # 戰情室進出方向(WD)與 PA 安全規則檢視(PR)計畫
 
 > 狀態:計畫,需求方 2026-11-18 已決定 §4(Q1–Q4),2026-11-19 加 Q5(規則圖分頁,§3.5)、Q6(規則搭配 IP 對照表,§3.6)。時程以 NexusPlan 甘特圖為準。
-> 相關:`docs/WARROOM-PLAN.md`(戰情室)、`docs/SEGMENT-SETTINGS-PLAN.md`(網段設定)、`docs/ARCHITECTURE.md` D19 / D22 / D31、`pa-collector/netops_pa/poller.py`、`pa_query.py`。
+> 相關:`docs/archive/WARROOM-PLAN.md`(戰情室)、`docs/archive/SEGMENT-SETTINGS-PLAN.md`(網段設定)、`docs/ARCHITECTURE.md` D19 / D22 / D31、`pa-collector/netops_pa/poller.py`、`pa_query.py`。
 
 ## 1. 背景
 

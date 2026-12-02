@@ -4,7 +4,7 @@
 
 ## 2026-11-18 戰情室右側網段連線延伸到畫面下方(SG-0)
 
-- 工作項目:SG-0(`docs/SEGMENT-SETTINGS-PLAN.md` §7 Q9)
+- 工作項目:SG-0(`docs/archive/SEGMENT-SETTINGS-PLAN.md` §7 Q9)
 - 內容:`WarroomCanvas.vue` 的 `ext()`(核心右側出口)算式多加了節點的絕對 y(`cy + dy + 0.25(dy-cy)`),右側連線與粒子往畫面下方延伸;改成和左側 `ent()` 對稱的 `cy + (dy-cy)*0.25`,聚集到中央核心右緣。
 - 檔案:`frontend/src/components/warroom/WarroomCanvas.vue`
 - 驗證:frontend `npm run typecheck`、`npm test`、`npm run build`(見 MR)
@@ -36,12 +36,12 @@
 - 檔案:同上
 
 ## 2026-11-10 即時監控排行切換與 log 暫停鈕沒有渲染等驗收問題
-- 工作項目:R1(驗收報告 `docs/test-reports/2026-11-10-pa-live-uat.md` §4.1、§4.4、§7)
+- 工作項目:R1(驗收報告 `docs/archive/test-reports/2026-11-10-pa-live-uat.md` §4.1、§4.4、§7)
 - 內容:`Live.vue` 對 `GCard` 用了不存在的 `#extra` 插槽(只有 `header` / `actions` / `footer`),排行的類型與 5 / 15 / 60 分鐘切換、即時 log 的暫停鈕都沒有渲染,Vue 不會報錯,原有單元測試只測純函式也沒抓到;改 `#actions`,並補掛載測試與全前端插槽名稱檢查(沒有找到其他用錯的地方)。另修:輪詢暫停時介面流量仍顯示最後一輪的值;URL 過濾 log 的「名稱」欄顯示 `9999(9999)`;串流重連遇 401 不會換發 Token。修正內容見 `FrontendCorrection.md` 同日紀錄。
 - 檔案:同上
 
 ## 2026-11-09 即時監控驗收發現的顯示問題與每次部署的 `/v1/ping` 401
-- 工作項目:R1(驗收報告 `docs/test-reports/2026-11-09-a1-r1-uat.md` §4.4、§4.5、§6-5、§7.4)
+- 工作項目:R1(驗收報告 `docs/archive/test-reports/2026-11-09-a1-r1-uat.md` §4.4、§4.5、§6-5、§7.4)
 - 內容:頁首沒有輪詢 / 接收狀態;接收未啟用時排行與 log 說明誤導;沒有設備狀態最後更新時間;串流 429 只寫「中斷」且每 10 秒重試;路由未發佈只顯示 `ROUTE_NOT_FOUND` 的訊息;CI 冒煙測試每次部署留一筆 `/v1/ping` 401。修正內容見 `FrontendCorrection.md`、`BackendCorrection.md` 同日紀錄。
 - 檔案:同上
 
@@ -52,7 +52,7 @@
 - 驗證:`ruff check`、`pytest`(75 passed,新增 3 項);白名單暫時改回沒加引號的寫法時 5 項失敗(含 `check`),確認假 PA 能重現實機錯誤。code-reviewer:無必須修正,建議已採用
 
 ## 2026-11-05 D1 驗收發現的問題(FTP 目錄、系統資料夾、AD 自動掃描、空白錯誤)
-- 工作項目:D1(驗收報告 `docs/test-reports/2026-11-05-d1-uat-pending.md`)
+- 工作項目:D1(驗收報告 `docs/archive/test-reports/2026-11-05-d1-uat-pending.md`)
 - 內容:測試區 `FTP_LOG_DIR` 未設定導致 TRAFFIC 無法分析(§3.1);FTP 清單列出系統資料夾(§4.1);AD FTP 頁一開就掃 FTP(§4.2);未登入導回時前端回報空白錯誤(§4.4);知識庫備份容器沒有 healthcheck(§5.4)。修正內容見 `BackendCorrection.md`、`FrontendCorrection.md` 同日紀錄。
 - 檔案:同上
 - 驗證:同上

@@ -1,7 +1,7 @@
 # Gemini 提示詞:威脅特徵碼(TS-1 ~ TS-4)
 
 > 給 Gemini 的工作提示詞。需求方 2026-11-19 決定:TS-1 ~ TS-4 **全部交 Gemini**(邏輯 + 畫面),原話「我這次全給gemini做看看」;每個 MR 由 Claude 審查。結構同 `GEMINI-PROMPT-SG.md`、`GEMINI-PROMPT-PR.md`。
-> 計畫書:`docs/THREAT-SIGNATURE-PLAN.md`(以計畫書為準;本檔只交代怎麼做與規則)。
+> 計畫書:`docs/archive/THREAT-SIGNATURE-PLAN.md`(以計畫書為準;本檔只交代怎麼做與規則)。
 
 ---
 
@@ -9,9 +9,9 @@
 
 ## 先讀
 
-1. 工作區 `../AGENT.md` §4、§7、§9(Git 協作);本 repo `AGENT.md` 全部(特別是「AI 分工」、「Git 分支與推送」、§2、§5、§7.2 ~ §7.5、§8)。
-2. `docs/THREAT-SIGNATURE-PLAN.md` 全部;**§1.2 是需求方決定,照做**;§2.3、§2.4 是 TS-0 實測結果(2026-11-19),**特徵欄位依實測**:弱點(`/predefined/threats/vulnerability`,約 2.5 萬筆)與間諜軟體(`/predefined/threats/phone-home`,約 1 萬筆,無 CVE)的 entry `name` 是數字 ID,子欄位 `threatname`、`severity`、`category`、`affected-host`、`engine-version`(每筆都有)、`default-action`、`cve`、`vendor`、`disable`、`time-attribute`(部分有);**沒有每筆發布日**。Profile Group 與 VP / AS profile **只讀 vsys1**(shared 沒設定,不讀)。`tests/fake_pa.py` 的假資料照這些欄位做。
-3. `docs/ARCHITECTURE.md` D6、D20、D22、D23、D27;`docs/PA-LIVE-PLAN.md` §4(Redis 鍵名慣例);`docs/API.md` 開頭的通用規則與 PR 相關段落。
+1. 工作區 `../../AGENT.md` §4、§7、§9(Git 協作);本 repo `AGENT.md` 全部(特別是「AI 分工」、「Git 分支與推送」、§2、§5、§7.2 ~ §7.5、§8)。
+2. `docs/archive/THREAT-SIGNATURE-PLAN.md` 全部;**§1.2 是需求方決定,照做**;§2.3、§2.4 是 TS-0 實測結果(2026-11-19),**特徵欄位依實測**:弱點(`/predefined/threats/vulnerability`,約 2.5 萬筆)與間諜軟體(`/predefined/threats/phone-home`,約 1 萬筆,無 CVE)的 entry `name` 是數字 ID,子欄位 `threatname`、`severity`、`category`、`affected-host`、`engine-version`(每筆都有)、`default-action`、`cve`、`vendor`、`disable`、`time-attribute`(部分有);**沒有每筆發布日**。Profile Group 與 VP / AS profile **只讀 vsys1**(shared 沒設定,不讀)。`tests/fake_pa.py` 的假資料照這些欄位做。
+3. `docs/ARCHITECTURE.md` D6、D20、D22、D23、D27;`docs/archive/PA-LIVE-PLAN.md` §4(Redis 鍵名慣例);`docs/API.md` 開頭的通用規則與 PR 相關段落。
 4. 照著仿的既有實作(安全規則 PR,結構幾乎相同):
    - 收集器:`pa-collector/netops_pa/policies.py`(白名單 `ALLOWED_CMDS`、`PolicyApi`、CPU 保護、手動請求與冷卻、失敗保留上一份快照)、`keys.py`、`config.py`(`PA_POLICY_*`、`read_secret` 的 `*_FILE`)、`__main__.py`(啟動執行者)、`tests/fake_pa.py`、`tests/test_policies.py`。
    - 後端:`backend/src/modules/pa-policy/`(`routes.ts` 只做驗證與權限宣告,邏輯在 `core.ts` / `service.ts`;版本歷史存 `infra/store`)、`backend/src/infra/{redis,store,clickhouse}/`、`modules/ai/`(AI 呼叫與 SSE)、`modules/pa-live/warroom.ts`、`modules/ip-names/`。
@@ -68,7 +68,7 @@
 - 不推 `develop` / `main`、不 force push;不寫測試區(不改主機上的 env、不重啟容器、不開 `PA_SIGNATURE_ENABLED`)。
 - **功能 MR 不改** `docs/API.md`、`docs/HANDOFF.md`、`docs/PROJECT-MAP.md`、`docs/ARCHITECTURE.md`、`docs/IMPL-PLAN.md`;改在 MR 描述列「要寫進文件的變更」。
 - 測試失敗**不得**刪除、放寬、跳過測試或調整門檻;修程式本身可以,修不好就寫進測試報告。
-- 合併 / rebase 遇衝突立即停下,依 `../AGENT.md` §9.3 列影響,不自己解。
+- 合併 / rebase 遇衝突立即停下,依 `../../AGENT.md` §9.3 列影響,不自己解。
 - 遇到需求方要決定的事(計畫書沒寫、規則衝突、§9 未定項目)**停下回報**,不要猜。
 
 ## 完成標準(每批)

@@ -1,7 +1,7 @@
 # PA-560 設定規格(給網通):唯讀 API 帳號、HTTP 與 Syslog Log 轉送
 
-> 給負責 PA-560 的網通同仁照著設定。對應 NetOps [PA-LIVE-PLAN.md](PA-LIVE-PLAN.md) §3.1、§4、§9 與 IMPL-PLAN R0。
-> **PAN-OS 版本:12.1.7-h3**(2026-11-09 連線檢查實測,G3)。本文的欄位以 PAN-OS 10.x / 11.x 的畫面與欄位名稱撰寫;**12.1.7-h3 已於 2026-11-10 在設備上逐項核對**(紀錄見 [test-reports/2026-11-10-pa560-forwarding.md](test-reports/2026-11-10-pa560-forwarding.md)):B、C 節的變數除 B.4 `status` 改為 `$decryption_status` 外全部存在;另 B.1 Username / Password 在 12.1 為必填(見該節)。設定時以設備畫面上「可選欄位清單」為準,表格裡標「版本」的欄位可能不存在,**不存在就整個 `"key":"$變數"` 拿掉**,其他照設。
+> 給負責 PA-560 的網通同仁照著設定。對應 NetOps [PA-LIVE-PLAN.md](archive/PA-LIVE-PLAN.md) §3.1、§4、§9 與 IMPL-PLAN R0。
+> **PAN-OS 版本:12.1.7-h3**(2026-11-09 連線檢查實測,G3)。本文的欄位以 PAN-OS 10.x / 11.x 的畫面與欄位名稱撰寫;**12.1.7-h3 已於 2026-11-10 在設備上逐項核對**(紀錄見 [test-reports/2026-11-10-pa560-forwarding.md](archive/test-reports/2026-11-10-pa560-forwarding.md)):B、C 節的變數除 B.4 `status` 改為 `$decryption_status` 外全部存在;另 B.1 Username / Password 在 12.1 為必填(見該節)。設定時以設備畫面上「可選欄位清單」為準,表格裡標「版本」的欄位可能不存在,**不存在就整個 `"key":"$變數"` 拿掉**,其他照設。
 > 設定完成後請回覆 **G 節的清單**(管理 IP、PAN-OS 版本、憑證、送 log 的來源 IP、傳輸方式等)。
 
 ---
@@ -243,7 +243,7 @@
 
 - 在要監控的**安全政策規則** Actions > Log Forwarding 選 `netops-forward`。已經有其他 Log Forwarding Profile 的規則(例如送 FTP 匯出、Panorama),請把上面的 Match List **加進既有的 profile**,不要取代(現有 FTP 匯出要繼續,FTP 是歷史查詢來源)。
 - Decryption(10.0 以後):在解密政策規則 Options > Log Forwarding 選一個含 `decryption` Match List(→ `netops-http`)的 profile。
-- **預設規則 `interzone-default`、`intrazone-default` 也要套**(2026-11-16 驗收發現漏套):這兩條在 Policies > Security 最下方,要選取後按 **Override**,再在 Actions 勾 **Log at Session End**、Log Forwarding 選 `netops-forward`,然後 Commit。不套的話,走這兩條規則的連線(例如 `interzone-default` 的 deny / reset-both)log 只會出現在 FTP 匯出,**不進 ClickHouse**,對帳會長期出現約一半的缺口(`docs/test-reports/2026-11-16-ac-uat.md` §3.1)。新增其他沒有 Log Forwarding 的規則時同樣檢查。
+- **預設規則 `interzone-default`、`intrazone-default` 也要套**(2026-11-16 驗收發現漏套):這兩條在 Policies > Security 最下方,要選取後按 **Override**,再在 Actions 勾 **Log at Session End**、Log Forwarding 選 `netops-forward`,然後 Commit。不套的話,走這兩條規則的連線(例如 `interzone-default` 的 deny / reset-both)log 只會出現在 FTP 匯出,**不進 ClickHouse**,對帳會長期出現約一半的缺口(`docs/archive/test-reports/2026-11-16-ac-uat.md` §3.1)。新增其他沒有 Log Forwarding 的規則時同樣檢查。
 
 ### D.2 Device > Log Settings
 

@@ -9,7 +9,7 @@
 
 ## 先讀
 
-1. 工作區 `../AGENT.md` §7(Claude / Gemini 分工:你能改、不能改的範圍)、本 repo `AGENT.md`「AI 分工」。
+1. 工作區 `../../AGENT.md` §7(Claude / Gemini 分工:你能改、不能改的範圍)、本 repo `AGENT.md`「AI 分工」。
 2. `docs/WARROOM-DIRECTION-POLICY-PLAN.md` §3.3(PR-4 頁面需求)、§3.5(規則圖)、§3.6(規則搭配 IP 對照表)、§4 Q4–Q6(需求方原話)。
 3. 下列 composable 檔案**開頭的說明註解**(用法寫在那裡;都回傳 reactive 物件,模板直接用 `p.rules`,不用 `.value`,也不要解構):
    - `frontend/src/composables/usePaPolicy.ts`:清單、篩選、規則詳細、手動重新整理、IP 對照、用名稱找規則、變更紀錄

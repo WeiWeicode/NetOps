@@ -1,6 +1,6 @@
 # PA 即時監控與 AI 搬移規劃
 
-> 2026-11-04 與系統、網通開會後重新規劃。決策摘要寫在 [ARCHITECTURE.md](ARCHITECTURE.md) D19–D24,工作項目寫在 [IMPL-PLAN.md](IMPL-PLAN.md)。**時程以 NexusPlan 甘特圖為準**,本文件只記架構與狀態。
+> 2026-11-04 與系統、網通開會後重新規劃。決策摘要寫在 [ARCHITECTURE.md](../ARCHITECTURE.md) D19–D24,工作項目寫在 [IMPL-PLAN.md](../IMPL-PLAN.md)。**時程以 NexusPlan 甘特圖為準**,本文件只記架構與狀態。
 > **狀態:規劃中,尚未實作**。2026-11-04 已定案 P3–P6 並完成容量量測(§5);P1、P2 待網通。
 
 ---
@@ -175,7 +175,7 @@ flowchart TB
 
 ---
 
-**轉送後實測(2026-11-10,測試區)**:Syslog TRAFFIC 約 107–117 筆/秒(約 1,000 萬筆 / 天,與上表 FTP 估算一致);Redis 每筆約 700 bytes(含統計鍵),修剪前每小時約 293 MB,TRAFFIC 明細 1 小時穩態約 395 k 筆、約 291 MB;threat / url / data 每小時遠小於 TRAFFIC,2 天累積量未驗。保留時間不需調整(`docs/test-reports/2026-11-10-pa-live-uat.md` §3.3)。
+**轉送後實測(2026-11-10,測試區)**:Syslog TRAFFIC 約 107–117 筆/秒(約 1,000 萬筆 / 天,與上表 FTP 估算一致);Redis 每筆約 700 bytes(含統計鍵),修剪前每小時約 293 MB,TRAFFIC 明細 1 小時穩態約 395 k 筆、約 291 MB;threat / url / data 每小時遠小於 TRAFFIC,2 天累積量未驗。保留時間不需調整(`docs/archive/test-reports/2026-11-10-pa-live-uat.md` §3.3)。
 
 ## 6. AI 搬移(取消 AI 中控台)
 
@@ -202,7 +202,7 @@ flowchart TB
 - 要驗證的地方:Nginx 預設緩衝(回應帶 `X-Accel-Buffering: no` 或 location 關閉 `proxy_buffering`)、Nginx 與 BFF(undici)的 60 秒閒置逾時、斷線後瀏覽器重連、BFF 斷路器不把長連線算成逾時。
 - 驗證失敗就改成前端每 5 秒輪詢 REST(收集器本來就是 10–15 秒更新一次,體驗差異小)。
 - 若要改 Gateway(Nginx location 或 BFF 串流設定),屬於 Gateway repo,先說明再動。
-- S0 的寫法規則(2026-11-05,NetOps !32;細節見 `docs/API.md` §3.1、`docs/test-reports/2026-11-05-s0-sse.md`):OpenAPI 設 `x-timeout-ms: 60000`(BFF 的逾時是資料塊之間的閒置時間,預設 10 秒會在第一次心跳前切斷);立即送第一個事件,心跳 15 秒;回 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform`;名額滿回 429(不回 5xx,上游 5xx 會累積 BFF 斷路器失敗);每人上限;服務關閉在 `preClose` 結束串流。寫法照 `backend/src/modules/pa-live/routes.ts`。
+- S0 的寫法規則(2026-11-05,NetOps !32;細節見 `docs/API.md` §3.1、`docs/archive/test-reports/2026-11-05-s0-sse.md`):OpenAPI 設 `x-timeout-ms: 60000`(BFF 的逾時是資料塊之間的閒置時間,預設 10 秒會在第一次心跳前切斷);立即送第一個事件,心跳 15 秒;回 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform`;名額滿回 429(不回 5xx,上游 5xx 會累積 BFF 斷路器失敗);每人上限;服務關閉在 `preClose` 結束串流。寫法照 `backend/src/modules/pa-live/routes.ts`。
 
 ---
 
@@ -239,7 +239,7 @@ netops.group.firewall
 | PA API Key | 唯讀角色、只放 Docker secret,不進版控與日誌;日誌遮罩 `key=` 參數 |
 | 網路 | `netops-pa` → PA-560 管理介面 `:443`;PA-560 → 主機 2 / 主機 3 的接收 port(51293、51294)。兩個方向都要網通放行 |
 | 接收 port | **51293** HTTP Log Forwarding(使用者 2026-11-04 同意)、**51294** Syslog(TRAFFIC 改 Syslog 後新增);登記在 Gateway BACKEND-GUIDE §3.3。不是 Gateway 上游(D24),只供 PA-560 連入 |
-| PA-560 端設定 | 給網通的設定規格(唯讀 API 帳號、HTTP / Syslog Server Profile、payload 欄位對應)與主機端轉送、防火牆:[PA-FORWARDING-SPEC.md](PA-FORWARDING-SPEC.md)(R1,2026-11-05) |
+| PA-560 端設定 | 給網通的設定規格(唯讀 API 帳號、HTTP / Syslog Server Profile、payload 欄位對應)與主機端轉送、防火牆:[PA-FORWARDING-SPEC.md](../PA-FORWARDING-SPEC.md)(R1,2026-11-05) |
 | 兩個部署區 | 測試區與正式區都會輪詢同一台 PA-560;HTTP Server Profile 可列兩台伺服器。測試區輪詢間隔設長一點,或只在測試期間開 |
 
 ---

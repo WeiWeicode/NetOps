@@ -1,10 +1,10 @@
 # NetOps AD Log 即時收集 Agent 與高吞吐架構計畫(AD-1 ~ AD-5)
 
 > **狀態**:計畫已定案(需求方 2026-11-20 決定 AD1–AD10「全部依建議」)。**時程以 NexusPlan 甘特圖為準**,本文件只記架構、規格、工作分批與完成標準。
-> **2026-11-23 依審查 `docs/reviews/2026-11-23-ad-agent-plan.md` 修正**:需求方對 H1–H4 的決定與 M1–M8、L1–L5 已寫入本文件;決策同步登記為 [ARCHITECTURE.md](ARCHITECTURE.md) **D49**。下文標「2026-11-23 審查補充」處是這次新增或改寫的內容。
+> **2026-11-23 依審查 `docs/archive/reviews/2026-11-23-ad-agent-plan.md` 修正**:需求方對 H1–H4 的決定與 M1–M8、L1–L5 已寫入本文件;決策同步登記為 [ARCHITECTURE.md](ARCHITECTURE.md) **D49**。下文標「2026-11-23 審查補充」處是這次新增或改寫的內容。
 > **2026-11-25 依實作補定案**(AD-1 ~ AD-3、AD-6 已合併並部署測試區;AD-2 待實測):原標「未確認」的項目已寫入 §4.1(接收容器語言、埠號 51295、對外開放方式)、§4.2(去重做法、水位只採信 ClickHouse)、§5(世代判定、`NETOPS_AD_SOURCE` 預設 `ftp`、路由名稱)、§3.2 / §3.3 / §3.4(`tickAgeMs`、水位決定起點、`installed.sha256`);§8 AD-3 列分工改為 Claude 後端、Gemini 前端。時程仍以甘特圖為準。
 > **分工(依 `AGENT.md`「AI 分工」節與 `HANDOFF.md` 2026-11-20 決定)**:本計畫與後續 `AD-1` ~ `AD-5` 實作由 **Gemini** 撰寫並開立 MR,由 **Claude** 進行審查(審查意見寫在 `docs/reviews/YYYY-MM-DD-ad-<批>.md` 或 MR 評論)。動到 Compose、`.env*` 範本、ClickHouse DDL / migration、`gateway-rbac.yaml`、CI/CD 等敏感變更,合併前必須有 Claude 的審查紀錄。
-> **相關文件**:[ARCHITECTURE.md](ARCHITECTURE.md)(D19–D45)、[PA-LIVE-PLAN.md](PA-LIVE-PLAN.md)(收集器與 Redis 鍵設計)、[PA-LOG-CLICKHOUSE-GUIDE.md](PA-LOG-CLICKHOUSE-GUIDE.md)(ClickHouse 寫入、去重與 Parquet 冷歸檔)、[VIZ-RULES-DESIGN.md](VIZ-RULES-DESIGN.md)(熱力圖、儀表板與 V-d 規則 8 / 9 預留)、`../RustIt/docs/P5-MONITOR-DESIGN.md`(Windows 服務 + Watchdog 具名管道互相看守範本)。
+> **相關文件**:[ARCHITECTURE.md](ARCHITECTURE.md)(D19–D45)、[PA-LIVE-PLAN.md](archive/PA-LIVE-PLAN.md)(收集器與 Redis 鍵設計)、[PA-LOG-CLICKHOUSE-GUIDE.md](PA-LOG-CLICKHOUSE-GUIDE.md)(ClickHouse 寫入、去重與 Parquet 冷歸檔)、[VIZ-RULES-DESIGN.md](archive/VIZ-RULES-DESIGN.md)(熱力圖、儀表板與 V-d 規則 8 / 9 預留)、`../RustIt/docs/archive/P5-MONITOR-DESIGN.md`(Windows 服務 + Watchdog 具名管道互相看守範本)。
 
 ---
 
@@ -261,7 +261,7 @@ stateDiagram-v2
 }
 ```
 
-### 4.2 Redis 鍵設計(補充 `PA-LIVE-PLAN.md` §4)
+### 4.2 Redis 鍵設計(補充 `archive/PA-LIVE-PLAN.md` §4)
 
 | 鍵 | 型別 | 內容 | 保留 / TTL |
 | --- | --- | --- | --- |
@@ -332,7 +332,7 @@ SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1,
 
 #### 4.3.2 熱力圖長期彙總表 `netops.ad_heat_5m` / `ad_heat_1h` / `ad_heat_1d`(V-d)
 
-結構對齊 `pa_heat_*`([VIZ-RULES-DESIGN.md](VIZ-RULES-DESIGN.md) §3.1):
+結構對齊 `pa_heat_*`([VIZ-RULES-DESIGN.md](archive/VIZ-RULES-DESIGN.md) §3.1):
 
 ```sql
 CREATE TABLE IF NOT EXISTS netops.ad_heat_5m
@@ -423,7 +423,7 @@ SETTINGS non_replicated_deduplication_window = 1000;
 
 ### 6.3 V-d 偵測規則引擎(規則 8、9、10,於 `netops-ingest` 每分鐘執行)——**依賴 V-c,等 V-c 完成後才做(AD-5)**
 
-> **2026-11-23 依審查 H2 改寫(需求方同意)**:偵測規則引擎、`netops.detect_alerts` 告警表、「偵測告警 › 告警」頁面與權限代碼 `netops.alert.read` / `netops.alert.write` / `netops.detect.read` / `netops.detect.write`,**全部是 V-c 的範圍,目前尚未存在**(`deploy/gateway-rbac.yaml` 沒有這 4 個代碼,`backend/`、`frontend/`、`deploy/` 也沒有 `detect_alerts` 或規則引擎;見 `VIZ-RULES-DESIGN.md`、`ARCHITECTURE.md` D38、D39)。下表的規則 8 / 9 / 10 因此**要等 V-c 完成才能實作**,不是「沿用既有」。`AD-1` ~ `AD-4` 照常進行。
+> **2026-11-23 依審查 H2 改寫(需求方同意)**:偵測規則引擎、`netops.detect_alerts` 告警表、「偵測告警 › 告警」頁面與權限代碼 `netops.alert.read` / `netops.alert.write` / `netops.detect.read` / `netops.detect.write`,**全部是 V-c 的範圍,目前尚未存在**(`deploy/gateway-rbac.yaml` 沒有這 4 個代碼,`backend/`、`frontend/`、`deploy/` 也沒有 `detect_alerts` 或規則引擎;見 `archive/VIZ-RULES-DESIGN.md`、`ARCHITECTURE.md` D38、D39)。下表的規則 8 / 9 / 10 因此**要等 V-c 完成才能實作**,不是「沿用既有」。`AD-1` ~ `AD-4` 照常進行。
 
 | 規則編號 | 規則代碼 | 間隔 / 時間窗 | 觸發條件(初始門檻,可在偵測設定頁調整) | 冷卻主體 | 預設嚴重度 |
 | --- | --- | --- | --- | --- | --- |
@@ -470,7 +470,7 @@ SETTINGS non_replicated_deduplication_window = 1000;
 | **AD-3** | `feature/ad-3-api-reconcile` | **AD 查詢切換 ClickHouse + DC 狀態 API + FTP 對帳補漏**:<br/>1. `netops-api`:`GET /v1/ad/agents`、升級 `/v1/ad/days`、`/v1/ad/overview`、`/v1/ad/events`、`/v1/ad/events/export` 支援 `NETOPS_AD_SOURCE=clickhouse` 並結合 IP 對照表 `names`(AC3);AI 問答 AD 來源支援 ClickHouse。<br/>2. 每日 08:10 AD FTP 對帳與 `netops-ingest` 自動補漏(`/v1/ad/reconciliations`、`/v1/ad/backfills`,路徑與 PA 一致)。<br/>3. 前端 `AD 事件總覽` 頂部新增「DC Agent 即時狀態列」、`AD 明細查詢` 支援 DC 篩選與名稱顯示、`AD › FTP Log 檔案` 新增對帳補漏卡片 | **Claude** 實作後端(!187)<br/>**Gemini** 實作前端(!189,需求方 2026-11-24 決定:後端做完交 Gemini 做前端)<br/>互相審查(Gemini 審後端、Claude 審前端) | • `backend` 與 `frontend` 測試、型別檢查、OpenAPI 必填欄位檢查全部通過<br/>• 對帳補漏整合測試證明 FTP 補寫不會產生重複 `(computer, channel, log_epoch, record_id)`,且對帳 `count()` 只比 CSV 涵蓋的同一組 EventID(M1)<br/>• 測試比對 CSV 補寫列與 Agent 寫入列的時間精度 / 時區 / `Message` 格式差異;補漏後 `ad_heat_*` 沒有重複計數(M3) |
 | **AD-6**(2026-11-24 新增) | `feature/ad-6-event-ids` | **擴充 Agent 收集的事件範圍**(§9):Agent 過濾規則與設定開關、`adlog.js` 事件名稱與欄位解析、`RUNBOOK-ad.md` 稽核原則前提、GSMC-DC1 事件量實測。從 AD-3 分支(含 Gemini 審查修正)堆疊,在 AD-4 之前 | **Gemini** 實作<br/>**Claude** 審查(含 `deploy/` 敏感變更) | 見 §9.5 |
 | **AD-4** | `feature/ad-4-vd-viz-ai` | **V-d 熱力圖 AD 指標、分析儀表板 AD 視角與 AI 解讀**:<br/>1. 後端:`GET /v1/ad/heatmap`、`GET /v1/ad/slice`(熱/冷自動路由)、`GET /v1/ad/slices/{id}`、`GET /v1/ad/insight`;`POST /v1/ai/explanations` 支援 `ad-insight`、`ad-slice`、`ad-events`。<br/>2. 前端:解鎖熱力圖 `metric=ad` 與 `SliceDrawer` AD 欄位;解鎖 `Insight.vue`「AD 網域」Tab 圖表與 AI 摘要面板 | **Gemini** 實作<br/>**Claude** 審查 | • 熱力圖與時段明細熱/冷路由整合測試通過<br/>• 前端元件掛載測試(`vitest`)與 `vite build` 通過,四種主題風格與 `prefers-reduced-motion` 正常 |
-| **AD-5** | `feature/ad-5-vd-detect-docs` | **【前置:V-c 偵測規則引擎完成後才做】V-d 偵測規則(規則 8、9、10)與全專案文件同步**:<br/>0. **開工前提(2026-11-23 審查 H2,需求方同意)**:V-c 的規則引擎、`detect_alerts`、告警頁與 `netops.alert.*` / `netops.detect.*` 權限已實作並登記;V-c 本身仍等網段清單(X11)。<br/>1. `netops-ingest`:每分鐘執行規則 8(`AD_BRUTE_FORCE_ACCOUNT`、`AD_PASSWORD_SPRAY`)、規則 9(`AD_ACCOUNT_LOCKOUT`、`AD_PRIVILEGED_CHANGE`、`AD_OFF_HOURS_PRIV_LOGON`)、規則 10(`AD_AGENT_HEALTH`),掛在 V-c 的引擎上。<br/>2. 偵測設定頁與告警頁支援 AD 規則門檻調整與點擊告警開啟 AD 時段明細。<br/>3. 同步更新 `docs/IMPL-PLAN.md`、`docs/API.md`、`docs/PA-LIVE-PLAN.md` §4、`docs/PROJECT-MAP.md` 與 `docs/test-reports/`(`AGENT.md` §7.2 與 `ARCHITECTURE.md` 的決策已在 D49 先行完成,不在此批) | **Gemini** 實作<br/>**Claude** 審查 | • 規則 8、9、10「剛好超過 / 剛好未超過門檻」與 30 分鐘冷卻測試全部通過<br/>• 文件與架構完整同步,測試報告齊備 |
+| **AD-5** | `feature/ad-5-vd-detect-docs` | **【前置:V-c 偵測規則引擎完成後才做】V-d 偵測規則(規則 8、9、10)與全專案文件同步**:<br/>0. **開工前提(2026-11-23 審查 H2,需求方同意)**:V-c 的規則引擎、`detect_alerts`、告警頁與 `netops.alert.*` / `netops.detect.*` 權限已實作並登記;V-c 本身仍等網段清單(X11)。<br/>1. `netops-ingest`:每分鐘執行規則 8(`AD_BRUTE_FORCE_ACCOUNT`、`AD_PASSWORD_SPRAY`)、規則 9(`AD_ACCOUNT_LOCKOUT`、`AD_PRIVILEGED_CHANGE`、`AD_OFF_HOURS_PRIV_LOGON`)、規則 10(`AD_AGENT_HEALTH`),掛在 V-c 的引擎上。<br/>2. 偵測設定頁與告警頁支援 AD 規則門檻調整與點擊告警開啟 AD 時段明細。<br/>3. 同步更新 `docs/IMPL-PLAN.md`、`docs/API.md`、`docs/archive/PA-LIVE-PLAN.md` §4、`docs/PROJECT-MAP.md` 與 `docs/test-reports/`(`AGENT.md` §7.2 與 `ARCHITECTURE.md` 的決策已在 D49 先行完成,不在此批) | **Gemini** 實作<br/>**Claude** 審查 | • 規則 8、9、10「剛好超過 / 剛好未超過門檻」與 30 分鐘冷卻測試全部通過<br/>• 文件與架構完整同步,測試報告齊備 |
 
 ---
 

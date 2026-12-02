@@ -49,6 +49,7 @@ Claude 與 Gemini **都可以**做所有工作:規劃與技術文件、需求企
 - 圖裡找不到(新增的檔案還沒重建、文件變更還沒 `--update`),或要看目錄職責與「要改 X → 看哪裡」時,再看 `docs/PROJECT-MAP.md`。
 - 沒有 `graphify-out/` 時直接看專案地圖;是否建圖由使用者決定(程式碼用語法解析不花 token,文件由 AI 閱讀會花 token)。`graphify-out/` 是本機產出,不進版控(列在 `.gitignore`)。
 - CodeGraph 已於 2026-12-02 停用;`.codegraph/` 是舊索引,可直接刪除。
+- **文件封存**:當下需求寫的一次性文件(測試 / 驗收報告、審查紀錄、給 Gemini 的提示詞與畫面交接),在該項工作驗收完成後;以及已完成、已取消或已被取代的計畫 / 設計文件,用 `git mv` 搬到 `docs/archive/`(保留原子目錄,例如 `docs/archive/test-reports/`),並把其他文件指向它的連結改成新路徑。`.graphifyignore` 已排除 `**/docs/archive/`,graphify 不讀封存文件。規格與現況文件(PRD、ARCHITECTURE、API、DATABASE、DEPLOYMENT、PROJECT-MAP、各 GUIDE、RUNBOOK、HANDOFF、Gherkin、ADR、DevelopmentProcess 修改紀錄)不封存,直接更新內容。
 
 ---
 
@@ -99,7 +100,7 @@ Claude 與 Gemini **都可以**做所有工作:規劃與技術文件、需求企
 
 | 項目 | 內容 |
 | --- | --- |
-| 做什麼 | 資訊網通管理系統:PA-560 防火牆 log(流量總覽、安全事件、明細查詢、**即時監控**)、AD 事件記錄、網通知識庫、AI 分析與問答。2026-11-04 取消 AI 中控台:**AI 搬進新版**(A1,D23);PA 即時監控用 pan-os-python + Redis(R1,D19);不寫關聯式資料庫(D20)。**2026-11-10 核准 PA log 寫 ClickHouse**(C0–C6,D27–D33):TRAFFIC 與威脅類原始 log 存 NetOps 自有的 `netops-clickhouse`,冷資料歸檔 NAS。細節見 `docs/PA-LIVE-PLAN.md`、`docs/PA-LOG-CLICKHOUSE-GUIDE.md` |
+| 做什麼 | 資訊網通管理系統:PA-560 防火牆 log(流量總覽、安全事件、明細查詢、**即時監控**)、AD 事件記錄、網通知識庫、AI 分析與問答。2026-11-04 取消 AI 中控台:**AI 搬進新版**(A1,D23);PA 即時監控用 pan-os-python + Redis(R1,D19);不寫關聯式資料庫(D20)。**2026-11-10 核准 PA log 寫 ClickHouse**(C0–C6,D27–D33):TRAFFIC 與威脅類原始 log 存 NetOps 自有的 `netops-clickhouse`,冷資料歸檔 NAS。細節見 `docs/archive/PA-LIVE-PLAN.md`、`docs/PA-LOG-CLICKHOUSE-GUIDE.md` |
 | 狀態 | **D1 已上測試區**(`backend/`、`frontend/` 經 Gateway);**2026-11-16 正式區第一段上線**(`netops-api`、`/netops/`、redis、kb-backup;PA log 管線留第二段);舊版根目錄 `server/`、`src/` 仍在 IIS `/NetOps` 運作。進度看 `docs/HANDOFF.md` |
 | 系統代碼 / SPA 子路徑 | `netops` / `/netops/` |
 | 服務代碼 / port | `netops-api` / **51292**(Gateway BACKEND-GUIDE §3.3 登記中,不可自行換 port) |
@@ -187,7 +188,7 @@ Claude 與 Gemini **都可以**做所有工作:規劃與技術文件、需求企
 - **不寫入關聯式資料庫**(D20):即時用 Redis,PA log 歷史用 ClickHouse(D27、D29),FTP 降為補漏與對帳(D33)。要再引入其他資料庫或擴大 ClickHouse 的範圍,先由需求方決定並改 ARCHITECTURE。
 - **轉送欄位例外**:PA log 欄位沿用舊版已在用的欄位,不新增;**例外是 `seqno`、`sessionid`**(補漏去重用,2026-11-10 核准,D28 / CQ9)。
 - ClickHouse 只經 `infra/clickhouse` 的具名函式存取:查詢條件一律用 `query_params`,表名只用程式內常數;`netops-api` 用唯讀帳號,寫入與歸檔用 `netops-ingest` 的帳號(手冊 §10.2)。
-- Redis 只經 `infra/redis` 的具名函式讀取,模組不自行組鍵;`netops-pa` 寫入的鍵格式見 `docs/PA-LIVE-PLAN.md` §4。
+- Redis 只經 `infra/redis` 的具名函式讀取,模組不自行組鍵;`netops-pa` 寫入的鍵格式見 `docs/archive/PA-LIVE-PLAN.md` §4。
 
 ### 7.3 長時間工作(D6)
 
@@ -269,7 +270,7 @@ Claude 與 Gemini **都可以**做所有工作:規劃與技術文件、需求企
 | 流程架構 | `docs/FLOW-ARCHITECTURE.md` | 資料與 AI 流程:現況、過渡期、未來目標 |
 | 實作計畫 | `docs/IMPL-PLAN.md` | D0–D2、S0、A1、R0–R2、C0–C6 工作項目與完成條件 |
 | PA log 高吞吐架構 | `docs/PA-LOG-CLICKHOUSE-GUIDE.md` | ClickHouse、Parquet 冷歸檔、PA 精準查詢(2026-11-10 核准) |
-| PA 即時監控與 AI 搬移 | `docs/PA-LIVE-PLAN.md` | pan-os-python、Redis、串流、AI 主機(2026-11-04 規劃) |
+| PA 即時監控與 AI 搬移 | `docs/archive/PA-LIVE-PLAN.md` | pan-os-python、Redis、串流、AI 主機(2026-11-04 規劃) |
 | 專案地圖 | `docs/PROJECT-MAP.md` | 目錄與職責、已知差異 |
 | 交接 | `docs/HANDOFF.md` | 目前進度與下一步 |
 | 功能現況 | `README.md` | 舊版頁面、資料流程與設定(切換前仍有效) |

@@ -18,7 +18,7 @@
 | `npm test`（全套前端測試） | 41 檔 / 319 項 | 0 | 0 | 含 `test/paPolicy.mount.test.ts` 7 項與 `test/paPolicyFix.test.ts` 11 項，耗時 21.58s |
 | `npm run build` | ✅ | 0 | 0 | 耗時 4.97s，`Policies` chunk 73.01 kB（gzip 23.85 kB） |
 
-### 對應驗收項目檢查（`docs/GEMINI-PROMPT-PR-FIX.md`）
+### 對應驗收項目檢查（`docs/archive/GEMINI-PROMPT-PR-FIX.md`）
 
 1. **移除重複標題 / 說明**：`Policies.vue` 移除頁內 `<GPageHeader>`，外層 `TabbedPage` 僅留一組標題與說明，頁內保留快照時間、收集狀態、管理平面 CPU 與重新整理按鈕列（`paPolicy.mount.test.ts` 驗證無 `.g-page-header`）。
 2. **FQDN 標示改為「無法對應 IP」**：`PolicyObjectExpand.vue` 的 `unresolved` badge 改為「無法對應 IP」（全頁無殘留「無法展開」），展開後仍正常列出 `fqdn:…` 成員。

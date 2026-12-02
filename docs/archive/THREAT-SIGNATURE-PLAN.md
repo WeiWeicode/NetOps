@@ -1,6 +1,6 @@
 # PA 威脅特徵碼(TS)計畫
 
-> 狀態:計畫,需求方 2026-11-19 已決定 §1.2(資料來源、結合範圍、頁面、權限、分工、TS-Q2/Q3/Q5/Q7/Q8/Q9),未定事項見 §9。TS-1 ~ TS-4 交 Gemini,依 `docs/GEMINI-PROMPT-TS.md` 開工。時程以 NexusPlan 甘特圖為準。
+> 狀態:計畫,需求方 2026-11-19 已決定 §1.2(資料來源、結合範圍、頁面、權限、分工、TS-Q2/Q3/Q5/Q7/Q8/Q9),未定事項見 §9。TS-1 ~ TS-4 交 Gemini,依 `docs/archive/GEMINI-PROMPT-TS.md` 開工。時程以 NexusPlan 甘特圖為準。
 > 相關:`docs/WARROOM-DIRECTION-POLICY-PLAN.md`(PR 安全規則,格式與 PR-0 做法)、`docs/HANDOFF.md`「PA API 帳號降級前要做」、`docs/ARCHITECTURE.md` D6 / D20 / D22 / D23 / D27、`pa-collector/netops_pa/policies.py`、`deploy/clickhouse/schema.sql`(`pa_threat_logs`)。
 > TS-0 已於 2026-11-19 實測完成(§2.4),PAN-OS 指令與特徵欄位以實測為準;Threat Vault 細節仍是推測(§6)。
 
@@ -19,7 +19,7 @@
 | 1 | 資料來源 | **兩者都做,本機為主**。第一階段讀 PA 本機已安裝的特徵庫(唯讀 op),內容版本變動時比對新增 / 變更 / 停用並保存版本歷史(Redis 或 `infra/store`,D20 不用關聯式資料庫)。第二階段接 Threat Vault API 補 CVE、發布日、官方說明(需求方申請 API Key、主機要能連外,Key 用 `*_FILE`) |
 | 2 | 結合範圍 | 四項都做:a. 命中比對 b. 規則覆蓋 c. AI 摘要 d. 戰情室 / 安全事件連結(§5) |
 | 3 | 頁面與權限 | **防火牆 › 威脅特徵碼**;`netops.pa-signature.read`(檢視)、`netops.pa-signature.refresh`(手動更新),實作階段才寫進 `deploy/gateway-rbac.yaml` |
-| 4 | 分工(修正) | 原話:「我這次全給gemini做看看」→ **TS-1 ~ TS-4 全部交 Gemini**(邏輯 + 畫面,依 `docs/GEMINI-PROMPT-TS.md`);TS-5 Threat Vault 等需求方申請到 Key 再做;TS-0 由需求方在主機 2 執行 |
+| 4 | 分工(修正) | 原話:「我這次全給gemini做看看」→ **TS-1 ~ TS-4 全部交 Gemini**(邏輯 + 畫面,依 `docs/archive/GEMINI-PROMPT-TS.md`);TS-5 Threat Vault 等需求方申請到 Key 再做;TS-0 由需求方在主機 2 執行 |
 | 5 | 審查 | 每個 Gemini MR 都由 **Claude 審查**(`docs/reviews/YYYY-MM-DD-ts-<批>.md` 或 MR 評論,只提問題、不改 Gemini 分支);compose / env 範本 / `gateway-rbac.yaml` / CI 屬敏感變更,MR 描述寫審查者與紀錄位置 |
 | 6 | 合併 | 本計畫 MR(!161)由需求方合併後,Gemini 從 `origin/develop` 開分支 |
 | 7 | TS-Q2 新特徵碼範圍 | 畫面可選 **7 / 30 / 90 天,預設 30**;API `days` 只接受這三個值 |

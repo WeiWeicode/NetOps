@@ -20,7 +20,7 @@
 | V-a | 熱力圖資料層:長期彙總(5 分鐘 / 每小時 / 每天)、熱力圖 API、時段明細熱 / 冷路由 | **測試區完成(2026-11-13)**:!75、冷路由 !80、部署修正 !81;11-11、11-12 已回填(D34、D35) |
 | V-b | 儀表板與熱力圖畫面:V-b1 Claude 元件介面與 API,V-b2 Gemini 頁面與動畫 | **測試區上線(2026-11-13)**:V-b1 + V-b2 第一版 !78、部署建置修正 !82;**畫面驗收與調整待做**(新討論串,HANDOFF-GEMINI-VIZ §8)(D40、D41) |
 | V-c | 偵測規則引擎:PA 規則 1–7、冷卻、白名單、網段設定頁、告警頁 | **規劃已合併(2026-11-11,!70)**;前置 C3;**需求方提供網段清單與初始白名單**(X11;網段改在網段設定頁維護,V-c 與 insight 的內網 / 伺服器共用同一份,見 SG、D46)(D37、D38、D39) |
-| SG-0~SG-4 | 網段設定:戰情室右側連線聚集(SG-0)、後端 API + 版本號 + 備份(SG-1)、前端邏輯(SG-2)、畫面(SG-3)、搭配 A–D(SG-4) | **測試區完成並驗收通過(2026-11-18)**:!127 計畫、!128 SG-0、!129 SG-1、!130 SG-2、!131 SG-4 邏輯、!132 畫面(Gemini);驗收報告 `docs/test-reports/2026-11-18-segment-settings-acceptance.md`(!133)。**SG-5 正式區待辦**(D46–D48) |
+| SG-0~SG-4 | 網段設定:戰情室右側連線聚集(SG-0)、後端 API + 版本號 + 備份(SG-1)、前端邏輯(SG-2)、畫面(SG-3)、搭配 A–D(SG-4) | **測試區完成並驗收通過(2026-11-18)**:!127 計畫、!128 SG-0、!129 SG-1、!130 SG-2、!131 SG-4 邏輯、!132 畫面(Gemini);驗收報告 `docs/archive/test-reports/2026-11-18-segment-settings-acceptance.md`(!133)。**SG-5 正式區待辦**(D46–D48) |
 | WD(WR-1~3) | 戰情室進出方向:後端 `links` / `sources` / `segments` 加連出欄位、前端方向篩選、Canvas 反向粒子與顏色、節點入 / 出數字 | **測試區完成(2026-11-18,!139 計畫、!140)**;需求方決定不做驗收(「做好先推MR,不用測」);API.md §12 |
 | PR-0~PR-5 | PA 安全規則檢視:唯讀實測(PR-0)、收集器(PR-1)、API 與版本歷史(PR-2)、前端邏輯與規則圖(PR-3)、頁面(PR-4,Gemini)、排序檢查與 AI 判讀(PR-5) | **測試區完成並驗收(2026-11-19)**:!141、!145、!146、!148(Gemini 畫面)、!149、!151、!154、!157;驗收 !150、!155;**正式區 `PA_POLICY_ENABLED` 維持 0,何時開未定**;API.md §13、ARCHITECTURE D22 |
 | TS-0~TS-4 | PA 威脅特徵碼:唯讀實測(TS-0)、收集器(TS-1)、API / 版本差異 / 命中比對 / 規則覆蓋(TS-2)、AI 摘要(TS-3)、頁面與跨頁抽屜(TS-4);TS-5 Threat Vault 未排程 | **測試區完成並驗收(2026-11-20)**:!161–!163 計畫與實測、!164、!166、!168、!169、!172(F1 / F2);審查 !165、!170;驗收 !171、!173(通過 11、失敗 0);**正式區 `PA_SIGNATURE_ENABLED` 維持 0,TS-Q6、TS-Q10 未定**;API.md §14 |
@@ -125,7 +125,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 - NetOps:CI 加上 SPA、`gateway-rbac.yaml`、其餘機密腳本(使用者執行)。路由由服務啟動時自動註冊為草稿(B0),不另寫 `gateway-routes.yaml`(`apply` 會把已發佈路由打回草稿)。
 - 容器內驗證 FTP;知識庫 NAS 備份(Q3)。
 
-**狀態:完成(有未驗項目)(2026-11-04)**。Gateway !20、!21,giga-observe !3,NetOps !24–!26 合併並部署測試區;驗收報告見 `docs/test-reports/2026-11-04-d1-uat.md`(!27)。未驗:Log 明細查詢的送出 / 結果 / 取消 / 匯出(測試區要先分析一個 TRAFFIC 檔,寫入操作需使用者同意)、安全事件頁無資料時的重驗(!26)、知識庫備份還原;移到 D2 開頭(HANDOFF「2026-11-04 收工」)。指派 `netops-*` 角色前,`gw-super-admin` 要先補 `netops.*`(Gateway !21,DEPLOYMENT §3.5.1)。原合併順序:Gateway !20(Nginx `/netops/`、`deploy/gateway-apps.yaml`)→ giga-observe !3(拓樸 `netops-web`、`netops-api`、FTP、資料目錄)→ NetOps !24(合併前在主機 2 執行 `host2-set-secrets.sh` 建 ingest Key、`host2-setup-kb-backup.sh` 建 NAS 目錄)→ 套用 `gateway-apps.yaml` → GigaItApp 指派測試帳號。各 MR 的前後步驟與驗證寫在 MR 描述。
+**狀態:完成(有未驗項目)(2026-11-04)**。Gateway !20、!21,giga-observe !3,NetOps !24–!26 合併並部署測試區;驗收報告見 `docs/archive/test-reports/2026-11-04-d1-uat.md`(!27)。未驗:Log 明細查詢的送出 / 結果 / 取消 / 匯出(測試區要先分析一個 TRAFFIC 檔,寫入操作需使用者同意)、安全事件頁無資料時的重驗(!26)、知識庫備份還原;移到 D2 開頭(HANDOFF「2026-11-04 收工」)。指派 `netops-*` 角色前,`gw-super-admin` 要先補 `netops.*`(Gateway !21,DEPLOYMENT §3.5.1)。原合併順序:Gateway !20(Nginx `/netops/`、`deploy/gateway-apps.yaml`)→ giga-observe !3(拓樸 `netops-web`、`netops-api`、FTP、資料目錄)→ NetOps !24(合併前在主機 2 執行 `host2-set-secrets.sh` 建 ingest Key、`host2-setup-kb-backup.sh` 建 NAS 目錄)→ 套用 `gateway-apps.yaml` → GigaItApp 指派測試帳號。各 MR 的前後步驟與驗證寫在 MR 描述。
 
 | 項目 | 做法 |
 | --- | --- |
@@ -156,7 +156,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 ---
 
-> 以下 S0、A1、R0–R2 為 2026-11-04 新增,架構與細節見 [PA-LIVE-PLAN.md](PA-LIVE-PLAN.md)。順序以甘特圖為準;S0 是 A1 與 R1 的共同前提。
+> 以下 S0、A1、R0–R2 為 2026-11-04 新增,架構與細節見 [PA-LIVE-PLAN.md](archive/PA-LIVE-PLAN.md)。順序以甘特圖為準;S0 是 A1 與 R1 的共同前提。
 
 ## S0 串流驗證
 
@@ -166,19 +166,19 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 **完成條件**:測試區 SSE 連線 5 分鐘以上穩定;或確認不可行、改用輪詢並記錄原因。
 
-**狀態:完成(2026-11-05)**。測試區驗證全部通過:單一連線 375 秒不中斷、心跳間隔最大 15.0 秒、斷線後以 `Last-Event-ID` 重連序號接續、BFF 與 `netops-api` 沒有逾時或斷路器紀錄(報告 §3)。A1、R1 依報告 §3.6 實作,不需輪詢。原狀態說明:`GET /api/netops/pa-live/stream-test`(`netops.ping.read`,`x-timeout-ms: 60000`,心跳 15 秒,回 `X-Accel-Buffering: no`)與驗證腳本 `backend/scripts/sse-probe.mjs` 已完成(`feature/s0-sse`)。檢查 Gateway `develop` 後判定**不需改 Gateway**:Nginx 依回應標頭關閉緩衝、`proxy_read_timeout` 與 BFF undici `bodyTimeout` 都是閒置時間、BFF 串流轉送且斷路器只計標頭前的失敗(細節與測試區驗證步驟見 `docs/test-reports/2026-11-05-s0-sse.md`)。合併部署、發佈路由後依報告 §3 驗證。驗證完成後由需求方在 GigaItApp 停用驗證路由 `netops.pa-live.stream-test`(程式留在 repo 當 A1、R1 的範本)。
+**狀態:完成(2026-11-05)**。測試區驗證全部通過:單一連線 375 秒不中斷、心跳間隔最大 15.0 秒、斷線後以 `Last-Event-ID` 重連序號接續、BFF 與 `netops-api` 沒有逾時或斷路器紀錄(報告 §3)。A1、R1 依報告 §3.6 實作,不需輪詢。原狀態說明:`GET /api/netops/pa-live/stream-test`(`netops.ping.read`,`x-timeout-ms: 60000`,心跳 15 秒,回 `X-Accel-Buffering: no`)與驗證腳本 `backend/scripts/sse-probe.mjs` 已完成(`feature/s0-sse`)。檢查 Gateway `develop` 後判定**不需改 Gateway**:Nginx 依回應標頭關閉緩衝、`proxy_read_timeout` 與 BFF undici `bodyTimeout` 都是閒置時間、BFF 串流轉送且斷路器只計標頭前的失敗(細節與測試區驗證步驟見 `docs/archive/test-reports/2026-11-05-s0-sse.md`)。合併部署、發佈路由後依報告 §3 驗證。驗證完成後由需求方在 GigaItApp 停用驗證路由 `netops.pa-live.stream-test`(程式留在 repo 當 A1、R1 的範本)。
 
 ## A1 AI 搬移
 
 1. 替舊版 AI 核心(`evidence.js`、`llm.js`、`vector.js`、`iplearn.js`)補測試基準,再搬進 `backend/`(D4,`refactor-assistant`)。
 2. 設定改連 `10.10.130.46`(`LLM_URL`、`LLM_MODEL`、`EMBED_URL`);Qdrant 依 PA-LIVE-PLAN P6 定案(沿用舊版 `NetOpsKb`)。
-3. API 補 `x-permission`、`x-gherkin`;`gateway-rbac.yaml` 加 AI 權限;前端加回 AI 分析、問答、語意搜尋、外部 IP 自動學習。翻譯與整理筆記依 2026-11-09 決定不搬(ARCHITECTURE D25、[AI-FEATURE-INVENTORY.md](AI-FEATURE-INVENTORY.md))。
+3. API 補 `x-permission`、`x-gherkin`;`gateway-rbac.yaml` 加 AI 權限;前端加回 AI 分析、問答、語意搜尋、外部 IP 自動學習。翻譯與整理筆記依 2026-11-09 決定不搬(ARCHITECTURE D25、[AI-FEATURE-INVENTORY.md](archive/AI-FEATURE-INVENTORY.md))。
 4. 確認主機 2、3 容器可連 AI 主機與 RDAP;測試區驗收。
 5. 正式區上線後停用舊版 IIS(`main` 已打標籤)。
 
 **完成條件**:新版 AI 功能與舊版一致並通過驗收;舊版 IIS 停用;文件、架構資料與甘特圖更新。
 
-**狀態:測試區完成(2026-11-09)**。!34–!36 合併,翻譯與整理筆記不搬(D25);測試區驗收見 `docs/test-reports/2026-11-09-a1-r1-uat.md`(!44、!45、!47)。主機 3 容器到 AI 主機(`.46` / `.45` 的 8080、8081、6333)與 5 個 RDAP 登記處已實測可連(2026-11-09)。剩下:正式區發佈路由(D2 第 2 步)、舊版 IIS 停用(D2 第 5 步)。
+**狀態:測試區完成(2026-11-09)**。!34–!36 合併,翻譯與整理筆記不搬(D25);測試區驗收見 `docs/archive/test-reports/2026-11-09-a1-r1-uat.md`(!44、!45、!47)。主機 3 容器到 AI 主機(`.46` / `.45` 的 8080、8081、6333)與 5 個 RDAP 登記處已實測可連(2026-11-09)。剩下:正式區發佈路由(D2 第 2 步)、舊版 IIS 停用(D2 第 5 步)。
 
 ## R0 即時監控前置
 
@@ -190,7 +190,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 **完成條件**:P1–P7 定案(P3–P7 已於 2026-11-04 定案);網路放行;轉送量核對寫回 PA-LIVE-PLAN §5。
 
-**狀態:完成(2026-11-10)**。PA-560 `10.10.115.35`(PAN-OS 12.1.7-h3)唯讀 API Key、HTTP Server Profile `netops-http`(51293)、Syslog `netops-syslog`(51294,TRAFFIC)、Log Forwarding Profile `netops-forward` 套用 155 條規則(`docs/test-reports/2026-11-10-pa560-forwarding.md`,!49);主機 2 portproxy 51293 / 51294 與防火牆只放行 `10.10.115.35`。實測 TRAFFIC 約 107–117 筆/秒,已寫回 PA-LIVE-PLAN §5。
+**狀態:完成(2026-11-10)**。PA-560 `10.10.115.35`(PAN-OS 12.1.7-h3)唯讀 API Key、HTTP Server Profile `netops-http`(51293)、Syslog `netops-syslog`(51294,TRAFFIC)、Log Forwarding Profile `netops-forward` 套用 155 條規則(`docs/archive/test-reports/2026-11-10-pa560-forwarding.md`,!49);主機 2 portproxy 51293 / 51294 與防火牆只放行 `10.10.115.35`。實測 TRAFFIC 約 107–117 筆/秒,已寫回 PA-LIVE-PLAN §5。
 
 ## R1 即時監控(唯讀)
 
@@ -202,7 +202,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 **完成條件**:即時監控頁在兩區可用;收集器停止時畫面明確顯示;Redis 用量在上限內;文件、架構資料與甘特圖更新。
 
-**狀態:測試區完成(2026-11-10)**。!37–!40、!46、!48、!51、!56、!57 合併並部署測試區;驗收報告 `docs/test-reports/2026-11-09-a1-r1-uat.md`、`2026-11-10-pa-live-uat.md`(!50、!59)全部項目通過:輪詢、HTTP 與 Syslog 接收、測試區收集器開關(D26)、排行 5 / 15 / 60 分鐘、即時 log 與篩選、暫停、5 分鐘重連以 `Last-Event-ID` 接續、串流每人 3 條上限、Redis `MINID` 修剪(TRAFFIC 1 小時穩態約 291 MB,離 2 GB 上限遠)。已知限制:TRAFFIC 量大時即時 log 依設計捨棄一部分並標示 `dropped` / `skipped`(!57 已提高上限,PA-LIVE-PLAN §8);登出後換發回 403 屬 Gateway web-kit(`docs/test-reports/2026-11-10-refresh-403.md`,未排程)。剩下:正式區上線(D2 第 2 步:發佈 `pa-live/*`、PA-560 換公司 CA 憑證、主機 3 portproxy 與防火牆、接收開好後請網通再 Commit Syslog Profile)與上線一週觀察 Redis 用量;長期保存與查詢改由 C0–C6 處理。
+**狀態:測試區完成(2026-11-10)**。!37–!40、!46、!48、!51、!56、!57 合併並部署測試區;驗收報告 `docs/archive/test-reports/2026-11-09-a1-r1-uat.md`、`2026-11-10-pa-live-uat.md`(!50、!59)全部項目通過:輪詢、HTTP 與 Syslog 接收、測試區收集器開關(D26)、排行 5 / 15 / 60 分鐘、即時 log 與篩選、暫停、5 分鐘重連以 `Last-Event-ID` 接續、串流每人 3 條上限、Redis `MINID` 修剪(TRAFFIC 1 小時穩態約 291 MB,離 2 GB 上限遠)。已知限制:TRAFFIC 量大時即時 log 依設計捨棄一部分並標示 `dropped` / `skipped`(!57 已提高上限,PA-LIVE-PLAN §8);登出後換發回 403 屬 Gateway web-kit(`docs/archive/test-reports/2026-11-10-refresh-403.md`,未排程)。剩下:正式區上線(D2 第 2 步:發佈 `pa-live/*`、PA-560 換公司 CA 憑證、主機 3 portproxy 與防火牆、接收開好後請網通再 Commit Syslog Profile)與上線一週觀察 Redis 用量;長期保存與查詢改由 C0–C6 處理。
 
 ---
 
@@ -225,7 +225,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 | E5 | 需求方 → **IT**(主機 3) | 正式區上線前確認主機 3 資源:WSL `ext4.vhdx` 在哪個磁碟、剩餘空間(要預留 20 GB;2026-11-16 重估穩態約 8–9 GB,見下方「容量重估」);記憶體不夠時能否把 WSL 加到約 10 GB(要重啟 WSL,舊系統一起中斷,要排時間)或改放其他主機 | C6(C1 實測後再確認數字) | CQ2 |
 | E6 | 需求方 | 同意 C1 在主機 2 測試區新增 `netops-clickhouse` 容器(記憶體上限 1.5 GB、TTL 3 天)——**2026-11-10 同意,C1 已完成(!62)** | C1 | CQ2 |
 
-**E6 已同意(2026-11-10)**。C1 實測後的建議數字(`docs/test-reports/2026-11-10-clickhouse-c1.md` §8):**E2** 原始 log Parquet 一年約 80–122 GB,申請 **150 GB / 年**(只歸檔每小時彙總約 0.1 GB / 年);**E5** 主機 3 vhdx 所在磁碟預留 **20 GB**、ClickHouse 容器上限 **2 GB**,不必先加大 WSL。**【2026-11-16 重估:E2 維持 150 GB / 年(需求方決定)、E5 維持 20 GB,見下一段】**FTP `/my-data` 目前只看得到 25 天(2026-10-16 起,`2026_10_19` 缺檔),E1 仍要 FTP 管理者確認保留規則。
+**E6 已同意(2026-11-10)**。C1 實測後的建議數字(`docs/archive/test-reports/2026-11-10-clickhouse-c1.md` §8):**E2** 原始 log Parquet 一年約 80–122 GB,申請 **150 GB / 年**(只歸檔每小時彙總約 0.1 GB / 年);**E5** 主機 3 vhdx 所在磁碟預留 **20 GB**、ClickHouse 容器上限 **2 GB**,不必先加大 WSL。**【2026-11-16 重估:E2 維持 150 GB / 年(需求方決定)、E5 維持 20 GB,見下一段】**FTP `/my-data` 目前只看得到 25 天(2026-10-16 起,`2026_10_19` 缺檔),E1 仍要 FTP 管理者確認保留規則。
 
 **容量重估(2026-11-16,以 PA `interzone-default` 轉送後的 TRAFFIC 量計)**:驗收發現 PA 預設規則 `interzone-default`(Deny)沒套 Log Forwarding,ClickHouse TRAFFIC 只有 FTP 的約一半;需求方 2026-11-16 11:30 改套 `netops-forward`(PA-FORWARDING-SPEC D.1、G11),11:31 起收得到。TRAFFIC 每天約由 **350 萬增為 730 萬筆(×2.1)**,與 FTP 11/14、11/15 的 729 萬、712 萬筆相符。
 
@@ -257,7 +257,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 **前置**:E6。**負責人**:Claude;需求方同意與合併。**完成條件**:手冊 §4 的估算換成實測值;主機 2 測試區其他服務沒有受影響。
 
-**狀態:完成(2026-11-10,!62 合併)**。報告 `docs/test-reports/2026-11-10-clickhouse-c1.md`:一天 1,043 萬筆(FTP CSV 6.55 GB)匯入 228 秒,ClickHouse **205 MiB / 天(20.6 bytes / 筆)**、Parquet **200 MB / 天**;總覽與 Top N 查彙總表 7–119 ms,一天明細 30–284 ms,冷查詢(NAS)0.1–1.3 秒;記憶體最高 479 MiB(上限 1.15 GB),WSL available 最低 2.5 GB,其他服務沒有受影響。`dst` 用 `bloom_filter`、網段查詢用 `BETWEEN`。`netops-clickhouse`(26.3.62.3)、`deploy/clickhouse/`(設定、DDL、`apply-schema.sh`)、CI 啟動與建表進 develop;**合併前需求方在主機 2 執行 `sudo sh deploy/host2-set-clickhouse-secrets.sh`**。手冊 §4 已換成實測值。
+**狀態:完成(2026-11-10,!62 合併)**。報告 `docs/archive/test-reports/2026-11-10-clickhouse-c1.md`:一天 1,043 萬筆(FTP CSV 6.55 GB)匯入 228 秒,ClickHouse **205 MiB / 天(20.6 bytes / 筆)**、Parquet **200 MB / 天**;總覽與 Top N 查彙總表 7–119 ms,一天明細 30–284 ms,冷查詢(NAS)0.1–1.3 秒;記憶體最高 479 MiB(上限 1.15 GB),WSL available 最低 2.5 GB,其他服務沒有受影響。`dst` 用 `bloom_filter`、網段查詢用 `BETWEEN`。`netops-clickhouse`(26.3.62.3)、`deploy/clickhouse/`(設定、DDL、`apply-schema.sh`)、CI 啟動與建表進 develop;**合併前需求方在主機 2 執行 `sudo sh deploy/host2-set-clickhouse-secrets.sh`**。手冊 §4 已換成實測值。
 
 ## C2 寫入管線(已核准)
 
@@ -267,7 +267,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 **前置**:C1;E3(網通改轉送格式)。**負責人**:Claude 寫;需求方執行機密腳本、合併;網通改 PA-560。**完成條件**:測試區連續 3 天每小時筆數和 Redis 接收計數差 < 0.5%;重啟不漏、重複有修正;Redis 記憶體在上限內。
 
-**狀態:測試區運作中(2026-11-11 起);連續 3 天核對報告待補**(報告 §5)。!67(收集器 `seqno`、`sessionId`)、!68(`netops-ingest`、migration 001 / 002、`netops-ch` 網路、CI)已合併,pipeline 830;網通已對 `netops-syslog` 再 Commit。第一次核對(報告 `docs/test-reports/2026-11-10-clickhouse-c2.md` §4):Stream 涵蓋範圍內 TRAFFIC 差 0.004%、威脅類 0%,無缺口、無重複,記憶體在上限內;連續 3 天每小時核對補在 §5。需求方決定(2026-11-11):Redis ACL、`netops_writer` 縮權限都不做。
+**狀態:測試區運作中(2026-11-11 起);連續 3 天核對報告待補**(報告 §5)。!67(收集器 `seqno`、`sessionId`)、!68(`netops-ingest`、migration 001 / 002、`netops-ch` 網路、CI)已合併,pipeline 830;網通已對 `netops-syslog` 再 Commit。第一次核對(報告 `docs/archive/test-reports/2026-11-10-clickhouse-c2.md` §4):Stream 涵蓋範圍內 TRAFFIC 差 0.004%、威脅類 0%,無缺口、無重複,記憶體在上限內;連續 3 天每小時核對補在 §5。需求方決定(2026-11-11):Redis ACL、`netops_writer` 縮權限都不做。
 
 ## C3 查詢切換(已核准)
 
@@ -311,7 +311,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 ---
 
-> 以下 V-a–V-d 為 2026-11-11 新增(需求方 2026-11-11 提出,V1–V10 已決定;規劃 !70 已合併,待決 X1–X16 需求方 2026-11-11「全部照建議」,只剩 X11 網段清單待提供)。決策見 ARCHITECTURE §3.2 D34–D41,設計(DDL、API、規則、元件介面、資源估算、待決 X1–X16)見 [VIZ-RULES-DESIGN.md](VIZ-RULES-DESIGN.md),Gemini 的工作範圍與驗收見 [HANDOFF-GEMINI-VIZ.md](HANDOFF-GEMINI-VIZ.md)。順序以甘特圖為準;V-a 之後 V-b 與 V-c 可平行。
+> 以下 V-a–V-d 為 2026-11-11 新增(需求方 2026-11-11 提出,V1–V10 已決定;規劃 !70 已合併,待決 X1–X16 需求方 2026-11-11「全部照建議」,只剩 X11 網段清單待提供)。決策見 ARCHITECTURE §3.2 D34–D41,設計(DDL、API、規則、元件介面、資源估算、待決 X1–X16)見 [VIZ-RULES-DESIGN.md](archive/VIZ-RULES-DESIGN.md),Gemini 的工作範圍與驗收見 [HANDOFF-GEMINI-VIZ.md](archive/HANDOFF-GEMINI-VIZ.md)。順序以甘特圖為準;V-a 之後 V-b 與 V-c 可平行。
 
 **負責人**:**Claude** 寫資料層、API、規則引擎、前端邏輯層(`api/`、`composables/`、路由、權限)、ECharts 基底與元件介面、測試、文件;**Gemini** 做頁面組裝、元件畫面、動畫、元件測試與測試報告(工作區 AGENT §7;禁止事項照 AGENT「AI 分工」);**需求方**審核、提供網段清單與白名單、合併 MR、驗收、調規則門檻;**網通**確認 App-ID 名稱(X12)。
 
@@ -380,7 +380,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 ## SG 網段設定(2026-11-17 規劃、2026-11-18 測試區完成)
 
-規劃見 [SEGMENT-SETTINGS-PLAN.md](SEGMENT-SETTINGS-PLAN.md),決策 ARCHITECTURE D46–D48,API.md §12。
+規劃見 [SEGMENT-SETTINGS-PLAN.md](archive/SEGMENT-SETTINGS-PLAN.md),決策 ARCHITECTURE D46–D48,API.md §12。
 
 | 批 | 內容 | 狀態 |
 | --- | --- | --- |
@@ -397,7 +397,7 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 
 ## WD / PR / TS 戰情室進出方向、PA 安全規則檢視、威脅特徵碼(2026-11-18 ~ 2026-11-20 測試區完成)
 
-計畫見 [WARROOM-DIRECTION-POLICY-PLAN.md](WARROOM-DIRECTION-POLICY-PLAN.md)(WD、PR)、[THREAT-SIGNATURE-PLAN.md](THREAT-SIGNATURE-PLAN.md)(TS);介面 API.md §12–§14;Redis 鍵 PA-LIVE-PLAN §4;決策 ARCHITECTURE D22(PR-0、TS-0 結論)。功能分支依規定不改文件,本段由 docs MR 統一補。
+計畫見 [WARROOM-DIRECTION-POLICY-PLAN.md](WARROOM-DIRECTION-POLICY-PLAN.md)(WD、PR)、[THREAT-SIGNATURE-PLAN.md](archive/THREAT-SIGNATURE-PLAN.md)(TS);介面 API.md §12–§14;Redis 鍵 PA-LIVE-PLAN §4;決策 ARCHITECTURE D22(PR-0、TS-0 結論)。功能分支依規定不改文件,本段由 docs MR 統一補。
 
 **WD 戰情室進出方向(2026-11-18,!139、!140)**
 

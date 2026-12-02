@@ -46,6 +46,14 @@
 - 電腦帳號(結尾 `$`)預設排除在 C3、C4、C8 之外,另有開關顯示。
 - 姓名、部門是個資:不放網址、不存瀏覽器(沿用 IP 對照表規則)。
 
+#### 3.1.1 驗收修正(2026-12-02,`docs/reviews/2026-12-02-av-acceptance.md`)
+
+- **無帳號的驗證失敗(AC-01,需求方決定「獨立一類,不算登入失敗」)**:4776(NTLM 認證)帳號空白的事件不算登入失敗(C1、C2、C5、熱力圖、AI 都不含),`GET /ad/insight` 另回 `noAccountAuthFails { total, sources, workstations[{ workstation, count, topReason, lastAt, dcs }], truncated }`(依來源工作站,最多 50 個;只查原始事件保留期限內)。4776 的帳號在訊息「登入帳戶」、原因在「錯誤碼」,舊版解析沒抓到,`migrations/006` 與 `deploy/clickhouse/ad-fix-006.sh` 修正舊資料。
+- **C1 涵蓋起點(AC-02 / AC-03)**:C1 本期改用和 C2 相同粒度的彙總加總;`kpi.coverFrom`(實際涵蓋的起點,ISO)與 `kpi.partial`(彙總最早的格子晚於期間開始,或沒有彙總)。下鑽到事件查詢時用 `coverFrom` 當開始時間,筆數才會和卡片一致。
+- **C4 鎖定工作站(AC-11)**:4740 的「呼叫者電腦名稱」解析成 `workstations`;4740 本身沒有來源 IP,`relation` 仍是 `unregistered` / `unknown`。
+- **C11(AC-08)**:`dcVolume.lastEventAt[{ computer, at }]` 是每台 DC 期間內最後一筆事件;格子的 `t` 是格子開始時間,不能當成最後有資料的時間。
+- **特權群組異動下鑽(CR-07)**:`GET /ad/events` 加 `privileged=true`(特權群組異動,或 1102 / 4794),和 C1「特權群組異動」卡片同一個條件。
+
 ### 3.2 AD 熱力圖(沿用 PA 熱力圖頁,`metric=ad`)
 
 即 `AD-AGENT-PLAN.md` AD-4 第 1、2 項:7 × 24(星期 × 小時)熱力圖,指標可切換登入失敗 / 鎖定 / 特權異動,用來抓**非上班時段**的異常。點格子開時段明細(熱 / 冷路由:90 天內查 ClickHouse,超過查 NAS 歸檔)。
@@ -104,6 +112,7 @@ flowchart LR
 - **待確認**:頁面上方顯示「SmartIT 有 N 筆差異待確認」;點開看三類(新增、會覆蓋(原本 → 新值)、警告),可全部確認或逐筆勾選。確認時檢查對照表版本,中間被改過就要重新比對(沿用匯入預覽的版本機制)。
 - **排程**:每天一次(時間待定,建議 07:00,在 SmartIT Agent 回報後),也可手動「立即比對」。
 - **連線失敗**:不影響對照表與 PA / AD 畫面;頁面顯示最後成功比對時間與錯誤。
+- **可勾選的警告列(2026-12-02 AC-09,需求方決定「兩種都可勾選匯入」)**:UserID 不是工號格式(`SYSTEM` 等)的列進待確認的 `optional[{ ip, account, kind: 'not-employee', before, after, fields }]`(`counts.optional`),**預設不勾**:確認時 `ips` 有帶這個 IP 才寫入,省略 `ips`(全部確認)不含;新 IP 只寫電腦名稱(工號、姓名、部門留白,AD 連動顯示未登記工號),已有的 IP 只改電腦名稱、其他欄位不動。同 IP 多使用者照原規則取最後回報的一筆(工號帳號本來就在新增 / 覆蓋裡)。只剩可勾選的警告列時也保留待確認。已有的 IP 來源(`source`)不變(人工建立的仍是 `manual`)。確認回應多 `optional`(寫入的可勾選列數)與 `optionalSkipped`(沒勾的可勾選列數);`skipped` 維持只算新增 + 覆蓋中沒寫入的。
 
 ### 4.3 檔案匯入改為「合併」
 

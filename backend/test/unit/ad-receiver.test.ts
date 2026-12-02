@@ -482,10 +482,18 @@ describe('AD 冷歸檔(AD7):ad-archive/YYYY/ad_events_YYYY-MM-DD.parquet', () =>
   });
 });
 
-describe('migrations/005:物化檢視的事件清單和 adlog.js 一致', () => {
+describe('migrations/005 / 006:物化檢視的事件清單和 adlog.js 一致', () => {
   it('account_changes 的 event_id 清單 = ACCOUNT_CHANGES;三個粒度相同;TTL 用佔位符', () => {
     const sql = fs.readFileSync(path.join(import.meta.dirname, '../../../deploy/clickhouse/migrations/005-ad1-ad-events.sql'), 'utf8');
-    const lists = [...sql.matchAll(/countIf\(l\.event_id IN \(([\d, ]+)\)\) AS account_changes/g)].map((m) => m[1]!.split(',').map((x) => Number(x.trim())).sort());
+    // 物化檢視在 2026-12-02 移到 migrations/006(AC-01);一次性重建的 SELECT(ad-fix-006.sql)也要相同
+    const mv = fs.readFileSync(path.join(import.meta.dirname, '../../../deploy/clickhouse/migrations/006-av-ad-noaccount-4776.sql'), 'utf8');
+    const fix = fs.readFileSync(path.join(import.meta.dirname, '../../../deploy/clickhouse/ad-fix-006.sql'), 'utf8');
+    for (const f of [fix]) {
+      const l = [...f.matchAll(/countIf\(l\.event_id IN \(([\d, ]+)\)\) AS account_changes/g)].map((m) => m[1]!.split(',').map((x) => Number(x.trim())).sort());
+      assert.equal(l.length, 3);
+      for (const x of l) assert.deepEqual(x, Object.keys(ACCOUNT_CHANGES).map(Number).sort());
+    }
+    const lists = [...mv.matchAll(/countIf\(l\.event_id IN \(([\d, ]+)\)\) AS account_changes/g)].map((m) => m[1]!.split(',').map((x) => Number(x.trim())).sort());
     assert.equal(lists.length, 3);
     const want = Object.keys(ACCOUNT_CHANGES).map(Number).sort();
     for (const l of lists) assert.deepEqual(l, want);

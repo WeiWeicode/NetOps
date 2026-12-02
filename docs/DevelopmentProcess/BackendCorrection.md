@@ -2,6 +2,19 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-02 AV 驗收後端修正(AC-01 / 02 / 03 / 06 / 08 / 09 / 11、CR-07)
+- 工作項目:AD-VIZ-PLAN AV 驗收(`docs/reviews/2026-12-02-av-acceptance.md`、`docs/reviews/2026-12-02-av-4-code-review.md` CR-07)
+- 內容:
+  - AC-01:4776 帳號改取「登入帳戶」、原因取「錯誤碼」(狀態碼對照補 0xC0000371 / 0xC000005E / 0xC0000413);帳號空白的 4776 不算登入失敗,`/ad/insight` 另回 `noAccountAuthFails`,時段明細 `summary.noAccount`。`migrations/006` 換 `ad_heat_*` 物化檢視(005 不再建立),`deploy/clickhouse/ad-fix-006.sh` / `.sql` 一次性補舊資料並重建彙總(只寫不套,RUNBOOK-ad §5.1)。
+  - AC-11:4740 解析「呼叫者電腦名稱」(工作站)。
+  - AC-02 / 03:C1 本期改用和 C2 同粒度的彙總;`kpi.coverFrom`、`kpi.partial`;快取鍵加版本。
+  - AC-06:AD 每日摘要只等每日同步的 AD 類別(`adDayReady`),不等 PA User-ID 等晚到的檔。
+  - AC-08:AI 資料的 DC 改寫最後一筆事件時間(`dcVolume.lastEventAt`)、無帳號的驗證失敗另段。
+  - AC-09:SmartIT 非工號帳號列成可勾選的 `optional`(只寫電腦名稱;預設不寫入)。
+  - CR-07:`GET /ad/events`(含匯出)加 `privileged`。
+- 檔案:`backend/src/modules/ad/core/adlog.js`、`backend/src/infra/clickhouse/ad-charts.ts`、`ad-reader.ts`、`backend/src/modules/ad-viz/dashboard.ts`、`backend/src/modules/ai/core/ad-explain.ts`、`backend/src/modules/ip-names/smartit*.ts`、`backend/src/modules/ftp/daily-sync.ts`、`backend/src/app.ts`、`deploy/clickhouse/migrations/005`、`006`、`deploy/clickhouse/ad-fix-006.*`
+- 驗證:`npm run typecheck`、`npm test`(見 `docs/test-reports/2026-12-02-av-acceptance-backend.md`)、`npm run build`;測試區 ClickHouse 唯讀查詢驗證正規表示式
+
 ## 2026-11-24 AD 測試區驗收修正:`deploy/RUNBOOK-ad.md` 切換步驟與手動 `up` 指令
 - 工作項目:AD 測試區驗收修正(`docs/test-reports/2026-11-24-ad-acceptance.md` §3、§5;Gemini 修正,待 Claude 審查)
 - 內容:

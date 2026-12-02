@@ -62,6 +62,8 @@ export const UI = {
   // TS-2:威脅特徵碼手動重新整理(只給網管)與 AI 摘要(admin + viewer)
   paSignatureRefresh: 'netops.pa-signature-page.refresh',
   paSignatureAi: 'netops.pa-signature-page.ai',
+  // AV-3 / AV-4:AD 分析儀表板 AI 功能(儀表板摘要、帳號解析、時段明細解讀、AD 每日摘要;includes netops.ai.use)
+  adInsightAi: 'netops.ad-insight.ai',
 } as const;
 
 export const API = {

@@ -13,7 +13,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { fmtNum, fmtTime } from '@/api/format';
 import { can } from '@/api/gateway';
-import { NETOPS } from '@/api/perms';
+import { NETOPS, UI } from '@/api/perms';
 import type {
   AdDepartmentStat,
   AdFailReason,
@@ -37,9 +37,12 @@ import {
 } from '@/composables/adViz';
 import { plusSeconds, taipeiLocal } from '@/composables/vizTime';
 import { toast } from '@/ui';
+import { escapeHtml } from '@/ui/charts/echarts';
 import GEChart from '@/ui/charts/GEChart.vue';
 import type { ChartPick } from '@/ui/charts/viz-types';
 import type { Column } from '@/ui/components/GTable.vue';
+import AdAccountAiDialog from './AdAccountAiDialog.vue';
+import AdDailySummaryCard from './AdDailySummaryCard.vue';
 import AdSliceDrawer from './AdSliceDrawer.vue';
 
 const router = useRouter();
@@ -50,6 +53,21 @@ const agents = useAdAgents(agentsEnabled);
 
 const canSearch = computed(() => can(NETOPS.adSearch));
 const canEvents = computed(() => can(NETOPS.adEvents));
+const canAi = computed(() => can(UI.adInsightAi));
+const aiReady = computed(() => Boolean(ins.data.value) && !ins.rangeError.value);
+
+const accountAiOpen = ref(false);
+const accountAiTarget = ref<{ account: string; ownerName: string; ownerDept: string }>({ account: '', ownerName: '', ownerDept: '' });
+
+function openAccountAi(row: Pick<AdTopFailAccount, 'account' | 'owner'>) {
+  const dept = row.owner ? [row.owner.deptCode, row.owner.department].filter(Boolean).join(' ') : '';
+  accountAiTarget.value = {
+    account: row.account,
+    ownerName: row.owner?.name ?? '',
+    ownerDept: dept,
+  };
+  accountAiOpen.value = true;
+}
 
 const drawer = ref(false);
 const customOpen = ref(false);
@@ -136,14 +154,6 @@ onBeforeUnmount(() => {
   mo?.disconnect();
 });
 
-const esc = (str: unknown): string =>
-  String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-
 function token(name: string, fallback: string): string {
   void themeTick.value;
   if (typeof document === 'undefined') return fallback;
@@ -162,15 +172,19 @@ const tableMode = reactive<Record<string, boolean>>({
   c11: false,
 });
 
-/* ───── C1:6 張指標卡 ───── */
+/* ───── C1:6 張指標卡(L1:事件 ID 對齊後端 ad-charts.ts / ad-reader.ts / adlog.js) ───── */
+
+const AD_PRIV_EVENT_IDS = '4727,4728,4729,4730,4731,4732,4733,4734,4735,4737,4754,4755,4756,4757,4758,1102,4794';
+const AD_ACCOUNT_CHANGE_EVENT_IDS =
+  '4720,4722,4725,4726,4724,4738,4781,4767,4741,4743,4727,4731,4754,4728,4729,4732,4733,4756,4757,4704,4794';
 
 type KpiKey = 'fail' | 'lockout' | 'priv' | 'accountChanges' | 'issue';
 
 const KPI_DEFS: readonly { key: KpiKey; label: string; icon: string; tone: string; drill: Parameters<typeof drillSearch>[0] }[] = [
   { key: 'fail', label: '登入失敗', icon: 'alert', tone: 'warning', drill: { eventId: '4625,4771,4776' } },
   { key: 'lockout', label: '帳號鎖定', icon: 'lock', tone: 'danger', drill: { eventId: '4740' } },
-  { key: 'priv', label: '特權群組異動', icon: 'shield-alert', tone: 'danger', drill: { eventId: '4728,4729,4732,4733,4756,4757,1102,4794' } },
-  { key: 'accountChanges', label: '帳號異動', icon: 'users', tone: 'info', drill: { eventId: '4720,4722,4723,4724,4725,4726,4738,4740,4767' } },
+  { key: 'priv', label: '特權群組異動', icon: 'shield-alert', tone: 'danger', drill: { eventId: AD_PRIV_EVENT_IDS } },
+  { key: 'accountChanges', label: '帳號異動', icon: 'users', tone: 'info', drill: { eventId: AD_ACCOUNT_CHANGE_EVENT_IDS } },
   { key: 'issue', label: '高風險 / 需注意事件', icon: 'activity', tone: 'primary', drill: { issueOnly: true } },
 ];
 
@@ -208,14 +222,14 @@ const c2Option = computed<Record<string, unknown>>(() => {
         const idx = arr[0]?.dataIndex ?? 0;
         const pt = pts[idx];
         if (!pt) return '';
-        const head = `<div style="margin-bottom:4px"><strong>${esc(taipeiLocal(pt.t).replace('T', ' '))}</strong></div>`;
+        const head = `<div style="margin-bottom:4px"><strong>${escapeHtml(taipeiLocal(pt.t).replace('T', ' '))}</strong></div>`;
         if (pt.fail === null && pt.lockout === null && pt.priv === null && pt.accountChanges === null) {
           return `${head}<div>無資料（彙總表起點之前，不等於 0）</div>`;
         }
         const rows = arr
           .map((item) => {
             const vText = item.value === null || item.value === undefined ? '無資料' : fmtNum(item.value);
-            return `<div>${esc(item.seriesName)}：<strong>${esc(vText)}</strong></div>`;
+            return `<div>${escapeHtml(item.seriesName)}：<strong>${escapeHtml(vText)}</strong></div>`;
           })
           .join('');
         return head + rows;
@@ -292,11 +306,11 @@ const c3Option = computed<Record<string, unknown>>(() => {
         const ownerText = it.owner ? `${it.owner.name}${it.owner.department ? `（${it.owner.department}）` : ''}` : '無對照資料';
         const relText = it.relation ? AD_RELATION_META[it.relation].label : '—';
         return [
-          `<div><strong>${esc(it.account)}</strong></div>`,
-          `<div>擁有者：${esc(ownerText)}</div>`,
-          `<div>來源關係：<strong>${esc(relText)}</strong></div>`,
-          `<div>失敗次數：<strong>${esc(fmtNum(it.fails))}</strong>（${esc(fmtNum(it.failSources))} 個來源 IP）</div>`,
-          it.topReason ? `<div>最常見原因：${esc(it.topReason)}</div>` : '',
+          `<div><strong>${escapeHtml(it.account)}</strong></div>`,
+          `<div>擁有者：${escapeHtml(ownerText)}</div>`,
+          `<div>來源關係：<strong>${escapeHtml(relText)}</strong></div>`,
+          `<div>失敗次數：<strong>${escapeHtml(fmtNum(it.fails))}</strong>（${escapeHtml(fmtNum(it.failSources))} 個來源 IP）</div>`,
+          it.topReason ? `<div>最常見原因：${escapeHtml(it.topReason)}</div>` : '',
         ].join('');
       },
     },
@@ -324,7 +338,7 @@ const c3Option = computed<Record<string, unknown>>(() => {
   };
 });
 
-const c3Cols: Column[] = [
+const c3Cols = computed<Column[]>(() => [
   { key: 'account', label: '帳號', mono: true, width: '120px' },
   { key: 'owner', label: '姓名 / 部門', width: '150px' },
   { key: 'fails', label: '失敗次數', align: 'right', width: '90px' },
@@ -333,7 +347,8 @@ const c3Cols: Column[] = [
   { key: 'sources', label: '來源 IP 與持有者' },
   { key: 'topReason', label: '最常見原因', width: '150px' },
   { key: 'lastFailAt', label: '最後失敗時間', width: '150px', mono: true },
-];
+  ...(canAi.value ? [{ key: 'ai', label: 'AI', width: '96px' }] : []),
+]);
 
 const c3Rows = computed(() =>
   (ins.data.value?.topFailAccounts ?? []).map((x: AdTopFailAccount) => ({
@@ -362,10 +377,10 @@ const c4Option = computed<Record<string, unknown>>(() => {
         const ownerText = it.owner ? `${it.owner.name}${it.owner.department ? `（${it.owner.department}）` : ''}` : '無對照資料';
         const relText = it.relation ? AD_RELATION_META[it.relation].label : '—';
         return [
-          `<div><strong>${esc(it.account)}</strong>${it.repeated ? '（反覆鎖定）' : ''}</div>`,
-          `<div>擁有者：${esc(ownerText)}</div>`,
-          `<div>來源關係：<strong>${esc(relText)}</strong></div>`,
-          `<div>鎖定次數：<strong>${esc(fmtNum(it.lockouts))}</strong>（24 小時內最多 ${esc(fmtNum(it.max24h))} 次）</div>`,
+          `<div><strong>${escapeHtml(it.account)}</strong>${it.repeated ? '（反覆鎖定）' : ''}</div>`,
+          `<div>擁有者：${escapeHtml(ownerText)}</div>`,
+          `<div>來源關係：<strong>${escapeHtml(relText)}</strong></div>`,
+          `<div>鎖定次數：<strong>${escapeHtml(fmtNum(it.lockouts))}</strong>（24 小時內最多 ${escapeHtml(fmtNum(it.max24h))} 次）</div>`,
         ].join('');
       },
     },
@@ -393,14 +408,15 @@ const c4Option = computed<Record<string, unknown>>(() => {
   };
 });
 
-const c4Cols: Column[] = [
+const c4Cols = computed<Column[]>(() => [
   { key: 'account', label: '帳號', mono: true, width: '120px' },
   { key: 'owner', label: '姓名 / 部門', width: '150px' },
   { key: 'lockouts', label: '鎖定次數', align: 'right', width: '130px' },
   { key: 'relation', label: '來源關係', width: '124px' },
   { key: 'sources', label: '鎖定工作站 / 來源 IP 與持有者' },
   { key: 'lastLockAt', label: '最後鎖定時間', width: '150px', mono: true },
-];
+  ...(canAi.value ? [{ key: 'ai', label: 'AI', width: '96px' }] : []),
+]);
 
 const c4Rows = computed(() =>
   (ins.data.value?.topLockouts ?? []).map((x: AdTopLockout) => ({
@@ -418,7 +434,7 @@ const c5Option = computed<Record<string, unknown>>(() => {
       trigger: 'item',
       formatter: (p: unknown) => {
         const it = p as { name?: string; value?: number; percent?: number };
-        return `<div><strong>${esc(it.name)}</strong></div><div>次數：<strong>${esc(fmtNum(it.value ?? 0))}</strong>（${esc(it.percent ?? 0)}%）</div>`;
+        return `<div><strong>${escapeHtml(it.name)}</strong></div><div>次數：<strong>${escapeHtml(fmtNum(it.value ?? 0))}</strong>（${escapeHtml(it.percent ?? 0)}%）</div>`;
       },
     },
     legend: { bottom: 0, type: 'scroll' },
@@ -464,10 +480,10 @@ const c6Option = computed<Record<string, unknown>>(() => {
         if (!it) return '';
         const hText = it.holder ? [it.holder.name, it.holder.department, it.holder.device].filter(Boolean).join(' · ') : '未登記';
         return [
-          `<div><strong>${esc(it.ip)}</strong></div>`,
-          `<div>持有者：${esc(hText)}</div>`,
-          `<div>失敗次數：<strong>${esc(fmtNum(it.fails))}</strong></div>`,
-          `<div>涉及帳號數：<strong>${esc(fmtNum(it.accounts))}</strong></div>`,
+          `<div><strong>${escapeHtml(it.ip)}</strong></div>`,
+          `<div>持有者：${escapeHtml(hText)}</div>`,
+          `<div>失敗次數：<strong>${escapeHtml(fmtNum(it.fails))}</strong></div>`,
+          `<div>涉及帳號數：<strong>${escapeHtml(fmtNum(it.accounts))}</strong></div>`,
         ].join('');
       },
     },
@@ -524,10 +540,10 @@ const c7Option = computed<Record<string, unknown>>(() => {
         if (!d?.ip) return '';
         const hint = (d.accounts ?? 0) >= 5 ? '多帳號嘗試（疑似密碼噴灑）' : (d.fails ?? 0) >= 20 ? '單一 / 少數帳號高頻失敗（疑似暴力破解或舊密碼重試）' : '一般登入失敗';
         return [
-          `<div><strong>${esc(d.ip)}</strong></div>`,
-          `<div>失敗帳號數（X）：<strong>${esc(fmtNum(d.accounts ?? 0))}</strong></div>`,
-          `<div>失敗次數（Y）：<strong>${esc(fmtNum(d.fails ?? 0))}</strong></div>`,
-          `<div style="margin-top:4px">${esc(hint)}</div>`,
+          `<div><strong>${escapeHtml(d.ip)}</strong></div>`,
+          `<div>失敗帳號數（X）：<strong>${escapeHtml(fmtNum(d.accounts ?? 0))}</strong></div>`,
+          `<div>失敗次數（Y）：<strong>${escapeHtml(fmtNum(d.fails ?? 0))}</strong></div>`,
+          `<div style="margin-top:4px">${escapeHtml(hint)}</div>`,
         ].join('');
       },
     },
@@ -586,10 +602,10 @@ const c8Option = computed<Record<string, unknown>>(() => {
         if (!it) return '';
         const groupHint = it.group === 'dept' ? '部門' : it.group === 'unregistered' ? '工號未登記對照表' : '非工號帳號';
         return [
-          `<div><strong>${esc(adDeptLabel(it))}</strong>（${esc(groupHint)}）</div>`,
-          `<div>登入失敗：<strong>${esc(fmtNum(it.fails))}</strong></div>`,
-          `<div>帳號鎖定：<strong>${esc(fmtNum(it.lockouts))}</strong></div>`,
-          `<div>涉及帳號數：<strong>${esc(fmtNum(it.accounts))}</strong></div>`,
+          `<div><strong>${escapeHtml(adDeptLabel(it))}</strong>（${escapeHtml(groupHint)}）</div>`,
+          `<div>登入失敗：<strong>${escapeHtml(fmtNum(it.fails))}</strong></div>`,
+          `<div>帳號鎖定：<strong>${escapeHtml(fmtNum(it.lockouts))}</strong></div>`,
+          `<div>涉及帳號數：<strong>${escapeHtml(fmtNum(it.accounts))}</strong></div>`,
         ].join('');
       },
     },
@@ -769,6 +785,9 @@ defineExpose({
   },
   loading: ins.loading,
   includesToday: ins.includesToday,
+  range: ins.range,
+  includeMachine: ins.includeMachine,
+  aiReady,
 });
 </script>
 
@@ -812,6 +831,9 @@ defineExpose({
         <span v-if="ins.rangeError.value" class="c-danger small" role="alert">{{ ins.rangeError.value }}</span>
       </div>
     </GCard>
+
+    <!-- AV-3 / AV-4:AD 每日 AI 摘要卡片(enabled: false 時自動隱藏;依 netops.ad-insight.ai 權限顯示) -->
+    <AdDailySummaryCard v-if="canAi" />
 
     <!-- 錯誤提示:429 依 Retry-After 自動重試一次並提示 / 503 與其他錯誤皆顯示 requestId -->
     <GAlert v-if="errorInfo?.kind === 'busy'" tone="info" :title="errorInfo.title">
@@ -1035,6 +1057,17 @@ defineExpose({
             <template #cell-lastFailAt="{ row }">
               <span class="mono xs nowrap">{{ fmtTime(asFailRow(row).lastFailAt) }}</span>
             </template>
+            <template #cell-ai="{ row }">
+              <GButton
+                size="sm"
+                variant="ghost"
+                icon="sparkles"
+                :aria-label="`AI 解析帳號 ${asFailRow(row).account}`"
+                @click.stop="openAccountAi(asFailRow(row))"
+              >
+                AI 解析
+              </GButton>
+            </template>
           </GTable>
         </div>
       </GCard>
@@ -1120,6 +1153,17 @@ defineExpose({
             </template>
             <template #cell-lastLockAt="{ row }">
               <span class="mono xs nowrap">{{ fmtTime(asLockRow(row).lastLockAt) }}</span>
+            </template>
+            <template #cell-ai="{ row }">
+              <GButton
+                size="sm"
+                variant="ghost"
+                icon="sparkles"
+                :aria-label="`AI 解析帳號 ${asLockRow(row).account}`"
+                @click.stop="openAccountAi(asLockRow(row))"
+              >
+                AI 解析
+              </GButton>
             </template>
           </GTable>
         </div>
@@ -1303,7 +1347,18 @@ defineExpose({
     </template>
 
     <!-- 時段明細抽屜(供 C2 點擊開啟) -->
-    <AdSliceDrawer v-model="drawer" :slice="slice" />
+    <AdSliceDrawer v-model="drawer" :slice="slice" :ai-perm="UI.adInsightAi" />
+
+    <!-- AV-3 / AV-4:C3 / C4 帳號 AI 解析對話框 -->
+    <AdAccountAiDialog
+      v-if="canAi"
+      v-model:open="accountAiOpen"
+      :account="accountAiTarget.account"
+      :owner-name="accountAiTarget.ownerName"
+      :owner-dept="accountAiTarget.ownerDept"
+      :from="ins.range.value.from"
+      :to="ins.range.value.to"
+    />
   </div>
 </template>
 

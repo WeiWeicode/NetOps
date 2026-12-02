@@ -9,14 +9,19 @@
  */
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import type { ExplainInput } from '@/api/ai';
 import { fmtNum, fmtTime } from '@/api/format';
 import { can } from '@/api/gateway';
 import { NETOPS } from '@/api/perms';
-import type { AdHeatCell, AdSliceRow } from '@/api/adViz';
+import type { AdHeatCell, AdSliceQuery, AdSliceRow } from '@/api/adViz';
+import AiExplainPanel from '@/components/AiExplainPanel.vue';
+import { reasonQuery } from '@/composables/adEvents';
 import { buildAdSearchQuery, classifyAdVizError, type useAdSlice } from '@/composables/adViz';
 import { formatRange, taipeiLocal } from '@/composables/vizTime';
 import type { GBarListItem } from '@/ui/charts/GBarList.vue';
 import type { Column } from '@/ui/components/GTable.vue';
+
+const AD_PRIV_EVENT_IDS = '4727,4728,4729,4730,4731,4732,4733,4734,4735,4737,4754,4755,4756,4757,4758,1102,4794';
 
 const props = withDefaults(
   defineProps<{
@@ -25,11 +30,14 @@ const props = withDefaults(
     cell?: AdHeatCell | null;
     canDrill?: boolean;
     weekHint?: string;
+    /** AV-3 / AV-4:「AI 解讀這個時段」按鈕權限代碼(UI.adInsightAi);未給或無權限時不顯示 */
+    aiPerm?: string;
   }>(),
   {
     cell: null,
     canDrill: false,
     weekHint: '',
+    aiPerm: '',
   },
 );
 
@@ -40,6 +48,18 @@ const emit = defineEmits<{
 
 const router = useRouter();
 const canSearch = computed(() => can(NETOPS.adSearch));
+const canAi = computed(() => Boolean(props.aiPerm) && can(props.aiPerm));
+
+const aiInput = computed<ExplainInput | null>(() => {
+  const q = props.slice.query.value;
+  if (!q || !props.slice.result.value) return null;
+  const params: AdSliceQuery = { start: q.start, end: q.end };
+  if (q.metric) params.metric = q.metric;
+  if (q.account) params.account = q.account;
+  if (q.ip) params.ip = q.ip;
+  if (q.computer) params.computer = q.computer;
+  return { kind: 'ad-slice', params };
+});
 
 const METRIC_LABEL: Record<string, string> = {
   all: '全部事件',
@@ -137,7 +157,7 @@ function openInAdSearch(extra: { account?: string; ip?: string; eventId?: string
   if (!eventId) {
     if (sq.metric === 'fail') eventId = '4625,4771,4776';
     else if (sq.metric === 'lockout') eventId = '4740';
-    else if (sq.metric === 'priv') eventId = '4728,4729,4732,4733,4756,4757,1102,4794';
+    else if (sq.metric === 'priv') eventId = AD_PRIV_EVENT_IDS;
   }
   const { query } = buildAdSearchQuery({
     from,
@@ -158,7 +178,7 @@ function onPickTop(item: GBarListItem) {
   else if (activeTop.value === 'sources') openInAdSearch({ ip: raw });
   else if (activeTop.value === 'eventIds') openInAdSearch({ eventId: raw });
   else if (activeTop.value === 'computers') openInAdSearch({ computer: raw });
-  else if (activeTop.value === 'reasons') openInAdSearch({ q: raw });
+  else if (activeTop.value === 'reasons') openInAdSearch({ eventId: '4625,4771,4776', q: reasonQuery(raw) });
 }
 
 /* ───── 明細表欄位 ───── */
@@ -316,6 +336,15 @@ function onDrawerToggle(open: boolean) {
           <strong class="ad-slice__kpi-val num">{{ fmtNum(slice.result.value.summary.issue) }}</strong>
         </div>
       </div>
+
+      <!-- AV-3 / AV-4:AI 解讀這個時段(關抽屜時卸載並中止串流) -->
+      <AiExplainPanel
+        v-if="canAi && modelValue"
+        :input="aiInput"
+        title="AI 解讀這個時段"
+        start-label="AI 解讀"
+        hint="只把這個時段的摘要與 Top 10（不是事件列與原文）送到公司內部的 AI 服務，不會傳到外部"
+      />
 
       <!-- Top 10 排行 -->
       <GCard title="Top 10 排行" padding="sm">

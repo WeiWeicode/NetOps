@@ -4,7 +4,7 @@
  *   摘要由後端排程在每天對帳與每日同步之後產生,畫面只讀;前一天還沒產生時每 5 分鐘再看一次(呼叫端決定)。
  */
 import { computed, ref, shallowRef } from 'vue';
-import { ai, type DailySummaryState, type DailySummaryStatus } from '@/api/ai';
+import { ai, type DailySummaryState, type DailySummaryStatus, type PaDailySummaryCounts } from '@/api/ai';
 
 /** 今天(前一天的摘要)的狀態 → 標籤 */
 export const DAILY_SUMMARY_STATE: Record<DailySummaryState, { label: string; tone: string }> = {
@@ -27,7 +27,7 @@ export function summaryDayLabel(day: string): string {
  * 卡片上方的提示:失敗(今天的摘要產生失敗)、重試中、等待中、未啟用;
  * 顯示的摘要不是今天要產生的那一天(例如看到的是更早的)時也說明
  */
-export function dailySummaryNotice(s: DailySummaryStatus | null, viewing: string | null): { tone: 'danger' | 'warning' | 'info' | 'neutral'; title?: string; text: string } | null {
+export function dailySummaryNotice<C>(s: DailySummaryStatus<C> | null, viewing: string | null): { tone: 'danger' | 'warning' | 'info' | 'neutral'; title?: string; text: string } | null {
   if (!s) return null;
   const target = s.target ? summaryDayLabel(s.target) : '前一天';
   const older = s.summary && s.summary.day !== s.target && !viewing ? `,以下是 ${summaryDayLabel(s.summary.day)} 的摘要` : '';
@@ -39,8 +39,8 @@ export function dailySummaryNotice(s: DailySummaryStatus | null, viewing: string
   return null;
 }
 
-export function useDailySummary() {
-  const status = shallowRef<DailySummaryStatus | null>(null);
+export function useDailySummary<C = PaDailySummaryCounts>(fetcher: (day?: string) => Promise<DailySummaryStatus<C>> = ai.dailySummary as unknown as (day?: string) => Promise<DailySummaryStatus<C>>) {
+  const status = shallowRef<DailySummaryStatus<C> | null>(null);
   const loading = ref(false);
   const error = ref<Error | null>(null);
   /** 使用者選的日子(null = 最近一份) */
@@ -51,7 +51,7 @@ export function useDailySummary() {
     const my = ++seq;
     loading.value = true;
     try {
-      const r = await ai.dailySummary(d ?? undefined);
+      const r = await fetcher(d ?? undefined);
       if (my !== seq) return;
       status.value = r;
       day.value = d;

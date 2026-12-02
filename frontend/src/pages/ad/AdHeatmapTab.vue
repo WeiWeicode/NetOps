@@ -9,6 +9,7 @@
  */
 import { computed, ref, watch } from 'vue';
 import { fmtNum, fmtShort } from '@/api/format';
+import { UI } from '@/api/perms';
 import { isWeekHeatmap, type AdHeatCell, type AdHeatMetric, type AdHeatWeekCell } from '@/api/adViz';
 import { AD_DOW_LABELS, AD_WEEK_MAX, AD_WEEK_MIN, classifyAdVizError, useAdHeatmap, useAdSlice } from '@/composables/adViz';
 import { formatRange, taipeiDay, taipeiLocal } from '@/composables/vizTime';
@@ -340,6 +341,7 @@ defineExpose({ refresh: h.refresh, loading: h.loading });
       :cell="selectedTimeCell"
       :can-drill="canDrillSelected"
       :week-hint="weekHint"
+      :ai-perm="UI.adInsightAi"
       @drill="drillFromDrawer"
     />
   </div>

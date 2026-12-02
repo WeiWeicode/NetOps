@@ -24,7 +24,7 @@ uploads/
 # S0 驗證腳本的事件紀錄(backend/scripts/sse-probe.mjs --log)
 sse-probe*.jsonl
 
-# 本機程式碼索引:graphify 知識圖(見 AGENT.md 找程式碼一節);.codegraph/ 是已停用的 CodeGraph,保留忽略規則以免舊索引出現在 git status
+# 本機程式碼索引:CodeGraph(.codegraph/)與 graphify 知識圖(graphify-out/,只用在 NetOps)
 graphify-out/
 .codegraph/
 

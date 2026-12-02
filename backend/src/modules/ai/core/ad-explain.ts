@@ -46,6 +46,8 @@ const who = (o: Pick<Owner, 'name' | 'department' | 'deptCode'> | Pick<Holder, '
   return [clean(o.name, 40), dept && `部門 ${dept}`].filter(Boolean).join('，');
 };
 const acc = (a: string) => clean(a, NAME_MAX) || '（空白）';
+/** 欄位值:另外去掉欄位分隔符號與標題記號(工作站名稱由用戶端自填,不讓它偽造欄位或段落;資安審查 L2) */
+const cell = (v: string, max: number) => clean(v, max).replace(/[|｜#]/g, ' ').trim();
 
 /* ───────── ad-insight(AD 儀表板 C1–C11) ───────── */
 
@@ -75,7 +77,7 @@ export function adInsightContext(d: AdInsightForAi, max = EXPLAIN_MAX_CHARS): { 
   const noAcc = na.total
     ? [
         `## 無帳號的驗證失敗（4776 NTLM 認證、帳號空白、沒有來源 IP；不算登入失敗，共 ${n(na.total)} 次，來源工作站 ${n(na.sources)} 台）`,
-        ...na.workstations.slice(0, TOP).map((x, i) => `${i + 1}. 工作站 ${clean(x.workstation, NAME_MAX) || '（空白）'}｜${n(x.count)} 次｜原因 ${clean(x.topReason, 60) || '未知'}｜最後 ${hm(x.lastAt)}`),
+        ...na.workstations.slice(0, TOP).map((x, i) => `${i + 1}. 工作站 ${cell(x.workstation, NAME_MAX) || '（空白）'}｜${n(x.count)} 次｜原因 ${cell(x.topReason, 60) || '未知'}｜最後 ${hm(x.lastAt)}`),
         '- 這類事件多半是主機上的服務、排程或監控程式用空白帳號做 NTLM 驗證，和上面的帳號、來源 IP 無關',
       ].join('\n')
     : '';

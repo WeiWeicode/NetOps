@@ -222,7 +222,7 @@ describe('SmartIT 比對 API', () => {
     assert.equal((await t.call({ method: 'POST', url: `/v1/ip-name-smartit-pending/${p.id}/confirm`, payload: { ips: ['10.9.9.9'] } })).statusCode, 400);
     const ok = await t.call({ method: 'POST', url: `/v1/ip-name-smartit-pending/${p.id}/confirm`, payload: { ips: ['10.1.1.5', '10.1.1.6'] } });
     assert.equal(ok.statusCode, 200, ok.body);
-    assert.deepEqual(ok.json(), { added: 1, changed: 1, optional: 0, skipped: 2, total: 3 });
+    assert.deepEqual(ok.json(), { added: 1, changed: 1, skipped: 1, optional: 0, optionalSkipped: 1, total: 3 });
     const items = (await t.call({ url: '/v1/ip-names' })).json().items;
     assert.deepEqual(items.map((e: IpNameEntry) => [e.ip, e.employeeId, e.source, e.updatedBy]), [
       ['10.1.1.5', 'S101027', 'smartit', 'S112009 測試S112009'],

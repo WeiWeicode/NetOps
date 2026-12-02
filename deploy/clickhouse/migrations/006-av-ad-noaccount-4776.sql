@@ -18,7 +18,7 @@ SELECT toStartOfFiveMinutes(l.event_time) AS bucket, count() AS total_events, co
        countIf(l.privileged = 1 OR l.event_id IN (1102, 4794)) AS priv_changes,
        countIf(l.event_id IN (4720, 4722, 4725, 4726, 4724, 4738, 4781, 4767, 4741, 4743, 4727, 4731, 4754, 4728, 4729, 4732, 4733, 4756, 4757, 4704, 4794)) AS account_changes,
        topKIfState(3)(l.src_ip, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != '')) AND l.src_ip != toIPv6('::')) AS top_fail_src,
-       topKIfState(3)(l.account, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != ''))) AS top_fail_account
+       topKIfState(3)(l.account, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != '')) AND l.account != '') AS top_fail_account
 FROM netops.ad_events AS l GROUP BY bucket;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netops.ad_heat_1h_mv2 TO netops.ad_heat_1h AS
@@ -27,7 +27,7 @@ SELECT toStartOfHour(l.event_time) AS bucket, count() AS total_events, countIf(l
        countIf(l.privileged = 1 OR l.event_id IN (1102, 4794)) AS priv_changes,
        countIf(l.event_id IN (4720, 4722, 4725, 4726, 4724, 4738, 4781, 4767, 4741, 4743, 4727, 4731, 4754, 4728, 4729, 4732, 4733, 4756, 4757, 4704, 4794)) AS account_changes,
        topKIfState(3)(l.src_ip, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != '')) AND l.src_ip != toIPv6('::')) AS top_fail_src,
-       topKIfState(3)(l.account, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != ''))) AS top_fail_account
+       topKIfState(3)(l.account, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != '')) AND l.account != '') AS top_fail_account
 FROM netops.ad_events AS l GROUP BY bucket;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netops.ad_heat_1d_mv2 TO netops.ad_heat_1d AS
@@ -36,5 +36,5 @@ SELECT toStartOfDay(l.event_time) AS bucket, count() AS total_events, countIf(l.
        countIf(l.privileged = 1 OR l.event_id IN (1102, 4794)) AS priv_changes,
        countIf(l.event_id IN (4720, 4722, 4725, 4726, 4724, 4738, 4781, 4767, 4741, 4743, 4727, 4731, 4754, 4728, 4729, 4732, 4733, 4756, 4757, 4704, 4794)) AS account_changes,
        topKIfState(3)(l.src_ip, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != '')) AND l.src_ip != toIPv6('::')) AS top_fail_src,
-       topKIfState(3)(l.account, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != ''))) AS top_fail_account
+       topKIfState(3)(l.account, (l.event_id IN (4625, 4771) OR (l.event_id = 4776 AND l.account != '')) AND l.account != '') AS top_fail_account
 FROM netops.ad_events AS l GROUP BY bucket;

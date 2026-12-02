@@ -683,10 +683,10 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 
 | 方法 | 路徑 | 權限 | 舊版 |
 | --- | --- | --- | --- |
-| GET | `/api/netops/ad/events?from&to&channel&level&eventId&q&account&ip&issueOnly&computer&dcDomain&name&page&pageSize` | `netops.ad-log.read` | `GET /ad/events` |
+| GET | `/api/netops/ad/events?from&to&channel&level&eventId&q&account&ip&issueOnly&privileged&computer&dcDomain&name&page&pageSize` | `netops.ad-log.read` | `GET /ad/events` |
 | GET | `/api/netops/ad/events/export?(同上條件,不含分頁)` | `netops.ad-log.read` | 舊版前端自行產生 CSV |
 
-- `from`、`to`:時間參數(§1);`eventId` 可用逗號分隔多個;`issueOnly=true` 只看需要注意的事件。
+- `from`、`to`:時間參數(§1);`eventId` 可用逗號分隔多個;`issueOnly=true` 只看需要注意的事件;`privileged=true` 只看特權異動(特權群組的異動,或 1102、4794;同 AD 儀表板「特權群組異動」卡片的計數,2026-12-02 CR-07)。
 - AD-3 新增條件(`ftp` 與 `clickhouse` 兩種來源都支援):
   - `computer`:DC 主機名(例 `GSMC-DC1`;不分大小寫、忽略網域後段;只允許 `[\w.-]`、最長 64)。
   - `dcDomain`:DC 所屬網域(例 `gsmc.com.tw`;`ftp` 來源的事件沒有網域,查不到)。

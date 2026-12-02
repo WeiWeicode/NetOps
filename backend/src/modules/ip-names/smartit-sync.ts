@@ -212,8 +212,8 @@ export function createSmartItSync(deps: {
       const r = deps.ipNames.upsertFromSync(p.baseVersion, [...changed, ...added, ...optional]);
       deps.store.removeSmartItPending();
       deps.log.info({ added: added.length, changed: changed.length, optional: optional.length }, 'SmartIT 比對結果已確認');
-      const written = added.length + changed.length + optional.length;
-      return { added: added.length, changed: changed.length, optional: optional.length, skipped: all.size + optIps.size - written, total: r.total };
+      // skipped 維持原意(新增 + 覆蓋中沒寫入的);可勾選的另外算 optionalSkipped(code review #5)
+      return { added: added.length, changed: changed.length, skipped: all.size - added.length - changed.length, optional: optional.length, optionalSkipped: optIps.size - optional.length, total: r.total };
     },
     /** 取消(冪等;id 不同時不動) */
     discard(id: string) {

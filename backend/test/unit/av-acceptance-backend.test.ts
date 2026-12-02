@@ -178,13 +178,13 @@ describe('AC-09:SmartIT 非工號帳號可勾選匯入', () => {
     assert.throws(() => sync.confirm(p.id, ['10.9.9.9'], 'u'), /參數驗證失敗/);
     // 全部確認(省略 ips):只寫新增 + 覆蓋
     const all = sync.confirm(p.id, undefined, 'u');
-    assert.deepEqual(all, { added: 1, changed: 0, optional: 0, skipped: 1, total: 1 });
+    assert.deepEqual(all, { added: 1, changed: 0, skipped: 0, optional: 0, optionalSkipped: 1, total: 1 });
     assert.deepEqual(upserts.map((e) => e.ip), ['10.1.1.8']);
     // 重新比對後勾選可選的
     await sync.runOnce('manual');
     const p2 = sync.pending();
     const one = sync.confirm(p2.id, ['10.1.1.5'], 'u');
-    assert.deepEqual(one, { added: 0, changed: 0, optional: 1, skipped: 1, total: 1 });
+    assert.deepEqual(one, { added: 0, changed: 0, skipped: 1, optional: 1, optionalSkipped: 0, total: 1 });
     assert.deepEqual(upserts.map((e) => [e.ip, e.device, e.employeeId, e.updatedBy]), [['10.1.1.5', 'PC-5', '', 'u']]);
   });
 });

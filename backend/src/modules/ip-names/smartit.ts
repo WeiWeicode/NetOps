@@ -67,7 +67,8 @@ export interface SmartItChange {
 
 /**
  * 可選的提議(AC-09):UserID 不是工號格式(SYSTEM、本機或共用帳號)的列,只寫電腦名稱與 IP。
- *   新 IP:工號、姓名、部門代號、部門留白(AD 連動顯示「未登記工號」);對照表已有的 IP:只改電腦名稱,其他欄位不動
+ *   新 IP:工號、姓名、部門代號、部門留白(AD 連動顯示「未登記工號」),來源 smartit;對照表已有的 IP:只改電腦名稱與最後回報時間,
+ *   其他欄位與來源不動(人工建立的列仍是 manual,code review #4)
  *   同一 IP 多個使用者時同樣取最後回報的一筆(另有 ip-conflict 警告)
  */
 export interface SmartItOptional {
@@ -215,7 +216,7 @@ export function compareSmartIt(
       warn('not-employee', ip, acc.account, 'UserID 不是工號格式(本機或共用帳號);可勾選只寫入電腦名稱,工號、姓名、部門不寫');
       if (old?.source === 'manual') warn('overwrite-manual', ip, acc.account, '勾選後會改人工建立的對照的電腦名稱');
       const after: IpNameEntry = old
-        ? { ...old, device, source: 'smartit', lastSeenAt: isNewerSeen(at, old.lastSeenAt) ? at : old.lastSeenAt, updatedAt: stamp.at, updatedBy: stamp.by }
+        ? { ...old, device, lastSeenAt: isNewerSeen(at, old.lastSeenAt) ? at : old.lastSeenAt, updatedAt: stamp.at, updatedBy: stamp.by }
         : { ip, employeeId: '', name: '', deptCode: '', department: '', device, deviceType: '', note: '', id: stamp.newId(), source: 'smartit', lastSeenAt: at, updatedAt: stamp.at, updatedBy: stamp.by };
       optional.push({ ip, account: acc.account, kind: 'not-employee', before: old ?? null, after, fields: ['device'] });
       continue;

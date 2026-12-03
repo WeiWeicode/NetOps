@@ -687,6 +687,80 @@ describe('畫面 3:AD 明細查詢(Search.vue)', () => {
     w.unmount();
   });
 
+  it('RA-04:網址帶 reason 時顯示可清除條件標籤、查詢與匯出皆帶 reason,點清除可移除條件重查', async () => {
+    apiMocks.days.mockResolvedValue(sampleDays('clickhouse'));
+    apiMocks.agents.mockResolvedValue({ items: [sampleAgent()], summary: { total: 1, ok: 1, stale: 0, offline: 0, unknown: 0, wrapRisk: 0 }, staleSec: 90, offlineSec: 180, source: 'clickhouse' });
+    apiMocks.search.mockResolvedValue({
+      items: [
+        {
+          time: '2026-12-03T08:05:00+08:00',
+          eventId: 4776,
+          level: 'audit_failure' as const,
+          levelText: '稽核失敗',
+          provider: 'Sec',
+          computer: 'GSMC-DC1',
+          recordId: '701',
+          channel: 'Security',
+          message: 'NTLM 驗證失敗',
+          account: 'S101027',
+          domain: 'GSMC',
+          ip: '',
+          workstation: 'PC-01',
+          reason: '帳號不存在（0xC0000064）',
+          actor: '',
+          target: '',
+          group: '',
+          privileged: false,
+          dcDomain: 'gsmc.com.tw',
+          source: 'agent' as const,
+          logEpoch: 0,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      scanned: 50,
+      source: 'clickhouse' as const,
+    });
+    gatewaySpies.download.mockResolvedValueOnce(undefined);
+    mockRoute.query = {
+      from: '2026-12-03',
+      to: '2026-12-03',
+      eventId: '4625,4771,4776',
+      reason: '帳號不存在（0xC0000064）',
+      excludeNoAccount: 'true',
+    };
+
+    const { default: Search } = await import('@/pages/ad/Search.vue');
+    const w = mount(Search, { global: { plugins: [ui], provide, stubs } });
+    await flushPromises();
+
+    expect(w.text()).toContain('原因：帳號不存在（0xC0000064）');
+    expect(apiMocks.search).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: '帳號不存在（0xC0000064）', excludeNoAccount: true }),
+      1,
+      50,
+    );
+
+    // 匯出 CSV 也帶上 reason
+    const exportBtn = w.findAll('button').find((b) => b.text().includes('匯出 CSV'))!;
+    await exportBtn.trigger('click');
+    await flushPromises();
+    expect(gatewaySpies.download).toHaveBeenCalledWith(
+      '/api/netops/ad/events/export',
+      expect.objectContaining({ reason: '帳號不存在（0xC0000064）', excludeNoAccount: true }),
+      expect.stringContaining('AD_log_'),
+    );
+
+    // 點擊清除標籤 → 移除 reason 並重查
+    await w.find('button[aria-label="清除原因條件"]').trigger('click');
+    await flushPromises();
+    expect(w.text()).not.toContain('原因：帳號不存在（0xC0000064）');
+    const lastSearchArg = apiMocks.search.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(lastSearchArg.reason).toBeUndefined();
+    w.unmount();
+  });
+
   it('資料來源徽章:回應頂層 source === clickhouse 時依列顯示「即時」與「FTP 補寫」', async () => {
     apiMocks.days.mockResolvedValue(sampleDays('clickhouse'));
     apiMocks.agents.mockResolvedValue({ items: [sampleAgent()], summary: { total: 1, ok: 1, stale: 0, offline: 0, unknown: 0, wrapRisk: 0 }, staleSec: 90, offlineSec: 180, source: 'clickhouse' });

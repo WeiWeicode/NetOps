@@ -350,16 +350,23 @@ describe('送模型的資料(AD)', () => {
       seconds: 0.1,
     };
     const { text } = adSliceContext(r);
-    assert.match(text, /## 帳號 × 來源 IP × 原因配對統計（前 3 組；每一列為同事件實際配對，未列出的關係不可推論）/);
+    assert.match(text, /## 帳號合計 Top 10（每個帳號在此時段的總次數；括號內為擁有者，比較帳號多寡時請以此表為準）/);
+    assert.match(text, /1\. S101027（王小明，部門 IT01 資訊部）｜4/);
+    assert.match(text, /## 帳號 × 來源 IP × 原因配對統計（前 3 組；每一列為同事件實際配對，次數僅為該組合次數、不是帳號或 IP 的總次數，未列出的關係不可推論）/);
     assert.match(text, /1\. 帳號 S101027（王小明，部門 IT01 資訊部）｜來源 IP 10\.10\.124\.28（未登記）｜原因 密碼錯誤｜4 次/);
     assert.match(text, /2\. 帳號 S101028（李小華，部門 FA02 財務部）｜來源 IP 10\.1\.2\.4（本人電腦）｜原因 帳號鎖定｜1 次/);
     assert.match(text, /3\. 帳號 C113026\$｜來源 IP 10\.1\.2\.3（已登記：王小明 \/ IT01 資訊部 \/ PC-A）｜原因 不明的使用者名稱或密碼｜1 次/);
-    assert.doesNotMatch(text, /## Top 10 帳號/);
+    // RA-05:metric=fail 時明確說明目前篩選事件不含帳號空白的 4776;noAccount=0 時明確寫 0 次
+    assert.match(text, /另有帳號空白的 4776.*100 次.*不含這批帳號空白的 4776/);
+    assert.doesNotMatch(text, /事件 ID 排行的 4776 含無帳號的驗證失敗/);
     assert.doesNotMatch(text, /## Top 10 來源 IP/);
+    const zeroText = adSliceContext({ ...r, summary: { ...r.summary, noAccount: 0 } }).text;
+    assert.match(zeroText, /本時段帳號空白的 4776（無帳號的驗證失敗）為 0 次/);
     assert.match(AD_EXPLAIN_PROMPT, /只能使用資料中明確列出的配對/);
     assert.match(AD_EXPLAIN_PROMPT, /沒列出的關係不可推論/);
     assert.match(AD_EXPLAIN_PROMPT, /不可稱其為「伺服器」/);
     assert.match(AD_EXPLAIN_PROMPT, /敘述的數量.*必須與實際列出的筆數完全一致/);
+    assert.match(AD_EXPLAIN_PROMPT, /配對統計的次數是「該組合」的次數.*以「帳號合計」為準/);
   });
 
   it('下班時間:18:00–08:00 與週末', () => {

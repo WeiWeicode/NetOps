@@ -212,6 +212,8 @@ export interface AdEventQuery {
   privileged?: boolean;
   /** 排除無帳號的驗證失敗(event_id = 4776 且帳號空白;RA-01) */
   excludeNoAccount?: boolean;
+  /** 登入失敗原因(完全比對 reason 欄;RA-04) */
+  reason?: string;
   computer?: string;
   dcDomain?: string;
   name?: string;

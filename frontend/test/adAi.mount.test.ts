@@ -457,8 +457,8 @@ describe('C3 / C4 帳號 AI 解析(kind: ad-account)', () => {
   });
 });
 
-describe('時段明細抽屜 AI 解讀(kind: ad-slice)與 !206 L4', () => {
-  it('送出 /ad/slice 條件;scan 事件顯示「查詢中」;關閉抽屜中止串流;失敗原因下鑽改用 reasonQuery()', async () => {
+describe('時段明細抽屜 AI 解讀(kind: ad-slice)與 RA-04', () => {
+  it('送出 /ad/slice 條件;scan 事件顯示「查詢中」;關閉抽屜中止串流;失敗原因下鑽改帶 reason(不帶 q)', async () => {
     let aborted = false;
     mocks.explainScript = async (on, signal) => {
       on({ event: 'scan', data: { label: '查詢時段明細', source: 'clickhouse', step: 'slice', waiting: true } });
@@ -480,19 +480,19 @@ describe('時段明細抽屜 AI 解讀(kind: ad-slice)與 !206 L4', () => {
     });
     await flushPromises();
 
-    // L4:切到「失敗原因」分頁並點擊項目 → 下鑽帶入 reasonQuery 擷取的 0xC000006A
+    // RA-04:切到「失敗原因」分頁並點擊項目 → 下鑽改帶 reason 原文與 excludeNoAccount=true,不帶 q
     const reasonTab = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button[role="tab"]')).find((b) => b.textContent?.includes('失敗原因'))!;
     reasonTab.click();
     await nextTick();
     const barBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.includes('密碼錯誤（0xC000006A）'))!;
     barBtn.click();
     await flushPromises();
-    expect(mocks.routerPush).toHaveBeenCalledWith(
-      expect.objectContaining({
-        path: '/ad/search',
-        query: expect.objectContaining({ eventId: '4625,4771,4776', q: '0xC000006A' }),
-      }),
-    );
+    const reasonCall = mocks.routerPush.mock.calls.at(-1)?.[0] as { path: string; query: Record<string, string> };
+    expect(reasonCall.path).toBe('/ad/search');
+    expect(reasonCall.query.eventId).toBe('4625,4771,4776');
+    expect(reasonCall.query.reason).toBe('密碼錯誤（0xC000006A）');
+    expect(reasonCall.query.excludeNoAccount).toBe('true');
+    expect(reasonCall.query.q).toBeUndefined();
 
     // 點「AI 解讀」→ 送出 ad-slice 並顯示 scan「查詢中」
     const aiBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'AI 解讀')!;

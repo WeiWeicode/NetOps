@@ -224,6 +224,7 @@ export interface AdSearchDrillInput {
   eventId?: string;
   computer?: string;
   q?: string;
+  reason?: string;
   issueOnly?: boolean;
   privileged?: boolean;
   excludeNoAccount?: boolean;
@@ -251,6 +252,7 @@ export function buildAdSearchQuery(input: AdSearchDrillInput): { query: Record<s
     ['eventId', 'eventId'],
     ['computer', 'computer'],
     ['q', 'q'],
+    ['reason', 'reason'],
     ['channel', 'channel'],
     ['level', 'level'],
   ];

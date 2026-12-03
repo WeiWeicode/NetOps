@@ -231,10 +231,18 @@ export function adSliceContext(r: AdSliceResult, max = EXPLAIN_MAX_CHARS): { tex
     `- 篩選條件：${filters.length ? filters.join('；') : '無'}`,
     `- 資料來源：${r.source === 'hot' ? 'ClickHouse 原始事件' : r.source === 'cold' ? 'NAS 冷歸檔' : 'ClickHouse 原始事件 + NAS 冷歸檔'}`,
   ];
+  const noAccCount = s.noAccount ?? 0;
+  const metricFiltered = Boolean(r.filters?.metric && r.filters.metric !== 'all');
+  const noAccNote =
+    noAccCount === 0
+      ? '- 本時段帳號空白的 4776（無帳號的驗證失敗）為 0 次，上方事件與 4776 皆不含帳號空白的驗證'
+      : metricFiltered
+        ? `- 本時段另有帳號空白的 4776（無帳號的驗證失敗，沒有來源 IP）${n(noAccCount)} 次；目前篩選條件（${METRIC_TEXT[r.filters.metric!] ?? clean(r.filters.metric!, 20)}）下的 ${n(s.total)} 次事件與下方事件 ID 排行皆不含這批帳號空白的 4776`
+        : `- 本時段帳號空白的 4776（無帳號的驗證失敗，沒有來源 IP）共 ${n(noAccCount)} 次（已計入總事件 ${n(s.total)} 次與事件 ID 4776，但不算登入失敗、也與來源 IP 無關）`;
   const sum = [
     '## 摘要',
-    `- 事件 ${n(s.total)}；登入失敗 ${n(s.fail)}（不含無帳號的驗證失敗）；無帳號的驗證失敗（4776 帳號空白、沒有來源 IP）${n(s.noAccount ?? 0)}；帳號鎖定 ${n(s.lockout)}；特權異動 ${n(s.priv)}；帳號異動 ${n(s.accountChanges)}；需要注意 ${n(s.issue)}`,
-    '- 事件 ID 排行的 4776 含無帳號的驗證失敗；它們沒有來源 IP，和來源 IP 排行無關',
+    `- 事件 ${n(s.total)}；登入失敗 ${n(s.fail)}（不含無帳號的驗證失敗）；無帳號的驗證失敗（4776 帳號空白、沒有來源 IP）${n(noAccCount)}；帳號鎖定 ${n(s.lockout)}；特權異動 ${n(s.priv)}；帳號異動 ${n(s.accountChanges)}；需要注意 ${n(s.issue)}`,
+    noAccNote,
   ];
   const t = r.top;
   const list = (items: { key: string | number; count: number; name?: string }[], w = NAME_MAX) => items.slice(0, TOP).map((x, i) => `${i + 1}. ${clean(x.key, w) || '（空白）'}${x.name ? `（${clean(x.name, 60)}）` : ''}｜${n(x.count)}`);
@@ -255,17 +263,21 @@ export function adSliceContext(r: AdSliceResult, max = EXPLAIN_MAX_CHARS): { tex
     const reasonLabel = cell(p.reason, 80) || '（無原因）';
     return `${i + 1}. 帳號 ${accLabel}｜來源 IP ${ipLabel}｜原因 ${reasonLabel}｜${n(p.count)} 次`;
   });
+  const accounts = t.accounts.slice(0, TOP).map((x, i) => {
+    const o = who(x);
+    return `${i + 1}. ${acc(x.key)}${o ? `（${o}）` : ''}｜${n(x.count)}`;
+  });
   const sections: string[] = [head.join('\n'), sum.join('\n')];
   if (pairItems.length) {
-    // RA-02:送配對後的統計(帳號 × 來源 IP × 原因)並附 IP 類別,不再分開送獨立帳號 / IP / 原因排行讓模型自行拼湊
+    // RA-05:有 pairs 時另附帳號合計 Top 10(每個帳號的總次數),與配對統計分開
+    if (accounts.length) {
+      sections.push(`## 帳號合計 Top ${TOP}（每個帳號在此時段的總次數；括號內為擁有者，比較帳號多寡時請以此表為準）\n${accounts.join('\n')}`);
+    }
+    // RA-02:送配對後的統計(帳號 × 來源 IP × 原因)並附 IP 類別,不再分開送獨立 IP / 原因排行讓模型自行拼湊
     sections.push(
-      `## 帳號 × 來源 IP × 原因配對統計（前 ${pairItems.length} 組；每一列為同事件實際配對，未列出的關係不可推論）\n${pairItems.join('\n')}`,
+      `## 帳號 × 來源 IP × 原因配對統計（前 ${pairItems.length} 組；每一列為同事件實際配對，次數僅為該組合次數、不是帳號或 IP 的總次數，未列出的關係不可推論）\n${pairItems.join('\n')}`,
     );
   } else {
-    const accounts = t.accounts.slice(0, TOP).map((x, i) => {
-      const o = who(x);
-      return `${i + 1}. ${acc(x.key)}${o ? `（${o}）` : ''}｜${n(x.count)}`;
-    });
     if (accounts.length) sections.push(`## Top ${TOP} 帳號（括號內為擁有者；獨立排行，與其他排行無對應關係）\n${accounts.join('\n')}`);
     if (t.sources.length) sections.push(`## Top ${TOP} 來源 IP（獨立排行，與其他排行無對應關係）\n${list(t.sources, 64).join('\n')}`);
     if (t.reasons.length) sections.push(`## 失敗原因（獨立排行，與其他排行無對應關係）\n${list(t.reasons, 80).join('\n')}`);
@@ -299,7 +311,8 @@ export const AD_EXPLAIN_PROMPT = `你是企業 IT 的資深 Windows AD（Active 
 7. 你的建議需要網管確認，系統不會自動停用帳號、重設密碼或修改 AD；不要寫出 PowerShell 或 AD 指令。
 8. 只能使用資料中明確列出的配對（例如「帳號 × 來源 IP × 原因」）；不同排行之間沒有對應關係，沒列出的關係不可推論或自行拼湊。
 9. 來源 IP 標示為「未登記」或對照表查不到時，不可稱其為「伺服器」或「機房主機」，只能寫「未登記 IP」。
-10. 列舉項目時，敘述的數量（例如「兩台」「三個」）必須與實際列出的筆數完全一致。`;
+10. 列舉項目時，敘述的數量（例如「兩台」「三個」）必須與實際列出的筆數完全一致。
+11. 配對統計的次數是「該組合」的次數，不可當成帳號或 IP 的總次數；要比較帳號多寡時，必須以「帳號合計」為準。`;
 
 export const AD_INSIGHT_TASK = `請摘要本期 AD 的重點，依以下章節輸出：
 ## 本期摘要

@@ -15,7 +15,7 @@ import { isEventIds, localToIso, pickQuery, toLocalInput } from '@/composables/s
 import { toast } from '@/ui';
 
 const PAGE_SIZE = 50;
-const KEYS = ['channel', 'level', 'eventId', 'account', 'ip', 'q', 'computer', 'dcDomain', 'name'] as const;
+const KEYS = ['channel', 'level', 'eventId', 'account', 'ip', 'q', 'reason', 'computer', 'dcDomain', 'name'] as const;
 type Key = (typeof KEYS)[number];
 const route = useRoute();
 const router = useRouter();
@@ -133,6 +133,11 @@ function reset() {
   nameError.value = '';
 }
 
+function clearReason() {
+  form.reason = '';
+  if (!formError.value) search();
+}
+
 const exporting = ref(false);
 async function exportCsv() {
   if (!applied.value) return;
@@ -174,6 +179,7 @@ onMounted(async () => {
       computer: (v) => isDcToken(v, 64),
       dcDomain: (v) => isDcToken(v, 253),
       name: (v) => v.length <= 100,
+      reason: (v) => v.length <= 200,
     }),
   );
   form.issueOnly = q.issueOnly === '1';
@@ -228,6 +234,10 @@ const rows = computed(() => (result.value?.items ?? []).map((e, i) => ({ ...e, _
           <GCheckbox v-model="form.issueOnly" label="只看需要注意的" />
           <GCheckbox v-model="form.privileged" label="只看特權異動" />
           <GCheckbox v-model="form.excludeNoAccount" label="排除無帳號的 4776" />
+          <span v-if="form.reason" class="reason-chip" role="status">
+            <span class="small">原因：{{ form.reason }}</span>
+            <button type="button" class="reason-chip__clear" aria-label="清除原因條件" @click="clearReason">×</button>
+          </span>
           <div class="spacer" />
           <span v-if="formError && (form.from || form.to)" class="small c-danger">{{ formError }}</span>
           <GButton icon="reset" @click="reset">清除條件</GButton>
@@ -360,6 +370,29 @@ const rows = computed(() => (result.value?.items ?? []).map((e, i) => ({ ...e, _
   flex-wrap: wrap;
   gap: 10px 12px;
   align-items: flex-end;
+}
+.reason-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--c-primary);
+  background: color-mix(in srgb, var(--c-primary) 12%, transparent);
+  color: var(--text);
+}
+.reason-chip__clear {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.reason-chip__clear:hover {
+  color: var(--text);
 }
 .dt {
   width: 210px;

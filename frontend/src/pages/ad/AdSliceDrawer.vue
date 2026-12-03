@@ -15,7 +15,6 @@ import { can } from '@/api/gateway';
 import { NETOPS } from '@/api/perms';
 import type { AdHeatCell, AdSliceQuery, AdSliceRow } from '@/api/adViz';
 import AiExplainPanel from '@/components/AiExplainPanel.vue';
-import { reasonQuery } from '@/composables/adEvents';
 import { buildAdSearchQuery, classifyAdVizError, type useAdSlice } from '@/composables/adViz';
 import { formatRange, taipeiLocal } from '@/composables/vizTime';
 import type { GBarListItem } from '@/ui/charts/GBarList.vue';
@@ -149,7 +148,7 @@ const activeTopItems = computed<AdTopBarItem[]>(() => {
 /* ───── 下鑽至 AD Log 明細查詢(嚴格不含姓名與部門) ───── */
 
 function openInAdSearch(
-  extra: { account?: string; ip?: string; eventId?: string; computer?: string; q?: string; privileged?: boolean; excludeNoAccount?: boolean } = {},
+  extra: { account?: string; ip?: string; eventId?: string; computer?: string; q?: string; reason?: string; privileged?: boolean; excludeNoAccount?: boolean } = {},
 ) {
   const sq = props.slice.query.value;
   if (!sq || !canSearch.value) return;
@@ -179,6 +178,7 @@ function openInAdSearch(
     privileged,
     excludeNoAccount,
     q: extra.q,
+    reason: extra.reason,
   });
   void router.push({ path: '/ad/search', query });
 }
@@ -190,7 +190,10 @@ function onPickTop(item: GBarListItem) {
   else if (activeTop.value === 'sources') openInAdSearch({ ip: raw });
   else if (activeTop.value === 'eventIds') openInAdSearch({ eventId: raw });
   else if (activeTop.value === 'computers') openInAdSearch({ computer: raw });
-  else if (activeTop.value === 'reasons') openInAdSearch({ eventId: '4625,4771,4776', q: reasonQuery(raw), excludeNoAccount: true });
+  else if (activeTop.value === 'reasons') {
+    const r = raw.trim();
+    if (r && r !== '未知') openInAdSearch({ eventId: '4625,4771,4776', reason: r, excludeNoAccount: true });
+  }
 }
 
 /* ───── 明細表欄位 ───── */

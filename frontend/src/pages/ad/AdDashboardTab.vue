@@ -26,7 +26,6 @@ import type {
   AdTopLockout,
 } from '@/api/adViz';
 import { useAdAgents } from '@/composables/adAgents';
-import { reasonQuery } from '@/composables/adEvents';
 import {
   AD_ACCOUNT_CHANGE_EVENT_IDS,
   AD_RELATION_META,
@@ -116,6 +115,7 @@ function drillSearch(
     eventId?: string;
     computer?: string;
     q?: string;
+    reason?: string;
     issueOnly?: boolean;
     privileged?: boolean;
     excludeNoAccount?: boolean;
@@ -133,12 +133,20 @@ function drillSearch(
     eventId: cond.eventId,
     computer: cond.computer,
     q: cond.q,
+    reason: cond.reason,
     issueOnly: cond.issueOnly,
     privileged: cond.privileged,
     excludeNoAccount: cond.excludeNoAccount,
   });
   if (clamped) toast.info('Log 明細查詢最長 31 天', '已自動調整為期間最後 31 天');
   void router.push({ path: '/ad/search', query });
+}
+
+/** RA-04:失敗原因下鑽改用 reason 精確比對;「未知」或空白不提供下鑽 */
+function drillReason(reason: string | undefined) {
+  const r = String(reason ?? '').trim();
+  if (!r || r === '未知') return;
+  drillSearch({ eventId: '4625,4771,4776', reason: r, excludeNoAccount: true });
 }
 
 function openBucketSlice(tIso: string, bucketSeconds: number, metric: 'all' | 'fail' | 'lockout' | 'priv' = 'all') {
@@ -323,6 +331,12 @@ function onC2Pick(p: ChartPick) {
 /* ───── coverage.rawPartial 提示 ───── */
 
 const rawFromDay = computed(() => ins.data.value?.coverage.rawFrom?.slice(0, 10) ?? '');
+/** C3–C11 原始事件涵蓋起點標示(coverage.rawPartial=true 時顯示,比照 C1 kpiCoverageLabel) */
+const rawCoverageLabel = computed(() => {
+  const cov = ins.data.value?.coverage;
+  if (!cov?.rawPartial || !cov.rawFrom) return '';
+  return `自 ${taipeiLocal(cov.rawFrom).replace('T', ' ')} 起`;
+});
 
 /* ───── C3:登入失敗帳號 Top 15(水平長條 + 明細表) ───── */
 
@@ -1049,6 +1063,7 @@ defineExpose({
       <!-- ==================== C3:登入失敗帳號 Top 15 ==================== -->
       <GCard title="C3 登入失敗帳號 Top 15" subtitle="連動 IP 對照表姓名、部門與來源電腦持有者；點擊帳號或 IP 下鑽至 Log 明細查詢">
         <template #actions>
+          <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
           <GBadge v-if="ins.data.value.accountsTruncated" tone="warning" variant="soft">
             帳號超過上限，只列前 5,000 個帳號之排行結果
           </GBadge>
@@ -1159,6 +1174,7 @@ defineExpose({
       <!-- ==================== C4:帳號鎖定 Top 15 ==================== -->
       <GCard title="C4 帳號鎖定 Top 15" subtitle="事件 4740；24 小時內鎖定 ≥ 3 次標示為「反覆鎖定」">
         <template #actions>
+          <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
           <GBadge v-if="ins.data.value.accountsTruncated" tone="warning" variant="soft">
             帳號超過上限，只列前 5,000 個帳號之排行結果
           </GBadge>
@@ -1259,6 +1275,7 @@ defineExpose({
       <div class="grid grid-2">
         <GCard title="C5 登入失敗原因分布" subtitle="點擊原因區塊下鑽對應登入失敗事件">
           <template #actions>
+            <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
             <GButton size="sm" variant="ghost" icon="table" @click="tableMode.c5 = !tableMode.c5">
               {{ tableMode.c5 ? '看圖表' : '看表格' }}
             </GButton>
@@ -1271,7 +1288,7 @@ defineExpose({
             row-key="reason"
             dense
             clickable
-            @row-click="(r) => drillSearch({ eventId: '4625,4771,4776', q: reasonQuery(String(r.reason)), excludeNoAccount: true })"
+            @row-click="(r) => drillReason(String(r.reason))"
           />
           <GEChart
             v-else
@@ -1279,12 +1296,13 @@ defineExpose({
             :option="c5Option"
             height="320px"
             ariaLabel="登入失敗原因甜甜圈圖"
-            @pick="(p) => drillSearch({ eventId: '4625,4771,4776', q: reasonQuery(p.name), excludeNoAccount: true })"
+            @pick="(p) => drillReason(p.name)"
           />
         </GCard>
 
         <GCard title="C6 失敗來源 IP Top 15" subtitle="含對照表持有者姓名 / 部門；點擊 IP 下鑽">
           <template #actions>
+            <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
             <GButton size="sm" variant="ghost" icon="table" @click="tableMode.c6 = !tableMode.c6">
               {{ tableMode.c6 ? '看圖表' : '看表格' }}
             </GButton>
@@ -1363,6 +1381,7 @@ defineExpose({
       <div class="grid grid-2">
         <GCard title="C7 密碼噴灑偵測" subtitle="X = 失敗帳號數、Y = 失敗次數（每點為一個來源 IP；點擊下鑽）">
           <template #actions>
+            <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
             <GBadge v-if="ins.data.value.sprayTruncated" tone="warning" variant="soft">只列前 200 個來源 IP</GBadge>
             <GButton size="sm" variant="ghost" icon="table" @click="tableMode.c7 = !tableMode.c7">
               {{ tableMode.c7 ? '看圖表' : '看表格' }}
@@ -1391,6 +1410,7 @@ defineExpose({
 
         <GCard title="C8 部門彙總" subtitle="依對照表部門分組（已登記部門 / 未登記 / 非工號帳號）">
           <template #actions>
+            <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
             <GBadge v-if="ins.data.value.accountsTruncated" tone="warning" variant="soft">只依前 5,000 個帳號彙總</GBadge>
             <GButton size="sm" variant="ghost" icon="table" @click="tableMode.c8 = !tableMode.c8">
               {{ tableMode.c8 ? '看圖表' : '看表格' }}
@@ -1405,6 +1425,7 @@ defineExpose({
       <!-- ==================== C9:特權群組異動時間軸 ==================== -->
       <GCard title="C9 特權群組異動時間軸" subtitle="特權群組成員異動、稽核清除（1102）與 DSRM 重設（4794）">
         <template #actions>
+          <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
           <GBadge v-if="ins.data.value.privChangesTruncated" tone="warning" variant="soft">只列最新前 200 筆</GBadge>
           <span v-else class="faint xs">共 {{ fmtNum(ins.data.value.privChanges.length) }} 筆</span>
         </template>
@@ -1459,6 +1480,7 @@ defineExpose({
       <div class="grid grid-2">
         <GCard title="C10 帳號生命週期" subtitle="建立 / 刪除 / 停用 / 啟用 / 重設密碼；點擊柱狀下鑽">
           <template #actions>
+            <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
             <GButton size="sm" variant="ghost" icon="table" @click="tableMode.c10 = !tableMode.c10">
               {{ tableMode.c10 ? '看圖表' : '看表格' }}
             </GButton>
@@ -1470,6 +1492,7 @@ defineExpose({
 
         <GCard title="C11 各 DC 事件量" subtitle="檢視網域控制站負載與收集連續性；點擊柱狀下鑽該 DC">
           <template #actions>
+            <GBadge v-if="rawCoverageLabel" tone="warning" variant="soft">{{ rawCoverageLabel }}</GBadge>
             <GButton size="sm" variant="ghost" icon="table" @click="tableMode.c11 = !tableMode.c11">
               {{ tableMode.c11 ? '看圖表' : '看表格' }}
             </GButton>

@@ -13,7 +13,7 @@ import { adFtp } from '@/api/ftp';
 import { can, describeError } from '@/api/gateway';
 import { fmtNum, fmtTime } from '@/api/format';
 import { NETOPS, UI } from '@/api/perms';
-import { isClickHouseUnavailable, reasonQuery } from '@/composables/adEvents';
+import { isClickHouseUnavailable } from '@/composables/adEvents';
 import { daysBetween } from '@/composables/dates';
 import { usePolling } from '@/composables/usePolling';
 import { confirm, toast } from '@/ui';
@@ -124,8 +124,12 @@ function toSearch(cond: Record<string, string>) {
   void router.push({ path: '/ad/search', query: { from: range.from, to: range.to, ...cond } });
 }
 const pick = (g: AdEventGroup) => toSearch({ channel: g.channel, eventId: String(g.eventId) });
-/** 登入失敗的原因 → 用原因裡的代碼(0x25、0xC000006A)或文字當關鍵字,限登入失敗 / 鎖定事件 */
-const pickReason = (reason: string) => toSearch({ eventId: '4625,4771,4740,4776', q: reasonQuery(reason) });
+/** 登入失敗的原因 → 帶 reason 精確比對(RA-04);「未知」或空白不提供下鑽 */
+const pickReason = (reason: string) => {
+  const r = reason.trim();
+  if (!r || r === '未知') return;
+  toSearch({ eventId: '4625,4771,4740,4776', reason: r });
+};
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
 /** KPI 卡片可點選時的屬性(滑鼠與鍵盤);沒有明細查詢權限時只顯示數字 */
 function clickable(fn: () => void, always = false) {

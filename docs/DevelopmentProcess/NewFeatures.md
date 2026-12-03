@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-03 AD / AV 正式區上架文件
+- 工作項目:AV-6(只改文件,不改程式碼)
+- 內容:新增 `docs/PROD-RELEASE-AV.md`;`API.md` §6.2、§6.6、§10.5、§11 與錯誤代碼;`ARCHITECTURE.md` D50;`PROJECT-MAP.md`;`AD-VIZ-PLAN.md` 狀態;`RUNBOOK-prod.md` §10 SmartIT 與 NAS 分享名稱更正;`HANDOFF.md`;AV 測試報告封存到 `docs/archive/test-reports/`。AV-0 ~ AV-4 功能紀錄見各 MR(!202–!217)。
+- 檔案:`docs/`、`deploy/RUNBOOK-prod.md`、`deploy/RUNBOOK-ad.md`
+- 驗證:路由、參數、回應欄位對照 `backend/src/`;未執行測試(沒有程式變更);主機指令未實機執行。
+
 ## 2026-11-25 AD 系列文件補齊
 - 工作項目:AD-1 ~ AD-3、AD-6(只改文件,不改程式碼)
 - 內容:

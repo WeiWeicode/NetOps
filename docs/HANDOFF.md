@@ -4,7 +4,41 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-11-25:AD-1 ~ AD-3、AD-6 都已合併並上測試區,下一步 AD-2 實測
+## 2026-12-03:AV 測試區驗收完成、準備上正式區
+
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-12-03」接手」。上架清單 `docs/PROD-RELEASE-AV.md`;複驗紀錄 `docs/reviews/2026-12-03-av-reacceptance.md`。下面的舊段落是歷史紀錄,其中「下一步」已被本段取代。
+
+### 已完成
+
+- AD-1 ~ AD-3、AD-6:DC Agent、`netops-ad-receiver`、`ad_events`(migration 005)、對帳補漏,已上測試區。
+- AV-0 ~ AV-4:IP 對照表工號 / 部門代號與合併匯入、SmartIT / NaNa 比對、AD 分析儀表板與熱力圖、AD AI(!202–!210)。
+- 驗收修正 !212、!215–!217(migration 006、`ad-fix-006` 測試區已執行);第 4 輪複驗 7 項通過 6、部分 1。
+- 正式區上架清單與 API / 架構 / 手冊文件(本段同一個 MR)。
+
+### 需求方決定(照做,不要重新討論)
+
+- 2026-12-03:「SmartIT寫入正常」
+- 2026-12-03:「4776 相關的先不動,等上到正式區,我開會時請系統工程師確認」——指 !212 待決定 1、2、4:需要注意的事件是否排除無帳號 4776、4776 錯誤碼 0x0 是否算失敗、`DESKTOP-26TER17` 等來源主機查證。
+- 2026-12-03:非工號帳號寫到已有資料的 IP 時保留原工號 / 姓名:「先保持這樣就好,有問題在修正」
+- 7 天期間 C3–C11 不標起點(rawPartial=false),維持現狀。
+- 未驗(沒有資料):特權時間軸下鑽、冷資料抽屜、原因「未知」不下鑽、AI 429/409/503,上正式區後有資料再看。
+
+### 下一步(依序,細節看上架清單 §4)
+
+1. 主機 3 唯讀查證;和網通約時段(**`netops-pa` 會重建,要重新 Commit Syslog**);決定 GSMC-DC1 改送正式區的時間。
+2. 主機 3:AD Token、`ad-archive` 目錄、SmartIT 連線與機密、51295 防火牆。
+3. MR `develop` → `main` → `deploy-prod` → 網通 Commit → `rbac-prod`、GigaItApp 發佈路由、再跑 `rbac-prod`。
+4. 開接收容器 → DC Agent 改指正式區 → `NETOPS_AD_SOURCE=clickhouse` → SmartIT 比對與確認。
+5. 隔天看對帳、冷歸檔、AD 每日摘要;開會請系統工程師確認 4776。
+
+### 上線前待辦 / 未確認
+
+- 主機 3 現況、主機 3 → `10.10.130.190:1433`、GSMC-DC1 → 主機 3 `:51295` 未查證。
+- repo 內沒有 AD Agent 的 DC 實測紀錄(`deploy/RUNBOOK-ad.md` §7)。
+- 超級管理員是否持有 `netops.ad-insight.*`(指派 `netops-admin` 的防提權檢查)。
+- 其他需另開 MR 的項目:上架清單 §6。
+
+## 〔前一輪〕2026-11-25:AD-1 ~ AD-3、AD-6 都已合併並上測試區,下一步 AD-2 實測
 
 **接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-25」接手」。計畫書 `docs/AD-AGENT-PLAN.md`(§9 為 AD-6),決策 ARCHITECTURE D49。下方「2026-11-24 收工」段的需求方決定仍有效;該段「已完成」「下一步」已被本段取代。
 

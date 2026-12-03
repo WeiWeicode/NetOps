@@ -13,7 +13,7 @@
   - AC-09:SmartIT 非工號帳號列成可勾選的 `optional`(只寫電腦名稱;預設不寫入)。
   - CR-07:`GET /ad/events`(含匯出)加 `privileged`。
 - 檔案:`backend/src/modules/ad/core/adlog.js`、`backend/src/infra/clickhouse/ad-charts.ts`、`ad-reader.ts`、`backend/src/modules/ad-viz/dashboard.ts`、`backend/src/modules/ai/core/ad-explain.ts`、`backend/src/modules/ip-names/smartit*.ts`、`backend/src/modules/ftp/daily-sync.ts`、`backend/src/app.ts`、`deploy/clickhouse/migrations/005`、`006`、`deploy/clickhouse/ad-fix-006.*`
-- 驗證:`npm run typecheck`、`npm test`(見 `docs/test-reports/2026-12-02-av-acceptance-backend.md`)、`npm run build`;測試區 ClickHouse 唯讀查詢驗證正規表示式
+- 驗證:`npm run typecheck`、`npm test`(見 `docs/archive/test-reports/2026-12-02-av-acceptance-backend.md`)、`npm run build`;測試區 ClickHouse 唯讀查詢驗證正規表示式
 
 ## 2026-11-24 AD 測試區驗收修正:`deploy/RUNBOOK-ad.md` 切換步驟與手動 `up` 指令
 - 工作項目:AD 測試區驗收修正(`docs/archive/test-reports/2026-11-24-ad-acceptance.md` §3、§5;Gemini 修正,待 Claude 審查)

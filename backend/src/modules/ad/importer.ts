@@ -58,6 +58,8 @@ export interface AdFilter {
   account?: string;
   ip?: string;
   issueOnly?: boolean;
+  /** 只看特權異動(特權群組異動或 1102 / 4794;同 AD 儀表板「特權群組異動」的計數,CR-07) */
+  privileged?: boolean;
 }
 
 /** core/ad-ai.js 的型別(JS 推斷的參數型別太窄) */

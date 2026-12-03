@@ -318,8 +318,8 @@ const KERBEROS_CODES = {
   '0x20': '票證已過期',
 }
 
-/** 登入失敗（4625 / 4776）的狀態碼 → 原因 */
-const NT_STATUS = {
+/** 登入失敗（4625 / 4776）的狀態碼 → 原因（4776 的「錯誤碼」也用這份，AC-01；deploy/clickhouse/ad-fix-006.sql 修正舊資料的對照要同步） */
+export const NT_STATUS = {
   '0xc000006a': '密碼錯誤',
   '0xc0000064': '帳號不存在',
   '0xc0000234': '帳號已鎖定',
@@ -332,6 +332,9 @@ const NT_STATUS = {
   '0xc000015b': '未授與此登入類型',
   '0xc000006d': '使用者名稱或密碼錯誤',
   '0xc0000133': '與 DC 時間不同步',
+  '0xc0000371': '本機帳戶存放區沒有此帳號的認證資料',
+  '0xc000005e': '目前沒有可處理登入要求的登入伺服器',
+  '0xc0000413': '驗證防火牆拒絕（受保護的帳戶）',
 }
 
 /**
@@ -378,9 +381,15 @@ export function toEvent(cols, map, channel) {
     ev.account = field(message, ['帳戶名稱', 'Account Name', '目標帳戶名稱'])
     ev.domain = field(message, ['帳戶網域', 'Account Domain'])
     ev.ip = field(message, ['來源網路位址', 'Source Network Address', '用戶端位址', 'Client Address']).replace(/^::ffff:/i, '')
-    ev.workstation = field(message, ['工作站名稱', 'Workstation Name', '來源工作站', 'Caller Computer Name'])
+    // 4740 的來源是「呼叫者電腦名稱」（AC-11）
+    ev.workstation = field(message, ['工作站名稱', 'Workstation Name', '來源工作站', '呼叫者電腦名稱', 'Caller Computer Name'])
     // 4625 同時有「失敗原因」（文字）與「狀態 / 子狀態」（代碼），優先用文字
     ev.reason = field(message, ['失敗原因', 'Failure Reason']) || field(message, ['子狀態', 'Sub Status']) || field(message, ['狀態', 'Status'])
+    if (ev.eventId === 4776) {
+      // 4776 NTLM 認證：帳號在「登入帳戶」、結果在「錯誤碼」（AC-01）；值可能空白，用行首錨定（同一行）避免抓到下一行的標籤
+      ev.account = lineField(message, ['登入帳戶', 'Logon Account'])
+      ev.reason = ev.reason || lineField(message, ['錯誤碼', 'Error Code'])
+    }
     // 帳號 / 群組異動：誰（主體）對誰（新帳戶 / 目標帳戶 / 成員）做了什麼、哪個群組
     if (ACCOUNT_CHANGES[ev.eventId] || AD6_ACCOUNT_GROUP_EVENTS.has(ev.eventId) || ev.eventId === 4672) {
       ev.actor = field(message, ['帳戶名稱', 'Account Name'], true)
@@ -575,12 +584,14 @@ export function summarizeAd(events, topN = 30) {
   }
 }
 
-/** 查詢條件 → (event) => boolean；f: { channel, level, eventId, q, account, ip, issueOnly } */
+/** 查詢條件 → (event) => boolean；f: { channel, level, eventId, q, account, ip, issueOnly, privileged } */
 export function buildAdFilter(f = {}) {
   const tests = []
   if (f.channel) tests.push((e) => e.channel === f.channel)
   if (f.level) tests.push((e) => e.level === f.level)
   if (f.issueOnly) tests.push(isIssue)
+  // CR-07：特權異動（同 ad-charts.ts PRIV：privileged 或 1102 / 4794）
+  if (f.privileged) tests.push((e) => Boolean(e.privileged) || e.eventId === 1102 || e.eventId === 4794)
   const ids = String(f.eventId ?? '').split(/[,\s]+/).filter(Boolean).map(Number)
   if (ids.length) tests.push((e) => ids.includes(e.eventId))
   for (const k of ['account', 'ip']) {

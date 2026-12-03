@@ -4,7 +4,8 @@
  *   - 熱力圖:ad_heat_*;時段明細:原始表(熱)或 NAS Parquet(冷,archive.ts adColdSource),條件與運算式相同(runAdSlice)
  *   - 表名只用常數;條件一律 query_params(AGENT.md §7.2);時間參數 Unix 秒,回傳時間 UTC 毫秒
  *   - 查詢依序執行(不並行),一個請求最多同時佔 ClickHouse 1 個查詢名額(同 pa-insight / pa-heat,資安審查 M1)
- * 事件分類和 migrations/005 的 MV 一致:登入失敗 4625 / 4771 / 4776、鎖定 4740、特權異動 privileged = 1 或 1102 / 4794。
+ * 事件分類和 migrations/006 的 MV 一致:登入失敗 4625 / 4771 / 4776(4776 帳號空白的不算,另列「無帳號的驗證失敗」,AC-01)、鎖定 4740、
+ *   特權異動 privileged = 1 或 1102 / 4794。
  */
 import { ACCOUNT_CHANGE_IDS, AD_READ_TABLE, adWhere, paramBag, type AdChFilter } from './ad-reader.js';
 import { queryRunner, type HeatGrain, type RowsFn } from './heat.js';
@@ -12,14 +13,21 @@ import type { ClickHouseConfig } from './index.js';
 import type { Param } from './reader.js';
 
 export const AD_HEAT_TABLES: Record<HeatGrain, string> = { '5m': 'netops.ad_heat_5m', '1h': 'netops.ad_heat_1h', '1d': 'netops.ad_heat_1d' };
-/** 登入失敗(同 ad_heat_* 的 fail_logons) */
+/** 登入失敗的事件(4776 只算帳號不空白的;同 ad_heat_* 的 fail_logons,migrations/006) */
 export const FAIL_LOGON_IDS = [4625, 4771, 4776] as const;
+/** 無帳號的驗證失敗:4776 且帳號空白(需求方 2026-12-02 AC-01「獨立一類,不算登入失敗」) */
+export const NO_ACCOUNT_AUTH_ID = 4776;
 export const LOCKOUT_ID = 4740;
 /** 帳號生命週期(C10):建立、刪除、停用、啟用、重設密碼 */
 export const LIFECYCLE_IDS = { created: 4720, deleted: 4726, disabled: 4725, enabled: 4722, passwordReset: 4724 } as const;
 
 const T = AD_READ_TABLE;
-const FAIL = `event_id IN (${FAIL_LOGON_IDS.join(', ')})`;
+/** 登入失敗(和 migrations/006 的 MV 相同;改一邊要同步) */
+export const FAIL_WHERE = "(event_id IN (4625, 4771) OR (event_id = 4776 AND account != ''))";
+/** 無帳號的驗證失敗 */
+export const NO_ACCOUNT_WHERE = "(event_id = 4776 AND account = '')";
+const FAIL = FAIL_WHERE;
+const NOACC = NO_ACCOUNT_WHERE;
 const LOCK = `event_id = ${LOCKOUT_ID}`;
 const PRIV = '(privileged = 1 OR event_id IN (1102, 4794))';
 const ACC_CHANGE = `event_id IN (${ACCOUNT_CHANGE_IDS.join(', ')})`;
@@ -76,6 +84,15 @@ export interface AdAccountStat {
   lockTimes: number[];
 }
 
+/** 無帳號的驗證失敗(4776 帳號空白),依來源工作站彙總 */
+export interface AdNoAccountFails {
+  /** 期間內總筆數 */
+  total: number;
+  /** 不同來源工作站數 */
+  sources: number;
+  items: { workstation: string; count: number; topReason: string; lastAt: number; dcs: string[] }[];
+}
+
 export interface AdPrivChange {
   t: number;
   eventId: number;
@@ -100,8 +117,10 @@ export interface AdChartReader {
   privChanges(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<AdPrivChange[]>;
   /** 帳號生命週期每格筆數(grain 1h / 1d) */
   lifecycle(grain: '1h' | '1d', fromMs: number, toMs: number, signal?: AbortSignal): Promise<({ t: number } & Record<keyof typeof LIFECYCLE_IDS, number>)[]>;
-  /** 各 DC 每格事件數(grain 1h / 1d) */
-  dcVolume(grain: '1h' | '1d', fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ t: number; computer: string; count: number }[]>;
+  /** 各 DC 每格事件數(grain 1h / 1d);last = 該格最後一筆事件時間(UTC 毫秒,AC-08) */
+  dcVolume(grain: '1h' | '1d', fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ t: number; computer: string; count: number; last: number }[]>;
+  /** 無帳號的驗證失敗(4776 帳號空白;依工作站,最多 limit 個) */
+  noAccountFails(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<AdNoAccountFails>;
   /** 時段明細(熱資料:原始表) */
   slice(f: AdSliceFilter, rowsLimit: number, maxSeconds: number, signal?: AbortSignal): Promise<AdSliceData>;
 }
@@ -213,12 +232,30 @@ export function createAdChartReader(cfg: ClickHouseConfig, fetchImpl: typeof fet
     },
 
     async dcVolume(grain, fromMs, toMs, signal) {
-      const r = await q<{ t: number; c: string; n: number }>(
-        `SELECT toUnixTimestamp(${bucketOf(grain)}) AS t, computer AS c, count() AS n FROM ${T} WHERE ${RANGE} GROUP BY t, c ORDER BY t, c LIMIT 50000`,
+      const r = await q<{ t: number; c: string; n: number; l: number }>(
+        `SELECT toUnixTimestamp(${bucketOf(grain)}) AS t, computer AS c, count() AS n, toUnixTimestamp(max(event_time)) AS l FROM ${T} WHERE ${RANGE} GROUP BY t, c ORDER BY t, c LIMIT 50000`,
         range(fromMs, toMs),
         signal,
       );
-      return r.map((x) => ({ t: num(x.t) * 1000, computer: x.c ?? '', count: num(x.n) }));
+      return r.map((x) => ({ t: num(x.t) * 1000, computer: x.c ?? '', count: num(x.n), last: num(x.l) * 1000 }));
+    },
+
+    async noAccountFails(fromMs, toMs, limit, signal) {
+      const p = range(fromMs, toMs);
+      const tot = (await q<{ n: number; w: number }>(`SELECT count() AS n, uniqExact(workstation) AS w FROM ${T} WHERE ${RANGE} AND ${NOACC}`, p, signal))[0];
+      if (!num(tot?.n)) return { total: 0, sources: 0, items: [] };
+      const r = await q<{ w: string; n: number; rs: string[]; l: number; dc: string[] }>(
+        `SELECT workstation AS w, count() AS n, topKIf(1)(reason, reason != '') AS rs, toUnixTimestamp(max(event_time)) AS l, arraySort(groupUniqArray(5)(computer)) AS dc
+         FROM ${T} WHERE ${RANGE} AND ${NOACC} GROUP BY w ORDER BY n DESC, w LIMIT {lim:UInt32}`,
+        { ...p, lim: Math.max(1, Math.min(Math.floor(limit), 1000)) },
+        signal,
+      );
+      return {
+        total: num(tot?.n),
+        sources: num(tot?.w),
+        // 4776 的來源工作站常寫成 \\NAME,去掉開頭的反斜線
+        items: r.map((x) => ({ workstation: String(x.w ?? '').replace(/^\\+/, ''), count: num(x.n), topReason: x.rs?.[0] ?? '', lastAt: num(x.l) * 1000, dcs: x.dc ?? [] })),
+      };
     },
 
     slice: (f, rowsLimit, maxSeconds, signal) => runAdSlice(rows, T, f, rowsLimit, maxSeconds, signal),
@@ -240,7 +277,10 @@ export interface AdSliceFilter extends Pick<AdChFilter, 'fromMs' | 'toMs' | 'acc
 
 export interface AdSliceSummary {
   total: number;
+  /** 登入失敗(不含無帳號的驗證失敗) */
   fail: number;
+  /** 無帳號的驗證失敗(4776 帳號空白;AC-01) */
+  noAccount: number;
   lockout: number;
   priv: number;
   accountChanges: number;
@@ -294,7 +334,7 @@ export async function runAdSlice(rows: RowsFn, table: string, f: AdSliceFilter, 
     (await q<{ k: string; n: number }>(`SELECT ${expr} AS k, count() AS n FROM ${table} WHERE ${where}${extra} GROUP BY k ORDER BY n DESC, k LIMIT ${SLICE_TOP}`)).map((x) => ({ key: x.k ?? '', count: num(x.n) }));
   const s = (
     await q<Record<string, number>>(
-      `SELECT count() AS n, countIf(${FAIL}) AS f, countIf(${LOCK}) AS l, countIf(${PRIV}) AS p, countIf(${ACC_CHANGE}) AS a, countIf(is_issue = 1) AS i FROM ${table} WHERE ${where}`,
+      `SELECT count() AS n, countIf(${FAIL}) AS f, countIf(${NOACC}) AS na, countIf(${LOCK}) AS l, countIf(${PRIV}) AS p, countIf(${ACC_CHANGE}) AS a, countIf(is_issue = 1) AS i FROM ${table} WHERE ${where}`,
     )
   )[0];
   const accounts = await top(ACCOUNT_KEY, ` AND ${ACCOUNT_KEY} != ''`);
@@ -313,7 +353,7 @@ export async function runAdSlice(rows: RowsFn, table: string, f: AdSliceFilter, 
     : [];
   const more = list.length > rowsLimit;
   return {
-    summary: { total: num(s?.n), fail: num(s?.f), lockout: num(s?.l), priv: num(s?.p), accountChanges: num(s?.a), issue: num(s?.i) },
+    summary: { total: num(s?.n), fail: num(s?.f), noAccount: num(s?.na), lockout: num(s?.l), priv: num(s?.p), accountChanges: num(s?.a), issue: num(s?.i) },
     top: { accounts, sources, eventIds, computers, reasons },
     rows: list.slice(0, rowsLimit).map((x) => ({
       time: num(x.t) * 1000,

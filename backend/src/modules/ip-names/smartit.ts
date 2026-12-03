@@ -2,7 +2,9 @@
  * SmartIT / NaNa → IP 對照表比對(AV-1;AD-VIZ-PLAN §4.2,需求方 Q2、Q3、Q5):純函式,不依賴 Fastify、store 與資料庫。
  *   - SmartIT 一列 = 電腦名稱、UserID、IP、最後回報時間(audit_date,台灣時間 yyyyMMddHHmmss);isdelete 非 0 的列不用
  *   - 同一 IP 多列取最後回報的一筆;UserID 不同時列警告
- *   - UserID 不是工號格式(EMPLOYEE_ID)、NaNa 查不到的人:只列警告,不提議
+ *   - UserID 不是工號格式(EMPLOYEE_ID):列警告,另列「可選的提議」(optional;只寫電腦名稱,工號 / 姓名 / 部門不寫),
+ *     預設不勾,網管勾選才寫入(需求方 2026-12-02 AC-09「兩種都可勾選匯入」)
+ *   - NaNa 查不到的人:只列警告,不提議
  *   - 新 IP → added;IP 相同、內容不同 → changed(原本 → 新值);相同 → unchanged;對照表有、SmartIT 沒有的**不動**(不刪除)
  *   - 內容相同、只有回報時間較新 → touched:直接更新 lastSeenAt,不需確認、不改其他欄位(需求方 2026-12-01「自動更新時間」)
  *   - 只產生「提議」,寫入要網管確認(Q5);人工建立(source=manual)的列會被覆蓋時列警告(R5 鎖定開關待決)
@@ -63,6 +65,24 @@ export interface SmartItChange {
   fields: (keyof IpNameValue)[];
 }
 
+/**
+ * 可選的提議(AC-09):UserID 不是工號格式(SYSTEM、本機或共用帳號)的列,只寫電腦名稱與 IP。
+ *   新 IP:工號、姓名、部門代號、部門留白(AD 連動顯示「未登記工號」),來源 smartit;對照表已有的 IP:只改電腦名稱與最後回報時間,
+ *   其他欄位與來源不動(人工建立的列仍是 manual,code review #4)
+ *   同一 IP 多個使用者時同樣取最後回報的一筆(另有 ip-conflict 警告)
+ */
+export interface SmartItOptional {
+  ip: string;
+  /** SmartIT 的 UserID(正規化成大寫) */
+  account: string;
+  kind: 'not-employee';
+  /** 對照表原本的列;新 IP 為 null */
+  before: IpNameEntry | null;
+  after: IpNameEntry;
+  /** 有改變的欄位(新 IP 為 ['device']) */
+  fields: (keyof IpNameValue)[];
+}
+
 /** 內容相同、只更新最後回報時間的列 */
 export interface SmartItTouch {
   ip: string;
@@ -77,7 +97,9 @@ export interface SmartItDiff {
   /** 內容相同、回報時間比對照表新:直接更新 lastSeenAt(不進待確認) */
   touched: SmartItTouch[];
   warnings: SmartItWarning[];
-  /** rows:讀到的列;live:扣掉已刪除;ips:有效且不重複的 IP;proposed:added + changed */
+  /** 可選的提議(預設不寫入,AC-09) */
+  optional: SmartItOptional[];
+  /** rows:讀到的列;live:扣掉已刪除;ips:有效且不重複的 IP;proposed:added + changed(不含 optional) */
   stats: { rows: number; live: number; ips: number; proposed: number };
 }
 
@@ -176,6 +198,7 @@ export function compareSmartIt(
   const added: IpNameEntry[] = [];
   const changed: SmartItChange[] = [];
   const touched: SmartItTouch[] = [];
+  const optional: SmartItOptional[] = [];
   let unchanged = 0;
   const multiWarned = new Set<string>();
 
@@ -183,7 +206,19 @@ export function compareSmartIt(
     const acc = normalizeAdAccount(row.userid);
     if (accounts.size > 1) warn('ip-conflict', ip, acc.account, `同一個 IP 有 ${accounts.size} 個不同的使用者回報,取最後回報的一筆`);
     if (!acc.employeeId) {
-      warn('not-employee', ip, acc.account, 'UserID 不是工號格式(本機或共用帳號),不提議');
+      const device = cut(row.computername, LIMIT.device);
+      const old = cur.get(ip);
+      // 沒有電腦名稱可寫、或電腦名稱和對照表相同時,沒有可選的提議
+      if (!device || old?.device === device) {
+        warn('not-employee', ip, acc.account, 'UserID 不是工號格式(本機或共用帳號),沒有可寫入的電腦名稱,不提議');
+        continue;
+      }
+      warn('not-employee', ip, acc.account, 'UserID 不是工號格式(本機或共用帳號);可勾選只寫入電腦名稱,工號、姓名、部門不寫');
+      if (old?.source === 'manual') warn('overwrite-manual', ip, acc.account, '勾選後會改人工建立的對照的電腦名稱');
+      const after: IpNameEntry = old
+        ? { ...old, device, lastSeenAt: isNewerSeen(at, old.lastSeenAt) ? at : old.lastSeenAt, updatedAt: stamp.at, updatedBy: stamp.by }
+        : { ip, employeeId: '', name: '', deptCode: '', department: '', device, deviceType: '', note: '', id: stamp.newId(), source: 'smartit', lastSeenAt: at, updatedAt: stamp.at, updatedBy: stamp.by };
+      optional.push({ ip, account: acc.account, kind: 'not-employee', before: old ?? null, after, fields: ['device'] });
       continue;
     }
     const person = byId.get(acc.employeeId);
@@ -218,5 +253,5 @@ export function compareSmartIt(
     // 回報時間不倒退(code-reviewer #6)
     changed.push({ before: old, after: { ...old, ...value, source: 'smartit', lastSeenAt: isNewerSeen(at, old.lastSeenAt) ? at : old.lastSeenAt, updatedAt: stamp.at, updatedBy: stamp.by }, fields });
   }
-  return { added, changed, unchanged, touched, warnings, stats: { rows: rows.length, live: live.length, ips: byIp.size, proposed: added.length + changed.length } };
+  return { added, changed, unchanged, touched, warnings, optional, stats: { rows: rows.length, live: live.length, ips: byIp.size, proposed: added.length + changed.length } };
 }

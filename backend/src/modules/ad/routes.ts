@@ -46,6 +46,7 @@ const filterProps = {
   account: { type: 'string', maxLength: 100 },
   ip: { type: 'string', maxLength: 100 },
   issueOnly: { type: 'boolean', description: '只看需要注意的事件' },
+  privileged: { type: 'boolean', description: '只看特權異動(特權群組的異動,或 1102 清除稽核記錄、4794 DSRM 密碼;同 AD 儀表板「特權群組異動」卡片的計數)' },
   computer: { type: 'string', maxLength: 64, pattern: '^[\\w.-]*$', description: 'DC 主機名(例 GSMC-DC1;不分大小寫、忽略網域後段)' },
   dcDomain: { type: 'string', maxLength: 253, pattern: '^[\\w.-]*$', description: 'DC 所屬網域(例 gsmc.com.tw)' },
   name: { type: 'string', maxLength: 100, description: 'IP 對照表的使用者姓名、部門或設備名稱(包含),換成來源 IP 範圍後查' },
@@ -84,6 +85,7 @@ const adRoutes: FastifyPluginAsync<AdRouteOptions> = async (app, { ad, source, s
       account: q.account,
       ip: q.ip,
       issueOnly: q.issueOnly === true,
+      privileged: q.privileged === true,
       computer: q.computer || undefined,
       dcDomain: q.dcDomain || undefined,
     };

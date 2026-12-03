@@ -38,6 +38,7 @@
    sh deploy/clickhouse/apply-schema.sh test "$($C ps -q netops-clickhouse)"
    ```
    結尾的表格要有 `ad_events`(TTL `toIntervalDay(14)`)、`ad_heat_5m` / `1h` / `1d`(各 3 天)。
+   **2026-12-02 起物化檢視在 `migrations/006`**(4776 帳號空白的不算登入失敗,AC-01)。已上線的環境第一次套用 006 要照 §5.1 的步驟(先停 `netops-ingest`、跑 `ad-fix-006.sh`)。
 4. **Windows 防火牆與 portproxy**(主機 2 系統管理員 PowerShell;既有 51293 / 51294 規則不動):
    1. 確認沒有其他規則已放行 51295(只讀;有的話先停下來回報):
       ```powershell
@@ -120,6 +121,25 @@ $C exec -T netops-redis redis-cli del netops:ad:heartbeat:<COMPUTER> netops:ad:r
 - **心跳讀不到 Redis 水位時回 503 `NETOPS_AD_UNAVAILABLE`**(不回空的 `channels`,需求方 2026-11-24):這時心跳也不寫入,畫面上該台 DC 會變成「停止更新」,但 Agent 其實還在送事件。持續發生時查 `netops-ad-receiver` 日誌的「Redis 存取失敗」與 `redis-cli type netops:ad:recv:hwm:<COMPUTER>`(應為 `hash`)。
 - 水位 Hash 有 TTL(30 天):DC 停送超過 30 天後水位過期,心跳回空的 `channels`;此時若 DC 上的 `bookmarks.json` 也遺失,Agent 會從世代 0 往回 60 分鐘重讀(之間的缺口由 AD-3 對帳補)。
 - 心跳內容(`data`)與 Watchdog 事件是 Agent 送來的任意 JSON,之後顯示在畫面時要當不可信資料(不用 `v-html`)。
+
+### 5.1 migrations/006:4776 帳號空白不算登入失敗(2026-12-02,AC-01 / AC-11;合併前由需求方套用)
+
+測試區(主機 2)、正式區(主機 3)各做一次,**在合併含 006 的 MR 之前**(合併後 CI 也會跑 `apply-schema.sh`,但那時 `netops-ingest` 在寫入,刪舊 MV 到建新 MV 之間的事件不會進彙總)。在 repo 的工作分支目錄執行(主機 3 用 `prod` 與正式區的容器名稱):
+
+```bash
+C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
+CH="$($C ps --format '{{.Name}}' netops-clickhouse)"; ING="$($C ps --format '{{.Name}}' netops-ingest)"
+sh deploy/clickhouse/ad-fix-006.sh "$CH" check          # 唯讀:要補的筆數、原始表 / 彙總表最早時間
+docker stop "$ING"                                       # 事件留在 Redis Stream(2 天),不會遺失
+sh deploy/clickhouse/apply-schema.sh test "$CH"          # 套用 006(換 ad_heat_*_mv2)
+sh deploy/clickhouse/ad-fix-006.sh "$CH" apply          # 補 4776 帳號 / 原因、4740 工作站;清空並重建 ad_heat_*
+docker start "$ING"
+```
+
+- 驗證:`apply` 結尾「原始表登入失敗 vs 彙總表 fail_logons」兩個數字相同、「帳號空白的 4776」是無帳號的驗證失敗筆數(測試區 12-02 查約 68 萬 / 7 天,有帳號的約 1,900);之後 `check` 的「要補帳號 / 原因的 4776」等於帳號空白的筆數(它們本來就沒有帳號)。
+- 彙總表最早的時段早於原始表(原始事件已過保留期限)時 `apply` 會拒絕執行(重建會遺失那段彙總);目前測試區彙總 3 天 < 原始 14 天、正式區 11 月中上線,都不會遇到。
+- NAS 冷歸檔(`ad-archive/*.parquet`)是修正前匯出的,4776 帳號仍空白;只影響超過原始事件保留期限的時段明細(冷資料),不重新歸檔。
+- 回復:`DROP VIEW netops.ad_heat_*_mv2` 後用舊版 005 的定義重建(git `origin/develop` 的 005 檔),並重建 `ad_heat_*`。
 
 ## 6. 停用 / 回滾
 

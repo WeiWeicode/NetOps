@@ -85,31 +85,5 @@ ORDER BY bucket
 TTL bucket + INTERVAL {{TTL_HEAT_1D}} DELETE
 SETTINGS non_replicated_deduplication_window = 1000;
 
--- 三個粒度各自從原始表算(不串接);MV 一律用表別名 l 引用來源欄位(同 schema.sql 的 pa_heat_*_mv 說明)。
--- 帳號 / 群組異動的事件清單和 backend/src/modules/ad/core/adlog.js 的 ACCOUNT_CHANGES 相同(改一邊要同步)。
-CREATE MATERIALIZED VIEW IF NOT EXISTS netops.ad_heat_5m_mv TO netops.ad_heat_5m AS
-SELECT toStartOfFiveMinutes(l.event_time) AS bucket, count() AS total_events, countIf(l.is_issue = 1) AS issue_events,
-       countIf(l.event_id IN (4625, 4771, 4776)) AS fail_logons, countIf(l.event_id = 4740) AS lockouts,
-       countIf(l.privileged = 1 OR l.event_id IN (1102, 4794)) AS priv_changes,
-       countIf(l.event_id IN (4720, 4722, 4725, 4726, 4724, 4738, 4781, 4767, 4741, 4743, 4727, 4731, 4754, 4728, 4729, 4732, 4733, 4756, 4757, 4704, 4794)) AS account_changes,
-       topKIfState(3)(l.src_ip, l.event_id IN (4625, 4771, 4776) AND l.src_ip != toIPv6('::')) AS top_fail_src,
-       topKIfState(3)(l.account, l.event_id IN (4625, 4771, 4776) AND l.account != '') AS top_fail_account
-FROM netops.ad_events AS l GROUP BY bucket;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS netops.ad_heat_1h_mv TO netops.ad_heat_1h AS
-SELECT toStartOfHour(l.event_time) AS bucket, count() AS total_events, countIf(l.is_issue = 1) AS issue_events,
-       countIf(l.event_id IN (4625, 4771, 4776)) AS fail_logons, countIf(l.event_id = 4740) AS lockouts,
-       countIf(l.privileged = 1 OR l.event_id IN (1102, 4794)) AS priv_changes,
-       countIf(l.event_id IN (4720, 4722, 4725, 4726, 4724, 4738, 4781, 4767, 4741, 4743, 4727, 4731, 4754, 4728, 4729, 4732, 4733, 4756, 4757, 4704, 4794)) AS account_changes,
-       topKIfState(3)(l.src_ip, l.event_id IN (4625, 4771, 4776) AND l.src_ip != toIPv6('::')) AS top_fail_src,
-       topKIfState(3)(l.account, l.event_id IN (4625, 4771, 4776) AND l.account != '') AS top_fail_account
-FROM netops.ad_events AS l GROUP BY bucket;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS netops.ad_heat_1d_mv TO netops.ad_heat_1d AS
-SELECT toStartOfDay(l.event_time) AS bucket, count() AS total_events, countIf(l.is_issue = 1) AS issue_events,
-       countIf(l.event_id IN (4625, 4771, 4776)) AS fail_logons, countIf(l.event_id = 4740) AS lockouts,
-       countIf(l.privileged = 1 OR l.event_id IN (1102, 4794)) AS priv_changes,
-       countIf(l.event_id IN (4720, 4722, 4725, 4726, 4724, 4738, 4781, 4767, 4741, 4743, 4727, 4731, 4754, 4728, 4729, 4732, 4733, 4756, 4757, 4704, 4794)) AS account_changes,
-       topKIfState(3)(l.src_ip, l.event_id IN (4625, 4771, 4776) AND l.src_ip != toIPv6('::')) AS top_fail_src,
-       topKIfState(3)(l.account, l.event_id IN (4625, 4771, 4776) AND l.account != '') AS top_fail_account
-FROM netops.ad_events AS l GROUP BY bucket;
+-- 三個物化檢視(ad_heat_*_mv)的定義在 2026-12-02 移到 migrations/006(AC-01:4776 帳號空白的不算登入失敗)。
+--   本檔不再建立 MV:migrations 每次部署都會依序重跑,若 005 仍建立舊定義,006 改名後會有兩組 MV 重複計數。

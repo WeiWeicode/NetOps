@@ -16,7 +16,7 @@
 - 驗證:`npm run typecheck`、`npm test`(見 `docs/test-reports/2026-12-02-av-acceptance-backend.md`)、`npm run build`;測試區 ClickHouse 唯讀查詢驗證正規表示式
 
 ## 2026-11-24 AD 測試區驗收修正:`deploy/RUNBOOK-ad.md` 切換步驟與手動 `up` 指令
-- 工作項目:AD 測試區驗收修正(`docs/test-reports/2026-11-24-ad-acceptance.md` §3、§5;Gemini 修正,待 Claude 審查)
+- 工作項目:AD 測試區驗收修正(`docs/archive/test-reports/2026-11-24-ad-acceptance.md` §3、§5;Gemini 修正,待 Claude 審查)
 - 內容:
   - §8.1 環境檔路徑由不存在的 `/srv/giga-netops/test/.env` 改為 `/srv/giganexus/deploy/netops.env`,套用與回復 `ftp` 皆改為在 GitLab 重跑最近一次 `develop` pipeline 的 `deploy-api-test`(確認日誌 `OK   netops-pa 沒有變更,沿用原容器`),並補上正式區(主機 3 `/srv/giganexus/deploy/netops.env`、`deploy-prod`,會不會重建 `netops-pa` 以 CI 日誌為準)。
   - §4、§7.1 第 2 步一併移除不帶 `IMAGE_TAG` 的手動 `docker compose ... up` 指令(避免落回 `netops-api:dev`),改為透過 CI pipeline 重跑套用。
@@ -26,23 +26,23 @@
 ## 2026-11-24 AD-2 / AD-3 審查修正(!186、!187)
 - 工作項目:AD-2(!186)、AD-3(!187)Gemini 審查修正
 - 內容:!186(AD-2):`Install-NetOpsAdAgent.ps1` 升級既有服務改用 CIM `Win32_Service.Change`(驗證 `ReturnValue == 0`),避免 PowerShell 5.1 吞掉含空白路徑雙引號;`winlog.rs` `log_info` 改用反向 `EvtQueryReverseDirection` 讀最新 `EventRecordID` 且 `agent.rs` 換世代前二次確認;`agent.rs` 整批事件皆被過濾且尚未追上水位時立即接續掃描;`RUNBOOK-ad.md` §7.2 事件名稱修正為 `agent_service_stopped`、`2026-11-23-ad-2.md` 標註 `watermarks()` 已解決。!187(AD-3):`ad-epoch.ts` / `ad-backfill.ts` 改以迴圈算 min/max 防 20 萬列以上 `RangeError`;`source.ts` / `ad-reader.ts` 將 `computer` / `dcDomain` 正規化(與 FTP 一致)且全走 `query_params`;`routes.ts` `dcDomain` 上限 128 → 253;`createChAdSource.overview` 改由 `hours` 算天數不額外掃描 `reader.days()`;`ai/service.ts` 無 AD 事件提示依來源調整措辭。
-- 檔案:`ad-agent/scripts/{Install-NetOpsAdAgent.ps1,tests/Test-AgentScripts.ps1}`、`ad-agent/src/{winlog,agent,agent/tests}.rs`、`deploy/RUNBOOK-ad.md`、`docs/test-reports/2026-11-23-ad-2.md`、`backend/src/ingest/{ad-epoch,ad-backfill}.ts`、`backend/src/modules/ad/{source,routes}.ts`、`backend/src/infra/clickhouse/ad-reader.ts`、`backend/src/modules/ai/service.ts`、`backend/test/{unit/ad3.test.ts,integration/ad3.int.test.ts}`
+- 檔案:`ad-agent/scripts/{Install-NetOpsAdAgent.ps1,tests/Test-AgentScripts.ps1}`、`ad-agent/src/{winlog,agent,agent/tests}.rs`、`deploy/RUNBOOK-ad.md`、`docs/archive/test-reports/2026-11-23-ad-2.md`、`backend/src/ingest/{ad-epoch,ad-backfill}.ts`、`backend/src/modules/ad/{source,routes}.ts`、`backend/src/infra/clickhouse/ad-reader.ts`、`backend/src/modules/ai/service.ts`、`backend/test/{unit/ad3.test.ts,integration/ad3.int.test.ts}`
 - 驗證:AD-2 `build-release.ps1 -TestOnly`(clippy 0 警告、cargo 60 通過、腳本 76 通過);AD-3 backend `typecheck`、`build`、`npm test` 與 CI `check:ingest-int`
 
 ## 2026-11-24 AD 查詢切換 ClickHouse、DC Agent 狀態、FTP 對帳與補漏(AD-3 後端)
 - 工作項目:AD-3(`docs/AD-AGENT-PLAN.md` §5、§6.1、§8;ARCHITECTURE D49;需求方 2026-11-24 D1–D5;前端交 Gemini)
 - 內容:`NETOPS_AD_SOURCE=ftp|clickhouse`(未設定 ftp):AD 總覽、明細、匯出、AI 問答經 `modules/ad/source.ts` 切換,ClickHouse 端 SQL 重現 `summarizeAd`(`infra/clickhouse/ad-reader.ts`,唯讀、query_params);明細新增 `computer`、`dcDomain`、`name` 條件,總覽與明細附 `names`;匯出加 DC 網域、來源名稱、資料來源欄。新增 `GET /v1/ad/agents`(心跳白名單整理,ok / stale / offline)、`/v1/ad/reconciliations`、`/v1/ad/backfills(/:id)`(路徑同 PA,D4)。`netops-ingest` 新增 AD FTP 補漏(`ingest/ad-backfill.ts`),世代判定「CSV 分段錨定 + 水位保護」(`ingest/ad-epoch.ts`,D1),未裝 Agent 的 DC 世代 0 全量寫入(D2)。`adContext` 拆出 `adContextFromSummary`(輸出不變)。Compose:netops-api 加 `NETOPS_AD_SOURCE`、`NETOPS_TTL_AD_DAYS`,netops-ingest 加 `FTP_AD_DIR`;env 範本註解;`RUNBOOK-ad.md` §8。不需要新 migration、不需要新權限代碼。
 - 檔案:`backend/src/modules/ad/{source,agents,reconcile,recon-routes,routes}.ts`、`backend/src/modules/ad/core/ad-ai.js`、`backend/src/infra/clickhouse/{ad-reader,ad-backfill}.ts`、`backend/src/infra/redis/{ad-status,ad-backfill}.ts`、`backend/src/ingest/{ad-epoch,ad-backfill,ad-rows,main,config}.ts`、`backend/src/{app,config}.ts`、`backend/src/modules/ai/{service,index}.ts`、`deploy/docker-compose.yml`、`deploy/*.env.example`、`deploy/RUNBOOK-ad.md`
-- 驗證:見 `docs/test-reports/2026-11-24-ad-3.md`
+- 驗證:見 `docs/archive/test-reports/2026-11-24-ad-3.md`
 
 ## 2026-11-23 AD 事件接收容器與 ClickHouse 寫入(AD-1)
 - 工作項目:AD-1(`docs/AD-AGENT-PLAN.md` §8;ARCHITECTURE D49、審查 H1–H4、M2)
 - 內容:新增 `netops-ad-receiver`(`backend/src/ad-receiver/`,netops-api 同映像另一個進入點,port 51295 只發佈 127.0.0.1):每台 DC 一把 Token(對應表只存 SHA-256)、核對 `computer` / `domain`、預設拒絕(只有 `/healthz` 免 Token)、每台 DC 每分鐘 120 個請求、單批 1,000 筆 / 4 MB;Redis Lua 依 `(computer, channel, log_epoch)` 水位去重後才寫 Stream `netops:ad:log:events`。`netops-ingest` 加第二個 Writer(只讀 AD Stream,失敗不卡住 PA)寫 `netops.ad_events`、第二個 Archiver 每天 02:30 匯出 `ad-archive/YYYY/ad_events_YYYY-MM-DD.parquet`。ClickHouse `migrations/005-ad1-ad-events.sql`(`ad_events`、`ad_heat_5m` / `1h` / `1d`、3 個 MV);`apply-schema.sh` 的 TTL 佔位符也代入 migrations(`{{TTL_AD_RAW}}`)。Compose、CI(測試區每次只重建 receiver、`--no-deps`;正式區 `NETOPS_AD_RECEIVER` 開關)、`host2/3-set-ad-secrets.sh`、`host2-setup-pa-archive.sh ad`、`deploy/RUNBOOK-ad.md`。**不改 `pa-collector/`,不重建 `netops-pa`**。
 - 檔案:`backend/src/ad-receiver/`、`backend/src/infra/redis/{ad-receiver,ingest}.ts`、`backend/src/infra/clickhouse/{index,archive}.ts`、`backend/src/ingest/{ad-rows,rows,writer,main,config,archive}.ts`、`deploy/clickhouse/`、`deploy/docker-compose.yml`、`deploy/*.env.example`、`deploy/host2-set-ad-secrets.sh`、`deploy/host3-set-ad-secrets.sh`、`deploy/RUNBOOK-ad.md`、`.gitlab-ci.yml`
-- 驗證:見 `docs/test-reports/2026-11-23-ad-1.md`
+- 驗證:見 `docs/archive/test-reports/2026-11-23-ad-1.md`
 
 ## 2026-11-20 威脅特徵碼後端、收集器與驗收修正(TS-1~TS-3、ts-fix-1)
-- 工作項目:TS-1、TS-2、TS-3、ts-fix-1(`docs/THREAT-SIGNATURE-PLAN.md`)
+- 工作項目:TS-1、TS-2、TS-3、ts-fix-1(`docs/archive/THREAT-SIGNATURE-PLAN.md`)
 - 內容:收集器 `pa-collector/netops_pa/signatures.py`(`PA_SIGNATURE_*` 預設關閉,CPU 保護含讀大清單前重查,失敗保留快照,心跳 `signature*` 欄位,按需 `show threat id`);後端 `modules/pa-signature/`(14 條 API、D1 / D2 版本差異歷史與 `rebuilt`、命中比對雙路由 TS-Q8、規則覆蓋、`forAi`、戰情室 `newSignatureHits`)、`infra/{redis,store}/pa-signature.ts`、`ClickHouseReader.signatureHitCounts` / `signatureHits` / `topApps`;`kind: 'pa-signature'` AI 摘要;`deploy/gateway-rbac.yaml` 新增 `netops.pa-signature-page.*`、`deploy/kb-backup/backup.sh` 加 `pa-signature`、`deploy/docker-compose.yml` 與 env 範本加 `PA_SIGNATURE_*`(預設 0);ts-fix-1:Unknown 佔位視為查無(收集器與後端讀取端)、`hits30d`、AI 摘要零新增措辭。合併 `develop` 會重建 `netops-pa`(PA Syslog 中斷,需網通重新 Commit)。
 - 檔案:`pa-collector/netops_pa/signatures.py`、`backend/src/modules/pa-signature/`、`backend/src/infra/{redis,store}/pa-signature.ts`、`backend/src/modules/ai/`、`backend/src/modules/pa-live/warroom.ts`、`deploy/gateway-rbac.yaml`、`deploy/kb-backup/backup.sh`、`deploy/docker-compose.yml`(!164、!166、!168、!172)
 - 驗證:pa-collector `ruff`、`pytest` 131 通過;backend `typecheck`、`build`、`npm test` 536 通過;`test:int` 本機未跑(沒有一次性 ClickHouse / Redis)
@@ -60,14 +60,14 @@
 - 驗證:單元測試補連入 / 連出 / 內部互連 / 轉送、抽樣放大、Top 攻擊 IP 只算連入;`test:int` 本機未跑
 
 ## 2026-11-18 網段設定 × IP 對照表搭配後端(SG-4)
-- 工作項目:SG-4(`docs/SEGMENT-SETTINGS-PLAN.md` §3、§6 Q3、Q4)
+- 工作項目:SG-4(`docs/archive/SEGMENT-SETTINGS-PLAN.md` §3、§6 Q3、Q4)
 - 內容:新增 `POST /v1/ip-name-lookups`(依 IP 查名稱,最多 200 個;x-permission `netops.ip-name.read`、稽核 meta),給搭配 A(未分類 IP 名稱)與 D(戰情室提示設備名稱);戰情室 WR-1 `segments[].topIps`(連線數前 5 的內部 IP,不含名稱)。
   - **D45 範圍變更(需求方 2026-11-18「依建議」)**:`/pa-live/warroom`、`/pa-live/risk` 不再附 IP 對照表 `names`(移除 `config.ipNames`);名稱只經 `/ip-name-lookups`(`netops.ip-name.read`)。其他 PA API 照 D45 不變。前端 `useWarroom` 不再 `absorbNames` 這兩支回應。
 - 檔案:`backend/src/modules/ip-names/routes.ts`、`backend/src/modules/pa-live/warroom.ts`
 - 驗證:`test/unit/ip-names.test.ts`、`test/unit/segments.test.ts`;全套見 MR
 
 ## 2026-11-18 網段設定 API、warroom.json 歷史與 NAS 備份(SG-1)
-- 工作項目:SG-1(`docs/SEGMENT-SETTINGS-PLAN.md` §4、§6、§7 Q7)
+- 工作項目:SG-1(`docs/archive/SEGMENT-SETTINGS-PLAN.md` §4、§6、§7 Q7)
 - 內容:
   - 新增 `GET/PUT /v1/warroom-segments`、`POST /v1/warroom-segment-previews`(`modules/pa-live/segments*.ts`);整份寫入帶 version,不符回 409 `NETOPS_SEGMENTS_VERSION_CONFLICT`;驗證失敗 400 附欄位清單(`checkWarroomConfig`,`parseWarroomConfig` 改呼叫它,行為不變);`findOverlaps` 列出不同網段重疊的 CIDR;預覽 `previewSegments` 近 5 分鐘各網段連線數與未分類 Top 20(只讀 Redis)。
   - 權限 `netops.segment.read/.write`(OpenAPI x-permissions);`deploy/gateway-rbac.yaml` 新增選單 `netops.segment-page.read/.write`(只給 netops-admin)、群組 `netops.group.knowledge` 名稱改「網通設定」(代碼不改)、排序 網段設定 10 → IP 對照表 20 → 知識庫 30。
@@ -214,7 +214,7 @@
 ## 2026-11-10 C2:收集器保留 seqno、sessionId
 - 工作項目:C2(CQ9 核准;E3 網通已在 PA-560 的 Syslog 與 HTTP Payload 加 `"seqno":"$seqno","sessionId":"$sessionid"`)
 - 內容:`records.py` 的 `TRAFFIC_FIELDS`、`THREAT_FIELDS`(threat、url、data、wildfire 共用)加 `seqno`、`sessionId`(AGENT §7.2「不新增欄位」的例外,註解寫明)。`seqno` 是 64 位元(實測 19 位數)超過 JavaScript 安全整數,存成去掉前導 0 的數字字串(≤ 2^64-1,不合法就不寫這個 key);`sessionId` 加進 `NUMERIC`。decryption、globalprotect、userid 不收。**改了 `pa-collector/`,合併後 CI 會重建 `netops-pa`,TRAFFIC Syslog 會斷線,要請網通對 `netops-syslog` 再 Commit**。
-- 檔案:`pa-collector/netops_pa/records.py`、`pa-collector/tests/test_store.py`、`docs/PA-LIVE-PLAN.md`
+- 檔案:`pa-collector/netops_pa/records.py`、`pa-collector/tests/test_store.py`、`docs/archive/PA-LIVE-PLAN.md`
 - 驗證:`ruff check`、`pytest`(84 通過)
 
 ## 2026-11-10 CI:netops-pa 沒有變更時部署不重建
@@ -227,7 +227,7 @@
 - 工作項目:C1(需求方 2026-11-10 同意 E6)
 - 內容:Compose 新增 `netops-clickhouse`(`clickhouse/clickhouse-server:26.3.62.3`;`mem_limit` / `memswap_limit` 1536m、`cpus` 2、uid 101、`cap_drop: ALL`、唯讀根目錄、只在 `netops-internal`、不開 port、healthcheck `/ping`;帳號檔以 `create_host_path: false` 掛載,不存在就啟動失敗)。`deploy/clickhouse/`:`config.d/low-memory.xml`(伺服器記憶體 = 容器 × 0.75、快取調小、背景池 4 與對應的 `merge_tree` 門檻、只留 `query_log` / `part_log` 3 天、log 只輸出 stdout)、`users.d/default.xml`(default 只限 127.0.0.1 / ::1)、`users.d/profiles.xml`(default / writer / reader / cold 設定檔,reader、cold 以 constraints 固定上限)、`schema.sql`(手冊 §7 DDL,`dst` 加 bloom_filter)、`apply-schema.sh`(依部署區代入 TTL,已存在的表 `MODIFY TTL`)。`deploy/host2-set-clickhouse-secrets.sh`:三個帳號的隨機密碼與帳號檔(只含 SHA-256 雜湊),使用者執行。CI `deploy-api-test`:檢查帳號檔、`up -d --wait netops-clickhouse`、`apply-schema.sh test`、確認伺服器記憶體上限。POC 工具 `deploy/clickhouse/poc/`(FTP 唯讀串流匯入一天、容量與查詢實測)。
 - 檔案:`deploy/docker-compose.yml`、`deploy/clickhouse/**`、`deploy/host2-set-clickhouse-secrets.sh`、`.gitlab-ci.yml`
-- 驗證:主機 2 臨時 POC 容器實測(報告 `docs/test-reports/2026-11-10-clickhouse-c1.md`);以臨時 project `GW_ENV=c1dry` 照 CI 指令跑 `up --wait`、`apply-schema.sh`、記憶體檢查、reader 登入,缺帳號檔時 `up` 失敗;`apply-schema.sh prod` / `test` 來回切 TTL。完成後刪除 POC 容器、volume 與一次性密碼
+- 驗證:主機 2 臨時 POC 容器實測(報告 `docs/archive/test-reports/2026-11-10-clickhouse-c1.md`);以臨時 project `GW_ENV=c1dry` 照 CI 指令跑 `up --wait`、`apply-schema.sh`、記憶體檢查、reader 登入,缺帳號檔時 `up` 失敗;`apply-schema.sh prod` / `test` 來回切 TTL。完成後刪除 POC 容器、volume 與一次性密碼
 
 ## 2026-11-10 R1:提高 TRAFFIC 即時 log 串流上限
 - 工作項目:R1(需求方 2026-11-10 驗收後決定「可以提高上限」;實測 5 分鐘 SSE:Redis 42,005 筆、頁面收 31,960 筆,`dropped` 9,300、`skipped` 2 次)
@@ -236,19 +236,19 @@
 - 驗證:`npm run typecheck`、`npm test`(194 通過)、`npm run build`;`check-scenarios.mjs` 90 / 90
 
 ## 2026-11-10 R1:威脅類 log 帶出來源 Port
-- 工作項目:R1(需求方 2026-11-10 驗收後決定補;驗收報告 `docs/test-reports/2026-11-10-pa-live-uat.md` §3.6、§7-3)
+- 工作項目:R1(需求方 2026-11-10 驗收後決定補;驗收報告 `docs/archive/test-reports/2026-11-10-pa-live-uat.md` §3.6、§7-3)
 - 內容:PA Monitor 威脅詳細檢視有 Source Port、NAT Port,NetOps 沒有:規格 B.3 的 payload 漏了 `sport`、`natDport`,收集器 `THREAT_FIELDS` 也沒有,PA 就算送了也會被丟掉。`THREAT_FIELDS`(threat、url、data、wildfire 共用)加入 `sport`、`natDport`(`NUMERIC` 已含,非數字變 0)。`netops-api` 的 `toLogItem` 直接帶出所有欄位,不需修改;`matchLog` 的 Port 篩選本來就比對 `dport` 與 `sport`,補單元測試。規格 B.3、PA-LIVE-PLAN、API.md 同步。**需求方要在 PA 的 HTTP Payload Format 手動加 `"sport":"$sport","natDport":"$natdport"`(只加變數)並 Commit,部署後才有值**。不改 TRAFFIC 欄位與 `SEND_PER_TICK`。
 - 檔案:`pa-collector/netops_pa/records.py`、`pa-collector/tests/test_store.py`、`backend/test/unit/pa-live-r1.test.ts`、`docs/{PA-FORWARDING-SPEC,PA-LIVE-PLAN,API}.md`
 - 驗證:`ruff check`、`pytest`(82 通過);backend `typecheck`、`npm test`(192 通過)、`build`
 
 ## 2026-11-10 R1:即時監控串流每人上限 2 → 3
-- 工作項目:R1(需求方 2026-11-10 決定「提高到每人 3 條」;驗收報告 `docs/test-reports/2026-11-10-pa-live-uat.md` §3.1 項目 4、§4.4-2)
+- 工作項目:R1(需求方 2026-11-10 決定「提高到每人 3 條」;驗收報告 `docs/archive/test-reports/2026-11-10-pa-live-uat.md` §3.1 項目 4、§4.4-2)
 - 內容:`GET /v1/pa-live/stream` 每人(工號)同時串流上限由 2 改為 3(`LIVE_MAX_PER_USER`),同一人多個分頁或多台裝置不再互相擠掉;全系統上限 20 不變。串流驗證(`stream-test`,§3.1)每人 2 條、AI 串流每人 2 個 / 全系統 6 個都不變。OpenAPI 說明與 `x-gherkin`、`docs/API.md` §3.2 與錯誤代碼表、Gherkin 同步;`x-gherkin` 來源行號依新位置更新。
 - 檔案:`backend/src/modules/pa-live/live-routes.ts`、`backend/test/unit/pa-live-r1.test.ts`、`docs/API.md`、`docs/Gherkin/pa-live/realtime.feature`
 - 驗證:`npm run typecheck`、`npm test`(192 通過;測試改用預設值,3 條成功、第 4 條 429)、`npm run build`;`check-scenarios.mjs` 90 / 90
 
 ## 2026-11-09 R1:測試區收集器開關、CI 冒煙測試不再產生 401
-- 工作項目:R1(需求方 2026-11-09 決定「在測試區我想要有按鈕可以停用或開啟」;驗收報告 `docs/test-reports/2026-11-09-a1-r1-uat.md` §4.5;ARCHITECTURE D26)
+- 工作項目:R1(需求方 2026-11-09 決定「在測試區我想要有按鈕可以停用或開啟」;驗收報告 `docs/archive/test-reports/2026-11-09-a1-r1-uat.md` §4.5;ARCHITECTURE D26)
 - 內容:① `infra/redis` 新增 `collectorControl()`、`setCollectorControl()`(鍵 `netops:pa:control`,PA-LIVE-PLAN §4;`netops-api` 對 Redis 唯一的寫入)。② `PUT /v1/pa-live/collector-control`(`netops.pa-realtime.write`、`x-audit-level: body`;內容 `pollPaused` / `receivePaused` 至少一個;記錄「姓名(工號)」與時間,日誌記工號與要求);正式區(`GW_ENV=prod`)回 403 `NETOPS_PA_CONTROL_DISABLED`、`snapshot` 不讀控制鍵。③ `snapshot` 回 `control`;收集器狀態加 `poll.paused`、`receive.paused`、`counters.paused` 與 `state: paused`(有開的部分都暫停),暫停中的舊輪詢錯誤不算 `degraded`。④ `netops-pa`:`control.py` 每次輪詢前讀(暫停時不查 PA-560、清掉介面計數與舊錯誤)、每 5 秒(心跳)讀一次接收狀態(暫停時丟棄並計數 `paused`,HTTP 仍回 200);讀取失敗沿用上一次;正式區不讀;心跳加 `pollPaused`、`receivePaused`。⑤ `gateway-rbac.yaml` 新增按鈕 `netops.pa-live.manage`(→ `netops.pa-realtime.write`),只放進 `netops-admin`。⑥ CI `deploy-api-test` 的冒煙測試原本不帶 Token 打 `/v1/ping` 確認 401,每次部署都在 giga-observe 留一筆 401(驗收 §4.5 的來源);改打 `/healthz`(監控忽略),401 由單元測試涵蓋。
 - 檔案:`backend/src/{infra/redis/index.ts,modules/pa-live/{live-routes,service}.ts,openapi.ts,app.ts}`、`backend/test/{unit/pa-live-r1.test.ts,fixtures/fake-redis.ts,helpers.ts}`、`pa-collector/netops_pa/{control,keys,store,status,pipeline,poller,__main__}.py`、`pa-collector/tests/test_control.py`、`deploy/gateway-rbac.yaml`、`.gitlab-ci.yml`
 - 驗證:見 MR 描述(backend typecheck / test / build、pytest、check-scenarios)
@@ -260,14 +260,14 @@
 - 驗證:`npm test`(163 項通過;`ai.test.ts` 連跑 3 次、兩份完整測試同時跑都通過)
 
 ## 2026-11-09 A1-api:移除翻譯與整理筆記 API(決定不搬)
-- 工作項目:A1(`feature/a1-ai-api`;需求方 2026-11-09 依 `docs/AI-FEATURE-INVENTORY.md` 決定翻譯(#5)與整理筆記(#6)不搬,ARCHITECTURE D25)
+- 工作項目:A1(`feature/a1-ai-api`;需求方 2026-11-09 依 `docs/archive/AI-FEATURE-INVENTORY.md` 決定翻譯(#5)與整理筆記(#6)不搬,ARCHITECTURE D25)
 - 內容:拿掉 `POST /v1/ai/notes`(整理筆記,原本直接寫知識庫)與 `POST /v1/ai/translations`(翻譯)兩支路由與服務(`note`、`translate`、`checkTranslate`、記錄人檢查、分段上限常數);先合併 `fix/a1-core-trim`(核心拿掉 `translate.js`、`NOTE_PROMPT`、`parseJsonReply`)。權限不變:`netops.ai.use` 仍給分析與問答;`netops.kb.write` 仍給知識庫編輯、立即同步與外部 IP 學習;`gateway-rbac.yaml` 沒有只為這兩支 API 存在的節點,不需修改。測試:名額、全系統上限、用戶端斷線改用 AD 問答測(不需要 PA 資料),斷線測試改成確認同一人可以再問並完成(原本只驗 400,沒有真的證明名額歸還);新增「沒有這兩支 API(404)」。
 - 合併衝突:`feature/a1-ai-api` 合併 `fix/a1-core-trim` 時,本檔(修正紀錄)檔頭兩邊都新增紀錄而衝突;依工作區 AGENT §9.4 三筆都保留、依日期排序,由主討論串核准(2026-11-09)。程式檔沒有衝突。
 - 檔案:`backend/src/modules/ai/{service,routes,sse}.ts`、`backend/src/{app,openapi}.ts`、`backend/test/{unit/ai.test.ts,fixtures/fake-ai.ts}`、`docs/API.md` §2、§9、§10、`docs/Gherkin/{ai/ai.feature,README.md}`
 - 驗證:`npm run typecheck`、`npm test`(163 項通過;移除前 165 項:拿掉整理筆記、翻譯、翻譯驗證 3 項與核心的翻譯比對 1 項,新增「沒有這兩支 API」與核心的 `chatOnce` 比對各 1 項)、`npm run build`、`check-scenarios.mjs`(x-gherkin 70 個場景全部對應,0 個問題)
 
 ## 2026-11-09 A1-core:移除翻譯與整理筆記的核心(決定不搬)
-- 工作項目:A1(`fix/a1-core-trim`;需求方 2026-11-09 依 `docs/AI-FEATURE-INVENTORY.md` 決定翻譯(#5)與整理筆記(#6)不搬,ARCHITECTURE D25)
+- 工作項目:A1(`fix/a1-core-trim`;需求方 2026-11-09 依 `docs/archive/AI-FEATURE-INVENTORY.md` 決定翻譯(#5)與整理筆記(#6)不搬,ARCHITECTURE D25)
 - 內容:刪除 `modules/ai/core/translate.js`(語言清單、分段、翻譯提示);`ai/core/context.js` 拿掉整理筆記用的 `NOTE_PROMPT` 與 `parseJsonReply`;測試基準拿掉翻譯分段與 `NOTE_PROMPT` / `parseJsonReply` 的比對(其餘提示仍與舊版逐字比對),改加一項 `chatOnce` 請求內容與舊版相同(外部 IP 自動學習仍使用;審查建議)。`infra/llm` 的 `chatOnce` 保留(外部 IP 自動學習使用),只改註解。設定與 `.env.example` 的說明改為「AI 未設定回 409」(與 API 一致)。
 - 檔案:`backend/src/modules/ai/core/{context.js,translate.js(刪除)}`、`backend/src/infra/llm/index.ts`、`backend/src/config.ts`、`backend/.env.example`、`backend/test/unit/ai-core.test.ts`
 - 驗證:`npm run typecheck`、`npm test`(148 項通過;與移除前同為 148 項:拿掉翻譯分段的比對、新增 `chatOnce` 的比對)、`npm run build`;`code-reviewer`、`security-auditor` 審查(無必修)
@@ -312,7 +312,7 @@
 ## 2026-11-05 R1 部署:netops-redis、netops-pa 加入 Compose 與 CI(測試區)
 - 工作項目:R1、R0
 - 內容:`deploy/docker-compose.yml` 新增 `netops-redis`(redis:7.4-alpine,`maxmemory` 2 GB、`noeviction`、RDB 開 / AOF 關、named volume,只在 `internal: true` 的 `netops-internal` 網路,不對主機開 port)與 `netops-pa`(唯讀根目錄、tmpfs /tmp、cap_drop ALL、日誌輪替;port 51293 / 51294 只綁 WSL `127.0.0.1`;`PA_POLL_ENABLED` / `PA_RECEIVE_ENABLED` 預設 0);`netops-api` 加 `REDIS_URL` 與 `netops-internal` 網路。CI `deploy-api-test` 檢查機密、建置(`--pull`)並啟動兩個容器、確認 `noeviction`。新增 `deploy/host2-set-pa-secrets.sh`(Token 自動產生、API Key 隱藏輸入,可先留空)。新增 `docs/PA-FORWARDING-SPEC.md`(給網通:唯讀角色與 API Key、HTTP / Syslog Server Profile、各類型 payload 欄位對應、Log Forwarding Profile;附錄 F 主機端 portproxy、防火牆、開啟步驟)。
-- 檔案:`deploy/docker-compose.yml`、`.gitlab-ci.yml`、`deploy/host2-set-pa-secrets.sh`、`deploy/test.env.example`、`docs/PA-FORWARDING-SPEC.md`、`docs/PA-LIVE-PLAN.md` §9
+- 檔案:`deploy/docker-compose.yml`、`.gitlab-ci.yml`、`deploy/host2-set-pa-secrets.sh`、`deploy/test.env.example`、`docs/PA-FORWARDING-SPEC.md`、`docs/archive/PA-LIVE-PLAN.md` §9
 - 依 `security-auditor` 審查修正:Compose 帶入憑證設定(`/srv/giganexus/netops-pa-tls` 唯讀掛載,`PA_CA_FILE`、`PA_TLS_*`、`PA_RECEIVE_PLAINTEXT`)、Redis `cap_drop` 與 `stop_grace_period`、CI 先建置 netops-pa 並檢查 AOF / RDB / maxmemory、腳本 trap 順序、規格的 API Key 產生指令(密碼從標準輸入、驗證憑證)、Syslog 安全限制與主機 3 防火牆注意事項(附錄 F.4.1)、手動重建改用 CI 映像。
 - 驗證:`docker compose -f deploy/docker-compose.yml config` 通過(本機無 Docker daemon,未實際啟動;CI 部署時驗證);`.gitlab-ci.yml` 以 YAML 解析器確認
 - 2026-11-09 補充(準備接真的 PA-560):`docs/PA-FORWARDING-SPEC.md` 加入管理介面 Permitted IP Addresses(A.0)、憑證 SAN 規則(用 IP 連線時 SAN 要有該 IP)、附錄 F.4 改為先查憑證 SAN 再用 `python -m netops_pa check` 檢查後才打開輪詢、新增 G 節「請網通回覆的資訊」清單
@@ -331,7 +331,7 @@
 - 驗證:`npm run typecheck`、`npm test`(125 項通過,新增 7 項)、`npm run build`;以本機假 Gateway 跑 `sse-probe.mjs`(心跳縮短)確認主動斷線後以 Last-Event-ID 重連;另以 BFF 使用的 undici 8.11.2 確認 `bodyTimeout` 是資料塊之間的閒置時間
 
 ## 2026-11-05 D1 驗收修正:測試區 FTP_LOG_DIR、FTP 清單不列系統資料夾、知識庫備份 healthcheck
-- 工作項目:D1(驗收報告 `docs/test-reports/2026-11-05-d1-uat-pending.md` §3.1、§4.1、§5.4)
+- 工作項目:D1(驗收報告 `docs/archive/test-reports/2026-11-05-d1-uat-pending.md` §3.1、§4.1、§5.4)
 - 內容:① 測試區 TRAFFIC 在 FTP `/my-data`,`FTP_LOG_DIR` 沒設定(預設 `/`)時永遠無法分析;依需求方決定寫進部署設定:`.gitlab-ci.yml` `deploy-api-test` 加 `FTP_LOG_DIR: /my-data`(Compose 以 shell 環境變數優先,蓋過主機 `netops.env`)。compose 本身不寫值(正式區共用);正式區的值寫進 IMPL-PLAN D2 待確認。② `infra/ftp` 的列目錄不回 `$RECYCLE.BIN`、`System Volume Information`(不分大小寫;`isSystemEntry`),PA 瀏覽、同步與 AD 清單共用。只過濾清單,不擋路徑。③ `netops-kb-backup` 加 healthcheck:`/backup/LAST_RESULT` 26 小時內更新過且為 OK(FAIL、NAS 未掛載不寫結果、超過一天沒備份都會 unhealthy);interval 30 秒、start_period 5 分。CI 的 `up -d --wait` 會等 healthy,備份失敗時 `deploy-api-test` 失敗。
 - 檔案:`.gitlab-ci.yml`、`deploy/docker-compose.yml`、`deploy/test.env.example`、`backend/src/infra/ftp/index.ts`(`toEntries`)、`backend/src/modules/ftp/routes.ts`(x-gherkin)、`backend/test/unit/ftp.test.ts`、`docs/API.md` §5、`docs/Gherkin/ftp/*.feature`
 - 驗證:`npm run typecheck`、`npm test`(118 項通過,新增 2 項)、`npm run build`;`check-scenarios.mjs` 無問題(順帶修正既有的來源行號);healthcheck 指令以本機 shell 驗證 6 種情況(alpine busybox 的 `find -mmin` 未在容器內實測,合併後看 CI)

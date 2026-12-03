@@ -1,6 +1,6 @@
 # 戰情室畫面交接(給 Gemini,WR-5)
 
-> 計畫:[`WARROOM-PLAN.md`](WARROOM-PLAN.md)。樣稿(定稿 v5):[`mockups/warroom-v5.html`](mockups/warroom-v5.html),用瀏覽器直接開。
+> 計畫:[`WARROOM-PLAN.md`](WARROOM-PLAN.md)。樣稿(定稿 v5):[`mockups/warroom-v5.html`](../mockups/warroom-v5.html),用瀏覽器直接開。
 > 你負責 **頁面與元件**;資料、狀態、權限一律用 Claude 寫好的 composable,不自行 fetch、不自寫權限判斷(`AGENT.md`「AI 分工」)。
 
 ## 1. 分支

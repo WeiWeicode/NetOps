@@ -150,7 +150,7 @@ docker start "$ING"
 ## 7. AD-2:Agent 試裝與實測(測試 VM、GSMC-DC1)
 
 > 對象:需求方(自己遠端安裝)。**AI 不執行本節指令**。前提:AD-1(!184)與 AD-2 都已合併 develop、測試區 `netops-ad-receiver` 正常(§2 第 6 步)。
-> 依據:`docs/AD-AGENT-PLAN.md` §3、§8 AD-2 完成標準。結果填進 `docs/test-reports/2026-11-23-ad-2.md` 的「DC 實測」欄(或另開 `docs/test-reports/<日期>-ad-2-dc.md`)。
+> 依據:`docs/AD-AGENT-PLAN.md` §3、§8 AD-2 完成標準。結果填進 `docs/archive/test-reports/2026-11-23-ad-2.md` 的「DC 實測」欄(或另開 `docs/test-reports/<日期>-ad-2-dc.md`)。
 > **清除 Security Log 只在主機 2 的 Hyper-V 測試 VM 做,不在 GSMC-DC1 上清除**(需求方 2026-11-23)。
 
 ### 7.0 共用:取得執行檔與雜湊

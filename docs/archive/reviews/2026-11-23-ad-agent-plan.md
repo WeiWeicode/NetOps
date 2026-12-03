@@ -3,7 +3,7 @@
 - **審查對象**:`docs/AD-AGENT-PLAN.md`(commit `2ed73da`,MR !176,Gemini 撰寫)
 - **審查者**:Claude(需求方 2026-11-23 指定)
 - **狀態**:!176 已於 2026-11-23 合併 develop 並隨 !181 進 main;本紀錄是事後審查,修正請另開 MR 改計畫書。
-- **核對方式**:對照 `origin/develop` 的程式與文件(`scripts/dc/ADLog-FtpBackup-3.ps1`、`backend/src/modules/ad/`、`backend/src/ingest/`、`pa-collector/netops_pa/receiver_http.py`、`deploy/docker-compose.yml`、`deploy/gateway-rbac.yaml`、`docs/VIZ-RULES-DESIGN.md`、`docs/IMPL-PLAN.md`)。沒有在 DC 上實測。
+- **核對方式**:對照 `origin/develop` 的程式與文件(`scripts/dc/ADLog-FtpBackup-3.ps1`、`backend/src/modules/ad/`、`backend/src/ingest/`、`pa-collector/netops_pa/receiver_http.py`、`deploy/docker-compose.yml`、`deploy/gateway-rbac.yaml`、`docs/archive/VIZ-RULES-DESIGN.md`、`docs/IMPL-PLAN.md`)。沒有在 DC 上實測。
 
 ## 結論
 

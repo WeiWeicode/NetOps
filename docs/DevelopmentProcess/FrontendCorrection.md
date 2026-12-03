@@ -3,7 +3,7 @@
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
 ## 2026-11-24 AD 測試區驗收修正(防火牆 FTP 頁移除 AD 列、ftp 來源隱藏 AD 徽章)
-- 工作項目:AD 測試區驗收修正(`docs/test-reports/2026-11-24-ad-acceptance.md` §3、§5;Gemini 修正,待 Claude 審查)
+- 工作項目:AD 測試區驗收修正(`docs/archive/test-reports/2026-11-24-ad-acceptance.md` §3、§5;Gemini 修正,待 Claude 審查)
 - 內容:
   - 防火牆 › FTP Log 檔案頁(`/netops/firewall/files`):`dailyCategories` 與 `DailySyncCard` 新增 `exclude` 屬性,防火牆頁傳入 `:exclude="['ad']"` 移除「每日自動同步」表格的「AD 事件」列與副標字樣;後端不動,AD 頁(`only: ['ad']`)不受影響。
   - AD › Log 明細查詢(`Search.vue`):回應頂層 `source === 'ftp'` 時不顯示「資料來源」欄與「即時 / FTP 補寫」徽章(表格與明細彈窗皆隱藏);`clickhouse` 來源照舊顯示。
@@ -11,7 +11,7 @@
 - 驗證:`frontend/` `npm run typecheck`、`npm test`(47 檔 / 379 通過 / 0 失敗)、`npm run build` 通過
 
 ## 2026-11-24 AD-3 前端 Claude 審查修正(!189)
-- 工作項目:AD-3 前端審查修正(`docs/reviews/2026-11-24-ad-gemini-fix-fe-ad6.md` !189 M1–M2、Low 1–6)
+- 工作項目:AD-3 前端審查修正(`docs/archive/reviews/2026-11-24-ad-gemini-fix-fe-ad6.md` !189 M1–M2、Low 1–6)
 - 內容:
   - M1 / Low 1(`adReconcile.ts`、`ReconCard.vue`):載入時已完成的補漏工作只顯示結果不打 `POST /ad/reconciliations`,僅本頁觀察到 `queued` / `running` → `done` 且 `day` 非空才自動重新對帳;自動重新對帳失敗寫入 `dayError` 顯示於該日(不再 `.catch(() => undefined)` 吞掉);輪詢加上進行中與序號保護防重疊請求。
   - M2(`ad3.mount.test.ts`):補齊匯出 422(`NETOPS_EXPORT_TOO_LARGE`)與補漏 409 三種錯誤碼(`NETOPS_RECON_PENDING` / `NETOPS_BACKFILL_NOTHING` / `NETOPS_BACKFILL_BUSY`)的錯誤碼與顯示文字斷言。
@@ -19,8 +19,8 @@
   - Low 3(`GSourceBadge.vue`、`viz-types.ts`、`Search.vue`):新增 `live` 屬性(表格列傳 `false` 不建立 `role="status"` live region)、FTP 補寫改用獨立 `.is-ftp` 樣式並同步 `GSourceBadgeProps`。
   - Low 4(`Search.vue`、`adEvents.ts`):`collectDcOptions` 納入目前 `form.computer`,網址帶入未知 DC 不再顯示空白。
   - Low 5(`adEvents.ts`):`isClickHouseUnavailable` 改以 `code === 'NETOPS_CLICKHOUSE_UNAVAILABLE'` 判斷,避免誤判其他 503。
-  - Low 6(`docs/test-reports/2026-11-24-ad-3-frontend.md`):刪除暫時字句並更新測試數。
-- 檔案:`frontend/src/{composables/adReconcile.ts,composables/adEvents.ts,pages/ad/ReconCard.vue,pages/ad/Events.vue,pages/ad/Search.vue,ui/components/GSourceBadge.vue,ui/charts/viz-types.ts}`、`frontend/test/{ad3.test.ts,ad3.mount.test.ts}`、`docs/test-reports/2026-11-24-ad-3-frontend.md`
+  - Low 6(`docs/archive/test-reports/2026-11-24-ad-3-frontend.md`):刪除暫時字句並更新測試數。
+- 檔案:`frontend/src/{composables/adReconcile.ts,composables/adEvents.ts,pages/ad/ReconCard.vue,pages/ad/Events.vue,pages/ad/Search.vue,ui/components/GSourceBadge.vue,ui/charts/viz-types.ts}`、`frontend/test/{ad3.test.ts,ad3.mount.test.ts}`、`docs/archive/test-reports/2026-11-24-ad-3-frontend.md`
 - 驗證:`frontend/` `npm run typecheck`、`npm test`(47 檔 / 374 通過 / 0 失敗)、`npm run build` 通過
 
 ## 2026-11-24 AD-3 前端畫面(DC Agent 即時狀態列、總覽 IP 名稱、明細 DC / 名稱篩選、ClickHouse 對帳與補漏)
@@ -33,7 +33,7 @@
   - `composables/adReconcile.ts` + `pages/ad/ReconCard.vue` + `pages/ad/Files.vue`:新增「ClickHouse 對帳與補漏」卡片(展開 DC × 記錄、`UI.adFilesManage` 控制立即對帳與補漏、2 秒工作輪詢隱藏停止並保留本頁工作結果、`waitingAgent` / `ambiguous` 說明、409 / 424 錯誤提示、503 不影響原 FTP 檔案清單)。
   - `mock/ad.ts`:補齊本機 `MOCK=admin` 的 AD-3 假資料。
 - 檔案:`frontend/src/{api/ad.ts,composables/adAgents.ts,composables/adEvents.ts,composables/adReconcile.ts,pages/ad/AgentBar.vue,pages/ad/Events.vue,pages/ad/Search.vue,pages/ad/ReconCard.vue,pages/ad/Files.vue,ui/components/GSourceBadge.vue}`、`frontend/mock/ad.ts`、`frontend/test/{ad3.test.ts,ad3.mount.test.ts}`
-- 驗證:見 `docs/test-reports/2026-11-24-ad-3-frontend.md`(`vue-tsc`、`vitest` 47 檔 372 通過、`vite build` 通過、本機 dev server 四畫面實機截圖 0 console error)
+- 驗證:見 `docs/archive/test-reports/2026-11-24-ad-3-frontend.md`(`vue-tsc`、`vitest` 47 檔 372 通過、`vite build` 通過、本機 dev server 四畫面實機截圖 0 console error)
 
 ## 2026-11-23 Log 明細查詢與戰情室點規則名稱開安全規則抽屜
 - 內容:Log 明細查詢的規則欄與明細對話框「規則內容」按鈕、戰情室 Traffic Log 表規則欄、即時排行抽屜的規則排行,都可點開同一個 `PolicyRuleDrawer`;沿用 `usePolicyRuleDrawer`:沒有 `netops.pa-policy.read` 或 PA 兩條內建預設規則(intrazone / interzone-default)只顯示純文字;找不到規則或沒有快照時不開抽屜,以提示顯示原因(需求方 2026-11-23 決定,與威脅特徵碼頁一致);Log 明細的明細對話框在規則抽屜開啟後才關。安全事件、時段明細抽屜不顯示規則名稱,未接。流量總覽的阻擋規則 / 規則命中排行維持跳 Log 明細查詢。
@@ -46,7 +46,7 @@
 - 驗證:新增掛載測試;需求方測試區自測正常
 
 ## 2026-11-20 威脅特徵碼前端(TS-2 邏輯、TS-3、TS-4、ts-fix-1)
-- 工作項目:TS-2 前端邏輯、TS-3、TS-4、ts-fix-1(`docs/THREAT-SIGNATURE-PLAN.md`;全部由 Gemini 撰寫、Claude 審查)
+- 工作項目:TS-2 前端邏輯、TS-3、TS-4、ts-fix-1(`docs/archive/THREAT-SIGNATURE-PLAN.md`;全部由 Gemini 撰寫、Claude 審查)
 - 內容:`api/paSignature.ts`、`composables/usePaSignature.ts`(清單、版本、命中、覆蓋、AI、`isDiffUnavailable` 等 `rebuilt` 判斷)、`usePaSignatureDrawer.ts`;頁面 `pages/firewall/Signatures.vue`(`/firewall/signatures`,五分頁:清單、版本差異、命中比對、規則覆蓋、AI 摘要)、`components/signatures/*`、`components/warroom/NewSignatureHitsBar.vue`;`SignatureDrawer` 由 `Live.vue`、`Events.vue`、`Search.vue`、`SliceDrawer.vue` 開啟;`useWarroom.ts` 的 `mergeNewSignatureHits`;`firstVersion` 為 `null` 顯示「未知」、`rebuilt` 顯示「這一版差異無法計算」、`since` 顯示「自 YYYY-MM-DD 起統計」;IP 名稱只依後端回傳與 `netops.ip-name.read`;ts-fix-1:查無抽屜顯示近 30 天命中。
 - 檔案:`frontend/src/{api/paSignature.ts,composables/usePaSignature*.ts,pages/firewall/Signatures.vue,components/signatures/,components/warroom/NewSignatureHitsBar.vue}`(!166、!168、!169、!172)
 - 驗證:frontend `typecheck`、`build`、`npm test` 44 檔 346 通過(含 `paSignature.mount.test.ts`、`paSignatureDrawer.test.ts`)
@@ -64,21 +64,21 @@
 - 驗證:`warroom.test.ts`、`warroom.mount.test.ts`;測試區真實流量與效能回歸未做(需求方不驗收)
 
 ## 2026-11-18 網段設定 × IP 對照表搭配前端邏輯(SG-4)
-- 工作項目:SG-4(`docs/SEGMENT-SETTINGS-PLAN.md` §3、§6 Q3、Q4)
+- 工作項目:SG-4(`docs/archive/SEGMENT-SETTINGS-PLAN.md` §3、§6 Q3、Q4)
 - 內容:`composables/useSegmentPairing.ts`:名稱快取(只有 `netops.ip-name.read` 才查,只放記憶體)、A `useUnmatchedAssist`(未分類 IP 名稱、加入網段、建 /24)、B `useIpNameCidrImport`(對照表 CIDR 列匯入,同名稱併成一個網段、標出已涵蓋)、C `useSegmentLookup`(IP 對照表所屬網段,範例設定不顯示)、D `useSegmentDeviceNames`(戰情室 Top 內部 IP 設備名稱);`api/ipNames.ts` 加 `lookup`、`api/warroom.ts` 加 `topIps`。畫面交 Gemini。
 - 檔案:上列與 `frontend/test/segmentPairing.test.ts`
 - 驗證:`test/segmentPairing.test.ts` 7 項;全套見 MR
 
 ## 2026-11-18 網段設定前端邏輯層(SG-2)
-- 工作項目:SG-2(`docs/SEGMENT-SETTINGS-PLAN.md` §2、§4)
+- 工作項目:SG-2(`docs/archive/SEGMENT-SETTINGS-PLAN.md` §2、§4)
 - 內容:`api/segments.ts`(GET/PUT/預覽);`composables/segmentRules.ts`(CIDR / id / 重疊驗證,欄位路徑同後端;匯入匯出 JSON;最長前綴對照);`composables/useSegmentSettings.ts`(載入、草稿、即時驗證、預覽、儲存、版本衝突、匯入匯出);`composables/segmentsMock.ts`(記憶體假後端,可模擬衝突);權限代碼 `NETOPS.segmentPage`、`UI.segmentWrite`、`API.segmentRead/Write`;路由 `/netops/settings/segments`(暫時頁,畫面 SG-3 交 Gemini)。
 - 檔案:上列與 `frontend/src/router.ts`、`frontend/src/api/perms.ts`、`frontend/src/pages/settings/Segments.vue`、`frontend/test/segments.test.ts`
 - 驗證:`test/segments.test.ts` 10 項;全套見 MR
 
 ## 2026-11-17 戰情室 Log 表 IP 名稱單行
 - 工作項目:WR 複測(!123 上線後)
-- 內容:測試區複測發現有 IP 對照名稱的列高 48px(GIpLabel 在 150px 欄寬時名稱換行),虛擬捲動以固定列高 25 計算位置會偏。`TrafficLogTable.vue` 在表內把 GIpLabel 改為不換行、名稱行高 18px、超出省略;共用元件不動。同時補 `docs/WARROOM-PLAN.md` §7(流暢度改善總結、量測、回歸方法、未處理項目)與 HANDOFF。
-- 檔案:`frontend/src/components/warroom/TrafficLogTable.vue`、`docs/WARROOM-PLAN.md`、`docs/HANDOFF.md`
+- 內容:測試區複測發現有 IP 對照名稱的列高 48px(GIpLabel 在 150px 欄寬時名稱換行),虛擬捲動以固定列高 25 計算位置會偏。`TrafficLogTable.vue` 在表內把 GIpLabel 改為不換行、名稱行高 18px、超出省略;共用元件不動。同時補 `docs/archive/WARROOM-PLAN.md` §7(流暢度改善總結、量測、回歸方法、未處理項目)與 HANDOFF。
+- 檔案:`frontend/src/components/warroom/TrafficLogTable.vue`、`docs/archive/WARROOM-PLAN.md`、`docs/HANDOFF.md`
 - 驗證:typecheck、`npm test`(251 通過);測試區頁面暫時注入同樣 CSS 量測,13 列有名稱全部 25px。!123 測試區複測:Canvas 2.4 / p95 3.9ms、71 fps、20 秒長任務 0、未降級
 
 ## 2026-11-17 戰情室 Log 表虛擬捲動、Log / 事件 / 高風險可收摺、核心避開上下框
@@ -140,7 +140,7 @@
   - 程式碼審查:`useSlice` 內部的 `run` 先同步換掉 `query` 再取消舊工作(連點同一個 chip 取消不會被吞掉);`Search.vue` 的未套用提示改 `computed`。
   - C8 mock `sliceResult`:`type=threat` 的明細列補 `severity`、`name`(依 API 欄位名,不用 `threatName`),並依 `severity` 篩選摘要、排行與明細;`mock/viz.ts` 轉送 `severity`。
   - C9 `viz.mount.test.ts`:`null` 格按 Enter 不發 `select`、年視圖直式座標、AD 異常按鈕 / Tab 不存在;新增抽屜 C3 / C4 / C7 掛載測試;`viz.test.ts` 新增 `summary`、`setSeverity`、`searchTarget` 測試,AD 停用測試改成選項不存在。
-- 檔案:`frontend/src/composables/useSlice.ts`、`useHeatmap.ts`、`src/api/slice.ts`、`src/components/SliceDrawer.vue`、`src/pages/firewall/Heatmap.vue`、`Insight.vue`(註解)、`Search.vue`、`mock/fixtures/viz.ts`、`mock/viz.ts`、`test/viz.test.ts`、`test/viz.mount.test.ts`、`docs/VIZ-RULES-DESIGN.md` §6
+- 檔案:`frontend/src/composables/useSlice.ts`、`useHeatmap.ts`、`src/api/slice.ts`、`src/components/SliceDrawer.vue`、`src/pages/firewall/Heatmap.vue`、`Insight.vue`(註解)、`Search.vue`、`mock/fixtures/viz.ts`、`mock/viz.ts`、`test/viz.test.ts`、`test/viz.mount.test.ts`、`docs/archive/VIZ-RULES-DESIGN.md` §6
 - 驗證:`npm run typecheck`、`npm test`、`npm run build` 通過(數字見 MR)
 
 ## 2026-11-13 前端部署建置失敗:假資料產生器移出 test/、CI 加建置內容檢查
@@ -165,9 +165,9 @@
 - 驗證:`npm run typecheck`、`npm test`(146 通過)、`npm run build`;`MOCK=admin` 瀏覽器:雙擊下鑽到日視圖、單擊開抽屜、Esc 關閉後焦點回到格子、背景捲動鎖;年視圖 368 格沒有重疊;分析儀表板 375px `scrollWidth` = 375
 
 ## 2026-11-12 V-b2 熱力圖、時段明細抽屜、分析儀表板與 9 個圖表元件(Gemini)
-- 工作項目:V-b2(`docs/HANDOFF-GEMINI-VIZ.md` §1–§8;VIZ-RULES-DESIGN §3–§6)
-- 內容:① `ui/styles/tokens.css`:補齊並調校明亮 / 黑暗 × 玻璃 / 扁平 4 組主題的 `--heat-empty`、`--heat-traffic-1..4`、`--heat-deny-1..4`、`--heat-threat-1..4`、`--heat-ad-1..4`、`--glow-critical`、`--glow-high`、`--badge-hot`、`--badge-cold`,色塊與相鄰背景對比 ≥ 3.4:1、徽章文字對比 ≥ 6.3:1。② `ui/components/GSourceBadge.vue`(⚡ 即時熱資料 / 🧊 歷史冷歸檔 / mixed)、`ui/components/GDrawer.vue`(右側 200ms 滑出、Esc 關閉、Tab 焦點鎖定、關閉後焦點回到觸發鈕)。③ `ui/charts/GHeatmap.vue`:GitHub 風格 CSS Grid 熱力圖(年 53×7 / 月 31×24 / 日 12×24)、`v === null` 斜線底紋區分 `0`、`partial` 缺口標記、鍵盤方向鍵移動焦點與 Enter 選取 / Shift+Enter 下鑽、毛玻璃 tooltip(Top 1 IP 標「約」)、觸控裝置兩段點擊、初次載入與換粒度 stagger ≤ 600ms(`prefers-reduced-motion` 自動停用)。④ `components/SliceDrawer.vue`:熱力圖與儀表板共用的時段明細抽屜,支援冷資料掃描線過場、202 背景工作輪詢與取消、429 忙碌倒數重試、409/404 冷歸檔未提供中性提示並保留熱力圖格彙總、503 danger 錯誤、Top 10 排行與 200 列明細表(C5 前隱藏即時連線查詢鈕)。⑤ 9 個圖表元件(`ui/charts/{GTrendDualAxis,GSankey,GTopBars,GAppShare,GAllowDeny,GSeverityCards,GThreatTimeline,GWorldMap,GTopCompare}.vue`):內部皆透過 `GEChart` 渲染(不頂層 import ECharts),自訂 tooltip HTML 一律跳脫,支援流光 / count-up / 嚴重度呼吸光暈動效與 `prefers-reduced-motion`。⑥ `pages/firewall/{Heatmap,Insight}.vue`:完整熱力圖與分析儀表板頁面(含 AD 指標與 AD Tab 停用標示「AD 階段開放」、日視圖 422 保留期限提示、每個圖表的「看表格」無障礙切換、429 忙碌倒數自動重試、點擊聯動開啟 `SliceDrawer`)。⑦ 元件掛載測試 `test/viz.mount.test.ts` 與測試報告 `docs/test-reports/2026-11-12-viz-b2.md`。
-- 檔案:`frontend/src/ui/styles/tokens.css`、`frontend/src/ui/components/{GDrawer,GSourceBadge}.vue`、`frontend/src/ui/charts/{GHeatmap,GTrendDualAxis,GSankey,GTopBars,GAppShare,GAllowDeny,GSeverityCards,GThreatTimeline,GWorldMap,GTopCompare}.vue`、`frontend/src/components/SliceDrawer.vue`、`frontend/src/pages/firewall/{Heatmap,Insight}.vue`、`frontend/test/viz.mount.test.ts`、`docs/PROJECT-MAP.md`、`docs/test-reports/2026-11-12-viz-b2.md`
+- 工作項目:V-b2(`docs/archive/HANDOFF-GEMINI-VIZ.md` §1–§8;VIZ-RULES-DESIGN §3–§6)
+- 內容:① `ui/styles/tokens.css`:補齊並調校明亮 / 黑暗 × 玻璃 / 扁平 4 組主題的 `--heat-empty`、`--heat-traffic-1..4`、`--heat-deny-1..4`、`--heat-threat-1..4`、`--heat-ad-1..4`、`--glow-critical`、`--glow-high`、`--badge-hot`、`--badge-cold`,色塊與相鄰背景對比 ≥ 3.4:1、徽章文字對比 ≥ 6.3:1。② `ui/components/GSourceBadge.vue`(⚡ 即時熱資料 / 🧊 歷史冷歸檔 / mixed)、`ui/components/GDrawer.vue`(右側 200ms 滑出、Esc 關閉、Tab 焦點鎖定、關閉後焦點回到觸發鈕)。③ `ui/charts/GHeatmap.vue`:GitHub 風格 CSS Grid 熱力圖(年 53×7 / 月 31×24 / 日 12×24)、`v === null` 斜線底紋區分 `0`、`partial` 缺口標記、鍵盤方向鍵移動焦點與 Enter 選取 / Shift+Enter 下鑽、毛玻璃 tooltip(Top 1 IP 標「約」)、觸控裝置兩段點擊、初次載入與換粒度 stagger ≤ 600ms(`prefers-reduced-motion` 自動停用)。④ `components/SliceDrawer.vue`:熱力圖與儀表板共用的時段明細抽屜,支援冷資料掃描線過場、202 背景工作輪詢與取消、429 忙碌倒數重試、409/404 冷歸檔未提供中性提示並保留熱力圖格彙總、503 danger 錯誤、Top 10 排行與 200 列明細表(C5 前隱藏即時連線查詢鈕)。⑤ 9 個圖表元件(`ui/charts/{GTrendDualAxis,GSankey,GTopBars,GAppShare,GAllowDeny,GSeverityCards,GThreatTimeline,GWorldMap,GTopCompare}.vue`):內部皆透過 `GEChart` 渲染(不頂層 import ECharts),自訂 tooltip HTML 一律跳脫,支援流光 / count-up / 嚴重度呼吸光暈動效與 `prefers-reduced-motion`。⑥ `pages/firewall/{Heatmap,Insight}.vue`:完整熱力圖與分析儀表板頁面(含 AD 指標與 AD Tab 停用標示「AD 階段開放」、日視圖 422 保留期限提示、每個圖表的「看表格」無障礙切換、429 忙碌倒數自動重試、點擊聯動開啟 `SliceDrawer`)。⑦ 元件掛載測試 `test/viz.mount.test.ts` 與測試報告 `docs/archive/test-reports/2026-11-12-viz-b2.md`。
+- 檔案:`frontend/src/ui/styles/tokens.css`、`frontend/src/ui/components/{GDrawer,GSourceBadge}.vue`、`frontend/src/ui/charts/{GHeatmap,GTrendDualAxis,GSankey,GTopBars,GAppShare,GAllowDeny,GSeverityCards,GThreatTimeline,GWorldMap,GTopCompare}.vue`、`frontend/src/components/SliceDrawer.vue`、`frontend/src/pages/firewall/{Heatmap,Insight}.vue`、`frontend/test/viz.mount.test.ts`、`docs/PROJECT-MAP.md`、`docs/archive/test-reports/2026-11-12-viz-b2.md`
 - 驗證:`npm run typecheck`、`npm test`(21 檔 144 項通過,新增 `viz.mount.test.ts` 9 項)、`npm run build` 通過(ECharts 維持獨立 lazy chunk `echarts-*.js`,未進入首頁 `index-*.js`)
 
 ## 2026-11-12 V-b1 熱力圖 / 儀表板前端邏輯層與元件介面
@@ -191,25 +191,25 @@
 - 驗證:合併部署後在測試區頁面實測是否卡頓(見 MR 重驗步驟)
 
 ## 2026-11-10 R1:威脅類即時 log 新增「來源 Port」欄
-- 工作項目:R1(驗收報告 `docs/test-reports/2026-11-10-pa-live-uat.md` §3.6、§7-3)
+- 工作項目:R1(驗收報告 `docs/archive/test-reports/2026-11-10-pa-live-uat.md` §3.6、§7-3)
 - 內容:`Live.vue` 威脅、URL 過濾、資料過濾、WildFire 的即時 log 表格在「目的」後新增「來源 Port」欄(手機寬度隱藏,同「規則」欄做法);缺值或 0 顯示「—」(PA 的 HTTP Payload 還沒加 `sport` 變數時)。TRAFFIC 欄位不變。
 - 檔案:`frontend/src/pages/firewall/Live.vue`、`frontend/test/live.mount.test.ts`
 - 驗證:`npm run typecheck`、`npm test`(116 通過,新增來源 Port 欄測試)、`npm run build`
 
 ## 2026-11-10 R1:即時監控驗收修正(排行切換、log 暫停、介面流量、URL 類別、串流 401)
-- 工作項目:R1(驗收報告 `docs/test-reports/2026-11-10-pa-live-uat.md` §4.1、§4.4-1、§4.4-3、§4.4-4、§7-5)
+- 工作項目:R1(驗收報告 `docs/archive/test-reports/2026-11-10-pa-live-uat.md` §4.1、§4.4-1、§4.4-3、§4.4-4、§7-5)
 - 內容:① `Live.vue` 兩處 `<template #extra>` 改 `#actions`(`GCard` 沒有 `extra` 插槽),即時排行的「類型」下拉、「5 / 15 / 60 分鐘」切換與即時 log 的「暫停 / 繼續」才會顯示。② 介面流量:新增 `interfaceView()`,輪詢暫停時顯示「停止更新(輪詢暫停,介面計數已清除)」,快照過期時顯示「停止更新(沒有 60 秒內的資料)」,不再顯示最後一輪的值、也不會整張卡片消失;輪詢沒開又沒資料才不顯示。③ URL 過濾的即時 log 不顯示「名稱」欄(URL Filtering 的 threatid 固定 9999,只會顯示 `9999(9999)`),改顯示「URL 類別」(`category`,收集器已寫入;只改前端欄位,API 不變)。④ 串流重連 401:`EventSource` 不經 web-kit,登入逾時不會自己換發;探測到 401 時先呼叫 web-kit `refreshSession()`(`api/gateway.ts` 轉出,web-kit 不用改),成功立即重連,失敗 `redirectToLogin()`;連線成功前只換發一次,之後仍 401 照一般錯誤 10 秒起退避;非 401 才呼叫 `snapshot` 更新設備狀態(原本與探測同時送)。⑤ 測試:新增 devDependencies `@vue/test-utils` 2.5.1、`happy-dom` 21.0.4(掛載元件需要 DOM;只用在測試,不進建置);`test/live.mount.test.ts` 掛載即時監控頁(API、EventSource 用假資料)檢查排行切換與暫停鈕真的有渲染、接收未啟用時排行與 log 的說明文字、輪詢暫停的介面流量、URL 類別欄;`test/slots.test.ts` 解析全部 `.vue`,檢查對共用元件用的 `<template #名稱>` 都是該元件宣告的插槽;`test/paLiveStream.test.ts` 測 401 換發、換發失敗導向登入、換發後仍 401 不無限重連、換發等待中換類型不殘留重連、429 不換發,與 `interfaceView`;使用者換類型或篩選時也重設換發旗標。
 - 檔案:`frontend/src/{pages/firewall/Live.vue,composables/paLive.ts,api/gateway.ts}`、`frontend/test/{live.mount,slots,paLiveStream}.test.ts`、`frontend/package.json`、`frontend/package-lock.json`
 - 驗證:`npm run typecheck`、`npm test`(18 檔 115 個通過,原 98)、`npm run build` 通過;把 `#actions` 暫時改回 `#extra` 時掛載測試 2 個、插槽檢查 1 個失敗(列出 `Live.vue:381`、`:414`)
 
 ## 2026-11-09 R1:即時監控驗收修正與測試區收集器開關
-- 工作項目:R1(驗收報告 `docs/test-reports/2026-11-09-a1-r1-uat.md` §4.4、§6-5、§7.4;需求方 2026-11-09 決定)
+- 工作項目:R1(驗收報告 `docs/archive/test-reports/2026-11-09-a1-r1-uat.md` §4.4、§6-5、§7.4;需求方 2026-11-09 決定)
 - 內容:① 頁首「收集器」區分開顯示輪詢(輪詢中 / 輪詢失敗 / 輪詢暫停 / 輪詢未啟用 / 停止更新)與接收(接收中 / 接收暫停 / 接收未啟用 / 停止更新),並說明設備狀態來自輪詢、排行與即時 log 來自接收端點。② 接收未啟用或暫停時,排行與即時 log 寫「接收端點未啟用,沒有 log 來源」/「接收已暫停…」,不再寫「收集器有在運作,這段期間沒有收到這種 log」。③ 設備狀態上方顯示「設備狀態最後更新」(快照 `time` 最新者)。④ 串流非 200 時用 `fetch` 查狀態碼(立即中斷):429 顯示「串流連線數已達上限,請關閉其他即時監控分頁」並以 30 秒起倍增到 5 分鐘重試,404 `ROUTE_NOT_FOUND` 顯示「功能尚未啟用(路由未發佈)」,其他 10 秒起倍增到 2 分鐘;收到 `open` 歸零。⑤ `describeError` 遇 `ROUTE_NOT_FOUND` 一律顯示「功能尚未啟用(路由未發佈)」(AI、知識庫等全站)。⑥ 測試區開關:有 `UI.paLiveManage` 且 `control.available` 時顯示「輪詢:開啟 / 停用」「接收:開啟 / 停用」;總開關關閉的那一個停用並說明原因;顯示最後操作人與時間。⑦ 假 Gateway:`MOCK_PA_LIVE=poll-only`(測試區現況)、開關 API、`MOCK_PA_LIVE_STREAM=busy|no-route`。
 - 檔案:`frontend/src/{api/{paLive,gateway,perms}.ts,composables/paLive.ts,pages/firewall/Live.vue}`、`frontend/mock/{paLive,gateway}.ts`、`frontend/test/{paLive,gateway}.test.ts`
 - 驗證:見 MR 描述;`MOCK=admin MOCK_PA_LIVE=poll-only` 瀏覽器確認頁首狀態、暫停輪詢後 KPI 停止更新與文案;`MOCK=viewer MOCK_PA_LIVE_STREAM=busy` 確認 429 訊息、沒有按鈕、14 秒內只有 1 次串流 + 1 次探測
 
 ## 2026-11-09 A1-frontend:移除翻譯與「請 AI 記錄」(決定不搬)
-- 工作項目:A1(`feature/a1-ai-frontend`;需求方 2026-11-09 依 `docs/AI-FEATURE-INVENTORY.md` 決定翻譯(#5)與整理筆記(#6)不搬,ARCHITECTURE D25)
+- 工作項目:A1(`feature/a1-ai-frontend`;需求方 2026-11-09 依 `docs/archive/AI-FEATURE-INVENTORY.md` 決定翻譯(#5)與整理筆記(#6)不搬,ARCHITECTURE D25)
 - 內容:合併 `feature/a1-ai-api`(後端已拿掉 `/ai/translations`、`/ai/notes`)後,前端拿掉 `components/TranslateBox.vue`(問答與 AI 分析下方的翻譯)、問答頁的「記錄到知識庫」按鈕與「請記錄:…」判斷(`NOTE_RE`、`record()`、筆記結果的顯示)、由連結帶入時的「請確認」提示(原本只為防止連結誘導寫入知識庫)、`api/ai.ts` 的 `translate`、`note`、`TRANSLATE_LANGS`;假 Gateway 拿掉兩支 API。問答頁改提示「要補充環境資訊,請到知識庫新增筆記」。權限代碼不變(問答頁原本用的 `UI.kbWrite` 是知識庫頁既有的按鈕代碼)。
 - 檔案:`frontend/src/{api/ai.ts,composables/aiChat.ts,components/{AiAnalysis,TranslateBox(刪除)}.vue,pages/ai/Ask.vue}`、`frontend/mock/ai.ts`、`frontend/test/ai.test.ts`、`docs/Gherkin/{ui/ai.feature,README.md}`、`docs/UI-GUIDE.md`
 - 驗證:`npm run typecheck`、`npm test`(78 項通過;移除前 79 項,拿掉「請記錄」判斷 1 項)、`npm run build`
@@ -235,7 +235,7 @@
 - 驗證:`npm run typecheck`、`npm test`(72 passed)、`npm run build`;內建瀏覽器以假 Gateway 檢查正常與 `stopped` 狀態(API 皆 200、停止時不顯示舊數字)
 
 ## 2026-11-05 D1 驗收修正:FTP 勾選、AD 清單改手動、導回時不回報錯誤
-- 工作項目:D1(驗收報告 `docs/test-reports/2026-11-05-d1-uat-pending.md` §3.1、§4.2、§4.4)
+- 工作項目:D1(驗收報告 `docs/archive/test-reports/2026-11-05-d1-uat-pending.md` §3.1、§4.2、§4.4)
 - 內容:① PA「FTP Log 檔案」:後端只分析 TRAFFIC 目錄直屬(`path === logDir`)與各類型目錄的檔案,其他目錄(例如 `FTP_LOG_DIR` 之外的 `/my-data`)勾了一定被略過。選改動最小的做法:**這些目錄不顯示勾選框與全選 / 分析 / 刪除列**,改顯示「這個目錄的檔案只能瀏覽,不能分析」與 TRAFFIC 目錄(`ftpFiles.ts` `analyzableDir`;API 不變)。略過時的 toast 也寫明 TRAFFIC 目錄。② AD「FTP Log 檔案」:依需求方決定,載入時只查 `GET /ftp/ad/status`,不送 `POST /ftp/ad/listings`;有 `netops.ad-files.manage` 的人按「列出 FTP 資料夾」才送出,沒有的人看不到按鈕(改顯示「重新整理」只更新同步狀態);同步 / 匯入結束時只在已列過清單時才重新列出。③ 未登入或沒有應用權限時,守衛 `return false` 中止第一次導覽,`router.isReady()` 以不帶訊息的 NavigationFailure 拒絕,`App.vue` 的 `.finally()` 讓它變成未處理的 Promise 拒絕,被 web-kit 監控回報成 `netops-web` 錯誤(正式建置堆疊對到 vue-router 的 `createRouterError`)。改成導覽中止時吞掉並維持載入畫面(`guard.ts` `isLeavingNavigation`),其他錯誤照常回報。
 - 檔案:`frontend/src/pages/firewall/Files.vue`、`frontend/src/pages/ad/Files.vue`、`frontend/src/composables/{ftpFiles,guard}.ts`、`frontend/src/App.vue`、`frontend/test/{ftpFiles,guard}.test.ts`、`docs/Gherkin/{ftp/*,ui/navigation}.feature`
 - 驗證:`npm run typecheck`、`npm test`(12 檔 67 項通過,新增 4 項)、`npm run build`;畫面未在瀏覽器實測(合併後於測試區重驗,見 HANDOFF「2026-11-05」)

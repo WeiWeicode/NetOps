@@ -4,7 +4,7 @@
 > 本文件依需求方 2026-11-10 的需求撰寫,並和**已上線的 R1 即時監控**(`netops-pa` + `netops-redis`)核對。和現況或既有決策衝突的地方都列在 §12「待需求方決策」,**沒有替需求方決定**。
 > 決策寫在 [ARCHITECTURE.md](ARCHITECTURE.md) §3.1 D27–D33,工作項目寫在 [IMPL-PLAN.md](IMPL-PLAN.md) C0–C6(都已核准)。**時程以 NexusPlan 甘特圖為準**,本文件不列日期。
 > 文件裡的 DDL、設定與程式碼都是**範例,實作時調整**;語法出處見附錄 A。
-> **C1 實測(2026-11-10)**:§4 已換成實測值;實際使用的設定與 DDL 在 `deploy/clickhouse/`(和本文範例的差異見 §10.2 末段),報告 `docs/test-reports/2026-11-10-clickhouse-c1.md`。
+> **C1 實測(2026-11-10)**:§4 已換成實測值;實際使用的設定與 DDL 在 `deploy/clickhouse/`(和本文範例的差異見 §10.2 末段),報告 `docs/archive/test-reports/2026-11-10-clickhouse-c1.md`。
 
 ---
 
@@ -90,7 +90,7 @@
 
 ## 4. 容量與資源估算(實測數字)
 
-> **2026-11-10 C1 實測後更新**(報告 `docs/test-reports/2026-11-10-clickhouse-c1.md`):主機 2 測試區以 26.3 LTS、容器 1.5 GB 匯入 FTP 一整天(2026-11-09)TRAFFIC。原本的估算留在「原估」欄對照。
+> **2026-11-10 C1 實測後更新**(報告 `docs/archive/test-reports/2026-11-10-clickhouse-c1.md`):主機 2 測試區以 26.3 LTS、容器 1.5 GB 匯入 FTP 一整天(2026-11-09)TRAFFIC。原本的估算留在「原估」欄對照。
 
 ### 4.1 log 量
 
@@ -1184,7 +1184,7 @@ TTL 用環境變數不能直接改 DDL。**C1 定案**:`deploy/clickhouse/schema
 
 ### 10.6 NetOps 本身要改的文件(核准後)
 
-`AGENT.md`(§0、§7.2 原始 log 與資料庫規則)、`docs/PA-LIVE-PLAN.md` §4(新增 Redis 鍵)、`docs/API.md`(新 API 與權限)、`docs/PROJECT-MAP.md`、`docs/FLOW-ARCHITECTURE.md`、`docs/PA-FORWARDING-SPEC.md`(CQ9 欄位、CQ6 Log 權限)。
+`AGENT.md`(§0、§7.2 原始 log 與資料庫規則)、`docs/archive/PA-LIVE-PLAN.md` §4(新增 Redis 鍵)、`docs/API.md`(新 API 與權限)、`docs/PROJECT-MAP.md`、`docs/FLOW-ARCHITECTURE.md`、`docs/PA-FORWARDING-SPEC.md`(CQ9 欄位、CQ6 Log 權限)。
 
 ---
 

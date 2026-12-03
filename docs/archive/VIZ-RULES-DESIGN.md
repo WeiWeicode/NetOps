@@ -1,8 +1,8 @@
 # NetOps 熱力圖、儀表板與偵測規則引擎設計(V-a–V-d)
 
-> **狀態:規劃已合併(!70,2026-11-11);待決 X1–X16 已決定(全部照建議,§9),只剩 X11 網段清單與初始白名單待需求方提供**。需求方 2026-11-11 提出需求並做完 V1–V10 決策,本文件照那些決策寫成設計;決策記在 [ARCHITECTURE.md](ARCHITECTURE.md) D34–D41,工作項目見 [IMPL-PLAN.md](IMPL-PLAN.md) V-a–V-d,給 Gemini 的交接規格見 [HANDOFF-GEMINI-VIZ.md](HANDOFF-GEMINI-VIZ.md)。
-> **API 正式定稿以 [API.md](API.md) 為準**:本文件 §4 只是設計,實作 MR 時才寫進 API.md(OpenAPI、`x-gherkin`、測試同步)。DDL 也一樣:本文件 §3 是設計,實作 MR 才進 `deploy/clickhouse/`。
-> 前置:ClickHouse C2(寫入)已上測試區,C3(查詢切換)開發中;冷資料路由要等 C4(Parquet 冷歸檔)。ClickHouse 的通用設計(帳號、TTL 佔位符、去重、限流)沿用 [PA-LOG-CLICKHOUSE-GUIDE.md](PA-LOG-CLICKHOUSE-GUIDE.md),本文件只寫新增的部分。
+> **狀態:規劃已合併(!70,2026-11-11);待決 X1–X16 已決定(全部照建議,§9),只剩 X11 網段清單與初始白名單待需求方提供**。需求方 2026-11-11 提出需求並做完 V1–V10 決策,本文件照那些決策寫成設計;決策記在 [ARCHITECTURE.md](../ARCHITECTURE.md) D34–D41,工作項目見 [IMPL-PLAN.md](../IMPL-PLAN.md) V-a–V-d,給 Gemini 的交接規格見 [HANDOFF-GEMINI-VIZ.md](HANDOFF-GEMINI-VIZ.md)。
+> **API 正式定稿以 [API.md](../API.md) 為準**:本文件 §4 只是設計,實作 MR 時才寫進 API.md(OpenAPI、`x-gherkin`、測試同步)。DDL 也一樣:本文件 §3 是設計,實作 MR 才進 `deploy/clickhouse/`。
+> 前置:ClickHouse C2(寫入)已上測試區,C3(查詢切換)開發中;冷資料路由要等 C4(Parquet 冷歸檔)。ClickHouse 的通用設計(帳號、TTL 佔位符、去重、限流)沿用 [PA-LOG-CLICKHOUSE-GUIDE.md](../PA-LOG-CLICKHOUSE-GUIDE.md),本文件只寫新增的部分。
 
 ---
 
@@ -269,7 +269,7 @@ SETTINGS non_replicated_deduplication_window = 1000;
 
 ## 4. API 設計
 
-> 對外路徑 `/api/netops/...`(後端 `/v1/...`);通用規則照 [API.md](API.md) §1(錯誤格式、時間 `+08:00`、工作模式、分頁)。
+> 對外路徑 `/api/netops/...`(後端 `/v1/...`);通用規則照 [API.md](../API.md) §1(錯誤格式、時間 `+08:00`、工作模式、分頁)。
 
 ### 4.1 總表
 

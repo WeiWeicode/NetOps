@@ -1,6 +1,6 @@
 # Gemini 提示詞:防火牆 › 安全規則頁 驗收修正(PR-FIX)
 
-> 給 Gemini 的工作提示詞。來源:2026-11-19 驗收報告 `docs/test-reports/2026-11-19-pa-policy-acceptance.md` §2 第 6、7 項、§3,與需求方同日的兩項新需求(規則圖點選篩選、匯出給外部 AI)。
+> 給 Gemini 的工作提示詞。來源:2026-11-19 驗收報告 `docs/archive/test-reports/2026-11-19-pa-policy-acceptance.md` §2 第 6、7 項、§3,與需求方同日的兩項新需求(規則圖點選篩選、匯出給外部 AI)。
 > 資料與邏輯已由 Claude 完成(分支 `feature/pa-policy-fix`);這份只交代**畫面**。結構同 `GEMINI-PROMPT-PR.md`。
 
 ---
@@ -9,8 +9,8 @@
 
 ## 先讀
 
-1. 工作區 `../AGENT.md` §7(Claude / Gemini 分工)、本 repo `AGENT.md`「AI 分工」。
-2. `docs/GEMINI-PROMPT-PR.md`(上一版畫面的交代,欄位說明仍有效)。
+1. 工作區 `../../AGENT.md` §7(Claude / Gemini 分工)、本 repo `AGENT.md`「AI 分工」。
+2. `docs/archive/GEMINI-PROMPT-PR.md`(上一版畫面的交代,欄位說明仍有效)。
 3. 下列 composable **開頭的說明註解**(都回傳 reactive 物件,模板直接用,不要解構、不用 `.value`):
    - `frontend/src/composables/usePaPolicyViz.ts`(新增「點選篩選」段落)
    - `frontend/src/composables/usePaPolicyExport.ts`(新檔)

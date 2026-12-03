@@ -110,7 +110,7 @@ PA 匯入在背景佇列執行;同步、分析只是送進佇列,畫面輪詢狀
 - 上限:單一連線最長 10 分鐘,到時伺服器結束連線(瀏覽器自動重連,BFF 重新檢查登入與權限,所以登出或撤權最晚 10 分鐘後生效);每人(工號)同時 2 條、全系統 20 條,超過回 **429** `NETOPS_STREAM_BUSY`。用戶端讀不動、待送資料超過 64 KB 時中斷;服務關閉時結束全部串流。
 - **逾時(不受 AGENT.md §7.3 一般 API 10 秒限制的原因)**:BFF 對上游的 `bodyTimeout` 等於路由逾時,而 undici 的 `bodyTimeout` 是「兩個資料塊之間」的閒置時間,不是總時長;本路由設 `x-timeout-ms: 60000`,心跳 15 秒,所以連線可以一直開著。BFF 斷路器計入「收到標頭之前」的逾時與連線錯誤,以及上游回 5xx;串流已回 200 之後的中斷不累積,所以名額滿時回 **429**(回 5xx 會讓有權限的人藉此打開斷路器、整個 `netops-api` 停 30 秒)。**SSE 路由一定要設 `x-timeout-ms` 大於心跳間隔**(預設 10 秒會在第一次心跳前被切斷),心跳不可超過 60 秒。
 - 權限用 `netops.ping.read`:同 §3 是連線驗證用,不綁畫面節點、不在 `gateway-rbac.yaml` 的角色內,在 GigaItApp 個別指派(B0 時指派給 `it-admin`,現況以 GigaItApp 為準);S0 驗證完成後可把這條路由在 GigaItApp 停用;不新增權限代碼,`gateway-rbac.yaml` 不變。R1 正式串流用 `netops.pa-realtime.read`(PA-LIVE-PLAN §8)。
-- 驗證腳本 `backend/scripts/sse-probe.mjs`,步驟見 `docs/test-reports/2026-11-05-s0-sse.md`。
+- 驗證腳本 `backend/scripts/sse-probe.mjs`,步驟見 `docs/archive/test-reports/2026-11-05-s0-sse.md`。
 
 ### 3.3 PA 精準查詢(C5)— 批次 `feature/c5-pa-precise-query`
 
@@ -350,7 +350,7 @@ PA 匯入在背景佇列執行;同步、分析只是送進佇列,畫面輪詢狀
 
 ### 4.4 活動熱力圖與時段明細(V-a)— 批次 `feature/viz-a-heatmap-data`
 
-設計見 [VIZ-RULES-DESIGN.md](VIZ-RULES-DESIGN.md) §3、§4.2、§4.3(決策 D34、D35;V1、V3、X4、X8、X9)。熱力圖只讀 ClickHouse 彙總表 `pa_heat_5m` / `_1h` / `_1d`(物化檢視從原始表算;正式區每 5 分鐘保留 1 年、每小時與每天 5 年,測試區 3 天);時段明細讀原始表,一次最多 1 天。
+設計見 [VIZ-RULES-DESIGN.md](archive/VIZ-RULES-DESIGN.md) §3、§4.2、§4.3(決策 D34、D35;V1、V3、X4、X8、X9)。熱力圖只讀 ClickHouse 彙總表 `pa_heat_5m` / `_1h` / `_1d`(物化檢視從原始表算;正式區每 5 分鐘保留 1 年、每小時與每天 5 年,測試區 3 天);時段明細讀原始表,一次最多 1 天。
 
 | 方法 | 路徑 | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- |
@@ -428,7 +428,7 @@ PA 匯入在背景佇列執行;同步、分析只是送進佇列,畫面輪詢狀
 
 ### 4.5 分析儀表板(V-b1)— 批次 `feature/viz-b1-insight-frontend`
 
-設計見 [VIZ-RULES-DESIGN.md](VIZ-RULES-DESIGN.md) §4.4。一個視角一支 API,一次回該視角全部圖表的資料(畫面一個請求,快取一份 `netops:cache:pa-insight:*`:含今天或結束未滿 1 小時 60 秒,其他 10 分鐘)。權限 `netops.pa.read`。
+設計見 [VIZ-RULES-DESIGN.md](archive/VIZ-RULES-DESIGN.md) §4.4。一個視角一支 API,一次回該視角全部圖表的資料(畫面一個請求,快取一份 `netops:cache:pa-insight:*`:含今天或結束未滿 1 小時 60 秒,其他 10 分鐘)。權限 `netops.pa.read`。
 
 | 方法 | 路徑 | 說明 |
 | --- | --- | --- |
@@ -941,7 +941,7 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 | `POST /jump/:system` | Veeam 改一般連結(D11),不寫 `PortalSolar.SyncLoginInfo` |
 | `GET /theme.css` | 新版前端主題由 `src/ui/` 提供(D5) |
 | `GET /ai/context` | 開發用(看送給 AI 的資料),不搬移;其他 AI API 於 A1 搬移,見 §9.1(D17 已由 D23 取代) |
-| `POST /ai/note`、`POST /ai/translate` | 整理筆記(請 AI 記錄)與翻譯:需求方 2026-11-09 依 `docs/AI-FEATURE-INVENTORY.md` 決定不搬(ARCHITECTURE D25);管理者在知識庫頁自己寫筆記 |
+| `POST /ai/note`、`POST /ai/translate` | 整理筆記(請 AI 記錄)與翻譯:需求方 2026-11-09 依 `docs/archive/AI-FEATURE-INVENTORY.md` 決定不搬(ARCHITECTURE D25);管理者在知識庫頁自己寫筆記 |
 
 舊版的 `.env` 名單(`VIEW_USERS`、`VIEW_DEPTS`、`KB_ADMINS`)與 `JWT_*` 不再使用,權限改由 Gateway RBAC(D15)。
 
@@ -949,7 +949,7 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 
 ## 10. AI — 批次 `feature/a1-ai-api`(IMPL-PLAN A1)
 
-由舊版 `server/routes/ai.js` 搬移,直接呼叫 AI 主機(ARCHITECTURE D23;`LLM_URL`、`LLM_MODEL`、`EMBED_URL`、`QDRANT_URL` 只從設定讀)。送給模型的內容與舊版相同,**只送統計與彙整,不送原始 log 檔**(AGENT.md §7.4;問答的彙整含最多 15 筆範例紀錄、AD 事件訊息前 400 字,同舊版,為 §7.4 的例外,ARCHITECTURE D25)。哪些功能保留見 [AI-FEATURE-INVENTORY.md](AI-FEATURE-INVENTORY.md)。沒有設定 `LLM_URL` 時回 409 `NETOPS_AI_DISABLED`。
+由舊版 `server/routes/ai.js` 搬移,直接呼叫 AI 主機(ARCHITECTURE D23;`LLM_URL`、`LLM_MODEL`、`EMBED_URL`、`QDRANT_URL` 只從設定讀)。送給模型的內容與舊版相同,**只送統計與彙整,不送原始 log 檔**(AGENT.md §7.4;問答的彙整含最多 15 筆範例紀錄、AD 事件訊息前 400 字,同舊版,為 §7.4 的例外,ARCHITECTURE D25)。哪些功能保留見 [AI-FEATURE-INVENTORY.md](archive/AI-FEATURE-INVENTORY.md)。沒有設定 `LLM_URL` 時回 409 `NETOPS_AI_DISABLED`。
 
 ### 10.1 分析、問答(SSE)
 
@@ -959,7 +959,7 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 | POST | `/api/netops/ai/analyses` | `netops.ai.use` | 期間分析;`{ from, to?, think?, question? }`(`YYYY-MM-DD`,最長 92 天;ClickHouse 來源超過 30 天的部分改用彙總,見下方「資料來源」) |
 | POST | `/api/netops/ai/questions` | `netops.ai.use` | 問答;`{ from, to, question, history?, think?, source? }`(ISO 8601,最長 31 天;`source: 'ad'` 只看 AD) |
 
-- **全部回 SSE**(`text/event-stream`):掃描 FTP 與模型回答可能超過路由逾時(AGENT.md §7.3),寫法依 S0(本文件 §3.1、`docs/test-reports/2026-11-05-s0-sse.md` §3.6):`x-timeout-ms: 60000`、立即送 `open`、每 15 秒 `heartbeat`、`X-Accel-Buffering: no`。POST,前端以 `fetch` 讀串流(`EventSource` 只能 GET);一次性回答,不重連。
+- **全部回 SSE**(`text/event-stream`):掃描 FTP 與模型回答可能超過路由逾時(AGENT.md §7.3),寫法依 S0(本文件 §3.1、`docs/archive/test-reports/2026-11-05-s0-sse.md` §3.6):`x-timeout-ms: 60000`、立即送 `open`、每 15 秒 `heartbeat`、`X-Accel-Buffering: no`。POST,前端以 `fetch` 讀串流(`EventSource` 只能 GET);一次性回答,不重連。
 - **資料來源(AC2,ARCHITECTURE D44;批次 `feature/ac2-ai-clickhouse`)**:依 `NETOPS_AI_SOURCE` 切換,未設定時 **測試區 `clickhouse`、正式區與本機 `ftp`**(需求方 2026-11-13 AQ4「Keep old path」:正式區 C6 之前沿用 FTP 摘要;FTP 只留 10 天後,正式區問答掃不到 10 天前的原始 log,已知限制)。兩種來源送給模型的文字格式相同。
   - `clickhouse`:
     - **分析**:最近 30 天(`min(NETOPS_CH_SUMMARY_DAYS, ClickHouse TRAFFIC 保留天數)`;測試區 3 天)用 ClickHouse 原始 TRAFFIC 建的每小時摘要(排行同 FTP 摘要);**更早的部分改用彙總**:每天彙總 `pa_heat_1d`(連線數、阻擋、位元組、威脅嚴重度)與每小時彙總(動作、App、區域 13 個月;來源 IP 90 天),併入排行並另附每天一列,提示詞註明「資料較粗」。`meta.grain` 標示粒度,畫面註明「超過 30 天的資料較粗」。威脅類最近 30 天用每小時摘要,30–90 天列原始威脅表前 30 種組合;解密 / GlobalProtect / User-ID 仍讀本機 FTP 摘要(AC1 每天同步)。
@@ -971,7 +971,7 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 - `history`:最多 100 則、每則 20,000 字;只送最近 6 則、每則前 4,000 字(同舊版)。問答的問題沒有 IP / Port 時沿用前面的條件(追問);同樣的條件 10 分鐘內不重複掃描(所有人共用,同舊版;資料不完整的結果不快取)。
 - **`netops.ai.use` 的資料範圍是 PA + AD + 知識庫**:問答依問題帶入 PA log 彙整、AD 事件與筆記標題,分析帶入 PA 摘要;所以 `gateway-rbac.yaml` 的三個 AI 按鈕都一併綁定 `netops.pa.read`、`netops.ad.read`、`netops.kb.read`。
 - 稽核:分析、問答、立即同步、外部 IP 學習都設 `x-audit-level: meta`。
-- 翻譯(舊版 `POST /ai/translate`)與整理筆記(舊版 `POST /ai/note`)依 2026-11-09 決定不搬(D25、`docs/AI-FEATURE-INVENTORY.md`)。
+- 翻譯(舊版 `POST /ai/translate`)與整理筆記(舊版 `POST /ai/note`)依 2026-11-09 決定不搬(D25、`docs/archive/AI-FEATURE-INVENTORY.md`)。
 
 | 事件 | 資料 | 出現在 |
 | --- | --- | --- |

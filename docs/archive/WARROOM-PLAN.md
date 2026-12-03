@@ -1,8 +1,8 @@
 # PA 即時監控戰情室(WR)規劃
 
-> 狀態:規劃(需求方 2026-11-17 定稿樣稿 v5)。樣稿:[`docs/mockups/warroom-v5.html`](mockups/warroom-v5.html)(瀏覽器直接開,資料全為假資料)。
+> 狀態:規劃(需求方 2026-11-17 定稿樣稿 v5)。樣稿:[`docs/mockups/warroom-v5.html`](../mockups/warroom-v5.html)(瀏覽器直接開,資料全為假資料)。
 > 頁面:`/netops/firewall/live`(正式區 `https://giganexus.gigasolar.com.tw/netops/firewall/live`)。
-> 上位文件:`docs/PA-LIVE-PLAN.md`(R1 即時監控)、`docs/PA-LOG-CLICKHOUSE-GUIDE.md`、`docs/ARCHITECTURE.md`。本文件的待決事項定案後,決策併入 ARCHITECTURE。
+> 上位文件:`docs/archive/PA-LIVE-PLAN.md`(R1 即時監控)、`docs/PA-LOG-CLICKHOUSE-GUIDE.md`、`docs/ARCHITECTURE.md`。本文件的待決事項定案後,決策併入 ARCHITECTURE。
 
 ## 1. 目標
 

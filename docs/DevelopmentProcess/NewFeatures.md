@@ -12,15 +12,15 @@
 - 驗證:以 `backend/src/modules/ad/`、`backend/src/ad-receiver/`、`backend/src/ingest/ad-*.ts`、`ad-agent/` 實際程式比對;文件與程式不一致處照程式寫(對帳路由名稱、`NETOPS_AD_SOURCE` 預設值、對帳結果不存檔)。
 
 ## 2026-11-24 AD-6 Claude 審查修正(!191)
-- 工作項目:AD-6 審查修正(`docs/reviews/2026-11-24-ad-gemini-fix-fe-ad6.md` !191 M1–M5、B2、Low 1–5;需求方 2026-11-24 決定 M3 / M4)
+- 工作項目:AD-6 審查修正(`docs/archive/reviews/2026-11-24-ad-gemini-fix-fe-ad6.md` !191 M1–M5、B2、Low 1–5;需求方 2026-11-24 決定 M3 / M4)
 - 內容:
   - 合併修正後的 `origin/feature/ad-3-frontend`(!189),補齊前端 `api/ad.ts`、`Search.vue`、`Events.vue`、`mock/ad.ts` 的 `channelEvents` 顯示(M1)。
   - `backend/src/modules/ad/routes.ts` 補齊 `GET /v1/ad/days` OpenAPI 描述與 `x-gherkin` 的 `channelEvents`(M2)。
   - `adlog.js` 依需求方決定收斂 `SECURITY_ISSUE_IDS` 只留高風險 ID(4723 / 4742 / 一般群組變更與刪除只記錄不算 `isIssue`,特權群組維持 `privileged` 規則,M3);`toEvent` 的 Security 解析限定 `channel === 'Security'`(Low 2);5136 改以行首錨定 `lineField` 避免短標籤誤配並補真實中英文全文測試(Low 3);補 M4 新舊比對測試與報告紀錄;B2 `ad.test.ts` 改逐一比對舊鍵值並明列 4723 例外。
   - `deploy/RUNBOOK-ad.md` §9.3 Security Log 上限改為 `4194240` KB / `4293918720` bytes 並註明請 IT 在 DC 確認(M5),§9.1 補 4776(`Credential Validation`)與 4704(`Authorization Policy Change`)(Low 1)。
   - `ad-agent/src/filter.rs` 補 `0x00000017`、4662 大寫與 `%{...}` GUID 測試(Low 4);測試報告補記 4769 排除 `krbtgt/<REALM>`(Low 5)。
-- 檔案:`ad-agent/src/filter.rs`、`backend/src/modules/ad/{core/adlog.js,routes.ts}`、`backend/test/unit/{ad.test.ts,ad6.test.ts}`、`frontend/src/{api/ad.ts,pages/ad/Search.vue,pages/ad/Events.vue}`、`frontend/mock/ad.ts`、`frontend/test/ad3.mount.test.ts`、`deploy/RUNBOOK-ad.md`、`docs/test-reports/2026-11-24-ad-6.md`
-- 驗證:見 `docs/test-reports/2026-11-24-ad-6.md`
+- 檔案:`ad-agent/src/filter.rs`、`backend/src/modules/ad/{core/adlog.js,routes.ts}`、`backend/test/unit/{ad.test.ts,ad6.test.ts}`、`frontend/src/{api/ad.ts,pages/ad/Search.vue,pages/ad/Events.vue}`、`frontend/mock/ad.ts`、`frontend/test/ad3.mount.test.ts`、`deploy/RUNBOOK-ad.md`、`docs/archive/test-reports/2026-11-24-ad-6.md`
+- 驗證:見 `docs/archive/test-reports/2026-11-24-ad-6.md`
 
 ## 2026-11-24 AD-6 擴充 AD Agent 收集的事件範圍
 - 工作項目:AD-6(`docs/AD-AGENT-PLAN.md` §9;依賴 !184、!186、!187、!190)
@@ -28,31 +28,31 @@
   - Rust Agent(`ad-agent/`):擴充 Security 記憶體 `HashSet` 預設白名單(+27 種 §9.2 量小事件 + 4616 排除 `LOCAL SERVICE` / `S-1-5-19` + 4624 登入類型 10 真人帳號預設收);4768 改為「失敗或 `TicketEncryptionType = 0x17`」;新增三個 §9.3 預設 `false` 高量開關(`include_kerberos_weak_tgs` 4769、`include_dcsync_4662` 4662、`include_gpo_change_5136` 5136)於 `config.rs`、`agent.toml.example`、`Install-NetOpsAdAgent.ps1` 與 `--check-config`。
   - 後端(`backend/src/modules/ad/core/adlog.js`、`ad-reader.ts`、`routes.ts`、`app.ts`):補齊 §9.2、§9.3 Security 事件中文名稱 / 說明與關鍵欄位解析(`TicketEncryptionType`、`ServiceName`、`TaskName`、`ServiceFileName`、`ObjectDN`、`AttributeLDAPDisplayName`、`SidHistory`、信任網域名稱、DCSync GUID、4624 登入類型等),並補 §9.1 System / Directory Service / DNS Server 事件名稱(`CHANNEL_EVENTS`,同步接進 ClickHouse `overview` 與 `GET /v1/ad/days`);沿用 `ad_events` 既有欄位,未改 schema / MV;FTP 對帳維持只算 v3 的 23 種。
   - 手冊(`deploy/RUNBOOK-ad.md`):新增 §9「稽核原則前提」(進階稽核子類別、4662 / 5136 SACL、Security Log 1–4 GB、`auditpol /get /category:*` 預期輸出)並於 §7.2 補 §9.2 與逐一開關實測事件量步驟(屬 `deploy/` 敏感變更,待 Claude 審查)。
-- 檔案:`ad-agent/src/{filter.rs,config.rs,agent.rs,main.rs,agent/tests.rs}`、`ad-agent/agent.toml.example`、`ad-agent/scripts/{Install-NetOpsAdAgent.ps1,tests/Test-AgentScripts.ps1}`、`backend/src/modules/ad/{core/adlog.js,routes.ts}`、`backend/src/infra/clickhouse/ad-reader.ts`、`backend/src/app.ts`、`backend/test/{unit/ad.test.ts,unit/ad6.test.ts,integration/ad3.int.test.ts}`、`deploy/RUNBOOK-ad.md`、`docs/test-reports/2026-11-24-ad-6.md`
-- 驗證:見 `docs/test-reports/2026-11-24-ad-6.md`
+- 檔案:`ad-agent/src/{filter.rs,config.rs,agent.rs,main.rs,agent/tests.rs}`、`ad-agent/agent.toml.example`、`ad-agent/scripts/{Install-NetOpsAdAgent.ps1,tests/Test-AgentScripts.ps1}`、`backend/src/modules/ad/{core/adlog.js,routes.ts}`、`backend/src/infra/clickhouse/ad-reader.ts`、`backend/src/app.ts`、`backend/test/{unit/ad.test.ts,unit/ad6.test.ts,integration/ad3.int.test.ts}`、`deploy/RUNBOOK-ad.md`、`docs/archive/test-reports/2026-11-24-ad-6.md`
+- 驗證:見 `docs/archive/test-reports/2026-11-24-ad-6.md`
 
 ## 2026-11-23 AD 事件即時接收(AD-1)
 - 工作項目:AD-1(`docs/AD-AGENT-PLAN.md`,ARCHITECTURE D49)
 - 內容:DC Agent(AD-2)用的接收端 `netops-ad-receiver`(`POST /ad/v1/logs`、`/ad/v1/heartbeat`,port 51295)與 AD 事件進 ClickHouse / Parquet 的資料層。查詢切換、FTP 對帳補漏在 AD-3;第一台試裝 DC `GSMC-DC1`(`gsmc.com.tw`、`10.10.130.3`)。主機設定 `deploy/RUNBOOK-ad.md`。
 - 檔案:見 BackendCorrection 同日紀錄
-- 驗證:見 `docs/test-reports/2026-11-23-ad-1.md`
+- 驗證:見 `docs/archive/test-reports/2026-11-23-ad-1.md`
 
 ## 2026-11-23 跨頁規則抽屜(Log 明細查詢、戰情室)
 - 內容:Log 明細查詢、戰情室 Traffic Log 表與即時排行的規則名稱可點開安全規則內容抽屜(PR-4 原列「規則名稱可點開」的畫面接線)。沒有 `netops.pa-policy.read` 與預設規則顯示純文字;找不到規則或無快照時維持跳出提示、不開抽屜(需求方 2026-11-23 決定)。同批戰情室頂列整併(!179)。本筆補文件。
-- 檔案:`docs/WARROOM-PLAN.md`、`docs/WARROOM-DIRECTION-POLICY-PLAN.md` §3.3、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`;程式見 FrontendCorrection 同批 MR(!179、!180)
+- 檔案:`docs/archive/WARROOM-PLAN.md`、`docs/WARROOM-DIRECTION-POLICY-PLAN.md` §3.3、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`;程式見 FrontendCorrection 同批 MR(!179、!180)
 - 驗證:需求方測試區自測正常;正式區 !181 deploy-prod 成功(只更新前端,無權限 / 路由變更)
 
 ## 2026-11-20 PA 威脅特徵碼(TS-0~TS-4)文件統一
-- 工作項目:TS-0~TS-4、ts-fix-1(`docs/THREAT-SIGNATURE-PLAN.md`;需求方 2026-11-19 §1.2、2026-11-20 決定)
+- 工作項目:TS-0~TS-4、ts-fix-1(`docs/archive/THREAT-SIGNATURE-PLAN.md`;需求方 2026-11-19 §1.2、2026-11-20 決定)
 - 內容:防火牆 › 威脅特徵碼:收集器讀 PA 內容版本與特徵清單(只在版本變動時讀全清單)、版本差異歷史(基準日、`rebuilt`)、新特徵碼清單、命中比對(含 IP 與不含 IP 雙路由分權)、規則覆蓋缺口、AI 摘要、抽屜按需單筆查詢(`show threat id`)、戰情室新特徵提示、跨頁特徵碼抽屜(戰情室、安全事件、Log 明細、時段明細);ts-fix-1:PA 回 `Unknown` 佔位當查無、查無也附近 30 天命中數、AI 摘要新增高危 0 筆措辭。測試區已驗收(通過 11、失敗 0)。正式區收集器預設關閉。本筆統一補文件(功能分支依規定未改文件)。
-- 檔案:`docs/API.md` §10.3、§14、`docs/PA-LIVE-PLAN.md` §4、`docs/ARCHITECTURE.md` D22、`docs/IMPL-PLAN.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`deploy/RUNBOOK-prod.md` §7–§8;程式見 BackendCorrection、FrontendCorrection 同批 MR(!164、!166、!168、!169、!172)
-- 驗證:測試區驗收 2026-11-20(`docs/test-reports/2026-11-20-ts-acceptance.md`、`2026-11-20-ts-fix-1-acceptance.md`):通過 11、失敗 0;未覆蓋:只有 `netops.pa-signature.read` 的帳號看不到 IP、PA 下一次內容更新後的版本差異與「新特徵」篩選(待補驗)
+- 檔案:`docs/API.md` §10.3、§14、`docs/archive/PA-LIVE-PLAN.md` §4、`docs/ARCHITECTURE.md` D22、`docs/IMPL-PLAN.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`deploy/RUNBOOK-prod.md` §7–§8;程式見 BackendCorrection、FrontendCorrection 同批 MR(!164、!166、!168、!169、!172)
+- 驗證:測試區驗收 2026-11-20(`docs/archive/test-reports/2026-11-20-ts-acceptance.md`、`2026-11-20-ts-fix-1-acceptance.md`):通過 11、失敗 0;未覆蓋:只有 `netops.pa-signature.read` 的帳號看不到 IP、PA 下一次內容更新後的版本差異與「新特徵」篩選(待補驗)
 
 ## 2026-11-19 PA 安全規則檢視(PR-0~PR-5)文件統一
 - 工作項目:PR-0~PR-5(`docs/WARROOM-DIRECTION-POLICY-PLAN.md` §3;需求方 2026-11-18 Q3、Q4、2026-11-19 Q5、Q6)
 - 內容:防火牆 › 安全規則:收集器讀 PA 安全規則、物件與命中數(依 PA 順序、物件展開、版本差異歷史)、排序檢查(衝突、被遮蔽、冗餘、過寬、未命中、無法判定)、AI 判讀(含回答驗證標註 `verify`)、規則圖(Zone 矩陣、順序條、Sankey)與匯出給外部 AI、規則 × IP 對照表(`ip-name-range-lookups`)。PR-0 實測證實現有 Key 用 op 即可讀規則,D22 不變。測試區已驗收。正式區收集器預設關閉。本筆統一補文件。
-- 檔案:`docs/API.md` §10.3、§11、§13、`docs/PA-LIVE-PLAN.md` §4、`docs/ARCHITECTURE.md` D22、`docs/IMPL-PLAN.md`、`docs/PROJECT-MAP.md`、`deploy/RUNBOOK-prod.md` §7;程式見 BackendCorrection、FrontendCorrection 同批 MR(!141、!145、!146、!148、!149、!151、!154、!157)
-- 驗證:測試區驗收 2026-11-19(`docs/test-reports/2026-11-19-pa-policy-acceptance.md`、`2026-11-19-pa-policy-reverify.md`):通過 11、部分 2、無法驗 1、失敗 0;未覆蓋:跨頁規則抽屜畫面未接、物件展開對照 PA Objects、viewer 匯出、5 分鐘冷卻(待補驗)
+- 檔案:`docs/API.md` §10.3、§11、§13、`docs/archive/PA-LIVE-PLAN.md` §4、`docs/ARCHITECTURE.md` D22、`docs/IMPL-PLAN.md`、`docs/PROJECT-MAP.md`、`deploy/RUNBOOK-prod.md` §7;程式見 BackendCorrection、FrontendCorrection 同批 MR(!141、!145、!146、!148、!149、!151、!154、!157)
+- 驗證:測試區驗收 2026-11-19(`docs/archive/test-reports/2026-11-19-pa-policy-acceptance.md`、`2026-11-19-pa-policy-reverify.md`):通過 11、部分 2、無法驗 1、失敗 0;未覆蓋:跨頁規則抽屜畫面未接、物件展開對照 PA Objects、viewer 匯出、5 分鐘冷卻(待補驗)
 
 ## 2026-11-18 戰情室進出方向(WD)文件統一
 - 工作項目:WD-1~WD-3(`docs/WARROOM-DIRECTION-POLICY-PLAN.md` §2;需求方 2026-11-18 Q1、Q2)
@@ -64,7 +64,7 @@
 - 工作項目:SG-0~SG-4(ARCHITECTURE D46–D48;需求方 2026-11-17 Q1–Q6、2026-11-18 Q7–Q10)
 - 內容:戰情室右側內部網段改在畫面維護(網通設定 › 網段設定):清單與驗證、版本號與 409 衝突、儲存前預覽近 5 分鐘、JSON 匯入 / 匯出;搭配 IP 對照表 A(未分類 IP 協助分類)、B(從對照表網段列匯入)、C(對照表顯示網段)、D(戰情室滑過節點帶設備名稱);`warroom.json` 寫入前存 `history/`(20 份),NAS 每日備份加 `warroom/`;戰情室右側連線聚集到核心;D45 範圍變更:`/pa-live/warroom`、`/pa-live/risk` 不再回 `names`,名稱只經 `POST /ip-name-lookups`。本筆統一補文件(功能分支依規定未改文件)。
 - 檔案:`docs/API.md` §12、`docs/ARCHITECTURE.md` D45 / D46–D48、`docs/IMPL-PLAN.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`deploy/RUNBOOK-prod.md` §7;程式見 BackendCorrection、FrontendCorrection 同批 MR(!128–!132)
-- 驗證:測試區驗收 2026-11-18(`docs/test-reports/2026-11-18-segment-settings-acceptance.md`):21 項通過;未覆蓋:滑鼠拖曳、history 20 份上限、#11 #12、#22 NAS 備份
+- 驗證:測試區驗收 2026-11-18(`docs/archive/test-reports/2026-11-18-segment-settings-acceptance.md`):21 項通過;未覆蓋:滑鼠拖曳、history 20 份上限、#11 #12、#22 NAS 備份
 
 ## 2026-11-14 IP 對照表(AC3)
 - 工作項目:AC3(ARCHITECTURE D45;需求方 AQ1–AQ3;前端頁面需求方 2026-11-13 改交 Claude)
@@ -139,12 +139,12 @@
 ## 2026-11-11 熱力圖、儀表板與偵測規則引擎規劃(V-a–V-d)
 - 工作項目:V-a、V-b、V-c、V-d(規劃)
 - 內容:需求方 2026-11-11 提出 GitHub 風格熱力圖、冷熱資料反查、ECharts 儀表板、動畫與偵測規則引擎,並決定 V1–V10。新增設計文件(DDL、API、規則 1–7、元件介面、資源估算、待決 X1–X16)與給 Gemini 的交接規格;ARCHITECTURE 新增 §3.2 D34–D41、§5 權限節點、Q7;IMPL-PLAN 新增 V-a–V-d。熱力圖每小時 / 每天彙總保留 5 年、每 5 分鐘 1 年,和 CQ12(分維度每小時彙總 13 個月)的差異是需求方 2026-11-11 改的。只改文件,API.md 在實作 MR 才改。
-- 檔案:`docs/VIZ-RULES-DESIGN.md`、`docs/HANDOFF-GEMINI-VIZ.md`、`docs/{ARCHITECTURE,IMPL-PLAN}.md`
+- 檔案:`docs/archive/VIZ-RULES-DESIGN.md`、`docs/archive/HANDOFF-GEMINI-VIZ.md`、`docs/{ARCHITECTURE,IMPL-PLAN}.md`
 
 ## 2026-11-10 C1 ClickHouse POC 與容量實測
 - 工作項目:C1
 - 內容:測試區 ClickHouse 容器與資料表(細節見 BackendCorrection 同日紀錄);匯入 FTP 一整天 TRAFFIC 實測容量與查詢,手冊 §4 換成實測值(每筆 20.6 bytes、30 天約 7–11 GB、Parquet 一年 80–122 GB),§7.1 `dst` 加 bloom_filter、§7.4 網段查詢改 `BETWEEN`、§10.2 補實作差異、§10.3 TTL 定案;IMPL-PLAN C0 補 E2 / E5 建議數字、C1 狀態。
-- 檔案:`docs/test-reports/2026-11-10-clickhouse-c1.md`、`docs/{IMPL-PLAN,PA-LOG-CLICKHOUSE-GUIDE,HANDOFF,PROJECT-MAP}.md`
+- 檔案:`docs/archive/test-reports/2026-11-10-clickhouse-c1.md`、`docs/{IMPL-PLAN,PA-LOG-CLICKHOUSE-GUIDE,HANDOFF,PROJECT-MAP}.md`
 
 ## 2026-11-10 PA log 高吞吐架構決策核准(ClickHouse,CQ1–CQ14)
 - 工作項目:C0–C6
@@ -169,34 +169,34 @@
 ## 2026-11-09 R1 測試區收集器開關與 R1 安全取捨定案
 - 工作項目:R1
 - 內容:需求方 2026-11-09 決定:測試區要有按鈕停用 / 開啟收集器(輪詢「手動開關」);R1-1~R1-4 接受;viewer 可以匯出 Log 明細(HANDOFF j)。記為 ARCHITECTURE D26。做法:環境變數仍是總開關,按鈕只切換暫停 / 繼續(Redis `netops:pa:control`,PA-LIVE-PLAN §4);接收暫停時丟棄並計數,不關 port。IMPL-PLAN D2 加「正式區發佈 A1、R1 路由草稿」「正式區 PA 管理介面換公司 CA 憑證」。
-- 檔案:`docs/ARCHITECTURE.md` D26、`docs/PA-LIVE-PLAN.md` §4、§8、`docs/PA-FORWARDING-SPEC.md` F.4.0、`docs/IMPL-PLAN.md` D2、`docs/API.md` §2、§3.2、§8、`docs/HANDOFF.md`
+- 檔案:`docs/ARCHITECTURE.md` D26、`docs/archive/PA-LIVE-PLAN.md` §4、§8、`docs/PA-FORWARDING-SPEC.md` F.4.0、`docs/IMPL-PLAN.md` D2、`docs/API.md` §2、§3.2、§8、`docs/HANDOFF.md`
 
 ## 2026-11-09 A1 盤點定案:翻譯與整理筆記不搬
 - 工作項目:A1
-- 內容:需求方 2026-11-09 依 `docs/AI-FEATURE-INVENTORY.md` 決定:翻譯(#5)與整理筆記(#6,選項 C)不搬;外部 IP 自動學習(#9)照現在做法(直接寫入、標「自動學習」,不加「待確認」);其餘照建議。盤點文件 §1 與表格標為定案,ARCHITECTURE D25 補 ⑤,IMPL-PLAN A1 第 2、3 步拿掉翻譯與整理筆記。程式在 `fix/a1-core-trim`(核心)、`feature/a1-ai-api`(!35)、`feature/a1-ai-frontend`(!36)拿掉。
-- 檔案:`docs/AI-FEATURE-INVENTORY.md`、`docs/ARCHITECTURE.md` D25、`docs/IMPL-PLAN.md` A1
+- 內容:需求方 2026-11-09 依 `docs/archive/AI-FEATURE-INVENTORY.md` 決定:翻譯(#5)與整理筆記(#6,選項 C)不搬;外部 IP 自動學習(#9)照現在做法(直接寫入、標「自動學習」,不加「待確認」);其餘照建議。盤點文件 §1 與表格標為定案,ARCHITECTURE D25 補 ⑤,IMPL-PLAN A1 第 2、3 步拿掉翻譯與整理筆記。程式在 `fix/a1-core-trim`(核心)、`feature/a1-ai-api`(!35)、`feature/a1-ai-frontend`(!36)拿掉。
+- 檔案:`docs/archive/AI-FEATURE-INVENTORY.md`、`docs/ARCHITECTURE.md` D25、`docs/IMPL-PLAN.md` A1
 
 ## 2026-11-06 A1 決定與 AI 功能盤點
 - 工作項目:A1
-- 內容:記錄需求方 2026-11-06 的決定為 ARCHITECTURE D25:AI 只用一個權限 `netops.ai.use`;向量同步與每天 03:00 的外部 IP 自動學習等舊版 IIS 停用後才開(測試區一直關,預設值維持關閉,正式區切換步驟寫在盤點文件 §4);問答送給模型的 15 筆範例紀錄與 AD 訊息前 400 字照舊版,為 AGENT.md §7.4 的例外。依「功能不用全部搬」新增 `docs/AI-FEATURE-INVENTORY.md`:舊版 14 項 AI 相關功能 × 舊版位置、新版狀態、成本、風險、建議;整理筆記的三個選項(照舊直接寫入 / 先回草稿 / 不搬)。舊版主機與路徑沒有文件記載,舊版使用量未查到,文件列出要在舊版主機唯讀查的項目。本次不改程式,需求方決定後再從 !35 / !36 拿掉不搬的功能。
-- 檔案:`docs/AI-FEATURE-INVENTORY.md`、`docs/ARCHITECTURE.md` D25、`docs/API.md` §10
+- 內容:記錄需求方 2026-11-06 的決定為 ARCHITECTURE D25:AI 只用一個權限 `netops.ai.use`;向量同步與每天 03:00 的外部 IP 自動學習等舊版 IIS 停用後才開(測試區一直關,預設值維持關閉,正式區切換步驟寫在盤點文件 §4);問答送給模型的 15 筆範例紀錄與 AD 訊息前 400 字照舊版,為 AGENT.md §7.4 的例外。依「功能不用全部搬」新增 `docs/archive/AI-FEATURE-INVENTORY.md`:舊版 14 項 AI 相關功能 × 舊版位置、新版狀態、成本、風險、建議;整理筆記的三個選項(照舊直接寫入 / 先回草稿 / 不搬)。舊版主機與路徑沒有文件記載,舊版使用量未查到,文件列出要在舊版主機唯讀查的項目。本次不改程式,需求方決定後再從 !35 / !36 拿掉不搬的功能。
+- 檔案:`docs/archive/AI-FEATURE-INVENTORY.md`、`docs/ARCHITECTURE.md` D25、`docs/API.md` §10
 
 ## 2026-11-05 S0 完成:測試區驗證通過、R1 連線最長 5 分鐘
 - 工作項目:S0、R1
 - 內容:NetOps !32 合併部署後在測試區驗證 SSE,全部通過(不被緩衝、單一連線 375 秒不中斷、斷線重連序號接續、BFF 沒有斷路器紀錄),S0 改為完成,不改 Gateway、不改輪詢。依需求方決定:R1 單一連線最長 5 分鐘、SSE 寫法規則寫進 PA-LIVE-PLAN §7、§8;驗證路由由需求方在 GigaItApp 停用。
-- 檔案:`docs/test-reports/2026-11-05-s0-sse.md`、`docs/PA-LIVE-PLAN.md`、`docs/IMPL-PLAN.md`、`docs/HANDOFF.md`
+- 檔案:`docs/archive/test-reports/2026-11-05-s0-sse.md`、`docs/archive/PA-LIVE-PLAN.md`、`docs/IMPL-PLAN.md`、`docs/HANDOFF.md`
 - 驗證:Claude 內建瀏覽器(需求方登入)同源 `EventSource` 與 `fetch` 串流各一條共 6 分鐘;主機 2 唯讀 `docker logs`(BFF、`netops-api`)
 
 ## 2026-11-05 S0 串流驗證:SSE 驗證路由與腳本
 - 工作項目:S0
 - 內容:新增 SSE 驗證路由 `GET /api/netops/pa-live/stream-test` 與驗證腳本,作為 A1(AI 問答串流)與 R1(即時監控)的共同前提。檢查 Gateway `develop` 的 Nginx 與 BFF 後判定不需改 Gateway:Nginx 依 `X-Accel-Buffering: no` 關閉緩衝、BFF 串流轉送且 undici `bodyTimeout` 是閒置時間、斷路器只計標頭前的失敗。AGENT §7.3 加 SSE 例外說明。測試區驗證待合併部署後進行。
-- 檔案:`backend/src/modules/pa-live/routes.ts`、`backend/scripts/sse-probe.mjs`、`docs/API.md` §3.1、`docs/test-reports/2026-11-05-s0-sse.md`(草稿)、`AGENT.md` §7.3、`docs/IMPL-PLAN.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`
+- 檔案:`backend/src/modules/pa-live/routes.ts`、`backend/scripts/sse-probe.mjs`、`docs/API.md` §3.1、`docs/archive/test-reports/2026-11-05-s0-sse.md`(草稿)、`AGENT.md` §7.3、`docs/IMPL-PLAN.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`
 - 驗證:見 `BackendCorrection.md` 同日紀錄
 
 ## 2026-11-04 重新規劃:取消 AI 中控台、PA 即時監控、不寫資料庫
 - 工作項目:S0、A1、R0–R2(新增)
 - 內容:使用者與系統、網通開會後決定:取消 AI 中控台,舊版 AI 功能搬進 `netops-api`,直接呼叫 AI 主機 `10.10.130.46`(`.45` 配置相同);防火牆群組新增「即時監控」選單,用官方 pan-os-python SDK 輪詢設備狀態並接收 HTTP Log Forwarding,資料放 NetOps 自己的 Redis(log 保留 2 天);不寫入資料庫,歷史用 FTP 事後查詢;第一版只讀,封鎖 IP 排 R2。ARCHITECTURE 新增 D19–D24,改寫 D7、D8、D10、D16、D17、D18;AGENT §7.2 原始 log 規則加 Redis 例外。程式尚未改動。
-- 檔案:`docs/PA-LIVE-PLAN.md`(新)、`docs/ARCHITECTURE.md`、`docs/IMPL-PLAN.md`、`docs/FLOW-ARCHITECTURE.md`、`AGENT.md`、`docs/PROJECT-MAP.md`、`docs/UI-GUIDE.md`、`docs/HANDOFF.md`
+- 檔案:`docs/archive/PA-LIVE-PLAN.md`(新)、`docs/ARCHITECTURE.md`、`docs/IMPL-PLAN.md`、`docs/FLOW-ARCHITECTURE.md`、`AGENT.md`、`docs/PROJECT-MAP.md`、`docs/UI-GUIDE.md`、`docs/HANDOFF.md`
 - 驗證:文件交叉引用核對;未實作。同日定案 P3–P7:主機 2 測試區容器內唯讀量測 FTP(TRAFFIC 每天約 1,000 萬筆、4.6–6.8 GB),TRAFFIC 改 Syslog、統計 1 天 / 明細 1 小時,其他類型 2 天;Redis 2 GB + RDB;沿用 Qdrant、翻譯沿用 LLM;Gateway 登記 51293 / 51294 與 Python
 
 ## 2026-11-03 收工:B2 完成、交接與待決定事項

@@ -43,7 +43,7 @@
 ## 4. 可能問題與根因分析
 
 - **推測原因**:
-  - 依 `docs/WARROOM-PLAN.md` §6 Q1 決策與 `docs/WARROOM-GEMINI-HANDOFF.md` §2 指示,WR-5 將 `frontend/src/pages/firewall/Live.vue` **直接改寫為戰情室畫面(取代現頁)**,原頁面的「收集器狀態、介面流量、測試區開關」移至收摺的 `SystemStatusDrawer.vue`,原本的「即時排行」與舊版「即時 log」`GCard` 卡片已被戰情室 Canvas、右欄 `EventFeed.vue` 與底部 `TrafficLogTable.vue` 取代。
+  - 依 `docs/archive/WARROOM-PLAN.md` §6 Q1 決策與 `docs/archive/WARROOM-GEMINI-HANDOFF.md` §2 指示,WR-5 將 `frontend/src/pages/firewall/Live.vue` **直接改寫為戰情室畫面(取代現頁)**,原頁面的「收集器狀態、介面流量、測試區開關」移至收摺的 `SystemStatusDrawer.vue`,原本的「即時排行」與舊版「即時 log」`GCard` 卡片已被戰情室 Canvas、右欄 `EventFeed.vue` 與底部 `TrafficLogTable.vue` 取代。
   - 然而 `frontend/test/live.mount.test.ts`(第 87–91 行)仍掛載 `Live.vue` 並在頂層尋找標題為 `「即時排行」`、`「即時 log」`、`「介面流量」` 的 `section.g-card`,因此在 `Live.vue` 改寫為戰情室後必然找不到舊版卡片。
 - **相關檔案與行號**:
   - `frontend/test/live.mount.test.ts#L87-L189`

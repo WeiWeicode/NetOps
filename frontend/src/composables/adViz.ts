@@ -225,6 +225,7 @@ export interface AdSearchDrillInput {
   computer?: string;
   q?: string;
   issueOnly?: boolean;
+  privileged?: boolean;
   channel?: string;
   level?: string;
 }
@@ -234,12 +235,12 @@ export function buildAdSearchQuery(input: AdSearchDrillInput): { query: Record<s
   const to = input.to;
   let clamped = false;
 
-  // 若為 YYYY-MM-DD 格式且超過 31 天,從 to 往前取 31 天(含當天)
-  if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
-    if (spanDays(from, to) > AD_SEARCH_MAX_DAYS) {
-      from = addDays(to, 1 - AD_SEARCH_MAX_DAYS);
-      clamped = true;
-    }
+  // 若為 YYYY-MM-DD(或含時間 YYYY-MM-DDTHH:mm)且超過 31 天,從 to 往前取 31 天(含當天)
+  const fromDay = /^\d{4}-\d{2}-\d{2}/.test(from) ? from.slice(0, 10) : '';
+  const toDay = /^\d{4}-\d{2}-\d{2}/.test(to) ? to.slice(0, 10) : '';
+  if (fromDay && toDay && spanDays(fromDay, toDay) > AD_SEARCH_MAX_DAYS) {
+    from = addDays(toDay, 1 - AD_SEARCH_MAX_DAYS);
+    clamped = true;
   }
 
   const query: Record<string, string> = { from, to };
@@ -257,6 +258,7 @@ export function buildAdSearchQuery(input: AdSearchDrillInput): { query: Record<s
     if (typeof v === 'string' && v.trim()) query[qk] = v.trim();
   }
   if (input.issueOnly) query.issueOnly = '1';
+  if (input.privileged) query.privileged = 'true';
   return { query, clamped };
 }
 

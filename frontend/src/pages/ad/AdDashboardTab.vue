@@ -18,6 +18,7 @@ import type {
   AdDepartmentStat,
   AdFailReason,
   AdKpiCounts,
+  AdNoAccountWorkstation,
   AdPrivChange,
   AdSprayPoint,
   AdTopFailAccount,
@@ -28,7 +29,6 @@ import { useAdAgents } from '@/composables/adAgents';
 import { reasonQuery } from '@/composables/adEvents';
 import {
   AD_ACCOUNT_CHANGE_EVENT_IDS,
-  AD_PRIV_EVENT_IDS,
   AD_RELATION_META,
   adDeptLabel,
   buildAdSearchQuery,
@@ -96,13 +96,36 @@ function applyCustomRange() {
 
 /* ───── 下鑽(嚴格不把姓名、部門放進網址) ───── */
 
-function drillSearch(cond: { from?: string; to?: string; account?: string; ip?: string; eventId?: string; computer?: string; q?: string; issueOnly?: boolean } = {}) {
+/** AC-02 / AC-03:C1 卡片來自彙總表,下鑽起點用 kpi.coverFrom;C3–C11 來自原始表,早於保留起點時用 coverage.rawFrom */
+const kpiDrillFrom = computed(() => {
+  const cf = ins.data.value?.kpi.coverFrom;
+  return cf ? taipeiLocal(cf) : ins.range.value.from;
+});
+const rawDrillFrom = computed(() => {
+  const cov = ins.data.value?.coverage;
+  if (cov?.rawPartial && cov.rawFrom) return taipeiLocal(cov.rawFrom);
+  return ins.range.value.from;
+});
+
+function drillSearch(
+  cond: {
+    from?: string;
+    to?: string;
+    account?: string;
+    ip?: string;
+    eventId?: string;
+    computer?: string;
+    q?: string;
+    issueOnly?: boolean;
+    privileged?: boolean;
+  } = {},
+) {
   if (!canSearch.value) {
     toast.info('沒有 AD Log 明細查詢權限');
     return;
   }
   const { query, clamped } = buildAdSearchQuery({
-    from: cond.from ?? ins.range.value.from,
+    from: cond.from ?? rawDrillFrom.value,
     to: cond.to ?? ins.range.value.to,
     account: cond.account,
     ip: cond.ip,
@@ -110,6 +133,7 @@ function drillSearch(cond: { from?: string; to?: string; account?: string; ip?: 
     computer: cond.computer,
     q: cond.q,
     issueOnly: cond.issueOnly,
+    privileged: cond.privileged,
   });
   if (clamped) toast.info('Log 明細查詢最長 31 天', '已自動調整為期間最後 31 天');
   void router.push({ path: '/ad/search', query });
@@ -184,10 +208,22 @@ type KpiKey = 'fail' | 'lockout' | 'priv' | 'accountChanges' | 'issue';
 const KPI_DEFS: readonly { key: KpiKey; label: string; icon: string; tone: string; drill: Parameters<typeof drillSearch>[0] }[] = [
   { key: 'fail', label: '登入失敗', icon: 'alert', tone: 'warning', drill: { eventId: '4625,4771,4776' } },
   { key: 'lockout', label: '帳號鎖定', icon: 'lock', tone: 'danger', drill: { eventId: '4740' } },
-  { key: 'priv', label: '特權群組異動', icon: 'shield-alert', tone: 'danger', drill: { eventId: AD_PRIV_EVENT_IDS } },
+  { key: 'priv', label: '特權群組異動', icon: 'shield-alert', tone: 'danger', drill: { privileged: true } },
   { key: 'accountChanges', label: '帳號異動', icon: 'users', tone: 'info', drill: { eventId: AD_ACCOUNT_CHANGE_EVENT_IDS } },
   { key: 'issue', label: '高風險 / 需注意事件', icon: 'activity', tone: 'primary', drill: { issueOnly: true } },
 ];
+
+/** AC-02:C1 彙總涵蓋起點標示(partial=true 時顯示) */
+const kpiCoverageLabel = computed(() => {
+  const kpi = ins.data.value?.kpi;
+  if (!kpi?.partial) return '';
+  if (!kpi.coverFrom) return '彙總無資料';
+  return `自 ${taipeiLocal(kpi.coverFrom).replace('T', ' ')} 起`;
+});
+
+function drillKpi(item: (typeof KPI_DEFS)[number]) {
+  drillSearch({ ...item.drill, from: kpiDrillFrom.value });
+}
 
 function kpiDelta(k: keyof AdKpiCounts): number | null {
   const kpi = ins.data.value?.kpi;
@@ -707,7 +743,37 @@ function onC10Pick(p: ChartPick) {
   });
 }
 
+/* ───── AC-01:無帳號的驗證失敗(4776 NTLM 帳號空白) ───── */
+
+const noAccountFails = computed(() => {
+  const n = ins.data.value?.noAccountAuthFails;
+  return n && n.total > 0 ? n : null;
+});
+
+const noAccCols: Column[] = [
+  { key: 'workstation', label: '來源工作站', mono: true, width: '180px' },
+  { key: 'count', label: '次數', align: 'right', width: '100px' },
+  { key: 'topReason', label: '主要原因' },
+  { key: 'lastAt', label: '最後時間', mono: true, width: '158px' },
+  { key: 'dcs', label: 'DC', mono: true, width: '160px' },
+];
+
+const noAccRows = computed(() =>
+  (noAccountFails.value?.workstations ?? []).map((w: AdNoAccountWorkstation, idx: number) => ({
+    _id: `${w.workstation || 'empty'}-${idx}`,
+    ...w,
+  })),
+);
+
+function asNoAccRow(r: unknown) {
+  return r as AdNoAccountWorkstation;
+}
+
 /* ───── C11:各 DC 事件量(堆疊柱狀) ───── */
+
+const c11LastEvents = computed(() =>
+  (ins.data.value?.dcVolume.lastEventAt ?? []).filter((x): x is { computer: string; at: string } => Boolean(x?.computer && x?.at)),
+);
 
 const c11Times = computed(() => {
   const pts = ins.data.value?.dcVolume.points ?? [];
@@ -871,7 +937,7 @@ defineExpose({
           type="button"
           class="ad-kpi-card glass glass-edge"
           :class="[`tone-${item.tone}`, { 'is-clickable': canSearch }]"
-          @click="drillSearch(item.drill)"
+          @click="drillKpi(item)"
         >
           <div class="ad-kpi-card__top">
             <GIcon :name="item.icon" :size="15" />
@@ -879,6 +945,7 @@ defineExpose({
           </div>
           <div class="ad-kpi-card__val num">{{ fmtNum(ins.data.value.kpi[item.key]) }}</div>
           <div class="ad-kpi-card__foot">
+            <GBadge v-if="kpiCoverageLabel" tone="warning" variant="soft">{{ kpiCoverageLabel }}</GBadge>
             <template v-if="kpiDelta(item.key) !== null">
               <span
                 class="ad-kpi-card__delta num"
@@ -1146,24 +1213,26 @@ defineExpose({
             </template>
             <template #cell-sources="{ row }">
               <div class="ad-src-list">
-                <div v-if="asLockRow(row).workstations.length" class="xs muted">
+                <div v-if="(asLockRow(row).workstations ?? []).length" class="xs muted">
                   工作站：<span class="mono">{{ asLockRow(row).workstations.join('、') }}</span>
                 </div>
-                <div v-for="src in asLockRow(row).sources.slice(0, 3)" :key="src.ip" class="ad-src-item xs">
-                  <button
-                    v-if="canSearch"
-                    type="button"
-                    class="ad-link mono"
-                    @click="drillSearch({ ip: src.ip, account: asLockRow(row).account, eventId: '4740' })"
-                  >
-                    {{ src.ip }}
-                  </button>
-                  <span v-else class="mono">{{ src.ip }}</span>
-                  <span v-if="src.holder" class="muted">
-                    （{{ [src.holder.name, src.holder.department, src.holder.device].filter(Boolean).join(' / ') }}）
-                  </span>
-                </div>
-                <span v-if="!asLockRow(row).workstations.length && !asLockRow(row).sources.length" class="faint xs">—</span>
+                <template v-if="(asLockRow(row).sources ?? []).length">
+                  <div v-for="src in asLockRow(row).sources.slice(0, 3)" :key="src.ip" class="ad-src-item xs">
+                    <button
+                      v-if="canSearch"
+                      type="button"
+                      class="ad-link mono"
+                      @click="drillSearch({ ip: src.ip, account: asLockRow(row).account, eventId: '4740' })"
+                    >
+                      {{ src.ip }}
+                    </button>
+                    <span v-else class="mono">{{ src.ip }}</span>
+                    <span v-if="src.holder" class="muted">
+                      （{{ [src.holder.name, src.holder.department, src.holder.device].filter(Boolean).join(' / ') }}）
+                    </span>
+                  </div>
+                </template>
+                <span v-else class="faint xs">事件未記錄來源 IP</span>
               </div>
             </template>
             <template #cell-lastLockAt="{ row }">
@@ -1239,6 +1308,55 @@ defineExpose({
         </GCard>
       </div>
 
+      <!-- ==================== AC-01:無帳號的驗證失敗 ==================== -->
+      <GCard
+        v-if="noAccountFails"
+        title="無帳號的驗證失敗"
+        subtitle="4776 NTLM 驗證、帳號空白,不算登入失敗"
+      >
+        <template #actions>
+          <span class="faint xs">
+            共 {{ fmtNum(noAccountFails.total) }} 次 · {{ fmtNum(noAccountFails.sources) }} 個來源工作站
+          </span>
+          <GBadge v-if="noAccountFails.truncated" tone="warning" variant="soft">
+            只列前 {{ fmtNum(noAccountFails.workstations.length) }} 個
+          </GBadge>
+        </template>
+        <GTable
+          :columns="noAccCols"
+          :rows="noAccRows"
+          row-key="_id"
+          :page-size="10"
+          dense
+          :clickable="canSearch"
+          @row-click="(r) => drillSearch({ eventId: '4776', q: asNoAccRow(r).workstation || undefined })"
+        >
+          <template #cell-workstation="{ row }">
+            <button
+              v-if="canSearch && asNoAccRow(row).workstation"
+              type="button"
+              class="ad-link mono xs"
+              @click.stop="drillSearch({ eventId: '4776', q: asNoAccRow(row).workstation })"
+            >
+              {{ asNoAccRow(row).workstation }}
+            </button>
+            <span v-else class="mono xs">{{ asNoAccRow(row).workstation || '—' }}</span>
+          </template>
+          <template #cell-count="{ row }">
+            <strong class="num">{{ fmtNum(asNoAccRow(row).count) }}</strong>
+          </template>
+          <template #cell-topReason="{ row }">
+            <span class="xs">{{ asNoAccRow(row).topReason || '—' }}</span>
+          </template>
+          <template #cell-lastAt="{ row }">
+            <span class="mono xs nowrap">{{ fmtTime(asNoAccRow(row).lastAt) }}</span>
+          </template>
+          <template #cell-dcs="{ row }">
+            <span class="mono xs">{{ (asNoAccRow(row).dcs ?? []).join('、') || '—' }}</span>
+          </template>
+        </GTable>
+      </GCard>
+
       <!-- ==================== C7 & C8:密碼噴灑散佈圖 + 部門彙總 ==================== -->
       <div class="grid grid-2">
         <GCard title="C7 密碼噴灑偵測" subtitle="X = 失敗帳號數、Y = 失敗次數（每點為一個來源 IP；點擊下鑽）">
@@ -1299,7 +1417,7 @@ defineExpose({
                   v-if="canSearch"
                   type="button"
                   class="ad-link mono xs"
-                  @click="drillSearch({ eventId: String(ev.eventId) })"
+                  @click="drillSearch({ privileged: true, eventId: String(ev.eventId) })"
                 >
                   #{{ ev.eventId }}
                 </button>
@@ -1311,7 +1429,7 @@ defineExpose({
                   v-if="ev.computer && canSearch"
                   type="button"
                   class="ad-link mono xs"
-                  @click="drillSearch({ computer: ev.computer, eventId: String(ev.eventId) })"
+                  @click="drillSearch({ privileged: true, computer: ev.computer, eventId: String(ev.eventId) })"
                 >
                   {{ ev.computer }}
                 </button>
@@ -1320,12 +1438,12 @@ defineExpose({
               <div class="ad-tl-meta xs muted">
                 <span v-if="ev.actor">
                   執行者：
-                  <button v-if="canSearch" type="button" class="ad-link mono" @click="drillSearch({ account: ev.actor })">{{ ev.actor }}</button>
+                  <button v-if="canSearch" type="button" class="ad-link mono" @click="drillSearch({ privileged: true, account: ev.actor })">{{ ev.actor }}</button>
                   <span v-else class="mono">{{ ev.actor }}</span>
                 </span>
                 <span v-if="ev.target">
                   對象：
-                  <button v-if="canSearch" type="button" class="ad-link mono" @click="drillSearch({ account: ev.target })">{{ ev.target }}</button>
+                  <button v-if="canSearch" type="button" class="ad-link mono" @click="drillSearch({ privileged: true, account: ev.target })">{{ ev.target }}</button>
                   <span v-else class="mono">{{ ev.target }}</span>
                 </span>
                 <span v-if="ev.group">群組：<strong class="mono">{{ ev.group }}</strong></span>
@@ -1354,6 +1472,13 @@ defineExpose({
               {{ tableMode.c11 ? '看圖表' : '看表格' }}
             </GButton>
           </template>
+          <div v-if="c11LastEvents.length" class="ad-dc-last xs muted">
+            <span v-for="dc in c11LastEvents" :key="dc.computer" class="ad-dc-last__item">
+              <strong class="mono">{{ dc.computer }}</strong>
+              <span>最後事件：</span>
+              <span class="mono">{{ fmtTime(dc.at) }}</span>
+            </span>
+          </div>
           <GEmpty v-if="!ins.data.value.dcVolume.computers.length" compact title="無 DC 事件量資料" />
           <GTable v-else-if="tableMode.c11" :columns="c11Cols" :rows="c11Rows" row-key="t" :page-size="10" dense />
           <GEChart v-else chart="ad-c11" :option="c11Option" height="300px" ariaLabel="各 DC 事件量堆疊柱狀圖" @pick="onC11Pick" />
@@ -1568,6 +1693,17 @@ defineExpose({
 }
 .ad-c3-legend__swatch.is-danger {
   background: var(--c-danger, #e0483e);
+}
+.ad-dc-last {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 10px;
+}
+.ad-dc-last__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .ad-src-list {
   display: flex;

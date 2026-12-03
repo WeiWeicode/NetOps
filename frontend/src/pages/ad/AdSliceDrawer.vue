@@ -16,7 +16,7 @@ import { NETOPS } from '@/api/perms';
 import type { AdHeatCell, AdSliceQuery, AdSliceRow } from '@/api/adViz';
 import AiExplainPanel from '@/components/AiExplainPanel.vue';
 import { reasonQuery } from '@/composables/adEvents';
-import { AD_PRIV_EVENT_IDS, buildAdSearchQuery, classifyAdVizError, type useAdSlice } from '@/composables/adViz';
+import { buildAdSearchQuery, classifyAdVizError, type useAdSlice } from '@/composables/adViz';
 import { formatRange, taipeiLocal } from '@/composables/vizTime';
 import type { GBarListItem } from '@/ui/charts/GBarList.vue';
 import type { Column } from '@/ui/components/GTable.vue';
@@ -148,17 +148,18 @@ const activeTopItems = computed<AdTopBarItem[]>(() => {
 
 /* ───── 下鑽至 AD Log 明細查詢(嚴格不含姓名與部門) ───── */
 
-function openInAdSearch(extra: { account?: string; ip?: string; eventId?: string; computer?: string; q?: string } = {}) {
+function openInAdSearch(extra: { account?: string; ip?: string; eventId?: string; computer?: string; q?: string; privileged?: boolean } = {}) {
   const sq = props.slice.query.value;
   if (!sq || !canSearch.value) return;
   const from = taipeiLocal(sq.start);
   const endMs = Date.parse(sq.end);
   const to = taipeiLocal(new Date(Math.max(Date.parse(sq.start), endMs - 60_000)).toISOString());
   let eventId = extra.eventId;
-  if (!eventId) {
+  let privileged = extra.privileged;
+  if (!eventId && !privileged) {
     if (sq.metric === 'fail') eventId = '4625,4771,4776';
     else if (sq.metric === 'lockout') eventId = '4740';
-    else if (sq.metric === 'priv') eventId = AD_PRIV_EVENT_IDS;
+    else if (sq.metric === 'priv') privileged = true;
   }
   const { query } = buildAdSearchQuery({
     from,
@@ -167,6 +168,7 @@ function openInAdSearch(extra: { account?: string; ip?: string; eventId?: string
     ip: extra.ip ?? sq.ip,
     computer: extra.computer ?? sq.computer,
     eventId,
+    privileged,
     q: extra.q,
   });
   void router.push({ path: '/ad/search', query });
@@ -322,6 +324,11 @@ function onDrawerToggle(open: boolean) {
         <div class="ad-slice__kpi">
           <span class="ad-slice__kpi-lbl">登入失敗</span>
           <strong class="ad-slice__kpi-val num c-warning">{{ fmtNum(slice.result.value.summary.fail) }}</strong>
+        </div>
+        <div v-if="slice.result.value.summary.noAccount != null" class="ad-slice__kpi">
+          <span class="ad-slice__kpi-lbl">無帳號的驗證失敗</span>
+          <strong class="ad-slice__kpi-val num">{{ fmtNum(slice.result.value.summary.noAccount) }}</strong>
+          <span class="ad-slice__kpi-sub">4776 帳號空白</span>
         </div>
         <div class="ad-slice__kpi">
           <span class="ad-slice__kpi-lbl">帳號鎖定</span>

@@ -55,6 +55,8 @@ const WARNING_LABELS: Record<SmartItWarningKind, { label: string; tone: string }
 
 const tab = ref<'added' | 'changed' | 'warnings'>('added');
 const selected = ref<Set<string>>(new Set());
+/** AC-09:可勾選的警告列(預設不勾) */
+const selectedOptional = ref<Set<string>>(new Set());
 const submitting = ref(false);
 const staleError = ref(false);
 
@@ -64,15 +66,29 @@ const allActionableIps = computed(() => {
   return [...p.added.map((e) => e.ip), ...p.changed.map((c) => c.after.ip)];
 });
 
+const optionalItems = computed(() => props.pending?.optional ?? []);
+const optionalCount = computed(() => props.pending?.counts.optional ?? optionalItems.value.length);
+const optionalIpSet = computed(() => new Set(optionalItems.value.map((o) => o.ip)));
+/** 警告頁籤中非 optional 的一般警告列(同 IP 的 not-employee 已經在 optional 區塊呈現,不重複列出) */
+const otherWarnings = computed(() =>
+  (props.pending?.warnings ?? []).filter((w) => !(w.kind === 'not-employee' && optionalIpSet.value.has(w.ip))),
+);
+
 const isStale = computed(() => staleError.value || !!props.pending?.stale);
 const selectedCount = computed(() => selected.value.size);
+const selectedOptionalCount = computed(() => selectedOptional.value.size);
+const totalSelectedCount = computed(() => selectedCount.value + selectedOptionalCount.value);
 const totalActionable = computed(() => allActionableIps.value.length);
 const allSelected = computed(() => totalActionable.value > 0 && selectedCount.value === totalActionable.value);
+const allOptionalSelected = computed(
+  () => optionalItems.value.length > 0 && selectedOptionalCount.value === optionalItems.value.length,
+);
 
 watch(
   () => props.pending,
   (p) => {
     staleError.value = false;
+    selectedOptional.value = new Set();
     if (!p) {
       selected.value = new Set();
       return;
@@ -86,10 +102,11 @@ watch(
 const tabOptions = computed(() => {
   const c = props.pending?.counts;
   if (!c) return [];
+  const warnLabel = optionalCount.value > 0 ? `警告 ${fmtNum(c.warnings)}(可選 ${fmtNum(optionalCount.value)})` : `警告 ${fmtNum(c.warnings)}`;
   return [
     { label: `新增 ${fmtNum(c.added)}`, value: 'added' },
     { label: `會覆蓋 ${fmtNum(c.changed)}`, value: 'changed' },
-    { label: `警告 ${fmtNum(c.warnings)}`, value: 'warnings' },
+    { label: warnLabel, value: 'warnings' },
   ];
 });
 
@@ -106,6 +123,21 @@ function toggleIp(ip: string, checked: boolean) {
 
 function toggleAll(checked: boolean) {
   selected.value = checked ? new Set(allActionableIps.value) : new Set();
+}
+
+function isOptionalChecked(ip: string): boolean {
+  return selectedOptional.value.has(ip);
+}
+
+function toggleOptionalIp(ip: string, checked: boolean) {
+  const next = new Set(selectedOptional.value);
+  if (checked) next.add(ip);
+  else next.delete(ip);
+  selectedOptional.value = next;
+}
+
+function toggleAllOptional(checked: boolean) {
+  selectedOptional.value = checked ? new Set(optionalItems.value.map((o) => o.ip)) : new Set();
 }
 
 function fieldDiffs(c: ImportChange) {
@@ -128,12 +160,18 @@ function close() {
 async function doConfirm(all: boolean) {
   const p = props.pending;
   if (!p || isStale.value) return;
-  const ips = all ? undefined : [...selected.value];
-  if (!all && !ips?.length) return toast.warning('請至少勾選一筆差異');
+  const hasOptional = selectedOptional.value.size > 0;
+  // AC-09:有勾選 optional 時送 ips = (勾選的)新增 + 覆蓋 + 勾選的 optional;沒勾選 optional 時沿用全部確認(省略 ips)或逐筆勾選
+  const ips = all && !hasOptional ? undefined : [...selected.value, ...selectedOptional.value];
+  if (ips !== undefined && !ips.length) return toast.warning('請至少勾選一筆差異');
   submitting.value = true;
   try {
     const r = await ipNames.smartItConfirm(p.id, ips);
-    toast.success('已寫入 SmartIT 差異', `新增 ${r.added}、覆蓋 ${r.changed}${r.skipped ? `、略過 ${r.skipped}` : ''},共 ${r.total} 筆`);
+    const parts = [`新增 ${r.added}`, `覆蓋 ${r.changed}`];
+    if (r.optional) parts.push(`可選 ${r.optional}`);
+    if (r.skipped) parts.push(`略過 ${r.skipped}`);
+    if (r.optionalSkipped) parts.push(`略過可選 ${r.optionalSkipped}`);
+    toast.success('已寫入 SmartIT 差異', `${parts.join('、')},共 ${r.total} 筆`);
     emit('confirmed');
     emit('update:open', false);
   } catch (e) {
@@ -190,7 +228,7 @@ async function doDiscard() {
         比對完成後對照表已被修改,無法直接寫入這份差異;請關閉視窗後點擊「立即比對」重新產生。
       </GAlert>
 
-      <div class="stats" role="list" aria-label="SmartIT 比對摘要">
+      <div class="stats" :class="{ 'stats-6': optionalCount > 0 }" role="list" aria-label="SmartIT 比對摘要">
         <div role="listitem" class="stat">
           <span class="num big c-success">{{ fmtNum(pending.counts.added) }}</span>
           <span class="small muted">新增</span>
@@ -198,6 +236,10 @@ async function doDiscard() {
         <div role="listitem" class="stat">
           <span class="num big c-primary">{{ fmtNum(pending.counts.changed) }}</span>
           <span class="small muted">會覆蓋</span>
+        </div>
+        <div v-if="optionalCount > 0" role="listitem" class="stat">
+          <span class="num big c-info">{{ fmtNum(optionalCount) }}</span>
+          <span class="small muted">可選</span>
         </div>
         <div role="listitem" class="stat">
           <span class="num big c-warning">{{ fmtNum(pending.counts.warnings) }}</span>
@@ -218,6 +260,15 @@ async function doDiscard() {
         <div v-if="canWrite && totalActionable > 0 && tab !== 'warnings'" class="pick-bar">
           <GCheckbox :model-value="allSelected" label="全選" :disabled="isStale || submitting" @update:model-value="toggleAll" />
           <span class="small muted">已勾選 {{ fmtNum(selectedCount) }} / {{ fmtNum(totalActionable) }} 筆</span>
+        </div>
+        <div v-else-if="canWrite && optionalItems.length > 0 && tab === 'warnings'" class="pick-bar">
+          <GCheckbox
+            :model-value="allOptionalSelected"
+            label="全選可選項目"
+            :disabled="isStale || submitting"
+            @update:model-value="toggleAllOptional"
+          />
+          <span class="small muted">已勾選可選 {{ fmtNum(selectedOptionalCount) }} / {{ fmtNum(optionalItems.length) }} 筆</span>
         </div>
       </div>
 
@@ -268,15 +319,52 @@ async function doDiscard() {
         </template>
 
         <template v-else>
-          <p v-if="!pending.warnings.length" class="small muted empty">沒有警告項目</p>
-          <ul v-else class="list">
-            <li v-for="(w, idx) in pending.warnings" :key="`${w.kind}-${w.ip}-${w.account}-${idx}`">
-              <GBadge :tone="WARNING_LABELS[w.kind]?.tone ?? 'warning'">{{ WARNING_LABELS[w.kind]?.label ?? w.kind }}</GBadge>
-              <span v-if="w.ip" class="mono small ip">{{ w.ip }}</span>
-              <span v-if="w.account" class="mono small muted">{{ w.account }}</span>
-              <span class="small">{{ w.message }}</span>
-            </li>
-          </ul>
+          <p v-if="!optionalItems.length && !pending.warnings.length" class="small muted empty">沒有警告項目</p>
+          <template v-else>
+            <div v-if="optionalItems.length" class="optional-section">
+              <p class="small muted optional-hint">
+                以下項目可勾選匯入(預設不勾):只寫入電腦名稱(工號、姓名、部門留白)。
+              </p>
+              <ul class="list">
+                <li v-for="o in optionalItems" :key="o.ip" class="change-row">
+                  <div class="change-head">
+                    <GCheckbox
+                      v-if="canWrite"
+                      :model-value="isOptionalChecked(o.ip)"
+                      :aria-label="`勾選可選 ${o.ip}`"
+                      :disabled="isStale || submitting"
+                      @update:model-value="(v) => toggleOptionalIp(o.ip, v)"
+                    />
+                    <GBadge :tone="WARNING_LABELS[o.kind as SmartItWarningKind]?.tone ?? 'neutral'">
+                      {{ WARNING_LABELS[o.kind as SmartItWarningKind]?.label ?? o.kind }}
+                    </GBadge>
+                    <GBadge v-if="o.before?.source === 'manual'" tone="warning">覆蓋人工建立</GBadge>
+                    <span class="mono small ip">{{ o.ip }}</span>
+                    <span v-if="o.account" class="mono small muted">{{ o.account }}</span>
+                  </div>
+                  <div class="change-fields">
+                    <span class="field-chip small">
+                      <span class="muted">電腦名稱:</span>
+                      <template v-if="o.before">
+                        <span class="muted strike">{{ o.before.device || '(空白)' }}</span>
+                        <span aria-hidden="true">→</span>
+                      </template>
+                      <span>{{ o.after.device || '(空白)' }}</span>
+                    </span>
+                    <span class="small faint">只寫入電腦名稱(工號、姓名、部門留白)</span>
+                  </div>
+                </li>
+              </ul>
+            </div>
+            <ul v-if="otherWarnings.length" class="list">
+              <li v-for="(w, idx) in otherWarnings" :key="`${w.kind}-${w.ip}-${w.account}-${idx}`">
+                <GBadge :tone="WARNING_LABELS[w.kind]?.tone ?? 'warning'">{{ WARNING_LABELS[w.kind]?.label ?? w.kind }}</GBadge>
+                <span v-if="w.ip" class="mono small ip">{{ w.ip }}</span>
+                <span v-if="w.account" class="mono small muted">{{ w.account }}</span>
+                <span class="small">{{ w.message }}</span>
+              </li>
+            </ul>
+          </template>
         </template>
       </div>
     </div>
@@ -285,25 +373,48 @@ async function doDiscard() {
       <GButton v-if="canWrite && pending" variant="ghost" :disabled="submitting" @click="doDiscard">略過全部</GButton>
       <span class="spacer" />
       <GButton :disabled="submitting" @click="close">關閉</GButton>
-      <GButton
-        v-if="canWrite && pending && selectedCount > 0 && selectedCount < totalActionable"
-        icon="check"
-        :loading="submitting"
-        :disabled="isStale"
-        @click="doConfirm(false)"
-      >
-        確認勾選 ({{ fmtNum(selectedCount) }})
-      </GButton>
-      <GButton
-        v-if="canWrite && pending && totalActionable > 0"
-        variant="primary"
-        icon="check-check"
-        :loading="submitting"
-        :disabled="isStale"
-        @click="doConfirm(true)"
-      >
-        全部確認 ({{ fmtNum(totalActionable) }})
-      </GButton>
+      <template v-if="canWrite && pending">
+        <template v-if="selectedOptionalCount > 0">
+          <GButton
+            variant="primary"
+            icon="check"
+            :loading="submitting"
+            :disabled="isStale || totalSelectedCount === 0"
+            @click="doConfirm(false)"
+          >
+            確認寫入 ({{ fmtNum(totalSelectedCount) }})
+          </GButton>
+        </template>
+        <template v-else>
+          <GButton
+            v-if="selectedCount > 0 && selectedCount < totalActionable"
+            icon="check"
+            :loading="submitting"
+            :disabled="isStale"
+            @click="doConfirm(false)"
+          >
+            確認勾選 ({{ fmtNum(selectedCount) }})
+          </GButton>
+          <GButton
+            v-if="totalActionable > 0"
+            variant="primary"
+            icon="check-check"
+            :loading="submitting"
+            :disabled="isStale"
+            @click="doConfirm(true)"
+          >
+            全部確認 ({{ fmtNum(totalActionable) }})
+          </GButton>
+          <GButton
+            v-else-if="optionalItems.length > 0"
+            variant="primary"
+            icon="check"
+            disabled
+          >
+            請勾選要匯入的可選項目
+          </GButton>
+        </template>
+      </template>
     </template>
   </GModal>
 </template>
@@ -313,6 +424,16 @@ async function doDiscard() {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
+}
+.stats-6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.optional-section {
+  border-bottom: 1px solid var(--glass-border-2);
+}
+.optional-hint {
+  margin: 0;
+  padding: 8px 12px 4px;
 }
 .stat {
   display: flex;

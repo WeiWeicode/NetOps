@@ -26,10 +26,11 @@ const isClickHouse = computed(() => meta.value?.source === 'clickhouse');
 const dcOptions = computed(() =>
   isClickHouse.value ? collectDcOptions(agentComputers.value, (meta.value?.days ?? []).map((d) => d.computers), form.computer) : [],
 );
-const form = reactive<Record<Key, string> & { from: string; to: string; issueOnly: boolean }>({
+const form = reactive<Record<Key, string> & { from: string; to: string; issueOnly: boolean; privileged: boolean }>({
   from: '',
   to: '',
   issueOnly: false,
+  privileged: false,
   ...(Object.fromEntries(KEYS.map((k) => [k, ''])) as Record<Key, string>),
 });
 const channelOptions = computed(() => Object.entries(meta.value?.channels ?? {}).map(([value, label]) => ({ label, value })));
@@ -72,7 +73,13 @@ let shownPage = 1;
 
 function buildQuery(): AdEventQuery {
   const cond = Object.fromEntries(KEYS.map((k) => [k, form[k].trim()]).filter(([, v]) => v));
-  return { from: localToIso(form.from), to: localToIso(form.to), issueOnly: form.issueOnly, ...cond };
+  return {
+    from: localToIso(form.from),
+    to: localToIso(form.to),
+    issueOnly: form.issueOnly,
+    privileged: form.privileged,
+    ...cond,
+  };
 }
 
 async function fetchPage(p: number) {
@@ -103,13 +110,22 @@ function search() {
   applied.value = buildQuery();
   // 條件記在網址:重新整理或分享連結可還原(時間用本地時間,不含時區)
   const cond = Object.fromEntries(KEYS.map((k) => [k, form[k].trim()]).filter(([, v]) => v));
-  void router.replace({ query: { from: form.from, to: form.to, ...cond, issueOnly: form.issueOnly ? '1' : undefined } });
+  void router.replace({
+    query: {
+      from: form.from,
+      to: form.to,
+      ...cond,
+      issueOnly: form.issueOnly ? '1' : undefined,
+      privileged: form.privileged ? 'true' : undefined,
+    },
+  });
   void fetchPage(1);
 }
 
 function reset() {
   for (const k of KEYS) form[k] = '';
   form.issueOnly = false;
+  form.privileged = false;
   nameError.value = '';
 }
 
@@ -157,6 +173,7 @@ onMounted(async () => {
     }),
   );
   form.issueOnly = q.issueOnly === '1';
+  form.privileged = q.privileged === 'true' || q.privileged === '1';
   const from = toLocalInput(q.from);
   if (from) {
     // 只有日期時補上 00:00 / 23:59
@@ -204,6 +221,7 @@ const rows = computed(() => (result.value?.items ?? []).map((e, i) => ({ ...e, _
         </div>
         <div class="filters">
           <GCheckbox v-model="form.issueOnly" label="只看需要注意的" />
+          <GCheckbox v-model="form.privileged" label="只看特權異動" />
           <div class="spacer" />
           <span v-if="formError && (form.from || form.to)" class="small c-danger">{{ formError }}</span>
           <GButton icon="reset" @click="reset">清除條件</GButton>

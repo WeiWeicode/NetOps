@@ -208,6 +208,8 @@ export interface AdEventQuery {
   account?: string;
   ip?: string;
   issueOnly?: boolean;
+  /** 只看特權異動(特權群組異動或 1102 / 4794;CR-07) */
+  privileged?: boolean;
   computer?: string;
   dcDomain?: string;
   name?: string;
@@ -230,9 +232,13 @@ export const AD_EXPORT_MAX = 20_000;
 export const adLog = {
   search: (q: AdEventQuery, page: number, pageSize: number) =>
     http.get<AdEventSearchResponse>('/api/netops/ad/events', {
-      query: { ...q, issueOnly: q.issueOnly || undefined, page, pageSize },
+      query: { ...q, issueOnly: q.issueOnly || undefined, privileged: q.privileged || undefined, page, pageSize },
     }),
-  exportQuery: (q: AdEventQuery) => ({ ...q, issueOnly: q.issueOnly || undefined }),
+  exportQuery: (q: AdEventQuery) => ({
+    ...q,
+    issueOnly: q.issueOnly || undefined,
+    privileged: q.privileged || undefined,
+  }),
   exportPath: '/api/netops/ad/events/export' as const,
 };
 

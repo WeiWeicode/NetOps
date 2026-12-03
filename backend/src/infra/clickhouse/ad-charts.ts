@@ -306,15 +306,26 @@ export interface AdSliceRow {
   source: string;
 }
 
+/** 時段明細配對統計(帳號 × 來源 IP × 原因;RA-02) */
+export interface AdSlicePair {
+  account: string;
+  ip: string;
+  reason: string;
+  count: number;
+}
+
 export interface AdSliceData {
   summary: AdSliceSummary;
   top: { accounts: { key: string; count: number }[]; sources: { key: string; count: number }[]; eventIds: { key: number; count: number }[]; computers: { key: string; count: number }[]; reasons: { key: string; count: number }[] };
+  /** 帳號 × 來源 IP × 原因配對統計(前 N 組;供 AI 解讀使用,RA-02) */
+  pairs?: AdSlicePair[];
   rows: AdSliceRow[];
   more: boolean;
 }
 
 const METRIC_WHERE: Record<AdSliceMetric, string> = { all: '', fail: FAIL, lockout: LOCK, priv: PRIV };
 const SLICE_TOP = 10;
+const SLICE_PAIRS_TOP = 15;
 
 /** 條件 → WHERE(純函式;時間 [fromMs, toMs)) */
 export function adSliceWhere(f: AdSliceFilter): { where: string; params: Record<string, Param> } {
@@ -337,11 +348,24 @@ export async function runAdSlice(rows: RowsFn, table: string, f: AdSliceFilter, 
       `SELECT count() AS n, countIf(${FAIL}) AS f, countIf(${NOACC}) AS na, countIf(${LOCK}) AS l, countIf(${PRIV}) AS p, countIf(${ACC_CHANGE}) AS a, countIf(is_issue = 1) AS i FROM ${table} WHERE ${where}`,
     )
   )[0];
+  // RA-03:summary.noAccount 以「時段全部事件」計算,不受 metric 篩選影響(否則 metric=fail 時恆為 0)
+  let noAccount = num(s?.na);
+  if (f.metric && f.metric !== 'all') {
+    const base = adWhere({ fromMs: f.fromMs, toMs: f.toMs, account: f.account, ip: f.ip, computer: f.computer }, paramBag());
+    const naRow = (await rows<{ na: number }>(`SELECT countIf(${NOACC}) AS na FROM ${table} WHERE ${base.where}`, base.params, maxSeconds, signal))[0];
+    noAccount = num(naRow?.na);
+  }
   const accounts = await top(ACCOUNT_KEY, ` AND ${ACCOUNT_KEY} != ''`);
   const sources = await top(SRC_KEY, ` AND src_ip_raw != ''`);
   const eventIds = (await top('event_id')).map((x) => ({ key: num(x.key), count: x.count }));
   const computers = await top('computer');
   const reasons = await top('reason', ` AND ${FAIL} AND reason != ''`);
+  // RA-02:帳號 × 來源 IP × 原因配對統計(同事件實際組合,避免 AI 自行將獨立排行拼錯)
+  const pairs = (
+    await q<{ a: string; ip: string; r: string; n: number }>(
+      `SELECT ${ACCOUNT_KEY} AS a, ${SRC_KEY} AS ip, reason AS r, count() AS n FROM ${table} WHERE ${where} AND (${ACCOUNT_KEY} != '' OR src_ip_raw != '' OR reason != '') GROUP BY a, ip, r ORDER BY n DESC, a, ip, r LIMIT ${SLICE_PAIRS_TOP}`,
+    )
+  ).map((x) => ({ account: x.a ?? '', ip: stripMapped(x.ip ?? ''), reason: x.r ?? '', count: num(x.n) }));
   type R = { t: number; e: number; ch: string; lv: string; c: string; ac: string; at: string; tg: string; g: string; p: number; ip: string; ws: string; rs: string; sm: string; so: string };
   const list = rowsLimit
     ? await q<R>(
@@ -353,8 +377,9 @@ export async function runAdSlice(rows: RowsFn, table: string, f: AdSliceFilter, 
     : [];
   const more = list.length > rowsLimit;
   return {
-    summary: { total: num(s?.n), fail: num(s?.f), noAccount: num(s?.na), lockout: num(s?.l), priv: num(s?.p), accountChanges: num(s?.a), issue: num(s?.i) },
+    summary: { total: num(s?.n), fail: num(s?.f), noAccount, lockout: num(s?.l), priv: num(s?.p), accountChanges: num(s?.a), issue: num(s?.i) },
     top: { accounts, sources, eventIds, computers, reasons },
+    pairs,
     rows: list.slice(0, rowsLimit).map((x) => ({
       time: num(x.t) * 1000,
       eventId: num(x.e),

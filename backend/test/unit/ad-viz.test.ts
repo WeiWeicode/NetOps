@@ -4,7 +4,9 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { ACCOUNT_KEY, adSliceWhere, FAIL_WHERE, type AdAccountStat, type AdChartReader, type AdHeatRow, type AdSliceData } from '../../src/infra/clickhouse/ad-charts.js';
+import { ACCOUNT_KEY, adSliceWhere, FAIL_WHERE, runAdSlice, type AdAccountStat, type AdChartReader, type AdHeatRow, type AdSliceData } from '../../src/infra/clickhouse/ad-charts.js';
+import { adWhere } from '../../src/infra/clickhouse/ad-reader.js';
+import { buildAdFilter } from '../../src/modules/ad/core/adlog.js';
 import { adColdSource } from '../../src/infra/clickhouse/archive.js';
 import { createColdLock } from '../../src/infra/redis/cold-lock.js';
 import { adDetailGrain, adTrendGrain, createAdInsightService, fillSeries } from '../../src/modules/ad-viz/dashboard.js';
@@ -144,15 +146,53 @@ describe('AD 圖表純函式', () => {
     assert.throws(() => adColdSource(['../etc']));
   });
 
-  it('跨熱 / 冷合併:總數相加、排行合併、明細依時間', () => {
-    const a = sliceData();
-    const b = sliceData({ rows: [{ ...sliceData().rows[0]!, time: D1201 + 9 * HOUR }] });
+  it('跨熱 / 冷合併:總數相加、排行合併、配對合併、明細依時間', () => {
+    const a = sliceData({ pairs: [{ account: 'S101027', ip: '10.1.2.3', reason: '密碼錯誤', count: 2 }] });
+    const b = sliceData({
+      pairs: [{ account: 'S101027', ip: '10.1.2.3', reason: '密碼錯誤', count: 3 }],
+      rows: [{ ...sliceData().rows[0]!, time: D1201 + 9 * HOUR }],
+    });
     const m = mergeAdSlices(a, b, 1);
     assert.equal(m.summary.total, 6);
     assert.equal(m.top.accounts[0]!.count, 4);
+    assert.equal(m.pairs?.[0]?.count, 5);
     assert.equal(m.rows.length, 1);
     assert.equal(m.rows[0]!.time, D1201 + 9 * HOUR);
     assert.equal(m.more, true);
+  });
+
+  it('RA-01:adWhere 與 FTP buildAdFilter 支援 excludeNoAccount=true 排除帳號空白的 4776', () => {
+    const { where } = adWhere({ fromMs: 0, toMs: HOUR, eventId: '4625,4771,4776', excludeNoAccount: true });
+    assert.ok(where.includes("NOT (event_id = 4776 AND account = '')"), where);
+    const fn = buildAdFilter({ eventId: '4625,4771,4776', excludeNoAccount: true });
+    assert.equal(fn({ eventId: 4776, account: '', message: '' } as never), false);
+    assert.equal(fn({ eventId: 4776, account: '   ', message: '' } as never), false);
+    assert.equal(fn({ eventId: 4776, account: 'S101027', message: '' } as never), true);
+    assert.equal(fn({ eventId: 4625, account: '', message: '' } as never), true);
+  });
+
+  it('RA-03 / RA-02:runAdSlice 在 metric=fail 時仍以時段全部事件算 summary.noAccount(>0)並回傳 pairs', async () => {
+    const sqls: string[] = [];
+    const fakeRows = async <R>(sql: string): Promise<R[]> => {
+      sqls.push(sql);
+      if (sql.includes('countIf(') && sql.includes('AS f,')) {
+        return [{ n: 10, f: 10, na: 0, l: 0, p: 0, a: 0, i: 10 }] as unknown as R[];
+      }
+      if (sql.includes('AS na FROM')) {
+        // RA-03:此查詢不應含 FAIL_WHERE
+        assert.ok(!sql.includes(FAIL_WHERE), `noAccount 查詢不應受 metric=fail 影響: ${sql}`);
+        return [{ na: 75202 }] as unknown as R[];
+      }
+      if (sql.includes('GROUP BY a, ip, r')) {
+        return [{ a: 'S101027', ip: '10.10.124.28', r: '密碼錯誤', n: 4 }] as unknown as R[];
+      }
+      return [] as R[];
+    };
+    const res = await runAdSlice(fakeRows, 'netops.ad_events', { fromMs: 0, toMs: HOUR, metric: 'fail' }, 0, 20);
+    assert.equal(res.summary.fail, 10);
+    assert.equal(res.summary.noAccount, 75202);
+    assert.deepEqual(res.pairs, [{ account: 'S101027', ip: '10.10.124.28', reason: '密碼錯誤', count: 4 }]);
+    assert.ok(sqls.some((s) => s.includes('GROUP BY a, ip, r')));
   });
 });
 

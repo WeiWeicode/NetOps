@@ -18,7 +18,7 @@ import type { ColdLock } from '../../infra/redis/cold-lock.js';
 import { CHANNEL_EVENTS, SECURITY_EVENTS } from '../ad/core/adlog.js';
 import { missingDays, notFound } from '../pa-heat/cold.js';
 import { DAY_VIEW_RETENTION_DAYS, dayText, heatRange, isoTaipei, parseDay, quantileLevel, quantileThresholds, taipeiDayOf } from '../pa-heat/heat.js';
-import { normalizeAdAccount } from '../ip-names/account.js';
+import { normalizeAdAccount, type SourceRelation } from '../ip-names/account.js';
 import { adUnavailable, type AdLinker } from './link.js';
 
 const DAY_MS = 86_400_000;
@@ -108,6 +108,25 @@ export interface AdSliceQuery {
   rows?: number;
 }
 
+/** 時段明細配對列的 IP 對照表類別(RA-02):self 本人電腦 / registered 已登記 / unregistered 未登記 / none 無來源 IP */
+export type AdSliceIpCategory = 'self' | 'registered' | 'unregistered' | 'none';
+
+export interface AdSliceLinkedPair {
+  account: string;
+  employeeId: string | null;
+  name: string;
+  deptCode: string;
+  department: string;
+  ip: string;
+  ipCategory: AdSliceIpCategory;
+  relation: SourceRelation | null;
+  holderName: string;
+  holderDept: string;
+  holderDevice: string;
+  reason: string;
+  count: number;
+}
+
 export interface AdSliceResult {
   source: 'hot' | 'cold' | 'mixed';
   start: string;
@@ -118,6 +137,8 @@ export interface AdSliceResult {
     eventIds: { key: number; name: string; count: number }[];
     accounts: { key: string; count: number; employeeId: string | null; name: string; deptCode: string; department: string }[];
   };
+  /** 帳號 × 來源 IP × 原因配對統計(已連動 IP 對照表類別;RA-02) */
+  pairs?: AdSliceLinkedPair[];
   rows: (Omit<AdSliceData['rows'][number], 'time'> & { time: string })[];
   rowsLimit: number;
   rowsTruncated: boolean;
@@ -172,8 +193,18 @@ export function mergeAdSlices(a: AdSliceData, b: AdSliceData, rowsLimit: number)
     computers: merge(a.top.computers, b.top.computers),
     reasons: merge(a.top.reasons, b.top.reasons),
   };
+  const pairMap = new Map<string, { account: string; ip: string; reason: string; count: number }>();
+  for (const p of [...(a.pairs ?? []), ...(b.pairs ?? [])]) {
+    const k = `${p.account}\0${p.ip}\0${p.reason}`;
+    const cur = pairMap.get(k);
+    if (cur) cur.count += p.count;
+    else pairMap.set(k, { ...p });
+  }
+  const pairs = [...pairMap.values()]
+    .sort((p, q) => q.count - p.count || p.account.localeCompare(q.account) || p.ip.localeCompare(q.ip) || p.reason.localeCompare(q.reason))
+    .slice(0, 15);
   const rows = [...a.rows, ...b.rows].sort((x, y) => y.time - x.time);
-  return { summary, top, rows: rows.slice(0, rowsLimit), more: a.more || b.more || rows.length > rowsLimit };
+  return { summary, top, pairs, rows: rows.slice(0, rowsLimit), more: a.more || b.more || rows.length > rowsLimit };
 }
 
 export interface AdHeatDeps {
@@ -292,6 +323,27 @@ export function createAdHeatService(d: AdHeatDeps) {
           return { ...x, employeeId: normalizeAdAccount(x.key).employeeId, name: o?.name ?? '', deptCode: o?.deptCode ?? '', department: o?.department ?? '' };
         }),
       },
+      pairs: (data.pairs ?? []).map((p) => {
+        const l = d.linker.linkAccount(p.account, p.ip || undefined);
+        const o = l.owner[0];
+        const src = p.ip ? l.source : null;
+        const ipCategory: AdSliceIpCategory = !p.ip ? 'none' : l.relation === 'self' ? 'self' : src ? 'registered' : 'unregistered';
+        return {
+          account: p.account,
+          employeeId: normalizeAdAccount(p.account).employeeId,
+          name: o?.name ?? '',
+          deptCode: o?.deptCode ?? '',
+          department: o?.department ?? '',
+          ip: p.ip,
+          ipCategory,
+          relation: p.ip ? l.relation : null,
+          holderName: src?.name ?? '',
+          holderDept: [src?.deptCode, src?.department].filter(Boolean).join(' '),
+          holderDevice: src?.device ?? '',
+          reason: p.reason,
+          count: p.count,
+        };
+      }),
       rows: data.rows.map((r) => ({ ...r, time: isoTaipei(r.time) })),
       rowsLimit,
       rowsTruncated: data.more,

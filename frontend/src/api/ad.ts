@@ -210,6 +210,8 @@ export interface AdEventQuery {
   issueOnly?: boolean;
   /** 只看特權異動(特權群組異動或 1102 / 4794;CR-07) */
   privileged?: boolean;
+  /** 排除無帳號的驗證失敗(event_id = 4776 且帳號空白;RA-01) */
+  excludeNoAccount?: boolean;
   computer?: string;
   dcDomain?: string;
   name?: string;
@@ -232,12 +234,20 @@ export const AD_EXPORT_MAX = 20_000;
 export const adLog = {
   search: (q: AdEventQuery, page: number, pageSize: number) =>
     http.get<AdEventSearchResponse>('/api/netops/ad/events', {
-      query: { ...q, issueOnly: q.issueOnly || undefined, privileged: q.privileged || undefined, page, pageSize },
+      query: {
+        ...q,
+        issueOnly: q.issueOnly || undefined,
+        privileged: q.privileged || undefined,
+        excludeNoAccount: q.excludeNoAccount || undefined,
+        page,
+        pageSize,
+      },
     }),
   exportQuery: (q: AdEventQuery) => ({
     ...q,
     issueOnly: q.issueOnly || undefined,
     privileged: q.privileged || undefined,
+    excludeNoAccount: q.excludeNoAccount || undefined,
   }),
   exportPath: '/api/netops/ad/events/export' as const,
 };

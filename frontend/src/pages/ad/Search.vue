@@ -26,11 +26,12 @@ const isClickHouse = computed(() => meta.value?.source === 'clickhouse');
 const dcOptions = computed(() =>
   isClickHouse.value ? collectDcOptions(agentComputers.value, (meta.value?.days ?? []).map((d) => d.computers), form.computer) : [],
 );
-const form = reactive<Record<Key, string> & { from: string; to: string; issueOnly: boolean; privileged: boolean }>({
+const form = reactive<Record<Key, string> & { from: string; to: string; issueOnly: boolean; privileged: boolean; excludeNoAccount: boolean }>({
   from: '',
   to: '',
   issueOnly: false,
   privileged: false,
+  excludeNoAccount: false,
   ...(Object.fromEntries(KEYS.map((k) => [k, ''])) as Record<Key, string>),
 });
 const channelOptions = computed(() => Object.entries(meta.value?.channels ?? {}).map(([value, label]) => ({ label, value })));
@@ -78,6 +79,7 @@ function buildQuery(): AdEventQuery {
     to: localToIso(form.to),
     issueOnly: form.issueOnly,
     privileged: form.privileged,
+    excludeNoAccount: form.excludeNoAccount,
     ...cond,
   };
 }
@@ -117,6 +119,7 @@ function search() {
       ...cond,
       issueOnly: form.issueOnly ? '1' : undefined,
       privileged: form.privileged ? 'true' : undefined,
+      excludeNoAccount: form.excludeNoAccount ? 'true' : undefined,
     },
   });
   void fetchPage(1);
@@ -126,6 +129,7 @@ function reset() {
   for (const k of KEYS) form[k] = '';
   form.issueOnly = false;
   form.privileged = false;
+  form.excludeNoAccount = false;
   nameError.value = '';
 }
 
@@ -174,6 +178,7 @@ onMounted(async () => {
   );
   form.issueOnly = q.issueOnly === '1';
   form.privileged = q.privileged === 'true' || q.privileged === '1';
+  form.excludeNoAccount = q.excludeNoAccount === 'true' || q.excludeNoAccount === '1';
   const from = toLocalInput(q.from);
   if (from) {
     // 只有日期時補上 00:00 / 23:59
@@ -222,6 +227,7 @@ const rows = computed(() => (result.value?.items ?? []).map((e, i) => ({ ...e, _
         <div class="filters">
           <GCheckbox v-model="form.issueOnly" label="只看需要注意的" />
           <GCheckbox v-model="form.privileged" label="只看特權異動" />
+          <GCheckbox v-model="form.excludeNoAccount" label="排除無帳號的 4776" />
           <div class="spacer" />
           <span v-if="formError && (form.from || form.to)" class="small c-danger">{{ formError }}</span>
           <GButton icon="reset" @click="reset">清除條件</GButton>

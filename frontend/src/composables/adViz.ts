@@ -226,6 +226,7 @@ export interface AdSearchDrillInput {
   q?: string;
   issueOnly?: boolean;
   privileged?: boolean;
+  excludeNoAccount?: boolean;
   channel?: string;
   level?: string;
 }
@@ -259,6 +260,7 @@ export function buildAdSearchQuery(input: AdSearchDrillInput): { query: Record<s
   }
   if (input.issueOnly) query.issueOnly = '1';
   if (input.privileged) query.privileged = 'true';
+  if (input.excludeNoAccount) query.excludeNoAccount = 'true';
   return { query, clamped };
 }
 

@@ -2,6 +2,12 @@
 
 > Bug 修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-03 netops-ingest FTP 補漏 heap OOM
+- 工作項目:C3
+- 內容:正式區大缺口的自動補漏(2026/11/24 等)讓 `netops-ingest` 反覆 heap out of memory。原因(假資料重現):`seqno` 是整行 CSV 的子字串,放進 Set 後整行無法回收;一個 FTP 檔的待補列以字串暫存在 heap。改為複製 seqno、待補列存成 Buffer(heap 外);`--max-old-space-size` 160 → 256,容器上限預設 256m → 512m。
+- 檔案:`backend/src/ingest/backfill.ts`、`deploy/docker-compose.yml`
+- 驗證:typecheck 通過、`npm test` 714 通過;重現與量測見 `docs/test-reports/2026-12-03-ingest-backfill-oom.md`。容器內與測試區未驗。
+
 ## 2026-11-18 戰情室右側網段連線延伸到畫面下方(SG-0)
 
 - 工作項目:SG-0(`docs/archive/SEGMENT-SETTINGS-PLAN.md` §7 Q9)

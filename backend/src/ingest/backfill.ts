@@ -126,8 +126,8 @@ export async function runBackfill(
       for (const file of files) {
         if (signal.aborted) throw aborted();
         const opened = await ftp.openStream(file, { signal });
-        // 先序列化成 JSON 字串:一個 FTP 檔約 6.5 萬列,物件比字串多佔數倍記憶體(容器 256 MB)
-        const pending: string[] = [];
+        // 先序列化成 JSON 再存成 Buffer(放在 V8 heap 外):一個 FTP 檔約 6.5 萬列,留成字串或物件會超過 heap 上限(160 MB)
+        const pending: Buffer[] = [];
         try {
           const { columns } = await readLog(
             opened.stream,
@@ -149,9 +149,10 @@ export async function runBackfill(
                 c.skipped++;
                 return;
               }
-              have.add(seq);
+              // seq 是整行 CSV 的子字串,V8 會讓它參照整行(甚至整塊讀取緩衝):複製一份才能讓整行被回收
+              have.add(Buffer.from(seq, 'latin1').toString('latin1'));
               if (pending.length >= PENDING_MAX) throw Object.assign(new Error(`一個 FTP 檔超過 ${PENDING_MAX} 列待補,視為異常檔`), { code: 'NETOPS_BACKFILL_TOO_MANY' });
-              pending.push(JSON.stringify({ ...toTrafficRow(r, ms.ms, { badTime: false }), source: 'ftp' }));
+              pending.push(Buffer.from(JSON.stringify({ ...toTrafficRow(r, ms.ms, { badTime: false }), source: 'ftp' })));
             },
             { columns: BACKFILL_COLUMNS as never, numeric: NUMERIC },
           );
@@ -163,7 +164,7 @@ export async function runBackfill(
         }
         // readLog 的 onRow 是同步的:一個檔案讀完再分批寫(一個 FTP 檔約 6.5 萬列)
         for (const row of pending) {
-          batch.push(row);
+          batch.push(row.toString());
           if (batch.length >= BATCH) await flush();
         }
       }

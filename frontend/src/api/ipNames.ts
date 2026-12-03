@@ -78,12 +78,23 @@ export interface SmartItWarning {
   message: string;
 }
 
+export interface SmartItOptional {
+  ip: string;
+  account: string;
+  kind: 'not-employee' | string;
+  before: IpNameEntry | null;
+  after: IpNameEntry;
+  fields: ImportField[];
+}
+
 export interface SmartItCounts {
   added: number;
   changed: number;
   unchanged: number;
   touched: number;
   warnings: number;
+  /** 可勾選的警告列數(AC-09;舊後端可能缺此欄) */
+  optional?: number;
 }
 
 export interface SmartItStats {
@@ -122,12 +133,16 @@ export interface SmartItPending {
   added: IpNameEntry[];
   changed: ImportChange[];
   warnings: SmartItWarning[];
+  /** 可勾選寫入的警告列(AC-09;舊後端可能缺此欄) */
+  optional?: SmartItOptional[];
 }
 
 export interface SmartItConfirmResult {
   added: number;
   changed: number;
   skipped: number;
+  optional?: number;
+  optionalSkipped?: number;
   total: number;
 }
 

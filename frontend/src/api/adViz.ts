@@ -83,6 +83,10 @@ export interface AdKpiCounts {
 }
 
 export interface AdKpi extends AdKpiCounts {
+  /** 彙總表實際涵蓋起點(ISO 8601 +08:00);彙總無資料時 null(AC-02) */
+  coverFrom?: string | null;
+  /** 彙總起點晚於期間開始或彙總無資料時為 true(AC-02) */
+  partial?: boolean;
   /** 前一個同長度期間;資料不足一整期時 null(畫面不顯示增減) */
   prev: AdKpiCounts | null;
   prevFrom: string;
@@ -164,9 +168,32 @@ export interface AdLifecyclePoint {
   passwordReset: number;
 }
 
+export interface AdDcLastEvent {
+  computer: string;
+  at: string | null;
+}
+
 export interface AdDcVolume {
   computers: string[];
   points: { t: string; computer: string; count: number }[];
+  /** 每台 DC 期間內最後一筆事件時間(C11 / AC-08) */
+  lastEventAt?: AdDcLastEvent[] | null;
+}
+
+export interface AdNoAccountWorkstation {
+  workstation: string;
+  count: number;
+  topReason: string;
+  lastAt: string;
+  dcs: string[];
+}
+
+/** 無帳號的驗證失敗(4776 NTLM 帳號空白,AC-01) */
+export interface AdNoAccountAuthFails {
+  total: number;
+  sources: number;
+  workstations: AdNoAccountWorkstation[];
+  truncated?: boolean;
 }
 
 export interface AdInsightResponse {
@@ -194,6 +221,8 @@ export interface AdInsightResponse {
   privChangesTruncated: boolean;
   lifecycle: AdLifecyclePoint[];
   dcVolume: AdDcVolume;
+  /** 無帳號的驗證失敗(AC-01;舊後端可能缺此欄) */
+  noAccountAuthFails?: AdNoAccountAuthFails | null;
   notes: string[];
   generatedAt: string;
   names?: Record<string, IpNameLabel>;
@@ -298,6 +327,8 @@ export interface AdSliceQuery {
 export interface AdSliceSummary {
   total: number;
   fail: number;
+  /** 無帳號的驗證失敗(4776 帳號空白;AC-01,舊後端可能缺此欄) */
+  noAccount?: number;
   lockout: number;
   priv: number;
   accountChanges: number;

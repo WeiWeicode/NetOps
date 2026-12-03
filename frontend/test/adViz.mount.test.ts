@@ -864,4 +864,225 @@ describe('AV-4 AD 時段明細抽屜(202 輪詢與取消、source、409 / 404 / 
     );
     w.unmount();
   });
+
+  it('AC-01:無帳號的驗證失敗有資料時顯示區塊並可下鑽 eventId=4776&q=<工作站>;total=0 時隱藏;時段明細顯示 summary.noAccount', async () => {
+    mocks.adInsight.mockResolvedValueOnce(
+      sampleInsight({
+        noAccountAuthFails: {
+          total: 1234,
+          sources: 55,
+          truncated: true,
+          workstations: [
+            {
+              workstation: 'MON-SRV-01',
+              count: 900,
+              topReason: '帳號不存在',
+              lastAt: '2026-12-01T09:30:00+08:00',
+              dcs: ['GSMC-DC1', 'GSMC-DC2'],
+            },
+          ],
+        },
+      }),
+    );
+    const w = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+    expect(w.text()).toContain('無帳號的驗證失敗');
+    expect(w.text()).toContain('4776 NTLM 驗證、帳號空白,不算登入失敗');
+    expect(w.text()).toContain('MON-SRV-01');
+    expect(w.text()).toContain('900');
+    expect(w.text()).toContain('帳號不存在');
+    expect(w.text()).toContain('只列前 1 個');
+
+    const wsBtn = w.findAll('button.ad-link').find((b) => b.text().trim() === 'MON-SRV-01')!;
+    await wsBtn.trigger('click');
+    expect(mocks.routerPush).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: '/ad/search',
+        query: expect.objectContaining({
+          eventId: '4776',
+          q: 'MON-SRV-01',
+        }),
+      }),
+    );
+    w.unmount();
+
+    // total = 0 時隱藏
+    mocks.adInsight.mockResolvedValueOnce(
+      sampleInsight({
+        noAccountAuthFails: { total: 0, sources: 0, workstations: [], truncated: false },
+      }),
+    );
+    const w0 = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+    expect(w0.text()).not.toContain('無帳號的驗證失敗');
+    w0.unmount();
+
+    // 熱力圖時段明細摘要卡片顯示 summary.noAccount
+    const sr = sampleSliceResult('hot');
+    sr.summary = { ...sr.summary, noAccount: 321 };
+    mocks.adSlice.mockResolvedValueOnce({ kind: 'result', result: sr });
+    const s = useAdSlice();
+    await s.open({ start: '2026-12-01T08:00:00+08:00', end: '2026-12-01T09:00:00+08:00', metric: 'fail' });
+    const dw = mount(AdSliceDrawer, {
+      props: { modelValue: true, slice: s },
+      global: { plugins: [ui], stubs: { Teleport: true } },
+    });
+    await flush();
+    expect(dw.text()).toContain('無帳號的驗證失敗');
+    expect(dw.text()).toContain('321');
+    dw.unmount();
+  });
+
+  it('AC-02 / AC-03:kpi.partial 顯示「自 {coverFrom} 起」或「彙總無資料」,C1 下鑽 from=coverFrom,C3 下鑽用 coverage.rawFrom', async () => {
+    mocks.adInsight.mockResolvedValueOnce(
+      sampleInsight({
+        coverage: { since: '2026-11-29T11:00:00+08:00', rawFrom: '2026-11-28T00:00:00+08:00', rawPartial: true },
+        kpi: {
+          total: 120,
+          issue: 18,
+          fail: 42,
+          lockout: 4,
+          priv: 2,
+          accountChanges: 7,
+          coverFrom: '2026-11-29T11:00:00+08:00',
+          partial: true,
+          prev: null,
+          prevFrom: '2026-11-18',
+          prevTo: '2026-11-24',
+        },
+      }),
+    );
+    const w = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+    expect(w.text()).toContain('自 2026-11-29 11:00 起');
+
+    // C1 卡片下鑽 from 用 kpi.coverFrom
+    const failCard = w.findAll('button.ad-kpi-card').find((b) => b.text().includes('登入失敗'))!;
+    await failCard.trigger('click');
+    expect(mocks.routerPush).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: '/ad/search',
+        query: expect.objectContaining({
+          from: '2026-11-29T11:00',
+          eventId: '4625,4771,4776',
+        }),
+      }),
+    );
+
+    // C3 下鑽 from 用 coverage.rawFrom
+    const accBtn = w.findAll('button.ad-link').find((b) => b.text().trim() === 'S101027')!;
+    await accBtn.trigger('click');
+    expect(mocks.routerPush).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: '/ad/search',
+        query: expect.objectContaining({
+          from: '2026-11-28T00:00',
+          account: 'S101027',
+          eventId: '4625,4771,4776',
+        }),
+      }),
+    );
+    w.unmount();
+
+    // kpi.partial=true 且 coverFrom=null 時顯示「彙總無資料」
+    mocks.adInsight.mockResolvedValueOnce(
+      sampleInsight({
+        kpi: {
+          total: 0,
+          issue: 0,
+          fail: 0,
+          lockout: 0,
+          priv: 0,
+          accountChanges: 0,
+          coverFrom: null,
+          partial: true,
+          prev: null,
+          prevFrom: '2026-11-18',
+          prevTo: '2026-11-24',
+        },
+      }),
+    );
+    const wNull = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+    expect(wNull.text()).toContain('彙總無資料');
+    wNull.unmount();
+  });
+
+  it('CR-07 / AC-11 / C11:特權下鑽帶 privileged=true;C4 顯示鎖定工作站與「事件未記錄來源 IP」;C11 顯示 DC 最後事件時間', async () => {
+    mocks.adInsight.mockResolvedValueOnce(
+      sampleInsight({
+        topLockouts: [
+          {
+            account: 'S101028',
+            employeeId: 'S101028',
+            machine: false,
+            owner: { employeeId: 'S101028', name: '李小華', deptCode: 'FA02', department: '財務部', devices: [] },
+            sources: [],
+            relation: null,
+            lockouts: 4,
+            lastLockAt: '2026-12-01T09:00:00+08:00',
+            workstations: ['WS-LOCK-01'],
+            max24h: 3,
+            repeated: true,
+          },
+        ],
+        dcVolume: {
+          computers: ['GSMC-DC1', 'GSMC-DC2'],
+          points: [{ t: '2026-12-01T00:00:00+08:00', computer: 'GSMC-DC1', count: 120 }],
+          lastEventAt: [
+            { computer: 'GSMC-DC1', at: '2026-12-01T09:55:00+08:00' },
+            { computer: 'GSMC-DC2', at: null },
+          ],
+        },
+      }),
+    );
+    const w = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+
+    // AC-11:有工作站、來源 IP 空白時同時顯示工作站與「事件未記錄來源 IP」
+    expect(w.text()).toContain('WS-LOCK-01');
+    expect(w.text()).toContain('事件未記錄來源 IP');
+
+    // C11:GSMC-DC1 顯示最後事件時間;GSMC-DC2 為 null 不顯示
+    const dcLastText = w.find('.ad-dc-last').text();
+    expect(dcLastText).toContain('GSMC-DC1');
+    expect(dcLastText).toContain('最後事件');
+    expect(dcLastText).not.toContain('GSMC-DC2');
+
+    // CR-07:C1 特權群組異動與 C9 下鑽帶 privileged=true
+    const privCard = w.findAll('button.ad-kpi-card').find((b) => b.text().includes('特權群組異動'))!;
+    await privCard.trigger('click');
+    const c1PrivCall = mocks.routerPush.mock.calls.at(-1)?.[0] as { path: string; query: Record<string, string> };
+    expect(c1PrivCall.query.privileged).toBe('true');
+    expect(c1PrivCall.query.eventId).toBeUndefined();
+
+    const c9ActorBtn = w.findAll('button.ad-link').find((b) => b.text().trim() === 'ADMIN1')!;
+    await c9ActorBtn.trigger('click');
+    expect(mocks.routerPush).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: '/ad/search',
+        query: expect.objectContaining({
+          privileged: 'true',
+          account: 'ADMIN1',
+        }),
+      }),
+    );
+    w.unmount();
+
+    // 時段明細 metric=priv 下鑽帶 privileged=true
+    mocks.adSlice.mockResolvedValueOnce({ kind: 'result', result: sampleSliceResult('hot') });
+    const s = useAdSlice();
+    await s.open({ start: '2026-12-01T08:00:00+08:00', end: '2026-12-01T09:00:00+08:00', metric: 'priv' });
+    const dw = mount(AdSliceDrawer, {
+      props: { modelValue: true, slice: s },
+      global: { plugins: [ui], stubs: { Teleport: true } },
+    });
+    await flush();
+    const openSearchBtn = dw.findAll('button').find((b) => b.text().includes('在 Log 明細查詢開啟'))!;
+    await openSearchBtn.trigger('click');
+    const slicePrivCall = mocks.routerPush.mock.calls.at(-1)?.[0] as { path: string; query: Record<string, string> };
+    expect(slicePrivCall.query.privileged).toBe('true');
+    expect(slicePrivCall.query.eventId).toBeUndefined();
+    dw.unmount();
+  });
 });

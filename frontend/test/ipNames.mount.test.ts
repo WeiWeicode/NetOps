@@ -544,4 +544,122 @@ describe('IP 對照表頁', () => {
     expect(w.text()).not.toContain('比對中');
     w.unmount();
   });
+
+  it('AC-09:SmartIT 警告可勾選(預設不勾、before→after 電腦名稱、ips 三種情境、結果提示與只剩 optional 可開啟)', async () => {
+    const optNew = entry('10.1.1.88', '', { employeeId: '', deptCode: '', department: '', device: 'KIOSK-01', source: 'smartit' });
+    const optBefore = entry('10.1.1.89', '', { employeeId: '', deptCode: '', department: '', device: 'OLD-PC', source: 'manual' });
+    const optAfter = entry('10.1.1.89', '', { employeeId: '', deptCode: '', department: '', device: 'NEW-PC', source: 'manual' });
+
+    const pendingWithOpt = pendingObj({
+      counts: { added: 1, changed: 1, unchanged: 5, touched: 1, warnings: 3, optional: 2 },
+      warnings: [
+        { kind: 'not-employee', ip: '10.1.1.88', account: 'SYSTEM', message: 'UserID 不是工號格式;可勾選只寫入電腦名稱' },
+        { kind: 'not-employee', ip: '10.1.1.89', account: 'GUEST', message: 'UserID 不是工號格式;可勾選只寫入電腦名稱' },
+        { kind: 'not-in-nana', ip: '10.1.1.99', account: 'S999999', message: '工號在 NaNa 查不到,不提議' },
+      ],
+      optional: [
+        { ip: '10.1.1.88', account: 'SYSTEM', kind: 'not-employee', before: null, after: optNew, fields: ['device'] },
+        { ip: '10.1.1.89', account: 'GUEST', kind: 'not-employee', before: optBefore, after: optAfter, fields: ['device'] },
+      ],
+    });
+
+    api.smartItStatus.mockResolvedValue(
+      statusObj({
+        pending: {
+          id: 'sp-1',
+          createdAt: '2026-12-02T07:00:05+08:00',
+          trigger: 'schedule',
+          counts: { added: 1, changed: 1, unchanged: 5, touched: 1, warnings: 3, optional: 2 },
+          stale: false,
+        },
+      }),
+    );
+    api.smartItPending.mockResolvedValue(pendingWithOpt);
+
+    const w = await mountPage();
+    // 狀態區「待確認」用 added+changed(2),另顯示「可選 2」
+    expect(w.text()).toContain('SmartIT 有 2 筆差異待確認(可選 2)');
+    expect(w.text()).toContain('可選 2 筆');
+
+    await button(w, '檢視差異')!.trigger('click');
+    await flushPromises();
+
+    // 情境 1:沒勾 optional 直接點「全部確認」→ 省略 ips(undefined)
+    api.smartItConfirm.mockResolvedValueOnce({ added: 1, changed: 1, skipped: 0, optional: 0, optionalSkipped: 2, total: 10 });
+    await button(w, '全部確認 (2)')!.trigger('click');
+    await flushPromises();
+    expect(api.smartItConfirm).toHaveBeenLastCalledWith('sp-1', undefined);
+    expect(fb.toast.success).toHaveBeenLastCalledWith('已寫入 SmartIT 差異', '新增 1、覆蓋 1、略過可選 2,共 10 筆');
+
+    // 情境 2:打開視窗切到警告頁籤,驗證預設不勾、說明文字、before→after 電腦名稱;勾選一筆 optional → 送 ips = 新增 + 覆蓋 + 勾選的 optional
+    await button(w, '檢視差異')!.trigger('click');
+    await flushPromises();
+    await w.findAll('.g-modal button').find((b) => b.text().includes('警告'))!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('只寫入電腦名稱(工號、姓名、部門留白)');
+    expect(w.text()).toContain('OLD-PC');
+    expect(w.text()).toContain('NEW-PC');
+    expect(w.text()).toContain('KIOSK-01');
+
+    const optCb1 = w.find('[aria-label="勾選可選 10.1.1.88"]');
+    const optCb2 = w.find('[aria-label="勾選可選 10.1.1.89"]');
+    expect((optCb1.element as HTMLInputElement).checked).toBe(false);
+    expect((optCb2.element as HTMLInputElement).checked).toBe(false);
+
+    await optCb2.setValue(true);
+    await flushPromises();
+    api.smartItConfirm.mockResolvedValueOnce({ added: 1, changed: 1, skipped: 0, optional: 1, optionalSkipped: 1, total: 11 });
+    await button(w, '確認寫入 (3)')!.trigger('click');
+    await flushPromises();
+    expect(api.smartItConfirm).toHaveBeenLastCalledWith('sp-1', ['10.1.1.20', '10.1.1.5', '10.1.1.89']);
+    expect(fb.toast.success).toHaveBeenLastCalledWith('已寫入 SmartIT 差異', '新增 1、覆蓋 1、可選 1、略過可選 1,共 11 筆');
+
+    // 情境 3:保留原本逐筆勾選新增 / 覆蓋(未勾 optional)
+    await button(w, '檢視差異')!.trigger('click');
+    await flushPromises();
+    const chgCb = w.find('[aria-label="勾選覆蓋 10.1.1.5"]');
+    await chgCb.setValue(false);
+    await flushPromises();
+    api.smartItConfirm.mockResolvedValueOnce({ added: 1, changed: 0, skipped: 1, optional: 0, optionalSkipped: 2, total: 11 });
+    await button(w, '確認勾選 (1)')!.trigger('click');
+    await flushPromises();
+    expect(api.smartItConfirm).toHaveBeenLastCalledWith('sp-1', ['10.1.1.20']);
+    w.unmount();
+
+    // 情境 4:只剩 optional 時(added=0, changed=0)仍顯示狀態橫幅且可開啟確認視窗
+    api.smartItStatus.mockResolvedValueOnce(
+      statusObj({
+        pending: {
+          id: 'sp-opt-only',
+          createdAt: '2026-12-02T07:00:05+08:00',
+          trigger: 'schedule',
+          counts: { added: 0, changed: 0, unchanged: 5, touched: 0, warnings: 1, optional: 1 },
+          stale: false,
+        },
+      }),
+    );
+    api.smartItPending.mockResolvedValueOnce(
+      pendingObj({
+        id: 'sp-opt-only',
+        counts: { added: 0, changed: 0, unchanged: 5, touched: 0, warnings: 1, optional: 1 },
+        added: [],
+        changed: [],
+        warnings: [{ kind: 'not-employee', ip: '10.1.1.88', account: 'SYSTEM', message: 'UserID 不是工號格式' }],
+        optional: [{ ip: '10.1.1.88', account: 'SYSTEM', kind: 'not-employee', before: null, after: optNew, fields: ['device'] }],
+      }),
+    );
+    const wOpt = await mountPage();
+    expect(wOpt.text()).toContain('SmartIT 有 0 筆差異待確認(可選 1)');
+    await button(wOpt, '檢視差異')!.trigger('click');
+    await flushPromises();
+    const onlyOptCb = wOpt.find('[aria-label="勾選可選 10.1.1.88"]');
+    expect(onlyOptCb.exists()).toBe(true);
+    await onlyOptCb.setValue(true);
+    await flushPromises();
+    api.smartItConfirm.mockResolvedValueOnce({ added: 0, changed: 0, skipped: 0, optional: 1, optionalSkipped: 0, total: 12 });
+    await button(wOpt, '確認寫入 (1)')!.trigger('click');
+    await flushPromises();
+    expect(api.smartItConfirm).toHaveBeenLastCalledWith('sp-opt-only', ['10.1.1.88']);
+    wOpt.unmount();
+  });
 });

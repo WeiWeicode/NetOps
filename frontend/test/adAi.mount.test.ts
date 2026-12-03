@@ -597,21 +597,17 @@ describe('AD 每日 AI 摘要卡片(GET /ai/ad-daily-summary)', () => {
   });
 });
 
-describe('!206 審查 L1:帳號異動 / 特權異動指標卡下鑽事件 ID 與後端一致', () => {
-  it('點擊特權群組異動與帳號異動指標卡送出與後端一致的 eventId', async () => {
+describe('!206 審查 L1 / CR-07:帳號異動與特權異動指標卡下鑽條件與後端一致', () => {
+  it('點擊特權群組異動送出 privileged=true(不帶群組 eventId 清單);帳號異動送出與後端一致的 eventId', async () => {
     const w = mount(AdInsightPage, { global: { plugins: [ui] }, attachTo: document.body });
     await flushPromises();
 
     const privBtn = w.findAll('button.ad-kpi-card').find((b) => b.text().includes('特權群組異動'))!;
     await privBtn.trigger('click');
-    expect(mocks.routerPush).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        path: '/ad/search',
-        query: expect.objectContaining({
-          eventId: '4727,4728,4729,4730,4731,4732,4733,4734,4735,4737,4754,4755,4756,4757,4758,1102,4794',
-        }),
-      }),
-    );
+    const privCall = mocks.routerPush.mock.calls.at(-1)?.[0] as { path: string; query: Record<string, string> };
+    expect(privCall.path).toBe('/ad/search');
+    expect(privCall.query.privileged).toBe('true');
+    expect(privCall.query.eventId).toBeUndefined();
 
     const accBtn = w.findAll('button.ad-kpi-card').find((b) => b.text().includes('帳號異動'))!;
     await accBtn.trigger('click');

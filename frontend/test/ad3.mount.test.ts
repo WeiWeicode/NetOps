@@ -558,6 +558,71 @@ describe('畫面 3:AD 明細查詢(Search.vue)', () => {
     w.unmount();
   });
 
+  it('CR-07:網址帶 privileged=true 時還原勾選、查詢與匯出 CSV 皆帶上 privileged', async () => {
+    apiMocks.days.mockResolvedValue(sampleDays('clickhouse'));
+    apiMocks.agents.mockResolvedValue({ items: [sampleAgent()], summary: { total: 1, ok: 1, stale: 0, offline: 0, unknown: 0, wrapRisk: 0 }, staleSec: 90, offlineSec: 180, source: 'clickhouse' });
+    apiMocks.search.mockResolvedValueOnce({
+      items: [
+        {
+          time: '2026-12-01T08:30:00+08:00',
+          eventId: 4728,
+          level: 'audit_success' as const,
+          levelText: '稽核成功',
+          provider: 'Sec',
+          computer: 'GSMC-DC1',
+          recordId: '501',
+          channel: 'Security',
+          message: '加入特權群組',
+          account: 'S101027',
+          domain: 'GSMC',
+          ip: '',
+          workstation: '',
+          reason: '',
+          actor: 'ADMIN1',
+          target: 'S101027',
+          group: 'Domain Admins',
+          privileged: true,
+          dcDomain: 'gsmc.com.tw',
+          source: 'agent' as const,
+          logEpoch: 0,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      scanned: 100,
+      source: 'clickhouse' as const,
+    });
+    gatewaySpies.download.mockResolvedValueOnce(undefined);
+    mockRoute.query = { from: '2026-12-01', to: '2026-12-02', privileged: 'true' };
+
+    const { default: Search } = await import('@/pages/ad/Search.vue');
+    const w = mount(Search, { global: { plugins: [ui], provide, stubs } });
+    await flushPromises();
+
+    // 還原「只看特權異動」勾選並自動查詢
+    const privCb = w.findAll('input[type="checkbox"]').find((c) => c.element.parentElement?.textContent?.includes('只看特權異動'))!;
+    expect((privCb.element as HTMLInputElement).checked).toBe(true);
+    expect(apiMocks.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        privileged: true,
+      }),
+      1,
+      50,
+    );
+
+    // 匯出 CSV 也帶上 privileged: true
+    const exportBtn = w.findAll('button').find((b) => b.text().includes('匯出 CSV'))!;
+    await exportBtn.trigger('click');
+    await flushPromises();
+    expect(gatewaySpies.download).toHaveBeenCalledWith(
+      '/api/netops/ad/events/export',
+      expect.objectContaining({ privileged: true }),
+      expect.stringContaining('AD_log_'),
+    );
+    w.unmount();
+  });
+
   it('資料來源徽章:回應頂層 source === clickhouse 時依列顯示「即時」與「FTP 補寫」', async () => {
     apiMocks.days.mockResolvedValue(sampleDays('clickhouse'));
     apiMocks.agents.mockResolvedValue({ items: [sampleAgent()], summary: { total: 1, ok: 1, stale: 0, offline: 0, unknown: 0, wrapRisk: 0 }, staleSec: 90, offlineSec: 180, source: 'clickhouse' });

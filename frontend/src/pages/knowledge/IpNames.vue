@@ -99,6 +99,18 @@ const smartItPendingCount = computed(() => {
   const p = smartItStatus.value?.pending;
   return p ? p.counts.added + p.counts.changed : 0;
 });
+const smartItOptionalCount = computed(() => {
+  const p = smartItStatus.value?.pending;
+  return p ? (p.counts.optional ?? 0) : 0;
+});
+const smartItPendingTitle = computed(() => {
+  const n = smartItPendingCount.value;
+  const opt = smartItOptionalCount.value;
+  if (n > 0 && opt > 0) return `SmartIT 有 ${fmtNum(n)} 筆差異待確認(可選 ${fmtNum(opt)})`;
+  if (n > 0) return `SmartIT 有 ${fmtNum(n)} 筆差異待確認`;
+  if (opt > 0) return `SmartIT 有 0 筆差異待確認(可選 ${fmtNum(opt)})`;
+  return 'SmartIT 待確認差異';
+});
 
 const smartItPoller = usePolling(
   () => ipNames.smartItStatus(),
@@ -123,7 +135,11 @@ const smartItPoller = usePolling(
         toast.warning('SmartIT 比對失敗', r.lastError.message);
       } else if (r.pending) {
         const n = r.pending.counts.added + r.pending.counts.changed;
-        toast.info('SmartIT 比對完成', `有 ${fmtNum(n)} 筆差異待確認`);
+        const opt = r.pending.counts.optional ?? 0;
+        toast.info(
+          'SmartIT 比對完成',
+          opt > 0 ? `有 ${fmtNum(n)} 筆差異待確認、可選 ${fmtNum(opt)} 筆` : `有 ${fmtNum(n)} 筆差異待確認`,
+        );
       } else {
         toast.success('SmartIT 比對完成', '對照表與 SmartIT 一致');
       }
@@ -506,12 +522,12 @@ function importFieldDiffs(c: ImportChange) {
       <GAlert
         v-if="smartItStatus.pending"
         tone="warning"
-        :title="`SmartIT 有 ${fmtNum(smartItPendingCount)} 筆差異待確認`"
+        :title="smartItPendingTitle"
         class="mt-sm"
       >
         <div class="pending-banner">
           <p class="note small">
-            新增 {{ fmtNum(smartItStatus.pending.counts.added) }} 筆、會覆蓋 {{ fmtNum(smartItStatus.pending.counts.changed) }} 筆、警告 {{ fmtNum(smartItStatus.pending.counts.warnings) }} 筆。
+            新增 {{ fmtNum(smartItStatus.pending.counts.added) }} 筆、會覆蓋 {{ fmtNum(smartItStatus.pending.counts.changed) }} 筆<template v-if="smartItOptionalCount > 0">、可選 {{ fmtNum(smartItOptionalCount) }} 筆</template>、警告 {{ fmtNum(smartItStatus.pending.counts.warnings) }} 筆。
             <span v-if="smartItStatus.pending.stale" class="c-danger">對照表已變更,請重新比對。</span>
           </p>
           <GButton size="sm" variant="primary" icon="eye" @click="openSmartItPending">檢視差異</GButton>

@@ -14,7 +14,7 @@ cat /srv/giganexus/shared/gateway-image-tag                      # 正式區 Gat
 ls /srv/giganexus/shared/giga-api-gateway-bff/deploy/docker-compose.prod.yml /srv/giganexus/deploy/prod.env
 ls /srv/giganexus/giga-observe/deploy/prod.env                     # host3-set-secrets.sh 建監控 Key 用的 env 檔
 sudo docker ps --format '{{.Names}}' | grep -E 'gno-backend|bff-1'  # giga-observe-prod 與正式區 Gateway 在運作
-mountpoint /mnt/nas-docker && df -h /mnt/nas-docker                # NAS(docker-backup)已掛載與剩餘空間
+mountpoint /mnt/nas-docker && df -h /mnt/nas-docker                # NAS(分享 docker-folder,掛載帳號 docker-backup)已掛載與剩餘空間
 ls -la /mnt/nas-docker/giga-netops 2>/dev/null || echo "尚未建立(§2 第 4 步會建)"
 sudo docker network ls --format '{{.Name}}' | grep -x giganexus-gw_default
 sudo docker volume ls --format '{{.Name}}' | grep -x giganexus-gw_gw_www
@@ -73,7 +73,7 @@ getent passwd 1000 101                      # 記下讀得到機密的帳號(機
 3. `sudo sh /root/netops-deploy/host3-set-pa-secrets.sh`
    產生 `pa_http_token`;PA API Key **還沒有專用帳號的 Key 就直接 Enter**(空檔,第二段再補)。
 4. 知識庫 NAS 備份目錄:`sudo GW_ENV=prod sh /root/netops-deploy/host2-setup-kb-backup.sh`
-   (腳本不分主機;主機 3 的 `/mnt/nas-docker` 是 `docker-backup` 分享,建立 `giga-netops/prod/` 與標記檔 `.giga-netops-backup`)。沒做這步 `deploy-prod` 會在 `netops-kb-backup` 失敗。
+   (腳本不分主機;主機 3 的 `/mnt/nas-docker` 是 `docker-folder` 分享(`docker-backup` 是掛載帳號),建立 `giga-netops/prod/` 與標記檔 `.giga-netops-backup`)。沒做這步 `deploy-prod` 會在 `netops-kb-backup` 失敗。
 5. 確認(唯讀):`ls -l /srv/giganexus/netops-secrets /srv/giganexus/netops-secrets/clickhouse`、`cat /srv/giganexus/deploy/netops.env`(不含機密)。
 6. 用完刪除 `C:\Users\user\netops-deploy\` 與 `/root/netops-deploy/`。
 
@@ -236,7 +236,7 @@ sudo sha256sum /root/netops-deploy/host3-pa-pki.sh    # 和開發機 sha256sum d
    sudo docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}' giganexus-netops-prod-netops-ingest-1 | grep archive
    ```
    最後一行要是 `/mnt/nas-docker/giga-netops/prod/pa-archive -> /archive`(`netops-clickhouse` 同一個目錄唯讀掛在 `user_files/archive`)。
-   `/mnt/nas-docker` 在主機 3 是 `docker-backup` 分享(§2 第 4 步;工作區 AGENT.md §5)。若 NAS 管理員是在 `docker-folder` 建的 `pa-archive`,兩者不是同一個目錄,先確認要用哪一個再繼續。
+   `/mnt/nas-docker` 在主機 3 是分享 `//10.10.130.31/docker-folder`(`docker-backup` 是掛載帳號,不是分享名稱);用 `findmnt /mnt/nas-docker` 確認。
 2. **建標記檔**:`deploy/host2-setup-pa-archive.sh` **主機 3 可直接用**(和 §2 第 4 步的 `host2-setup-kb-backup.sh` 一樣不分主機:只用 `/mnt/nas-docker`、uid 1000,不碰 NAS 帳密與掛載;
    目錄已存在時只補標記檔、做 uid 1000 寫入測試、檢查群組權限)。照 §2 的方式複製:
    ```powershell
@@ -333,7 +333,7 @@ sudo sha256sum /root/netops-deploy/host3-pa-pki.sh    # 和開發機 sha256sum d
 | --- | --- | --- |
 | `knowledge/` | 知識庫筆記與匯整檔 | 不可重建 |
 | `warroom/` | 網段設定 `warroom.json`(SG,D46)與 `history/` | 不可重建;**排除** `warroom/ai-hourly.json`(每小時重算)與 `*.tmp`。`warroom/` 還沒建立(沒存過網段設定)時只打包 `knowledge` |
-| `palogs/`(另一個檔,見下) | FTP 分析結果(`index.json`、`summaries/`、`flows/`、`events/`)、外部 IP 學習、ClickHouse 每小時摘要與**對帳結果** `ch/recon/`、AI 每日摘要 `ai-daily/` | FTP 只留約 1 個月,超過就無法重算(2026-11-18 需求方決定併入備份,#5);排除 `*.tmp`。`ai-daily/` 含 IP 與姓名 |
+| `palogs/`(另一個檔,見下) | FTP 分析結果(`index.json`、`summaries/`、`flows/`、`events/`)、外部 IP 學習、ClickHouse 每小時摘要與**對帳結果** `ch/recon/`、AI 每日摘要 `ai-daily/`、AD AI 每日摘要 `ad-ai-daily/` | FTP 只留約 1 個月,超過就無法重算(2026-11-18 需求方決定併入備份,#5);排除 `*.tmp`。`ai-daily/` 含 IP 與姓名,`ad-ai-daily/` 含帳號、姓名、部門 |
 | `adlogs/`、`ipnames/`(同上) | AD 事件、IP 對照表(含姓名、部門,個資) | 同上 |
 | `papolicy/`(同上) | PA 安全規則版本歷史(PR-2,規則或物件內容雜湊變了才存一版,保留 50 份;含規則說明欄,viewer 看得到差異) | 不可重建(PA 沒有 NetOps 這種版本歷史);目錄還沒建立(`PA_POLICY_ENABLED=0` 或還沒讀到規則)時略過 |
 | `pa-signature/`(同上) | PA 威脅特徵碼版本差異歷史(TS-2,`index.json`、`history/<threatVersion>.json` 保留 90 份、精簡索引 `latest-index.json.gz`,含持久基準日 `baselineAt`) | 基準日與歷史不可重建(精簡索引遺失時會標 `rebuilt`,該版差異無法計算);目錄還沒建立(`PA_SIGNATURE_ENABLED=0`)時略過 |
@@ -388,3 +388,16 @@ sudo mv /srv/giga-netops/restore/papolicy /srv/giga-netops/restore/pa-signature 
 ## 9. AD 事件接收(AD-1,`netops-ad-receiver`)
 
 步驟寫在 **`deploy/RUNBOOK-ad.md`**(§3 是主機 3):合併到 `main` 前先 `sudo sh host3-set-ad-secrets.sh add GSMC-DC1 gsmc.com.tw`(Compose 需要 `ad_agent_tokens`,`deploy-prod` 也會檢查);portproxy `10.10.130.122:51295 → 127.0.0.1:51295`、防火牆只放行 DC IP(`10.10.130.3`);`netops.env` `NETOPS_AD_RECEIVER=1` 後重跑 `deploy-prod`。`netops-ad-receiver` 以 `--no-deps --force-recreate` 啟動,**不重建 `netops-pa`**(D49 / H1)。
+
+## 10. SmartIT / NaNa 比對(AV-1)
+
+netops-api 以唯讀帳號 `netops_reader` 連 `10.10.130.190:1433`(SQL Server;資料庫 `SmartIT`、`NaNa`),每天 07:00 比對 IP 對照表、只產生待確認結果。沒有設定或密碼檔為空 = 功能關閉,部署照常。
+
+1. 主機 3 先測連線:`timeout 5 bash -c '</dev/tcp/10.10.130.190/1433' && echo OK`。
+2. `sudo sh host2-set-smartit-secrets.sh`(**主機 2、3 共用**;照 §2 的方式複製到 root 才能改的目錄;密碼隱藏輸入)。產生 `/srv/giganexus/netops-secrets/smartit_db_password`,並在 `netops.env` 補 `SMARTIT_DB_*`、`NANA_DB_NAME`。換密碼:刪掉該檔再跑一次。
+3. 重跑 `deploy-prod`(腳本結尾印的手動 `docker compose` 指令只適用測試區)。缺密碼檔時 CI 掛 `/dev/null`(`deploy/ci-smartit-secret.sh`),日誌印 `WARN`。
+4. 手動執行 `docker compose`(回滾、重建其他服務)而主機沒有密碼檔時,指令前加 `SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null`。
+5. 正式區不可設 `SMARTIT_DB_PASSWORD`(明文)或 `SMARTIT_DB_ENCRYPT=0`。
+6. 驗證:IP 對照表頁「立即比對」,`GET /api/netops/ip-name-smartit-status` 的 `lastError` 為 null。
+
+第一次上架的完整順序見 `docs/PROD-RELEASE-AV.md`。

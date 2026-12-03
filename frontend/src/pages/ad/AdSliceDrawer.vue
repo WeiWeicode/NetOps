@@ -148,7 +148,9 @@ const activeTopItems = computed<AdTopBarItem[]>(() => {
 
 /* ───── 下鑽至 AD Log 明細查詢(嚴格不含姓名與部門) ───── */
 
-function openInAdSearch(extra: { account?: string; ip?: string; eventId?: string; computer?: string; q?: string; privileged?: boolean } = {}) {
+function openInAdSearch(
+  extra: { account?: string; ip?: string; eventId?: string; computer?: string; q?: string; privileged?: boolean; excludeNoAccount?: boolean } = {},
+) {
   const sq = props.slice.query.value;
   if (!sq || !canSearch.value) return;
   const from = taipeiLocal(sq.start);
@@ -156,10 +158,16 @@ function openInAdSearch(extra: { account?: string; ip?: string; eventId?: string
   const to = taipeiLocal(new Date(Math.max(Date.parse(sq.start), endMs - 60_000)).toISOString());
   let eventId = extra.eventId;
   let privileged = extra.privileged;
+  let excludeNoAccount = extra.excludeNoAccount;
   if (!eventId && !privileged) {
-    if (sq.metric === 'fail') eventId = '4625,4771,4776';
-    else if (sq.metric === 'lockout') eventId = '4740';
-    else if (sq.metric === 'priv') privileged = true;
+    if (sq.metric === 'fail') {
+      eventId = '4625,4771,4776';
+      excludeNoAccount = true;
+    } else if (sq.metric === 'lockout') {
+      eventId = '4740';
+    } else if (sq.metric === 'priv') {
+      privileged = true;
+    }
   }
   const { query } = buildAdSearchQuery({
     from,
@@ -169,6 +177,7 @@ function openInAdSearch(extra: { account?: string; ip?: string; eventId?: string
     computer: extra.computer ?? sq.computer,
     eventId,
     privileged,
+    excludeNoAccount,
     q: extra.q,
   });
   void router.push({ path: '/ad/search', query });
@@ -181,7 +190,7 @@ function onPickTop(item: GBarListItem) {
   else if (activeTop.value === 'sources') openInAdSearch({ ip: raw });
   else if (activeTop.value === 'eventIds') openInAdSearch({ eventId: raw });
   else if (activeTop.value === 'computers') openInAdSearch({ computer: raw });
-  else if (activeTop.value === 'reasons') openInAdSearch({ eventId: '4625,4771,4776', q: reasonQuery(raw) });
+  else if (activeTop.value === 'reasons') openInAdSearch({ eventId: '4625,4771,4776', q: reasonQuery(raw), excludeNoAccount: true });
 }
 
 /* ───── 明細表欄位 ───── */

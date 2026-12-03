@@ -1085,4 +1085,60 @@ describe('AV-4 AD 時段明細抽屜(202 輪詢與取消、source、409 / 404 / 
     expect(slicePrivCall.query.eventId).toBeUndefined();
     dw.unmount();
   });
+
+  it('RA-01 / L1(!215):登入失敗相關下鑽帶 excludeNoAccount=true;無帳號區塊不帶且空白工作站列不可點下鑽', async () => {
+    mocks.adInsight.mockResolvedValueOnce(
+      sampleInsight({
+        noAccountAuthFails: {
+          total: 200,
+          sources: 2,
+          truncated: false,
+          workstations: [
+            { workstation: 'MON-SRV-01', count: 150, topReason: '帳號不存在', lastAt: '2026-12-03T08:00:00+08:00', dcs: ['GSMC-DC1'] },
+            { workstation: '', count: 50, topReason: '帳號不存在', lastAt: '2026-12-03T08:01:00+08:00', dcs: ['GSMC-DC1'] },
+          ],
+        },
+      }),
+    );
+    const w = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+
+    // C1 登入失敗卡片帶 excludeNoAccount=true
+    const failCard = w.findAll('button.ad-kpi-card').find((b) => b.text().includes('登入失敗'))!;
+    await failCard.trigger('click');
+    const c1Fail = mocks.routerPush.mock.calls.at(-1)?.[0] as { path: string; query: Record<string, string> };
+    expect(c1Fail.query.eventId).toBe('4625,4771,4776');
+    expect(c1Fail.query.excludeNoAccount).toBe('true');
+
+    // 無帳號區塊有工作站的列下鑽不帶 excludeNoAccount
+    const wsBtn = w.findAll('button.ad-link').find((b) => b.text().trim() === 'MON-SRV-01')!;
+    await wsBtn.trigger('click');
+    const wsCall = mocks.routerPush.mock.calls.at(-1)?.[0] as { path: string; query: Record<string, string> };
+    expect(wsCall.query.eventId).toBe('4776');
+    expect(wsCall.query.q).toBe('MON-SRV-01');
+    expect(wsCall.query.excludeNoAccount).toBeUndefined();
+
+    // L1(!215):工作站空白的列點擊不觸發下鑽
+    const prevCalls = mocks.routerPush.mock.calls.length;
+    const emptyWsRow = w.findAll('tbody tr').find((tr) => tr.text().includes('50') && tr.text().includes('—'))!;
+    await emptyWsRow.trigger('click');
+    expect(mocks.routerPush.mock.calls.length).toBe(prevCalls);
+    w.unmount();
+
+    // 熱力圖時段抽屜 metric=fail 點擊「在 Log 明細查詢開啟」帶 excludeNoAccount=true
+    mocks.adSlice.mockResolvedValueOnce({ kind: 'result', result: sampleSliceResult('hot') });
+    const s = useAdSlice();
+    await s.open({ start: '2026-12-03T08:00:00+08:00', end: '2026-12-03T09:00:00+08:00', metric: 'fail' });
+    const dw = mount(AdSliceDrawer, {
+      props: { modelValue: true, slice: s },
+      global: { plugins: [ui], stubs: { Teleport: true } },
+    });
+    await flush();
+    const openSearchBtn = dw.findAll('button').find((b) => b.text().includes('在 Log 明細查詢開啟'))!;
+    await openSearchBtn.trigger('click');
+    const sliceFailCall = mocks.routerPush.mock.calls.at(-1)?.[0] as { path: string; query: Record<string, string> };
+    expect(sliceFailCall.query.eventId).toBe('4625,4771,4776');
+    expect(sliceFailCall.query.excludeNoAccount).toBe('true');
+    dw.unmount();
+  });
 });

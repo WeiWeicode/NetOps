@@ -118,6 +118,7 @@ function drillSearch(
     q?: string;
     issueOnly?: boolean;
     privileged?: boolean;
+    excludeNoAccount?: boolean;
   } = {},
 ) {
   if (!canSearch.value) {
@@ -134,6 +135,7 @@ function drillSearch(
     q: cond.q,
     issueOnly: cond.issueOnly,
     privileged: cond.privileged,
+    excludeNoAccount: cond.excludeNoAccount,
   });
   if (clamped) toast.info('Log 明細查詢最長 31 天', '已自動調整為期間最後 31 天');
   void router.push({ path: '/ad/search', query });
@@ -206,7 +208,7 @@ const tableMode = reactive<Record<string, boolean>>({
 type KpiKey = 'fail' | 'lockout' | 'priv' | 'accountChanges' | 'issue';
 
 const KPI_DEFS: readonly { key: KpiKey; label: string; icon: string; tone: string; drill: Parameters<typeof drillSearch>[0] }[] = [
-  { key: 'fail', label: '登入失敗', icon: 'alert', tone: 'warning', drill: { eventId: '4625,4771,4776' } },
+  { key: 'fail', label: '登入失敗', icon: 'alert', tone: 'warning', drill: { eventId: '4625,4771,4776', excludeNoAccount: true } },
   { key: 'lockout', label: '帳號鎖定', icon: 'lock', tone: 'danger', drill: { eventId: '4740' } },
   { key: 'priv', label: '特權群組異動', icon: 'shield-alert', tone: 'danger', drill: { privileged: true } },
   { key: 'accountChanges', label: '帳號異動', icon: 'users', tone: 'info', drill: { eventId: AD_ACCOUNT_CHANGE_EVENT_IDS } },
@@ -1072,7 +1074,7 @@ defineExpose({
             :option="c3Option"
             :height="`${Math.max(200, ins.data.value.topFailAccounts.length * 26 + 44)}px`"
             ariaLabel="登入失敗帳號 Top 15 長條圖"
-            @pick="(p) => drillSearch({ account: (p.data as { account?: string })?.account, eventId: '4625,4771,4776' })"
+            @pick="(p) => drillSearch({ account: (p.data as { account?: string })?.account, eventId: '4625,4771,4776', excludeNoAccount: true })"
           />
           <GTable :columns="c3Cols" :rows="c3Rows" row-key="_id" dense>
             <template #cell-account="{ row }">
@@ -1080,7 +1082,7 @@ defineExpose({
                 v-if="canSearch"
                 type="button"
                 class="ad-link mono xs"
-                @click="drillSearch({ account: asFailRow(row).account, eventId: '4625,4771,4776' })"
+                @click="drillSearch({ account: asFailRow(row).account, eventId: '4625,4771,4776', excludeNoAccount: true })"
               >
                 {{ asFailRow(row).account }}
               </button>
@@ -1120,7 +1122,7 @@ defineExpose({
                     v-if="canSearch"
                     type="button"
                     class="ad-link mono"
-                    @click="drillSearch({ ip: src.ip, account: asFailRow(row).account, eventId: '4625,4771,4776' })"
+                    @click="drillSearch({ ip: src.ip, account: asFailRow(row).account, eventId: '4625,4771,4776', excludeNoAccount: true })"
                   >
                     {{ src.ip }}
                   </button>
@@ -1269,7 +1271,7 @@ defineExpose({
             row-key="reason"
             dense
             clickable
-            @row-click="(r) => drillSearch({ eventId: '4625,4771,4776', q: reasonQuery(String(r.reason)) })"
+            @row-click="(r) => drillSearch({ eventId: '4625,4771,4776', q: reasonQuery(String(r.reason)), excludeNoAccount: true })"
           />
           <GEChart
             v-else
@@ -1277,7 +1279,7 @@ defineExpose({
             :option="c5Option"
             height="320px"
             ariaLabel="登入失敗原因甜甜圈圖"
-            @pick="(p) => drillSearch({ eventId: '4625,4771,4776', q: reasonQuery(p.name) })"
+            @pick="(p) => drillSearch({ eventId: '4625,4771,4776', q: reasonQuery(p.name), excludeNoAccount: true })"
           />
         </GCard>
 
@@ -1295,7 +1297,7 @@ defineExpose({
             row-key="ip"
             dense
             clickable
-            @row-click="(r) => drillSearch({ ip: String(r.ip), eventId: '4625,4771,4776' })"
+            @row-click="(r) => drillSearch({ ip: String(r.ip), eventId: '4625,4771,4776', excludeNoAccount: true })"
           />
           <GEChart
             v-else
@@ -1303,7 +1305,7 @@ defineExpose({
             :option="c6Option"
             height="320px"
             ariaLabel="失敗來源 IP Top 15 長條圖"
-            @pick="(p) => drillSearch({ ip: (p.data as { ip?: string })?.ip, eventId: '4625,4771,4776' })"
+            @pick="(p) => drillSearch({ ip: (p.data as { ip?: string })?.ip, eventId: '4625,4771,4776', excludeNoAccount: true })"
           />
         </GCard>
       </div>
@@ -1329,18 +1331,18 @@ defineExpose({
           :page-size="10"
           dense
           :clickable="canSearch"
-          @row-click="(r) => drillSearch({ eventId: '4776', q: asNoAccRow(r).workstation || undefined })"
+          @row-click="(r) => { const ws = asNoAccRow(r).workstation?.trim(); if (ws) drillSearch({ eventId: '4776', q: ws }); }"
         >
           <template #cell-workstation="{ row }">
             <button
-              v-if="canSearch && asNoAccRow(row).workstation"
+              v-if="canSearch && asNoAccRow(row).workstation?.trim()"
               type="button"
               class="ad-link mono xs"
-              @click.stop="drillSearch({ eventId: '4776', q: asNoAccRow(row).workstation })"
+              @click.stop="drillSearch({ eventId: '4776', q: asNoAccRow(row).workstation.trim() })"
             >
               {{ asNoAccRow(row).workstation }}
             </button>
-            <span v-else class="mono xs">{{ asNoAccRow(row).workstation || '—' }}</span>
+            <span v-else class="mono xs muted">{{ asNoAccRow(row).workstation || '—' }}</span>
           </template>
           <template #cell-count="{ row }">
             <strong class="num">{{ fmtNum(asNoAccRow(row).count) }}</strong>
@@ -1375,7 +1377,7 @@ defineExpose({
             :page-size="10"
             dense
             clickable
-            @row-click="(r) => drillSearch({ ip: String(r.ip), eventId: '4625,4771,4776' })"
+            @row-click="(r) => drillSearch({ ip: String(r.ip), eventId: '4625,4771,4776', excludeNoAccount: true })"
           />
           <GEChart
             v-else
@@ -1383,7 +1385,7 @@ defineExpose({
             :option="c7Option"
             height="320px"
             ariaLabel="密碼噴灑偵測散佈圖"
-            @pick="(p) => drillSearch({ ip: (p.data as { ip?: string })?.ip, eventId: '4625,4771,4776' })"
+            @pick="(p) => drillSearch({ ip: (p.data as { ip?: string })?.ip, eventId: '4625,4771,4776', excludeNoAccount: true })"
           />
         </GCard>
 

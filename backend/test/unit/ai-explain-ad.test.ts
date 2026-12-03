@@ -16,7 +16,7 @@ import { createDashboardCache } from '../../src/infra/redis/cache.js';
 import { createAdInsightService, type AdAccountActivity } from '../../src/modules/ad-viz/dashboard.js';
 import type { AdSliceResult } from '../../src/modules/ad-viz/heat.js';
 import type { AdLinker } from '../../src/modules/ad-viz/link.js';
-import { adAccountContext, adInsightContext, adSliceContext, offHours, type AdInsightForAi } from '../../src/modules/ai/core/ad-explain.js';
+import { AD_EXPLAIN_PROMPT, adAccountContext, adInsightContext, adSliceContext, offHours, type AdInsightForAi } from '../../src/modules/ai/core/ad-explain.js';
 import { EXPLAIN_MAX_CHARS } from '../../src/modules/ai/core/explain.js';
 import { buildEmployeeIndex, linkAccount } from '../../src/modules/ip-names/account.js';
 import { buildIndex, type IpNameEntry } from '../../src/modules/ip-names/core.js';
@@ -281,6 +281,85 @@ describe('送模型的資料(AD)', () => {
     const small = adSliceContext(r, 300);
     assert.ok(small.clipped && small.text.length <= 300);
     assert.ok(adSliceContext(r).text.length <= EXPLAIN_MAX_CHARS);
+  });
+
+  it('RA-02:ad-slice 有 pairs 時改送帳號 × 來源 IP × 原因配對並附 IP 類別;prompt 含防推論與未登記限制', () => {
+    const r: AdSliceResult = {
+      source: 'hot',
+      start: '2026-12-03T08:00:00+08:00',
+      end: '2026-12-03T09:00:00+08:00',
+      filters: { metric: 'fail' },
+      summary: { total: 6, fail: 6, noAccount: 100, lockout: 0, priv: 0, accountChanges: 0, issue: 6 },
+      top: {
+        accounts: [{ key: 'S101027', count: 4, employeeId: 'S101027', name: '王小明', deptCode: 'IT01', department: '資訊部' }],
+        sources: [{ key: '10.10.124.28', count: 4 }],
+        eventIds: [{ key: 4771, name: 'Kerberos 預先驗證失敗', count: 6 }],
+        computers: [{ key: 'GSMC-DC1', count: 6 }],
+        reasons: [{ key: '密碼錯誤', count: 4 }],
+      },
+      pairs: [
+        {
+          account: 'S101027',
+          employeeId: 'S101027',
+          name: '王小明',
+          deptCode: 'IT01',
+          department: '資訊部',
+          ip: '10.10.124.28',
+          ipCategory: 'unregistered',
+          relation: 'unregistered',
+          holderName: '',
+          holderDept: '',
+          holderDevice: '',
+          reason: '密碼錯誤',
+          count: 4,
+        },
+        {
+          account: 'S101028',
+          employeeId: 'S101028',
+          name: '李小華',
+          deptCode: 'FA02',
+          department: '財務部',
+          ip: '10.1.2.4',
+          ipCategory: 'self',
+          relation: 'self',
+          holderName: '李小華',
+          holderDept: 'FA02 財務部',
+          holderDevice: 'PC-B',
+          reason: '帳號鎖定',
+          count: 1,
+        },
+        {
+          account: 'C113026$',
+          employeeId: null,
+          name: '',
+          deptCode: '',
+          department: '',
+          ip: '10.1.2.3',
+          ipCategory: 'registered',
+          relation: 'unknown',
+          holderName: '王小明',
+          holderDept: 'IT01 資訊部',
+          holderDevice: 'PC-A',
+          reason: '不明的使用者名稱或密碼',
+          count: 1,
+        },
+      ],
+      rows: [],
+      rowsLimit: 100,
+      rowsTruncated: false,
+      seconds: 0.1,
+    };
+    const { text } = adSliceContext(r);
+    assert.match(text, /## 帳號 × 來源 IP × 原因配對統計（前 3 組；每一列為同事件實際配對，未列出的關係不可推論）/);
+    assert.match(text, /1\. 帳號 S101027（王小明，部門 IT01 資訊部）｜來源 IP 10\.10\.124\.28（未登記）｜原因 密碼錯誤｜4 次/);
+    assert.match(text, /2\. 帳號 S101028（李小華，部門 FA02 財務部）｜來源 IP 10\.1\.2\.4（本人電腦）｜原因 帳號鎖定｜1 次/);
+    assert.match(text, /3\. 帳號 C113026\$｜來源 IP 10\.1\.2\.3（已登記：王小明 \/ IT01 資訊部 \/ PC-A）｜原因 不明的使用者名稱或密碼｜1 次/);
+    assert.doesNotMatch(text, /## Top 10 帳號/);
+    assert.doesNotMatch(text, /## Top 10 來源 IP/);
+    assert.match(AD_EXPLAIN_PROMPT, /只能使用資料中明確列出的配對/);
+    assert.match(AD_EXPLAIN_PROMPT, /沒列出的關係不可推論/);
+    assert.match(AD_EXPLAIN_PROMPT, /不可稱其為「伺服器」/);
+    assert.match(AD_EXPLAIN_PROMPT, /敘述的數量.*必須與實際列出的筆數完全一致/);
   });
 
   it('下班時間:18:00–08:00 與週末', () => {

@@ -592,6 +592,8 @@ export function buildAdFilter(f = {}) {
   if (f.issueOnly) tests.push(isIssue)
   // CR-07：特權異動（同 ad-charts.ts PRIV：privileged 或 1102 / 4794）
   if (f.privileged) tests.push((e) => Boolean(e.privileged) || e.eventId === 1102 || e.eventId === 4794)
+  // RA-01：排除無帳號的驗證失敗（eventId = 4776 且帳號空白）
+  if (f.excludeNoAccount) tests.push((e) => !(e.eventId === 4776 && !String(e.account ?? '').trim()))
   const ids = String(f.eventId ?? '').split(/[,\s]+/).filter(Boolean).map(Number)
   if (ids.length) tests.push((e) => ids.includes(e.eventId))
   for (const k of ['account', 'ip']) {

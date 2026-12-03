@@ -244,8 +244,8 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: ${NETOPS_INGEST_MEM_LIMIT:-256m}
-    memswap_limit: ${NETOPS_INGEST_MEM_LIMIT:-256m}
+    mem_limit: ${NETOPS_INGEST_MEM_LIMIT:-512m}
+    memswap_limit: ${NETOPS_INGEST_MEM_LIMIT:-512m}
     # 停止時寫完手上這批再 ACK(ClickHouse 重試中就直接結束,下次啟動補)
     stop_grace_period: 30s
     logging: *pa-logging
@@ -263,7 +263,7 @@ services:
       CLICKHOUSE_PASSWORD_FILE: /run/secrets/ch_writer_password
       INGEST_BATCH_SECONDS: ${NETOPS_INGEST_BATCH_SECONDS:-5}
       # V8 heap 上限低於容器上限:記憶體吃緊時先 GC / 丟出錯誤,不要整個容器被 OOM kill(資安審查 M1)
-      NODE_OPTIONS: --max-old-space-size=160
+      NODE_OPTIONS: --max-old-space-size=256
       # FTP 補漏(C3,ARCHITECTURE D33、手冊 §11.3):netops-api 建工作(手動,netops.ftp.write),這裡從 FTP 讀 TRAFFIC CSV,
       #   只補寫 seqno 不在 ClickHouse 的列;一次一個工作、1 條 FTP 連線(只讀)。FTP_HOST 空白 = 不執行補漏
       FTP_HOST: ${FTP_HOST:-}

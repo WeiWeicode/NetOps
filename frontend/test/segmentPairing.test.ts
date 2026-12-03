@@ -74,7 +74,9 @@ describe('A 未分類 IP 協助分類', () => {
 });
 
 describe('B 從 IP 對照表網段列建立', () => {
-  const entry = (id: string, ip: string, department = '', note = ''): IpNameEntry => ({ id, ip, name: '', department, device: '', deviceType: '', note, updatedAt: '', updatedBy: '' });
+  const entry = (id: string, ip: string, department = '', note = ''): IpNameEntry => ({
+    id, ip, employeeId: '', name: '', deptCode: '', department, device: '', deviceType: '', note, source: 'manual', lastSeenAt: null, updatedAt: '', updatedBy: '',
+  });
   it('只取 CIDR 列、標出已涵蓋、同名稱併成一個網段', async () => {
     const s = await settingsWithPreview();
     const rows = [entry('1', '10.30.1.0/24', '生管'), entry('2', '10.30.2.0/24', '生管'), entry('3', '10.10.130.0/25', '', '機房'), entry('4', '10.10.1.5', '資訊')];

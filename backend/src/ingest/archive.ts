@@ -37,6 +37,7 @@ import {
   type ColdFileClient,
   type ManifestEntry,
   type RawKind,
+  type WindowKind,
 } from '../infra/clickhouse/archive.js';
 import type { ColdLock } from '../infra/redis/cold-lock.js';
 
@@ -78,8 +79,10 @@ export interface ArchiveOptions {
   keepDays: number;
   /** 前一天起算第幾天還沒歸檔成功就告警(正式區 25) */
   alertDays: number;
-  /** 原始表保留天數(重試範圍;彙總表跟著 TRAFFIC) */
-  ttlDays: Record<RawKind, number>;
+  /** 原始表保留天數(重試範圍;彙總表跟著 TRAFFIC);kinds 含 ad 時要有 ad */
+  ttlDays: Record<RawKind, number> & Partial<Record<WindowKind, number>>;
+  /** 這個 Archiver 負責的種類(預設 PA:ARCHIVE_KIND_LIST;AD 用 AD_ARCHIVE_KIND_LIST、dir 指到 ad-archive) */
+  kinds?: readonly ArchiveKind[];
   /** 單一檔案上限(位元組;超過就中止,資安審查 M2) */
   maxBytes: number;
 }
@@ -163,11 +166,42 @@ async function sha256File(p: string): Promise<string> {
 /** 告警天數預設:min(25, TRAFFIC 保留天數 − 1),至少 1(測試區 TTL 3 天 → 2) */
 export const defaultAlertDays = (ttlTraffic: number) => Math.max(1, Math.min(25, ttlTraffic - 1));
 
+/** 距離原始表到期幾天以內算「快到期」(需求方 2026-12-01:快到期的日子不縮小) */
+export const NEAR_EXPIRY_DAYS = 2;
+/** unreadable:NAS 已有正式檔但讀不到列數(netops_cold 暫時無法連線等),這次不覆寫、下一輪再試(fail safe;Gemini 複審 note 1407) */
+export type KeepReason = 'empty' | 'near-expiry' | 'unreadable';
+
+/**
+ * 保留既有歸檔、不用目前來源覆寫的理由(純函式;核對階段與寫入前共用,PA、AD 都適用;MR !205):
+ *   empty        來源 0 列而既有歸檔有資料(已被 TTL 刪光)
+ *   near-expiry  來源比歸檔少,且這一天距離原始表到期只剩 NEAR_EXPIRY_DAYS 天以內(age ≥ ttlDays − 2):多半是 TTL 正在刪,不是去重
+ *   null         可以覆寫:來源不變或變多(補漏),或較新的日子變少(去重,歸檔跟著去重)
+ * age:這一天距今天幾天;ttlDays:該類型原始表的保留天數
+ */
+export function keepReason(src: number, archived: number, age: number, ttlDays: number): Exclude<KeepReason, 'unreadable'> | null {
+  if (archived <= 0 || src >= archived) return null;
+  if (src <= 0) return 'empty';
+  return age >= ttlDays - NEAR_EXPIRY_DAYS ? 'near-expiry' : null;
+}
+
+/** 保留既有歸檔(不覆蓋):rows = 既有歸檔列數、src = 目前來源列數 */
+export class ArchiveKeptError extends Error {
+  constructor(
+    readonly reason: KeepReason,
+    readonly rows: number,
+    readonly src: number,
+  ) {
+    super(`來源 ${src} 列少於既有歸檔 ${rows} 列(${reason}),保留既有歸檔`);
+  }
+}
+
 export class Archiver {
   readonly status: ArchiveStatus = { state: 'starting', late: [], lastOk: {}, lastError: null, lastRunAt: null, archived: 0 };
   private readonly nextTry = new Map<string, number>();
   /** 逾期告警每個項目只記一次日誌 */
   private readonly lateLogged = new Set<string>();
+  /** 來源 0 列、保留既有歸檔的項目只記一次日誌 */
+  private readonly keepLogged = new Set<string>();
   private lastRecheck = 0;
   private retentionDay = '';
   /** 正式檔已改名、但 .sha256 或 manifest 沒寫成功:下一輪強制重做(code review #8) */
@@ -175,12 +209,18 @@ export class Archiver {
   /** manifest 每個 (類型, 日) 最後的 updated_at:ReplacingMergeTree 以它判斷新舊,時鐘回跳時仍要遞增(code review #2) */
   private readonly stamps = new Map<string, number>();
   private readonly now: () => number;
+  readonly kinds: readonly ArchiveKind[];
 
   constructor(
     private readonly d: ArchiveDeps,
     private readonly o: ArchiveOptions,
   ) {
     this.now = d.now ?? Date.now;
+    this.kinds = o.kinds ?? ARCHIVE_KIND_LIST;
+    for (const k of this.kinds) {
+      const w: WindowKind = kindDef(k).derived?.window ?? (k as WindowKind);
+      if (!o.ttlDays[w]) throw new Error(`歸檔設定缺少 ${w} 的原始表保留天數`);
+    }
   }
 
   private seen(entries: readonly ManifestEntry[]) {
@@ -192,6 +232,27 @@ export class Archiver {
     const t = Math.max(this.now(), (this.stamps.get(key(kind, day)) ?? 0) + 1);
     this.stamps.set(key(kind, day), t);
     return t;
+  }
+
+  /** 類型的原始表保留天數(彙總表跟著 derived.window) */
+  private ttlOf(kind: ArchiveKind): number {
+    return this.o.ttlDays[kindDef(kind).derived?.window ?? (kind as WindowKind)]!;
+  }
+
+  /** 保留既有歸檔:每類型每天只記一次 warn(只含類型:日期與列數) */
+  private logKept(kind: ArchiveKind, day: string, reason: KeepReason, rows: number, src: number) {
+    // 讀不到既有檔是暫時狀況:每次都記(1 小時一次);其他每項只記一次
+    if (reason !== 'unreadable') {
+      if (this.keepLogged.has(key(kind, day))) return;
+      this.keepLogged.add(key(kind, day));
+    }
+    const msg =
+      reason === 'empty'
+        ? '來源已無資料(可能已被 TTL 刪除),保留既有歸檔、不重新歸檔'
+        : reason === 'near-expiry'
+          ? '快到期的日子來源列數變少(TTL 刪除中),保留既有歸檔、不縮小'
+          : '既有歸檔讀不到列數(冷查詢暫時無法使用?),這次不覆寫,1 小時後再試';
+    this.d.log('warn', msg, { item: key(kind, day), reason, rows, src });
   }
 
   private fail(where: string, e: unknown) {
@@ -219,10 +280,10 @@ export class Archiver {
     // 原始表 ok 紀錄的 updated_at(彙總表比它舊 = 原始表重新歸檔過,彙總表跟著重做);ARCHIVE_KIND_LIST 原始表在前
     const rawOk = new Map<string, number>();
     try {
-      for (const kind of ARCHIVE_KIND_LIST) {
+      for (const kind of this.kinds) {
         const def = kindDef(kind);
         // 原始表裡還完整的最早一天(同 netops-api 的熱 / 冷分界);彙總表跟著 TRAFFIC
-        const oldest = addDays(today, -(this.o.ttlDays[def.derived?.window ?? (kind as RawKind)] - 1));
+        const oldest = addDays(today, -(this.o.ttlDays[def.derived?.window ?? (kind as WindowKind)]! - 1));
         if (oldest > newest) continue;
         const days: string[] = [];
         for (let d = oldest; d <= newest; d = addDays(d, 1)) days.push(d);
@@ -240,7 +301,14 @@ export class Archiver {
             this.status.lastOk[kind] = !this.status.lastOk[kind] || day > this.status.lastOk[kind]! ? day : this.status.lastOk[kind];
             // 歸檔後來源列數變了(補漏、去重)、依賴的原始表重新歸檔過,或上次改名後沒寫完:重新歸檔
             const rawNewer = def.derived?.deps.some((dep) => (rawOk.get(key(dep, day)) ?? 0) > e.updatedAt) ?? false;
-            if (this.redo.has(key(kind, day)) || rawNewer || (counts && day >= recheckFrom && (counts.get(day) ?? 0) !== e.rows)) pending.push({ kind, day, stale: true });
+            const src = counts && day >= recheckFrom ? (counts.get(day) ?? 0) : null;
+            // 來源被 TTL 刪光,或快到期的日子來源變少:不可用較少的資料覆寫 NAS 上的備份(MR !205;keepReason)。每項只記一次 warn,略過這一天
+            const keep = src === null ? null : keepReason(src, e.rows, ageDays(day, today), this.ttlOf(kind));
+            if (keep) {
+              this.logKept(kind, day, keep, e.rows, src!);
+              continue;
+            }
+            if (this.redo.has(key(kind, day)) || rawNewer || (src !== null && src !== e.rows)) pending.push({ kind, day, stale: true });
             continue;
           }
           pending.push({ kind, day, stale: false });
@@ -308,6 +376,15 @@ export class Archiver {
         } catch (e) {
           // 關機中止:不算失敗(下次啟動再做),不寫 failed
           if (signal.aborted) break;
+          // 保留既有歸檔(寫入前檢查):不算失敗、不改 manifest,只記一次 warn,1 小時後再看
+          if (e instanceof ArchiveKeptError) {
+            this.redo.delete(key(p.kind, p.day));
+            this.nextTry.set(key(p.kind, p.day), this.now() + RETRY_MS);
+            // 保留既有歸檔也算這一天已處理:清掉逾期告警(Gemini 複審 note 1407);讀不到既有檔時仍待處理,不清
+            if (e.reason !== 'unreadable') this.status.late = this.status.late.filter((k) => k !== key(p.kind, p.day));
+            this.logKept(p.kind, p.day, e.reason, e.rows, e.src);
+            continue;
+          }
           failed = true;
           this.nextTry.set(key(p.kind, p.day), this.now() + RETRY_MS);
           this.fail(`歸檔 ${p.kind} ${p.day}`, e);
@@ -392,6 +469,22 @@ export class Archiver {
     const yearDir = path.join(this.o.dir, day.slice(0, 4));
     const tmp = path.join(yearDir, `${name}.tmp`);
     const final = path.join(yearDir, name);
+    // 寫入前的最後防線(MR !205):NAS 已有正式檔時,和核對階段同一個規則(keepReason)再判斷一次,
+    // 不論從哪條路徑進來(redo、manifest 失敗 / 找不到)都不用較少的資料覆寫;既有檔讀不到時照常歸檔
+    /** 既有正式檔的列數(沒有既有檔為 null);改名前再用同一規則判斷一次 */
+    let existing: number | null = null;
+    if (await exists(final)) {
+      const src = await this.d.ch.countDay(kind, day);
+      try {
+        existing = await this.d.cold.parquetCount(kind, day, false);
+      } catch {
+        // 檔案在、列數讀不到:不當成「沒有既有檔」放行覆寫(fail safe);只有檔案確實不存在才照常歸檔
+        throw new ArchiveKeptError('unreadable', -1, src);
+      }
+      const keep = keepReason(src, existing, ageDays(day, taipeiDay(this.now())), this.ttlOf(kind));
+      if (keep) throw new ArchiveKeptError(keep, existing, src);
+    }
+    const ageNow = () => ageDays(day, taipeiDay(this.now()));
     await mkdir(this.o.staging, { recursive: true });
     try {
       // 1) 匯出到本機暫存,同時算雜湊
@@ -424,6 +517,11 @@ export class Archiver {
       const expected = await this.d.ch.countDay(kind, day);
       const actual = await this.d.cold.parquetCount(kind, day, true);
       if (expected !== actual) throw new Error(`列數不一致:來源 ${expected}、Parquet ${actual}`);
+      // 匯出期間來源可能又被 TTL 刪掉一部分:改名前用剛核對的列數再判斷一次(資安審查 L3,不多查詢)
+      if (existing !== null) {
+        const keep = keepReason(expected, existing, ageNow(), this.ttlOf(kind));
+        if (keep) throw new ArchiveKeptError(keep, existing, expected);
+      }
       // 鎖已遺失(或關機)時不覆蓋正式檔:netops-api 可能正在讀
       signal.throwIfAborted();
       // 4) 改名成正式檔(重新歸檔時覆蓋舊檔)、寫 .sha256、記 manifest;改名後任何一步失敗,下一輪強制重做
@@ -478,37 +576,45 @@ export class Archiver {
   }
 }
 
-/** 心跳欄位(netops:ingest:heartbeat;和寫入管線同一個 Hash) */
-export function archiveHeartbeatFields(a: Archiver | null): Record<string, string> {
-  if (!a) return { archiveState: 'disabled' };
+/** 心跳欄位(netops:ingest:heartbeat;和寫入管線同一個 Hash)。AD 的 Archiver 用 prefix 'adArchive'(AD-1),欄位不和 PA 重疊 */
+export function archiveHeartbeatFields(a: Archiver | null, prefix = 'archive'): Record<string, string> {
+  if (!a) return { [`${prefix}State`]: 'disabled' };
   const s = a.status;
   const f: Record<string, string> = {
-    archiveState: s.state,
-    archiveLate: s.late.slice(0, LATE_SHOW).join(','),
-    archiveLateCount: String(s.late.length),
-    archiveArchived: String(s.archived),
-    archiveRunAt: s.lastRunAt ?? '',
+    [`${prefix}State`]: s.state,
+    [`${prefix}Late`]: s.late.slice(0, LATE_SHOW).join(','),
+    [`${prefix}LateCount`]: String(s.late.length),
+    [`${prefix}Archived`]: String(s.archived),
+    [`${prefix}RunAt`]: s.lastRunAt ?? '',
   };
-  for (const k of ARCHIVE_KIND_LIST) f[`archiveLastOk:${k}`] = s.lastOk[k] ?? '';
+  for (const k of a.kinds) f[`${prefix}LastOk:${k}`] = s.lastOk[k] ?? '';
   if (s.lastError) {
-    f.archiveError = s.lastError.message;
-    f.archiveErrorAt = s.lastError.at;
+    f[`${prefix}Error`] = s.lastError.message;
+    f[`${prefix}ErrorAt`] = s.lastError.at;
   }
   return f;
 }
 
-/** 排程迴圈:啟動時清暫存、先跑一輪,之後每 10 分鐘 */
-export async function archiveLoop(a: Archiver, signal: AbortSignal, log: ArchiveDeps['log'], tickMs = ARCHIVE_TICK_MS): Promise<void> {
-  try {
-    await a.cleanStaging();
-  } catch (e) {
-    log('warn', '清理歸檔暫存失敗', { error: brief(e) });
-  }
-  while (!signal.aborted) {
+/**
+ * 排程迴圈:啟動時清暫存、先跑一輪,之後每 10 分鐘。多個 Archiver(PA、AD;AD-1)在同一個迴圈依序執行:
+ * 共用暫存目錄與冷查詢鎖,不同時匯出(暫存只在開始時清一次,不會刪到另一個正在寫的檔)
+ */
+export async function archiveLoop(archivers: Archiver | readonly Archiver[], signal: AbortSignal, log: ArchiveDeps['log'], tickMs = ARCHIVE_TICK_MS): Promise<void> {
+  const list: readonly Archiver[] = archivers instanceof Archiver ? [archivers] : archivers;
+  for (const a of list)
     try {
-      await a.tick(signal);
+      await a.cleanStaging();
     } catch (e) {
-      log('warn', '歸檔排程發生非預期錯誤', { error: brief(e) });
+      log('warn', '清理歸檔暫存失敗', { error: brief(e) });
+    }
+  while (!signal.aborted) {
+    for (const a of list) {
+      if (signal.aborted) break;
+      try {
+        await a.tick(signal);
+      } catch (e) {
+        log('warn', '歸檔排程發生非預期錯誤', { error: brief(e) });
+      }
     }
     await new Promise<void>((r) => {
       const t = setTimeout(r, tickMs);

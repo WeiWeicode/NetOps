@@ -7,7 +7,7 @@
  */
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue';
 import { ai, AiStreamError, type ExplainCell, type ExplainEventType, type ExplainInput, type ExplainMeta } from '@/api/ai';
-import { describeError } from '@/api/gateway';
+import { ApiError, describeError } from '@/api/gateway';
 
 export type ExplainPhase = 'idle' | 'preparing' | 'thinking' | 'writing' | 'done' | 'error';
 
@@ -43,8 +43,48 @@ export function explainNotices(m: ExplainMeta | null): { tone: 'warning' | 'info
     if (m.clipped) out.push({ tone: 'info', text: '統計資料過長,後面部分已省略' });
     return out;
   }
+  if (m.kind === 'ad-insight') {
+    if (m.partial) {
+      out.push({
+        tone: 'warning',
+        text: m.rawFrom
+          ? `資料不完整:排行與明細只含原始事件保留期限內(${m.rawFrom.slice(0, 10)} 起)的資料,之前的部分沒有資料`
+          : '資料不完整:部分期間早於 AD 原始事件保留期限',
+      });
+    }
+    if (m.prev === false) out.push({ tone: 'info', text: '前一期資料不足,這次不和前一期比較' });
+    return [...out, ...common(m)];
+  }
+  if (m.kind === 'ad-account') {
+    const rawClipped = Boolean(m.rawFrom && m.from && m.rawFrom.slice(0, 10) > m.from);
+    if (rawClipped) {
+      out.push({
+        tone: 'warning',
+        text: `資料不完整:只含原始事件保留期限內(${m.rawFrom!.slice(0, 10)} 起)的資料,之前的部分沒有資料`,
+      });
+    }
+    if (m.truncated) {
+      out.push({
+        tone: 'warning',
+        text: m.countsLowerBound
+          ? '事件數量超過上限,時間分布與來源僅依最近事件計算,總次數僅為下限(實際可能更多)'
+          : '事件數量超過上限,時間分布與來源僅依最近事件計算',
+      });
+    }
+    if (m.partial && !rawClipped && !m.truncated) {
+      out.push({
+        tone: 'warning',
+        text: m.rawFrom ? `資料不完整(僅含 ${m.rawFrom.slice(0, 10)} 起的原始事件)` : '資料不完整,AI 看到的數量可能少於實際',
+      });
+    }
+    return [...out, ...common(m)];
+  }
+  if (m.kind === 'ad-slice') {
+    if (m.partial) out.push({ tone: 'warning', text: '此時段資料不完整,AI 看到的數量可能少於實際' });
+    return [...out, ...common(m)];
+  }
   if (m.partial) out.push({ tone: 'warning', text: '資料落在已知缺口內(FTP 對帳發現少資料),AI 看到的數量可能少於實際' });
-  else if (!m.gapsKnown) out.push({ tone: 'info', text: '這段資料尚未完成每日 FTP 對帳檢查' });
+  else if (m.gapsKnown === false) out.push({ tone: 'info', text: '這段資料尚未完成每日 FTP 對帳檢查' });
   if (m.kind === 'insight' && m.prev === false) out.push({ tone: 'info', text: '前一期資料不足,這次不和前一期比較' });
   if (m.kind === 'threat' && m.skipped) out.push({ tone: 'warning', text: `${fmtStart(m.skipped.from)} ~ ${fmtStart(m.skipped.to)} 超過威脅 log 保留期限,沒有查(不代表沒有發生)` });
   if (m.kind === 'threat' && m.count === 0) out.push({ tone: 'info', text: '這段期間沒有這個威脅的紀錄' });
@@ -115,6 +155,26 @@ export const AI_FLAG_LABELS: Record<AiFlag['kind'], string> = {
   mismatch: '程式檢查沒有把這條規則列在這一類',
   user: '資料沒有標示這條規則有使用者條件',
 };
+
+/** AI 解讀錯誤訊息(400 / 404 NETOPS_AD_NO_DATA / 409 NETOPS_AI_DISABLED / 429 Retry-After / 503 一律附 requestId) */
+export function describeExplainError(err: unknown): string {
+  if (err instanceof AiStreamError) return err.message;
+  if (err instanceof ApiError) {
+    const reqId = err.requestId ? `(requestId ${err.requestId.slice(0, 12)})` : '';
+    if (err.code === 'NETOPS_AD_NO_DATA') return `這段期間沒有登入失敗或鎖定${reqId}`;
+    if (err.code === 'NETOPS_AI_DISABLED') return `${err.message || '尚未設定 AI 服務,無法使用 AI 功能'}${reqId}`;
+    if (err.status === 429 || err.code === 'NETOPS_INSIGHT_BUSY' || err.code === 'NETOPS_STREAM_BUSY') {
+      const retrySec = Math.max(0, Math.ceil(Number((err.details as { retryAfter?: number } | undefined)?.retryAfter) || 0));
+      const base = err.message || '目前 AI 查詢較多';
+      if (retrySec > 0 && !base.includes(`${retrySec} 秒`) && !base.includes(`${retrySec}秒`)) {
+        return `${base},請 ${retrySec} 秒後再試${reqId}`;
+      }
+      return `${base}${reqId}`;
+    }
+    return describeError(err);
+  }
+  return describeError(err);
+}
 
 export function useAiExplain() {
   const phase = ref<ExplainPhase>('idle');
@@ -207,7 +267,7 @@ export function useAiExplain() {
         // 連線中斷(沒有收到 done)時保留已收到的內容,並標示不完整
         if (text.value) truncated.value = true;
         phase.value = 'error';
-        error.value = err instanceof AiStreamError ? err.message : describeError(err);
+        error.value = describeExplainError(err);
       }
     } finally {
       if (live()) {

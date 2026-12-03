@@ -58,6 +58,12 @@ export interface AdFilter {
   account?: string;
   ip?: string;
   issueOnly?: boolean;
+  /** 只看特權異動(特權群組異動或 1102 / 4794;同 AD 儀表板「特權群組異動」的計數,CR-07) */
+  privileged?: boolean;
+  /** 排除無帳號的驗證失敗(event_id = 4776 且帳號空白;RA-01) */
+  excludeNoAccount?: boolean;
+  /** 登入失敗原因(完全比對 reason 欄;RA-04) */
+  reason?: string;
 }
 
 /** core/ad-ai.js 的型別(JS 推斷的參數型別太窄) */

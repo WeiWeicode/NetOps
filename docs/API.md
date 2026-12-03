@@ -110,7 +110,7 @@ PA 匯入在背景佇列執行;同步、分析只是送進佇列,畫面輪詢狀
 - 上限:單一連線最長 10 分鐘,到時伺服器結束連線(瀏覽器自動重連,BFF 重新檢查登入與權限,所以登出或撤權最晚 10 分鐘後生效);每人(工號)同時 2 條、全系統 20 條,超過回 **429** `NETOPS_STREAM_BUSY`。用戶端讀不動、待送資料超過 64 KB 時中斷;服務關閉時結束全部串流。
 - **逾時(不受 AGENT.md §7.3 一般 API 10 秒限制的原因)**:BFF 對上游的 `bodyTimeout` 等於路由逾時,而 undici 的 `bodyTimeout` 是「兩個資料塊之間」的閒置時間,不是總時長;本路由設 `x-timeout-ms: 60000`,心跳 15 秒,所以連線可以一直開著。BFF 斷路器計入「收到標頭之前」的逾時與連線錯誤,以及上游回 5xx;串流已回 200 之後的中斷不累積,所以名額滿時回 **429**(回 5xx 會讓有權限的人藉此打開斷路器、整個 `netops-api` 停 30 秒)。**SSE 路由一定要設 `x-timeout-ms` 大於心跳間隔**(預設 10 秒會在第一次心跳前被切斷),心跳不可超過 60 秒。
 - 權限用 `netops.ping.read`:同 §3 是連線驗證用,不綁畫面節點、不在 `gateway-rbac.yaml` 的角色內,在 GigaItApp 個別指派(B0 時指派給 `it-admin`,現況以 GigaItApp 為準);S0 驗證完成後可把這條路由在 GigaItApp 停用;不新增權限代碼,`gateway-rbac.yaml` 不變。R1 正式串流用 `netops.pa-realtime.read`(PA-LIVE-PLAN §8)。
-- 驗證腳本 `backend/scripts/sse-probe.mjs`,步驟見 `docs/test-reports/2026-11-05-s0-sse.md`。
+- 驗證腳本 `backend/scripts/sse-probe.mjs`,步驟見 `docs/archive/test-reports/2026-11-05-s0-sse.md`。
 
 ### 3.3 PA 精準查詢(C5)— 批次 `feature/c5-pa-precise-query`
 
@@ -350,7 +350,7 @@ PA 匯入在背景佇列執行;同步、分析只是送進佇列,畫面輪詢狀
 
 ### 4.4 活動熱力圖與時段明細(V-a)— 批次 `feature/viz-a-heatmap-data`
 
-設計見 [VIZ-RULES-DESIGN.md](VIZ-RULES-DESIGN.md) §3、§4.2、§4.3(決策 D34、D35;V1、V3、X4、X8、X9)。熱力圖只讀 ClickHouse 彙總表 `pa_heat_5m` / `_1h` / `_1d`(物化檢視從原始表算;正式區每 5 分鐘保留 1 年、每小時與每天 5 年,測試區 3 天);時段明細讀原始表,一次最多 1 天。
+設計見 [VIZ-RULES-DESIGN.md](archive/VIZ-RULES-DESIGN.md) §3、§4.2、§4.3(決策 D34、D35;V1、V3、X4、X8、X9)。熱力圖只讀 ClickHouse 彙總表 `pa_heat_5m` / `_1h` / `_1d`(物化檢視從原始表算;正式區每 5 分鐘保留 1 年、每小時與每天 5 年,測試區 3 天);時段明細讀原始表,一次最多 1 天。
 
 | 方法 | 路徑 | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- |
@@ -428,7 +428,7 @@ PA 匯入在背景佇列執行;同步、分析只是送進佇列,畫面輪詢狀
 
 ### 4.5 分析儀表板(V-b1)— 批次 `feature/viz-b1-insight-frontend`
 
-設計見 [VIZ-RULES-DESIGN.md](VIZ-RULES-DESIGN.md) §4.4。一個視角一支 API,一次回該視角全部圖表的資料(畫面一個請求,快取一份 `netops:cache:pa-insight:*`:含今天或結束未滿 1 小時 60 秒,其他 10 分鐘)。權限 `netops.pa.read`。
+設計見 [VIZ-RULES-DESIGN.md](archive/VIZ-RULES-DESIGN.md) §4.4。一個視角一支 API,一次回該視角全部圖表的資料(畫面一個請求,快取一份 `netops:cache:pa-insight:*`:含今天或結束未滿 1 小時 60 秒,其他 10 分鐘)。權限 `netops.pa.read`。
 
 | 方法 | 路徑 | 說明 |
 | --- | --- | --- |
@@ -642,10 +642,17 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 | --- | --- | --- | --- |
 | GET | `/api/netops/ad/days` | `netops.ad.read` | `GET /ad/days` |
 | GET | `/api/netops/ad/overview?from&to` | `netops.ad.read` | `GET /ad/summary` |
+| GET | `/api/netops/ad/agents` | `netops.ad.read` | 新(AD-3,§6.3) |
+
+資料來源依 `NETOPS_AD_SOURCE`(AD-3,ARCHITECTURE D49):`ftp`(**未設定時的預設**,需求方 2026-11-24)讀本機 `adlogs/`;`clickhouse` 讀 `netops.ad_events`(含今天 Agent 即時送來的事件)。兩種來源回傳同樣的形狀,回應頂層多一個 `source`(`ftp` / `clickhouse`)。ClickHouse 無法使用回 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`,不改查 FTP(D43)。
+
+- `days`:`ftp` 時每天含匯入的 `files`、`importedAt`;`clickhouse` 時每天含 `agent` / `ftp` 筆數(Agent 寫入 / FTP 補寫)與 `computers`,頂層另有 `agents`(DC Agent 狀態摘要,即 §6.3 的 `summary`;netops-redis 無法使用時為 `null`)。兩種來源都有 `securityEvents` 與 `channelEvents`(各記錄類別的事件中文名稱對照:Security / System / Directory_Service / DNS_Server)。
+- `overview`:`days` 為期間內有資料的天數。回應另附 `names`(IP 對照表,只含本回應出現的 IP;AC3)。
 
 ```jsonc
 // GET /ad/days
 {
+  "source": "ftp",
   "days": [ { "day": "2026-11-02", "events": 5300, "importedAt": "2026-11-03T00:10:00.000Z", "files": [ { "name": "Security_GSMC-DC1.csv", "channel": "Security", "rows": 5000 } ] } ],
   "import": { "running": false, "lastSyncAt": "2026-11-03T00:10:00.000Z", "lastSyncError": "" },   // 失敗時只回「同步失敗,詳見 FTP Log 檔案頁」,細節在 GET /ftp/ad/status(ftp.read)
   "channels": { "Security": "安全性", "System": "系統", "Directory_Service": "目錄服務", "DNS_Server": "DNS 伺服器" },
@@ -676,12 +683,17 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 
 | 方法 | 路徑 | 權限 | 舊版 |
 | --- | --- | --- | --- |
-| GET | `/api/netops/ad/events?from&to&channel&level&eventId&q&account&ip&issueOnly&page&pageSize` | `netops.ad-log.read` | `GET /ad/events` |
+| GET | `/api/netops/ad/events?from&to&channel&level&eventId&q&account&ip&issueOnly&privileged&excludeNoAccount&reason&computer&dcDomain&name&page&pageSize` | `netops.ad-log.read` | `GET /ad/events` |
 | GET | `/api/netops/ad/events/export?(同上條件,不含分頁)` | `netops.ad-log.read` | 舊版前端自行產生 CSV |
 
-- `from`、`to`:時間參數(§1);`eventId` 可用逗號分隔多個;`issueOnly=true` 只看需要注意的事件。
+- `from`、`to`:時間參數(§1);`eventId` 可用逗號分隔多個;`issueOnly=true` 只看需要注意的事件;`privileged=true` 只看特權異動(特權群組的異動,或 1102、4794;同 AD 儀表板「特權群組異動」卡片的計數,2026-12-02 CR-07)。
+- `excludeNoAccount=true`:排除「無帳號的驗證失敗」(事件 4776 且帳號空白),和 AD 儀表板登入失敗統計一致(RA-01);`reason`:登入失敗原因,**完全比對** `reason` 欄(最長 200;RA-04,原因下鑽用它,不要用 `q`)。匯出同樣支援,兩種資料來源都支援。
+- AD-3 新增條件(`ftp` 與 `clickhouse` 兩種來源都支援):
+  - `computer`:DC 主機名(例 `GSMC-DC1`;不分大小寫、忽略網域後段;只允許 `[\w.-]`、最長 64)。
+  - `dcDomain`:DC 所屬網域(例 `gsmc.com.tw`;`ftp` 來源的事件沒有網域,查不到)。
+  - `name`:IP 對照表的使用者姓名、部門或設備名稱(包含比對,最長 100)。後端先換成來源 IP 範圍再查;對照表沒有符合的回 400 `VALIDATION_FAILED`,符合的 IP 範圍超過 1,000 個也回 400(請縮小關鍵字)。
 - 期間最長 31 天(超過回 400 `VALIDATION_FAILED`)。
-- 匯出上限 20,000 筆,超過回 422 `NETOPS_EXPORT_TOO_LARGE`(請縮小條件)。欄位同舊版畫面匯出(時間、記錄、事件 ID、等級、來源、主機、帳號、執行者、對象、群組、來源 IP、工作站、原因、訊息);以 `=`、`+`、`-`、`@` 開頭的文字前面加 `'`,避免 Excel 當成公式。
+- 匯出上限 20,000 筆,超過回 422 `NETOPS_EXPORT_TOO_LARGE`(請縮小條件)。欄位同舊版畫面匯出(時間、記錄、事件 ID、等級、來源、主機、帳號、執行者、對象、群組、來源 IP、工作站、原因、訊息),AD-3 起後面另加 `DC 網域`、`來源 IP 名稱 / 部門`(以匯出當下的 IP 對照表為準)、`資料來源`(Agent / FTP);以 `=`、`+`、`-`、`@` 開頭的文字前面加 `'`,避免 Excel 當成公式。
 
 ```jsonc
 // GET /ad/events(新的在前)
@@ -689,11 +701,121 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
   "items": [ { "time": "2026-11-02T08:00:00+08:00", "eventId": 4625, "level": "audit_failure", "levelText": "稽核失敗",
                "provider": "Microsoft-Windows-Security-Auditing", "computer": "GSMC-DC1", "recordId": "123", "channel": "Security",
                "message": "…", "account": "S112009", "domain": "GSMC", "ip": "10.10.1.5", "workstation": "PC01", "reason": "使用者名稱或密碼錯誤",
-               "actor": "", "target": "", "group": "", "privileged": false } ],
+               "actor": "", "target": "", "group": "", "privileged": false,
+               "dcDomain": "gsmc.com.tw",         // DC 所屬網域;ftp 來源為 ""
+               "source": "agent",                 // agent(DC Agent 即時)/ ftp(FTP CSV 或 FTP 補寫)
+               "logEpoch": 0 } ],                 // Event Log 世代(Agent 偵測到 RecordID 重置時 +1;ftp 來源為 null)
   "total": 30, "page": 1, "pageSize": 50,
-  "scanned": 10600                               // 期間內的事件總數(篩選前)
+  "scanned": 10600,                              // 期間內的事件總數(篩選前)
+  "source": "clickhouse",                        // 資料來源(NETOPS_AD_SOURCE)
+  "names": { "10.10.1.5": { "name": "…", "department": "…" } }   // IP 對照表(只含本回應出現的 IP;AC3)
 }
 ```
+
+### 6.3 DC Agent 狀態 `GET /ad/agents`(AD-3)
+
+| 方法 | 路徑 | 權限 |
+| --- | --- | --- |
+| GET | `/api/netops/ad/agents` | `netops.ad.read` |
+
+列出所有回報過心跳的 DC。**與 `NETOPS_AD_SOURCE` 無關**(只讀 `netops-redis`);netops-redis 無法使用回 424 `NETOPS_REDIS_UNAVAILABLE`。內容是 DC 回報的資料,後端只回白名單欄位、檢查型別並截斷字串(不整包轉出)。
+
+- `state`:`ok`(心跳在 `staleSec` 內)、`stale`(超過 `staleSec`,畫面「停止更新」)、`offline`(超過 `offlineSec`,判定離線)、`unknown`(沒有心跳)。`staleSec` / `offlineSec` 即 `AD_HEARTBEAT_STALE_SEC`(90)/ `AD_HEARTBEAT_OFFLINE_SEC`(180)。
+- `agent.skippedEvents`:Agent 啟動後累計因 XML 無法解析而略過的事件數;`agent.sendRejectStreak`:同一批連續被後端以 4xx(429 除外)拒收的次數(0 為正常)。兩者在舊版 Agent 沒回報時為 `null`。
+- `channels.<記錄>`:`lastRecordId`、`logEpoch`、`fileSizeMb`、`maxSizeMb`、`oldestEventAt`、`coverageHours`、`wrapRisk`(Security Log 最舊事件覆蓋不足 24 小時為 `true`)。
+- `events`:最近 24 小時的 Watchdog / Agent 事件(新的在前,每台最多 20 筆)。
+
+```jsonc
+{ "items": [ { "computer": "GSMC-DC1", "dcDomain": "gsmc.com.tw", "state": "ok", "updatedAt": "…", "ageSec": 12, "reportedAt": "…",
+               "agentVersion": "0.1.0", "watchdogVersion": "0.1.0", "received": 123456,
+               "agent": { "pid": 4120, "serviceState": "running", "startType": "auto", "statusOk": true, "lastCollectTickAt": "…", "lastSendOkAt": "…",
+                          "lastError": "", "restarts24h": 0, "cpuPct": 0.4, "rssMb": 11.2, "pendingEvents": 0, "skippedEvents": 0, "sendRejectStreak": 0 },
+               "channels": { "Security": { "lastRecordId": 98765432, "logEpoch": 0, "fileSizeMb": 1024, "maxSizeMb": 4096, "oldestEventAt": "…", "coverageHours": 200.9, "wrapRisk": false } },
+               "events": [ { "type": "agent_restarted", "cause": "hung", "detail": "…", "at": "…", "receivedAt": "…" } ] } ],
+  "summary": { "total": 1, "ok": 1, "stale": 0, "offline": 0, "unknown": 0, "wrapRisk": 0 },
+  "staleSec": 90, "offlineSec": 180, "source": "clickhouse" }
+```
+
+**權限說明(刻意設計,需求方 2026-11-24 決定,不要改)**:`netops.ad.read` 也綁在 PA 的 AI 按鈕節點上,所以只有 PA 權限的人也看得到 DC 狀態。
+
+### 6.4 AD 對帳與補漏(AD-3)
+
+路徑與 PA 一致(§5.3);ARCHITECTURE D49、`AD-AGENT-PLAN.md` §5。FTP 只做對帳與補漏,查詢不讀 FTP。
+
+| 方法 | 路徑 | 權限 | operationId | 說明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/netops/ad/reconciliations?from&to` | `netops.ftp.read` | `netops.ad-recon.list` | 期間內每天的對帳結果(**即時計算,不存檔**,新的在前) |
+| POST | `/api/netops/ad/reconciliations` | `netops.ftp.write` | `netops.ad-recon.run` | 立即對帳一天 `{ day }`,回結果 |
+| POST | `/api/netops/ad/backfills` | `netops.ftp.write` | `netops.ad-backfill.create` | 補漏 `{ day, scope? }`,回 202 + 工作(稽核 `body`) |
+| GET | `/api/netops/ad/backfills/{id}` | `netops.ftp.read` | `netops.ad-backfill.get` | 補漏工作狀態(保留 7 天) |
+
+- **對帳**:每個 (DC, 記錄) 比 FTP CSV 筆數(已匯入的 AD 資料,不另外讀 FTP)與 ClickHouse `ad_events` 筆數;**Security 只比 FTP 匯出的 23 種事件**(Agent 另收的事件不計,M1)。DC 名稱比對忽略大小寫與網域後段。項目 `status`:`ok`、`gap`(ClickHouse 少於 FTP)、`excess`(多出);`diff` = ftp − ch;`chAgent` / `chFtp` 為 ClickHouse 內 Agent 寫入 / FTP 補寫各幾筆。一天的 `status`:`ok`、`gap`、`excess`、`pending`(FTP 這天還沒匯入完)、`ftp-error`(匯入時有檔案讀取失敗)。只列 AD 事件與 FTP 保留期間內、昨天以前的日子(`window` 為可對帳範圍,沒有則 `null`);`POST` 的日子不在範圍內回 400。`backfills` 為本次程序啟動後從這一天建立的補漏工作 id(重新啟動後清空)。
+- **自動補漏**:每日對帳發現 `gap` 時自動送補漏工作,每個日子每天最多送 1 次(`waitingAgent` 的列隔天再對);`NETOPS_RECON_AUTO_BACKFILL=0` 關閉。手動 `POST` 不受此限。
+- **補漏**:`scope`(選填,最多 100 個 `{ computer, channel }`)只補其中幾個 (DC, 記錄)。先重新對帳,再把 `gap` 交給 `netops-ingest`:讀這一天的 CSV,**只補寫 `(computer, channel, log_epoch, record_id)` 不在 ClickHouse 的列**(`source = 'ftp'`,不刪除既有資料)。世代(`log_epoch`)依「CSV 分段錨定 + 水位保護」判定(`AD-AGENT-PLAN.md` §5):判斷不出世代的列不寫(`ambiguous`);RecordID 大於 ClickHouse 已寫入的 Agent 最大 RecordID(水位)的列,Agent 之後還會送,先不補(`waitingAgent`,隔天對帳再看)。
+- 工作筆數:`read`(CSV 讀到屬於這一天與範圍的列)、`skipped`(已在 ClickHouse)、`inserted`(補寫)、`waitingAgent`、`ambiguous`(未寫入,需人工確認)、`invalid`(沒有 RecordID 或時間不正確);`state`:`queued`、`running`、`done`、`failed`;`files` 只回檔名。
+
+```jsonc
+// GET /ad/reconciliations?from=2026-11-20&to=2026-11-23
+{ "items": [ { "day": "2026-11-23", "checkedAt": "…", "status": "gap", "ftpFiles": 4, "gaps": 1, "excess": 0,
+               "items": [ { "computer": "GSMC-DC1", "channel": "Security", "ftp": 5000, "ch": 4990, "chAgent": 4990, "chFtp": 0, "diff": 10, "status": "gap" } ],
+               "backfills": [] } ],
+  "window": { "from": "2026-11-14", "to": "2026-11-24" } }
+
+// POST /ad/backfills → 202;GET /ad/backfills/{id}
+{ "id": "…", "day": "2026-11-23", "files": ["Security_GSMC-DC1.csv"], "scope": [ { "computer": "GSMC-DC1", "channel": "Security" } ], "state": "done",
+  "createdBy": "S112009", "createdAt": "…", "startedAt": "…", "finishedAt": "…",
+  "read": 5000, "skipped": 4990, "inserted": 10, "waitingAgent": 0, "ambiguous": 0, "invalid": 0, "error": null }
+```
+
+錯誤:ClickHouse 無法使用或未設定 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`;FTP 這一天還沒匯入 409 `NETOPS_RECON_PENDING`;沒有缺口 409 `NETOPS_BACKFILL_NOTHING`;佇列已滿 409 `NETOPS_BACKFILL_BUSY`;工作不存在或已超過 7 天 404 `NETOPS_BACKFILL_NOT_FOUND`;Redis 讀寫失敗 424 `NETOPS_REDIS_UNAVAILABLE`;日子不在可對帳範圍 400 `VALIDATION_FAILED`。
+
+### 6.5 DC Agent 上傳介面(`netops-ad-receiver`,AD-1)
+
+**不是 `/api/netops/*`,也不是 Gateway 上游**(D24):`netops-ad-receiver` 只供 DC 上的 Agent 直連(明文 HTTP,`:51295`),不接內部 Token。對外開放方式見 `AD-AGENT-PLAN.md` §4.1。
+
+| 方法 | 路徑 | 說明 |
+| --- | --- | --- |
+| POST | `/ad/v1/logs` | 批次事件(≤ 1,000 筆、≤ 4 MB);依水位去重後寫 Stream `netops:ad:log:events`。回 `{ accepted, duplicates, rejected, rejectedItems, requestId }` |
+| POST | `/ad/v1/heartbeat` | 每 15 秒心跳(≤ 64 KB)。回 `{ ok, serverTime, channels, requestId }`:`channels` 是接收端的各記錄水位,Agent 沒有本機水位時以它決定起點 |
+| GET | `/healthz` | 容器健康檢查(不需 Token、不碰 Redis) |
+
+- 認證:標頭 `X-NetOps-Ad-Token`,每台 DC 一把;在讀 body 之前檢查。內容的 `computer` / `domain` 和 Token 對應的 DC 不一致回 403 `NETOPS_AD_IDENTITY_MISMATCH`。每台 DC 每分鐘最多 120 個請求,超過回 429 `NETOPS_AD_RATE_LIMITED`(`Retry-After: 60`),Agent 退避後重送同一批。
+- **心跳讀 Redis 水位失敗回 `503 NETOPS_AD_UNAVAILABLE`**(需求方 2026-11-24 同意回報錯誤):不可回空的 `channels`,否則本機水位檔遺失的 Agent 會把 `{}` 當成「後端沒有紀錄」而從世代 0 重讀。Agent 收到 503 **不決定起點、不送事件,等下一次心跳**;接收端先讀水位再寫心跳,失敗時什麼都沒寫(Watchdog 事件不會重複)。`/ad/v1/logs` 寫 Redis 失敗同回 503,Agent 不移水位、退避後重送同一批。
+- 其他錯誤:401 `NETOPS_AD_TOKEN_INVALID`、400 `NETOPS_AD_BAD_REQUEST` / `NETOPS_AD_TOO_MANY_EVENTS`、404 `NETOPS_AD_NOT_FOUND`、413 `NETOPS_AD_PAYLOAD_TOO_LARGE`、415 `NETOPS_AD_UNSUPPORTED_MEDIA_TYPE`、500 `NETOPS_AD_INTERNAL`。格式 `{ code, message, requestId }`,不回堆疊。
+
+### 6.6 AD 圖表(AV-2、AV-4;`docs/AD-VIZ-PLAN.md` §3)
+
+| 方法 | 路徑 | 權限 | 說明 |
+| --- | --- | --- | --- |
+| GET | `/api/netops/ad/insight?from&to&includeMachine` | `netops.ad.read` | 儀表板 C1–C11(`x-timeout-ms` 40000) |
+| GET | `/api/netops/ad/heatmap?granularity&metric&date&weeks` | `netops.ad.read` | 熱力圖 |
+| GET | `/api/netops/ad/slice?start&end&metric&account&ip&computer&rows` | `netops.ad-log.read`(稽核 `meta`,`x-timeout-ms` 40000) | 時段明細 |
+| GET / DELETE | `/api/netops/ad/slices/{id}` | `netops.ad-log.read` | 時段明細工作;取消為冪等 204 |
+
+只讀 ClickHouse(與 NAS `ad-archive`),**不受 `NETOPS_AD_SOURCE` 影響**。回應附 `names`;姓名、部門是個資,前端不放網址、不存瀏覽器。
+
+**`/ad/insight`**:`from`、`to` 為 `YYYY-MM-DD`(含當天,最長 90 天);`includeMachine`(預設 false)才把電腦帳號列入 C3、C4、C8。回應:
+
+- `from`、`to`、`includeMachine`、`bucketSeconds`(`trend`:≤ 31 天 3600,其他 86400)、`detailBucketSeconds`(`lifecycle` / `dcVolume`:≤ 2 天 3600,其他 86400)。
+- `coverage { since, rawFrom, rawPartial }`:C3–C11 只含原始事件保留期限(正式區 90 天、測試區 14 天)內;`rawPartial` 時畫面標「自 rawFrom 起」。
+- `kpi { total, issue, fail, lockout, priv, accountChanges, coverFrom, partial, prev, prevFrom, prevTo }`:C1;`partial` 時卡片只涵蓋 `coverFrom` 起,下鑽的 `from` 用 `coverFrom`。
+- `trend`(C2)、`topFailAccounts`(C3)、`topLockouts`(C4,`workstations`、`max24h`、`repeated`)、`failReasons`(C5)、`topFailSources`(C6)、`spray` + `sprayTruncated`(C7)、`departments`(C8)、`privChanges` + `privChangesTruncated`(C9)、`lifecycle`(C10)、`dcVolume { computers, points, lastEventAt[{ computer, at }] }`(C11)。
+- `noAccountAuthFails { total, sources, workstations[{ workstation, count, topReason, lastAt, dcs }], truncated }`:帳號空白的 4776,**不算登入失敗**(C1、C2、C5、熱力圖、AI 都不含)。
+- C3 / C4 / C6 的帳號連動:`owner`(擁有者姓名、部門、電腦)、`sources[].relation` = `self` / `other` / `unlinked` / `unregistered` / `unknown`、`holder`。
+- C1 的 DC Agent 狀態卡用 `GET /ad/agents`(§6.3)。
+- 「登入失敗」在圖表為 4625 / 4771 / 4776(帳號不空白);AD 事件總覽(§6.1)的 `failAccounts` 定義不同,數字可能不一樣。
+
+**`/ad/heatmap`**:`granularity` = `year | month | day | week`;`metric` = `fail`(預設)`| lockout | priv`;`weeks` 1–13(`week` 視圖,預設 4)。格子同 PA 熱力圖;`week` 為 168 格 `{ dow(0 = 星期一), hour, v, level, hours }`。`v = null` 沒有資料(和 0 不同)。`/pa/heatmap?metric=ad` 仍回 409,AD 改用本 API。
+
+**`/ad/slice`**:最長 1 天;30 秒內回 200,否則 202 工作狀態(§1.1),輪詢 `GET /ad/slices/{id}`。200:`{ source: hot | cold | mixed, start, end, filters, summary, top, pairs, rows, rowsLimit, rowsTruncated, seconds, names }`。
+
+- `summary { total, fail, noAccount, lockout, priv, accountChanges, issue }`:`noAccount` 以時段全部事件計算,不受 `metric` 篩選影響。
+- `top`:`accounts`(附 `employeeId`、`name`、`deptCode`、`department`)、`sources`、`eventIds`(附 `name`)、`computers`、`reasons`,各 Top 10。
+- `pairs`:帳號 × 來源 IP × 原因的配對統計(前 15 組),`{ account, employeeId, name, deptCode, department, ip, ipCategory: self | registered | unregistered | none, relation, holderName, … }`;AI 時段解讀用它,避免把各自獨立的排行拼成配對。
+- `rows` 最多 200 筆,只回訊息第一行;完整訊息用 §6.2。
+- 下鑽到前端 **`/ad/search`**(帶 `from`、`to`、`eventId`、`account`、`ip`、`excludeNoAccount`、`privileged`、`reason`),不是 `/ad/events` 頁。
+
+錯誤:400 `VALIDATION_FAILED`;404 `NETOPS_COLD_ARCHIVE_NOT_FOUND`、`NETOPS_JOB_NOT_FOUND`;409 `NETOPS_COLD_ARCHIVE_DISABLED`;422 `NETOPS_HEATMAP_OUT_OF_RETENTION`;429 `NETOPS_INSIGHT_BUSY`、`NETOPS_COLD_QUERY_BUSY`(附 `Retry-After`);503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。
 
 ---
 
@@ -754,6 +876,9 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 403 | `NETOPS_IP_NAME_AUTHOR_UNKNOWN` | 身分沒有工號與姓名,不能修改 IP 對照表 |
 | 404 | `NETOPS_IP_NAME_NOT_FOUND` / `NETOPS_IP_NAME_IMPORT_NOT_FOUND` | 找不到這筆對照 / 匯入預覽不存在或逾期 |
 | 409 | `NETOPS_IP_NAME_DUPLICATE` / `NETOPS_IP_NAME_LIMIT` / `NETOPS_IP_NAME_IMPORT_STALE` | IP 重複 / 超過 20,000 筆 / 預覽後對照表被改過 |
+| 404 | `NETOPS_AD_NO_DATA` | AI 解析的帳號在期間內沒有登入失敗或鎖定(§10.5) |
+| 503 / 429 | `NETOPS_SMARTIT_DISABLED` / `NETOPS_SMARTIT_TOO_SOON` | SmartIT 比對未設定 / 剛比對完(§11) |
+| 404 / 409 | `NETOPS_SMARTIT_PENDING_NOT_FOUND` / `NETOPS_SMARTIT_STALE` | 沒有待確認結果 / 比對後對照表被改過(§11) |
 | 404 | `NETOPS_JOB_NOT_FOUND` | 工作不存在、不是本人的、已逾期或服務重新啟動後失效 |
 | 404 | `NETOPS_PA_NO_DATA` | 期間內沒有已分析的 PA log 檔 |
 | 404 | `NETOPS_KB_NOTE_NOT_FOUND` | 找不到筆記 |
@@ -761,6 +886,8 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 409 | `NETOPS_JOB_LIMIT_EXCEEDED` | 進行中的工作超過上限(每人或全系統) |
 | 409 | `NETOPS_JOB_NOT_DONE` | 工作尚未完成(或失敗、已取消),沒有結果可分頁或匯出 |
 | 409 | `NETOPS_AD_SYNC_BUSY` | AD 正在同步 |
+| 503 | `NETOPS_AD_UNAVAILABLE` | `netops-ad-receiver` 暫時無法接收(讀寫 Redis 失敗;只在 DC Agent 直連時發生,§6.5) |
+| 401 / 403 / 429 | `NETOPS_AD_TOKEN_INVALID` / `NETOPS_AD_IDENTITY_MISMATCH` / `NETOPS_AD_RATE_LIMITED` | DC Token 無效 / computer 與 Token 不一致 / 請求過於頻繁(§6.5) |
 | 409 | `NETOPS_IMPORT_QUEUE_FULL` | 分析佇列已滿 |
 | 409 | `NETOPS_KB_LIMIT` | 知識庫筆記已達上限 |
 | 409 | `NETOPS_AI_DISABLED` | 沒有設定 AI 服務(`LLM_URL`);設定狀態不是故障,不用 5xx(§10) |
@@ -852,7 +979,7 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 | `POST /jump/:system` | Veeam 改一般連結(D11),不寫 `PortalSolar.SyncLoginInfo` |
 | `GET /theme.css` | 新版前端主題由 `src/ui/` 提供(D5) |
 | `GET /ai/context` | 開發用(看送給 AI 的資料),不搬移;其他 AI API 於 A1 搬移,見 §9.1(D17 已由 D23 取代) |
-| `POST /ai/note`、`POST /ai/translate` | 整理筆記(請 AI 記錄)與翻譯:需求方 2026-11-09 依 `docs/AI-FEATURE-INVENTORY.md` 決定不搬(ARCHITECTURE D25);管理者在知識庫頁自己寫筆記 |
+| `POST /ai/note`、`POST /ai/translate` | 整理筆記(請 AI 記錄)與翻譯:需求方 2026-11-09 依 `docs/archive/AI-FEATURE-INVENTORY.md` 決定不搬(ARCHITECTURE D25);管理者在知識庫頁自己寫筆記 |
 
 舊版的 `.env` 名單(`VIEW_USERS`、`VIEW_DEPTS`、`KB_ADMINS`)與 `JWT_*` 不再使用,權限改由 Gateway RBAC(D15)。
 
@@ -860,7 +987,7 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 
 ## 10. AI — 批次 `feature/a1-ai-api`(IMPL-PLAN A1)
 
-由舊版 `server/routes/ai.js` 搬移,直接呼叫 AI 主機(ARCHITECTURE D23;`LLM_URL`、`LLM_MODEL`、`EMBED_URL`、`QDRANT_URL` 只從設定讀)。送給模型的內容與舊版相同,**只送統計與彙整,不送原始 log 檔**(AGENT.md §7.4;問答的彙整含最多 15 筆範例紀錄、AD 事件訊息前 400 字,同舊版,為 §7.4 的例外,ARCHITECTURE D25)。哪些功能保留見 [AI-FEATURE-INVENTORY.md](AI-FEATURE-INVENTORY.md)。沒有設定 `LLM_URL` 時回 409 `NETOPS_AI_DISABLED`。
+由舊版 `server/routes/ai.js` 搬移,直接呼叫 AI 主機(ARCHITECTURE D23;`LLM_URL`、`LLM_MODEL`、`EMBED_URL`、`QDRANT_URL` 只從設定讀)。送給模型的內容與舊版相同,**只送統計與彙整,不送原始 log 檔**(AGENT.md §7.4;問答的彙整含最多 15 筆範例紀錄、AD 事件訊息前 400 字,同舊版,為 §7.4 的例外,ARCHITECTURE D25)。哪些功能保留見 [AI-FEATURE-INVENTORY.md](archive/AI-FEATURE-INVENTORY.md)。沒有設定 `LLM_URL` 時回 409 `NETOPS_AI_DISABLED`。
 
 ### 10.1 分析、問答(SSE)
 
@@ -870,7 +997,7 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 | POST | `/api/netops/ai/analyses` | `netops.ai.use` | 期間分析;`{ from, to?, think?, question? }`(`YYYY-MM-DD`,最長 92 天;ClickHouse 來源超過 30 天的部分改用彙總,見下方「資料來源」) |
 | POST | `/api/netops/ai/questions` | `netops.ai.use` | 問答;`{ from, to, question, history?, think?, source? }`(ISO 8601,最長 31 天;`source: 'ad'` 只看 AD) |
 
-- **全部回 SSE**(`text/event-stream`):掃描 FTP 與模型回答可能超過路由逾時(AGENT.md §7.3),寫法依 S0(本文件 §3.1、`docs/test-reports/2026-11-05-s0-sse.md` §3.6):`x-timeout-ms: 60000`、立即送 `open`、每 15 秒 `heartbeat`、`X-Accel-Buffering: no`。POST,前端以 `fetch` 讀串流(`EventSource` 只能 GET);一次性回答,不重連。
+- **全部回 SSE**(`text/event-stream`):掃描 FTP 與模型回答可能超過路由逾時(AGENT.md §7.3),寫法依 S0(本文件 §3.1、`docs/archive/test-reports/2026-11-05-s0-sse.md` §3.6):`x-timeout-ms: 60000`、立即送 `open`、每 15 秒 `heartbeat`、`X-Accel-Buffering: no`。POST,前端以 `fetch` 讀串流(`EventSource` 只能 GET);一次性回答,不重連。
 - **資料來源(AC2,ARCHITECTURE D44;批次 `feature/ac2-ai-clickhouse`)**:依 `NETOPS_AI_SOURCE` 切換,未設定時 **測試區 `clickhouse`、正式區與本機 `ftp`**(需求方 2026-11-13 AQ4「Keep old path」:正式區 C6 之前沿用 FTP 摘要;FTP 只留 10 天後,正式區問答掃不到 10 天前的原始 log,已知限制)。兩種來源送給模型的文字格式相同。
   - `clickhouse`:
     - **分析**:最近 30 天(`min(NETOPS_CH_SUMMARY_DAYS, ClickHouse TRAFFIC 保留天數)`;測試區 3 天)用 ClickHouse 原始 TRAFFIC 建的每小時摘要(排行同 FTP 摘要);**更早的部分改用彙總**:每天彙總 `pa_heat_1d`(連線數、阻擋、位元組、威脅嚴重度)與每小時彙總(動作、App、區域 13 個月;來源 IP 90 天),併入排行並另附每天一列,提示詞註明「資料較粗」。`meta.grain` 標示粒度,畫面註明「超過 30 天的資料較粗」。威脅類最近 30 天用每小時摘要,30–90 天列原始威脅表前 30 種組合;解密 / GlobalProtect / User-ID 仍讀本機 FTP 摘要(AC1 每天同步)。
@@ -882,7 +1009,7 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 - `history`:最多 100 則、每則 20,000 字;只送最近 6 則、每則前 4,000 字(同舊版)。問答的問題沒有 IP / Port 時沿用前面的條件(追問);同樣的條件 10 分鐘內不重複掃描(所有人共用,同舊版;資料不完整的結果不快取)。
 - **`netops.ai.use` 的資料範圍是 PA + AD + 知識庫**:問答依問題帶入 PA log 彙整、AD 事件與筆記標題,分析帶入 PA 摘要;所以 `gateway-rbac.yaml` 的三個 AI 按鈕都一併綁定 `netops.pa.read`、`netops.ad.read`、`netops.kb.read`。
 - 稽核:分析、問答、立即同步、外部 IP 學習都設 `x-audit-level: meta`。
-- 翻譯(舊版 `POST /ai/translate`)與整理筆記(舊版 `POST /ai/note`)依 2026-11-09 決定不搬(D25、`docs/AI-FEATURE-INVENTORY.md`)。
+- 翻譯(舊版 `POST /ai/translate`)與整理筆記(舊版 `POST /ai/note`)依 2026-11-09 決定不搬(D25、`docs/archive/AI-FEATURE-INVENTORY.md`)。
 
 | 事件 | 資料 | 出現在 |
 | --- | --- | --- |
@@ -960,14 +1087,23 @@ AI 串流(§10.1)開始後的錯誤以 `error` 事件回傳 `{ code, message }`:
 回應:
 
 | 欄位 | 說明 |
-| --- | --- |
-| `enabled`、`at` | 是否啟用;每天幾點(同對帳,未啟用 null) |
-| `target`、`state`、`error` | 今天要產生的日子(前一天)與狀態:`disabled`、`waiting`(等對帳 / 每日同步)、`running`、`retrying`(第一次失敗)、`done`、`failed`;`error { code, message }` 只放分類過的訊息 |
-| `summary` | `{ day, state, tries, at, result: { text, model, partial, clipped, contextChars, counts { sessions, threat, url, data, wildfire } } \| null, error }`;沒有時 null |
-| `days` | 有存檔的日子 `[{ day, state }]`(新的在前,最多 30 天) |
+| --- | ### 10.5 AD AI 解析(AV-3)
 
-- 畫面:流量總覽篩選列下方「AI 每日摘要」卡片(沿用 `netops.pa-dashboard.ai`,不新增權限代碼):狀態標籤、日期選單、筆數、資料不完整提示、預設收合 / 展開全文;回答經 DOMPurify。
-- **`FTP_SYNC_MINUTES`**:`NETOPS_AI_SOURCE=clickhouse` 時一律當 0(啟動記 warn);只剩 `ftp` 來源(正式區 C6 前的 AI 舊路徑,AQ4)使用。C6 後正式區改 clickhouse 時從 `.env` 與 Compose 移除。
+`POST /api/netops/ai/explanations` 另有三種 `kind`(SSE 事件與限制同 §10.3;**不送 AD 事件原文**):
+
+| kind | params | 畫面 |
+| --- | --- | --- |
+| `ad-insight` | `{ from, to, includeMachine? }`(同 `GET /ad/insight`) | 儀表板「AI 摘要」 |
+| `ad-account` | `{ account, from, to }`(帳號 2–100 字) | C3 / C4「AI 解析」 |
+| `ad-slice` | 同 `GET /ad/slice` | 時段明細「AI 解讀」 |
+
+`meta` 不含姓名:`ad-insight` `{ from, to, includeMachine, rawFrom, partial, prev }`;`ad-account` `{ account, from, to, fails, lockouts, countsLowerBound, rawFrom, partial, truncated }`;`ad-slice` `{ start, end, sliceSource, total, partial, waited }`。錯誤:400 `VALIDATION_FAILED`;404 `NETOPS_AD_NO_DATA`(帳號在期間內沒有登入失敗或鎖定);409 `NETOPS_AI_DISABLED`;429 `NETOPS_INSIGHT_BUSY`、`NETOPS_STREAM_BUSY`;503 `NETOPS_CLICKHOUSE_UNAVAILABLE`;`ad-slice` 另照 §6.6。
+
+**`GET /api/netops/ai/ad-daily-summary?day=YYYY-MM-DD`**(`netops.ai.use`,稽核 `meta`):格式同 §10.4 `{ enabled, at, target, state, error, summary, days }`,`summary.result.counts` 為 `{ fail, lockout, priv, accountChanges, issue }`。排程與開關沿用 PA 每日摘要(`NETOPS_AI_DAILY_SUMMARY`、對帳時間),在 PA 摘要之後產生;只看 AD 資料是否就緒。存 `palogs/ad-ai-daily/YYYYMMDD.json`(含帳號、姓名、部門,列入 NAS 備份)。
+
+權限按鈕 `netops.ad-insight.ai` 只給 `netops-admin`,但 API 只檢查 `netops.ai.use`(需求方 2026-12-02 接受)。
+
+---
 
 ## 11. IP 對照表 — 批次 `feature/ac3-ip-names`(IMPL-PLAN AC3,ARCHITECTURE D45)
 
@@ -977,14 +1113,28 @@ IP / 網段 → 使用者姓名、部門、設備名稱、設備類型、備註�
 | --- | --- | --- | --- |
 | GET | `/api/netops/ip-names` | `netops.ip-name.read` | 分頁 `{ items, total, page, pageSize, version }`,依 IP 排序;`format=xlsx` / `csv` 下載全部(欄位同範本,可改完再匯入) |
 | POST | `/api/netops/ip-name-searches` | `netops.ip-name.read` | `{ q, page?, pageSize? }`:比對全部欄位(包含、不分大小寫),回應同上;不改變資料 |
-| GET | `/api/netops/ip-name-template` | `netops.ip-name.read` | 匯入範本(`format=xlsx` 預設 / `csv`):欄名列 `IP或網段、使用者姓名、部門、設備名稱、設備類型、備註` + 2 列範例(文件用位址 192.0.2.10、198.51.100.0/24,匯入時整列相同就略過);Excel 的設備類型是下拉清單 |
-| POST | `/api/netops/ip-names` | `netops.ip-name.write` | 新增一筆,201;IP 為 IPv4 或網段(主機位元改成網路位址、`/32` 寫成單一 IP、不接受前導 0);姓名 / 部門 / 設備名稱至少一項;設備類型 `筆電、桌機、伺服器、印表機、網路設備、其他` 或空白;重複 409 `NETOPS_IP_NAME_DUPLICATE` |
-| PUT | `/api/netops/ip-names/{id}` | `netops.ip-name.write` | 以請求內容取代(含 IP);不存在 404 `NETOPS_IP_NAME_NOT_FOUND` |
+| GET | `/api/netops/ip-name-template` | `netops.ip-name.read` | 匯入範本(`format=xlsx` 預設 / `csv`):欄名列 `IP或網段、工號、使用者姓名、部門代號、部門、設備名稱、設備類型、備註`(依欄名對應,舊範本仍可匯入) + 2 列範例(文件用位址 192.0.2.10、198.51.100.0/24,匯入時整列相同就略過);Excel 的設備類型是下拉清單 |
+| POST | `/api/netops/ip-names` | `netops.ip-name.write` | 新增一筆,201;IP 為 IPv4 或網段(主機位元改成網路位址、`/32` 寫成單一 IP、不接受前導 0);工號 / 姓名 / 部門 / 設備名稱至少一項;設備類型 `筆電、桌機、伺服器、印表機、網路設備、其他` 或空白;重複 409 `NETOPS_IP_NAME_DUPLICATE` |
+| PUT | `/api/netops/ip-names/{id}` | `netops.ip-name.write` | 以請求內容取代(含 IP);沒帶 `employeeId`、`deptCode` 時沿用原值,帶 `''` 清除;不存在 404 `NETOPS_IP_NAME_NOT_FOUND` |
 | DELETE | `/api/netops/ip-names/{id}` | `netops.ip-name.write` | 204(冪等) |
-| POST | `/api/netops/ip-name-imports` | `netops.ip-name.write` | `{ fileName, format: xlsx|csv, data: base64 }`(檔案上限 2 MB)→ 預覽 `{ id, total, skipped, errors[{row, ip, message}], counts, diff{added, changed[{before, after}], removed, unchanged}, expiresAt }`,清單各最多 500 筆;**整份取代**(檔案沒有的視為刪除);不寫入。欄名列不符、沒有可匯入的資料列、Excel 損壞回 400 `NETOPS_IP_NAME_IMPORT_INVALID`;同一 IP 多列以最後一列為準(列進 errors 提醒) |
+| POST | `/api/netops/ip-name-imports` | `netops.ip-name.write` | `{ fileName, format: xlsx\|csv, data: base64, mode?: merge\|replace }`(檔案上限 2 MB)→ 預覽 `{ id, mode, fields, total, skipped, errors[{row, ip, message}], counts, diff{added, changed[{before, after, fields}], removed, unchanged}, expiresAt }`,清單各最多 500 筆;不寫入。**預設 `merge`**:檔案沒有的 IP 不刪除;`replace` 才刪除,且檔案有錯誤列時不接受。已有 IP 的空白儲存格 = 不變更(兩種模式都是)。欄名列不符、沒有可匯入的資料列、Excel 損壞、`replace` 遇錯誤列回 400 `NETOPS_IP_NAME_IMPORT_INVALID`;同一 IP 多列以最後一列為準 |
 | POST | `/api/netops/ip-name-imports/{id}/confirm` | `netops.ip-name.write` | 寫入預覽內容 `{ added, changed, removed, unchanged, total }`;只有上傳者本人、15 分鐘內;不存在 / 逾期 404 `NETOPS_IP_NAME_IMPORT_NOT_FOUND`;預覽後對照表被改過 409 `NETOPS_IP_NAME_IMPORT_STALE` |
 | DELETE | `/api/netops/ip-name-imports/{id}` | `netops.ip-name.write` | 丟棄自己的預覽,204(冪等) |
 | POST | `/api/netops/ip-name-range-lookups` | `netops.ip-name.read` | 依網段 / 範圍反查(PA 安全規則的位址物件用,§13.1):`{ ranges: string[](最多 200 個 IPv4 / CIDR / a-b) }` → `{ results: { "<range>": { items[{ ip, name, department, device, deviceType }], total, truncated } } }`,只回整個落在範圍內的項目(依 IP 排序,最多 50 筆);格式不符回 `{ invalid: true }`。不改變資料;`x-audit-level: meta` |
+
+**欄位(AV-0)**:每筆另有 `employeeId`(工號,存大寫;AD 帳號連動用的格式為 1–2 個英文字母 + 6 位數字)、`deptCode`、`source`(`manual` / `import` / `smartit`)、`lastSeenAt`(SmartIT 最後回報,可能為 null)。
+
+**SmartIT / NaNa 比對(AV-1)**:netops-api 以唯讀帳號讀 SmartIT 與 NaNa,每天 `SMARTIT_SYNC_HOUR`(預設 7)比對,只產生待確認結果;稽核 `meta`。
+
+| 方法 | 路徑 | 權限 | 說明 |
+| --- | --- | --- | --- |
+| GET | `/api/netops/ip-name-smartit-status` | `netops.ip-name.read` | `{ enabled, scheduleAt, nextRunAt, running, lastRunAt, lastSuccessAt, lastError, lastResult, pending }`;未設定時 `enabled: false` |
+| POST | `/api/netops/ip-name-smartit-comparisons` | `netops.ip-name.write` | 立即比對,202;只有回報時間較新的列直接更新 `lastSeenAt`(`counts.touched`) |
+| GET | `/api/netops/ip-name-smartit-pending` | `netops.ip-name.read` | `{ id, createdAt, trigger, baseVersion, stale, counts{added, changed, unchanged, touched, warnings, optional}, stats, added[], changed[{before, after, fields}], optional[{ ip, account, kind: 'not-employee', before, after, fields }], warnings[{ kind, ip, account, message }] }` |
+| POST | `/api/netops/ip-name-smartit-pending/{id}/confirm` | `netops.ip-name.write` | `{ ips? }`:省略 = 全部「新增 + 覆蓋」,**不含 `optional`**;要寫可勾選列就放進 `ips`。回 `{ added, changed, skipped, optional, optionalSkipped, total }`(`skipped` 只算新增 + 覆蓋沒寫入的) |
+| DELETE | `/api/netops/ip-name-smartit-pending/{id}` | `netops.ip-name.write` | 略過,204(冪等) |
+
+`optional` 是 UserID 不是工號格式的列:新 IP 只寫電腦名稱,已有的 IP 只改電腦名稱、保留原工號 / 姓名(需求方 2026-12-03 維持)。`warnings.kind`:`not-employee`、`not-in-nana`、`multi-dept`、`ip-conflict`、`overwrite-manual`、`invalid-ip`、`invalid-time`。錯誤:503 `NETOPS_SMARTIT_DISABLED`;429 `NETOPS_SMARTIT_TOO_SOON`(上次結束 60 秒內);404 `NETOPS_SMARTIT_PENDING_NOT_FOUND`;409 `NETOPS_SMARTIT_STALE`;比對失敗記在 `lastError.code`(`NETOPS_SMARTIT_UNAVAILABLE` / `NETOPS_SMARTIT_FAILED`)。
 
 **PA 各 API 附名稱**(沿用各 API 原本的權限,看得到 PA 的人就看得到名稱,不需要對照表權限):
 

@@ -24,7 +24,8 @@ uploads/
 # S0 驗證腳本的事件紀錄(backend/scripts/sse-probe.mjs --log)
 sse-probe*.jsonl
 
-# CodeGraph 本機索引
+# 本機程式碼索引:CodeGraph(.codegraph/)與 graphify 知識圖(graphify-out/,只用在 NetOps)
+graphify-out/
 .codegraph/
 
 # Excel 報告不入版本庫

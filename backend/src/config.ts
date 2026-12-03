@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GatewayEnvError, isGatewayPort, loadGatewayEnv, loadMonitorEnv, type GatewayEnv, type GwEnv, type MonitorEnv } from '@giganexus/backend-sdk';
+import type { SmartItDbConfig } from './infra/mssql/smartit.js';
 
 /** 服務代碼與 port(ARCHITECTURE D1、Gateway BACKEND-GUIDE §3.3) */
 export const SERVICE_CODE = 'netops-api';
@@ -128,6 +129,20 @@ export interface Config {
   paTtlDays: { traffic: number; threat: number };
   /** 冷明細(C4,帳號 netops_cold);NETOPS_ARCHIVE_ENABLED 不是 1 時為 null(冷路由回 409 NETOPS_COLD_ARCHIVE_DISABLED) */
   clickhouseCold: { url: string; user: string; password: string; timeoutMs: number } | null;
+  /**
+   * AD 事件(AD-3;docs/AD-AGENT-PLAN.md §5、ARCHITECTURE D49):
+   *   source:AD 總覽、明細、匯出、AI 問答的資料來源(NETOPS_AD_SOURCE=clickhouse|ftp;未設定一律 ftp,需求方 2026-11-24 D3)。
+   *     clickhouse 時必須有 ClickHouse 設定,否則啟動失敗
+   *   heartbeatStaleSec / heartbeatOfflineSec:DC Agent 心跳多久沒更新顯示「停止更新」/ 判定離線(AD3:AD_HEARTBEAT_STALE_SEC=90、AD_HEARTBEAT_OFFLINE_SEC=180)
+   *   ttlDays:ad_events 保留天數(對帳與補漏只做保留期內的日子;NETOPS_TTL_AD_DAYS,同 apply-schema.sh:正式區 90、其他 14;需求方 2026-12-01 測試區 3 → 14 天)
+   */
+  ad: { source: 'clickhouse' | 'ftp'; heartbeatStaleSec: number; heartbeatOfflineSec: number; ttlDays: number };
+  /**
+   * SmartIT / NaNa 比對(AV-1;AD-VIZ-PLAN §4.2):SMARTIT_DB_HOST 未設定時為 null(功能關閉,API 回 NETOPS_SMARTIT_DISABLED)。
+   * 有主機但帳號或密碼(SMARTIT_DB_PASSWORD_FILE)缺少 / 讀不到時也關閉並寫啟動提醒,**不讓啟動失敗**(主機 3 尚未設定)。
+   * syncHour:每天幾點(台灣時間)自動比對(SMARTIT_SYNC_HOUR,預設 7;-1 = 不自動,仍可手動)
+   */
+  smartit: { db: SmartItDbConfig; syncHour: number } | null;
   /** 啟動時要寫進服務日誌的設定提醒(例:不再使用的設定);不含機密 */
   startupWarnings?: string[];
 }
@@ -338,6 +353,49 @@ function loadDataDir(env: NodeJS.ProcessEnv, gwEnv: GwEnv): string {
   return path.resolve(dir);
 }
 
+/** SmartIT 比對設定(見 Config.smartit);缺設定時回 null 並把原因加到 warnings(不含機密) */
+export function loadSmartIt(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: string[]): Config['smartit'] {
+  // 正式區用明文密碼是設定錯誤(不是缺少),照其他機密的規則啟動失敗;沒設主機也要擋(Gemini 審查 L2)
+  if (gwEnv === 'prod' && str(env, 'SMARTIT_DB_PASSWORD')) readSecret(env, 'SMARTIT_DB_PASSWORD', gwEnv);
+  const host = str(env, 'SMARTIT_DB_HOST');
+  if (!host) return null;
+  const encrypt = boolDefault(env, 'SMARTIT_DB_ENCRYPT', true);
+  const trustServerCertificate = boolDefault(env, 'SMARTIT_DB_TRUST_SERVER_CERT', true);
+  // 正式區一定要加密(設定錯誤不是缺少,密碼檔還沒建也擋;CI 的 grep 只是提早失敗;security-auditor 複審 L-a)
+  if (gwEnv === 'prod' && !encrypt) throw new GatewayEnvError('正式區 SMARTIT_DB_ENCRYPT 不可為 0(SmartIT 連線要加密)');
+  let password = '';
+  try {
+    password = readSecret(env, 'SMARTIT_DB_PASSWORD', gwEnv);
+  } catch (err) {
+    warnings.push(`SmartIT 比對未啟用:${(err as Error).message}`);
+    return null;
+  }
+  const user = str(env, 'SMARTIT_DB_USER');
+  const missing = [!user && 'SMARTIT_DB_USER', !password && 'SMARTIT_DB_PASSWORD_FILE'].filter(Boolean);
+  if (missing.length) {
+    warnings.push(`SmartIT 比對未啟用:缺少 ${missing.join('、')}`);
+    return null;
+  }
+  // 啟動提醒(不含機密):伺服器換成公司 CA 憑證後要改回驗證(Gemini 審查 L2)
+  if (!encrypt) warnings.push('SmartIT 連線未加密(SMARTIT_DB_ENCRYPT=0):帳號密碼與資料以明文傳送,請改回 1');
+  else if (trustServerCertificate) warnings.push('SmartIT 連線不驗證伺服器憑證(SMARTIT_DB_TRUST_SERVER_CERT=1,自簽憑證);換成公司 CA 憑證後請設 0');
+  return {
+    db: {
+      host,
+      port: int(env, 'SMARTIT_DB_PORT', 1433, 1, 65535),
+      user,
+      password,
+      smartitDb: str(env, 'SMARTIT_DB_NAME', 'SmartIT'),
+      nanaDb: str(env, 'NANA_DB_NAME', 'NaNa'),
+      encrypt,
+      trustServerCertificate,
+      connectTimeoutMs: int(env, 'SMARTIT_DB_CONNECT_TIMEOUT_MS', 15000, 1000, 60000),
+      requestTimeoutMs: int(env, 'SMARTIT_DB_REQUEST_TIMEOUT_MS', 30000, 1000, 120000),
+    },
+    syncHour: int(env, 'SMARTIT_SYNC_HOUR', 7, -1, 23),
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): Config {
   const gateway = loadGatewayEnv(env, cwd);
   // 服務代碼同時是內部 Token 的 aud;設錯會讓所有請求 401,啟動時就擋下
@@ -347,6 +405,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
   const ai = loadAi(env, gateway.gwEnv);
   const ftp = loadFtp(env, gateway.gwEnv);
   const startupWarnings: string[] = [];
+  const clickhouse = loadClickHouse(env, gateway.gwEnv);
   // AC7(IMPL-PLAN):FTP 定時同步只剩 NETOPS_AI_SOURCE=ftp(正式區 C6 之前的 AI 舊路徑,AQ4「Keep old path」)用得到;
   // clickhouse 來源時 PA 查詢走 ClickHouse、解密 / GlobalProtect / User-ID / AD 由每日同步(AC1)匯入,FTP_SYNC_MINUTES 不再使用
   if (ftp && ai.source === 'clickhouse' && ftp.syncMinutes > 0) {
@@ -365,7 +424,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
     ai,
     redisUrl: loadRedisUrl(env, gateway.gwEnv),
     geoipDb: str(env, 'GEOIP_DB') || null,
-    clickhouse: loadClickHouse(env, gateway.gwEnv),
+    clickhouse,
     // 正式區 TRAFFIC 保留 30 天(CQ12);測試區 TTL 3 天,多的天數只是查不到
     chSummary: { days: int(env, 'NETOPS_CH_SUMMARY_DAYS', 30, 1, 92), minutes: int(env, 'NETOPS_CH_SUMMARY_MINUTES', 5, 0, 60) },
     // 需求方 2026-11-13 決定 08:10 開始(PA 前一天的匯出檔實測約 07:45 才出現在 FTP);FTP 檔還沒有時每 10 分鐘再試(reconcile.ts)
@@ -376,8 +435,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
     dailySync: boolDefault(env, 'NETOPS_DAILY_SYNC', true),
     paTtlDays: loadPaTtlDays(env, gateway.gwEnv),
     clickhouseCold: loadClickHouseCold(env, gateway.gwEnv),
+    ad: loadAd(env, gateway.gwEnv, Boolean(clickhouse)),
+    smartit: loadSmartIt(env, gateway.gwEnv, startupWarnings),
     startupWarnings,
   };
+}
+
+/** NETOPS_AD_SOURCE:clickhouse / ftp(未設定 ftp);其他值、或 clickhouse 卻沒有 CLICKHOUSE_URL 時啟動失敗 */
+export function loadAd(env: NodeJS.ProcessEnv, gwEnv: GwEnv, hasClickHouse: boolean): Config['ad'] {
+  const v = str(env, 'NETOPS_AD_SOURCE').toLowerCase() || 'ftp';
+  if (v !== 'clickhouse' && v !== 'ftp') throw new GatewayEnvError(`NETOPS_AD_SOURCE 只能是 clickhouse 或 ftp:${v}`);
+  if (v === 'clickhouse' && !hasClickHouse) throw new GatewayEnvError('NETOPS_AD_SOURCE=clickhouse 時必須設定 CLICKHOUSE_URL');
+  const heartbeatStaleSec = int(env, 'AD_HEARTBEAT_STALE_SEC', 90, 15, 3600);
+  const heartbeatOfflineSec = int(env, 'AD_HEARTBEAT_OFFLINE_SEC', 180, 30, 86400);
+  if (heartbeatOfflineSec <= heartbeatStaleSec) throw new GatewayEnvError('AD_HEARTBEAT_OFFLINE_SEC 必須大於 AD_HEARTBEAT_STALE_SEC');
+  return { source: v, heartbeatStaleSec, heartbeatOfflineSec, ttlDays: int(env, 'NETOPS_TTL_AD_DAYS', gwEnv === 'prod' ? 90 : 14, 1, 3650) };
 }
 
 /** ClickHouse 原始表保留天數(netops-api 的熱 / 冷分界、netops-ingest 的歸檔重試範圍共用) */

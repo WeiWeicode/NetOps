@@ -10,7 +10,7 @@ import { ownerOf } from '../../infra/jobs/index.js';
 import { toCsv } from '../../shared/csv.js';
 import { looseObject, NO_CONTENT } from '../../shared/schemas.js';
 import { parseCsv, readXlsx, writeXlsx, XlsxError } from '../../shared/xlsx.js';
-import { COLUMNS, DEVICE_TYPES, LIMITS, TEMPLATE_SAMPLES, type IpNameEntry, type IpNameInput } from './core.js';
+import { COLUMNS, DEVICE_TYPE_COL, DEVICE_TYPES, IMPORT_MODES, LIMITS, TEMPLATE_SAMPLES, type ImportMode, type IpNameEntry, type IpNameInput } from './core.js';
 import type { IpNameService } from './service.js';
 
 /** 上傳檔大小上限(原始檔;base64 後約 1.34 倍) */
@@ -28,21 +28,24 @@ const ENTRY_BODY = {
     device: { type: 'string', maxLength: LIMITS.device },
     deviceType: { type: 'string', enum: ['', ...DEVICE_TYPES] },
     note: { type: 'string', maxLength: LIMITS.note },
+    employeeId: { type: 'string', maxLength: LIMITS.employeeId, pattern: '^[A-Za-z0-9_-]*$' },
+    deptCode: { type: 'string', maxLength: LIMITS.deptCode, pattern: '^[A-Za-z0-9_-]*$' },
   },
 } as const;
-const ENTRY = looseObject('對照 { id, ip, name, department, device, deviceType, note, updatedAt, updatedBy }');
+const ENTRY = looseObject('對照 { id, ip, employeeId, name, deptCode, department, device, deviceType, note, source, lastSeenAt, updatedAt, updatedBy }');
 const FORMAT = { type: 'string', enum: ['json', 'csv', 'xlsx'], default: 'json' } as const;
 const FILE_FORMAT = { type: 'string', enum: ['csv', 'xlsx'], default: 'xlsx' } as const;
-const WIDTHS = [20, 14, 14, 20, 10, 30];
+const WIDTHS = [20, 12, 14, 12, 14, 20, 10, 30];
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-const toRow = (e: IpNameEntry) => [e.ip, e.name, e.department, e.device, e.deviceType, e.note];
+/** 順序同 COLUMNS */
+const toRow = (e: IpNameEntry) => [e.ip, e.employeeId, e.name, e.deptCode, e.department, e.device, e.deviceType, e.note];
 
 function sendFile(reply: FastifyReply, format: 'csv' | 'xlsx', base: string, rows: string[][], withLists: boolean) {
   const name = `${base}.${format}`;
   reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`).header('x-content-type-options', 'nosniff').header('cache-control', 'no-store');
   if (format === 'csv') return reply.header('content-type', 'text/csv; charset=utf-8').send(toCsv([...COLUMNS], rows));
-  const lists = withLists ? [{ col: 4, options: DEVICE_TYPES }] : [];
+  const lists = withLists ? [{ col: DEVICE_TYPE_COL, options: DEVICE_TYPES }] : [];
   return reply.header('content-type', XLSX_TYPE).send(writeXlsx([[...COLUMNS], ...rows], { name: 'IP對照表', widths: WIDTHS, lists }));
 }
 
@@ -60,7 +63,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
         operationId: 'netops.ip-name.list',
         summary: '查詢 / 匯出 IP 對照表',
         description:
-          'IP / 網段 → 使用者姓名、部門、設備名稱、設備類型、備註。依 IP 排序、分頁回傳 { items, total, page, pageSize, version }。format = csv / xlsx 時下載全部(不分頁,欄位同匯入範本,可直接改完再匯入)。內容含個資,只給網管(netops-admin)。關鍵字搜尋用 POST /ip-name-searches(姓名不放進網址,避免進入存取日誌)。',
+          'IP / 網段 → 工號、使用者姓名、部門代號、部門、設備名稱、設備類型、備註;另有 source(manual 人工 / import 檔案匯入 / smartit 自動匯入)、lastSeenAt(SmartIT 最後回報,沒有為 null)。依 IP 排序、分頁回傳 { items, total, page, pageSize, version }。format = csv / xlsx 時下載全部(不分頁,欄位同匯入範本,可直接改完再匯入)。內容含個資,只給網管(netops-admin)。關鍵字搜尋用 POST /ip-name-searches(姓名不放進網址,避免進入存取日誌)。',
         tags: ['IP 對照表'],
         'x-permission': 'netops.ip-name.read',
         'x-audit-level': 'meta',
@@ -74,7 +77,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
           '場景: 匯出 Excel',
           '  當 呼叫 GET /api/netops/ip-names?format=xlsx',
           '  那麼 回應 200',
-          '  而且 檔案第一列是 IP或網段、使用者姓名、部門、設備名稱、設備類型、備註',
+          '  而且 檔案第一列是 IP或網段、工號、使用者姓名、部門代號、部門、設備名稱、設備類型、備註',
           '',
           '場景: 檢視者不能看對照表',
           '  假如 使用者只有 netops-viewer 角色',
@@ -106,7 +109,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
       schema: {
         operationId: 'netops.ip-name.search',
         summary: '搜尋 IP 對照表',
-        description: '關鍵字比對 IP、姓名、部門、設備名稱、設備類型、備註(包含、不分大小寫),依 IP 排序、分頁回傳 { items, total, page, pageSize, version }。用 POST 是為了讓姓名等關鍵字不出現在網址與存取日誌;不改變資料。',
+        description: '關鍵字比對 IP、工號、姓名、部門代號、部門、設備名稱、設備類型、備註(包含、不分大小寫),依 IP 排序、分頁回傳 { items, total, page, pageSize, version }。用 POST 是為了讓姓名等關鍵字不出現在網址與存取日誌;不改變資料。',
         tags: ['IP 對照表'],
         'x-permission': 'netops.ip-name.read',
         'x-audit-level': 'meta',
@@ -208,7 +211,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
       schema: {
         operationId: 'netops.ip-name.template',
         summary: '下載 IP 對照表匯入範本',
-        description: `匯入範本(Excel 或 CSV):第一列欄名 ${COLUMNS.join('、')};附 2 列填寫範例(匯入時略過);Excel 的設備類型欄是下拉清單(${DEVICE_TYPES.join('、')})。`,
+        description: `匯入範本(Excel 或 CSV):第一列欄名 ${COLUMNS.join('、')}(匯入依欄名對應,沒有工號、部門代號兩欄的舊範本也可匯入);附 2 列填寫範例(匯入時略過);Excel 的設備類型欄是下拉清單(${DEVICE_TYPES.join('、')})。`,
         tags: ['IP 對照表'],
         'x-permission': 'netops.ip-name.read',
         'x-gherkin': ['場景: 下載範本', '  當 呼叫 GET /api/netops/ip-name-template?format=xlsx', '  那麼 回應 200', '  而且 檔案含欄名列與 2 列範例'].join('\n'),
@@ -225,7 +228,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
       schema: {
         operationId: 'netops.ip-name.create',
         summary: '新增 IP 對照',
-        description: 'IP 為 IPv4 或網段(10.10.1.5、10.10.1.0/24;主機位元會改成網路位址);姓名、部門、設備名稱至少填一項。已有同一個 IP / 網段回 409 NETOPS_IP_NAME_DUPLICATE。回 201 與該筆。',
+        description: 'IP 為 IPv4 或網段(10.10.1.5、10.10.1.0/24;主機位元會改成網路位址);工號(存大寫)、姓名、部門、設備名稱至少填一項;工號、部門代號只能有英數、底線、連字號。source 設為 manual。已有同一個 IP / 網段回 409 NETOPS_IP_NAME_DUPLICATE。回 201 與該筆。',
         tags: ['IP 對照表'],
         'x-permission': 'netops.ip-name.write',
         'x-audit-level': 'meta',
@@ -252,7 +255,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
       schema: {
         operationId: 'netops.ip-name.update',
         summary: '修改 IP 對照',
-        description: '以請求內容取代該筆(含 IP);改成已存在的 IP 回 409 NETOPS_IP_NAME_DUPLICATE,不存在回 404 NETOPS_IP_NAME_NOT_FOUND。以最新為準,不記歷史。',
+        description: '以請求內容取代該筆(含 IP;沒帶 employeeId、deptCode 時沿用原值,帶空字串才清除;source 改為 manual,lastSeenAt 保留);改成已存在的 IP 回 409 NETOPS_IP_NAME_DUPLICATE,不存在回 404 NETOPS_IP_NAME_NOT_FOUND。以最新為準,不記歷史。',
         tags: ['IP 對照表'],
         'x-permission': 'netops.ip-name.write',
         'x-audit-level': 'meta',
@@ -286,24 +289,37 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
     },
   );
 
-  app.post<{ Body: { fileName: string; format: 'csv' | 'xlsx'; data: string } }>(
+  app.post<{ Body: { fileName: string; format: 'csv' | 'xlsx'; data: string; mode?: ImportMode } }>(
     '/v1/ip-name-imports',
     {
       bodyLimit: Math.ceil((IMPORT_MAX_BYTES * 4) / 3) + 64 * 1024,
       schema: {
         operationId: 'netops.ip-name.import-preview',
         summary: '匯入 IP 對照表(預覽)',
-        description: `上傳填好的範本(data = 檔案內容 base64,上限 ${IMPORT_MAX_BYTES / 1024 / 1024} MB),回預覽:新增 / 修改 / 刪除(檔案沒有的視為刪除,整份取代)、略過的範例列與有問題的列。不寫入;15 分鐘內呼叫 confirm 才寫入。欄名列不符回 400 NETOPS_IP_NAME_IMPORT_INVALID。`,
+        description: `上傳填好的範本(data = 檔案內容 base64,上限 ${IMPORT_MAX_BYTES / 1024 / 1024} MB),回預覽:新增 / 覆蓋(changed:before 原本 → after 新值、fields 改變的欄位)/ 刪除、略過的範例列與有問題的列。mode 預設 merge(合併:檔案裡的 IP 新增或覆蓋,檔案沒有的不刪除,removed 一定是空的);mode = replace 才整份取代(檔案沒有的列在 removed,確認後刪除)。檔案沒有的欄(例如舊範本沒有工號、部門代號)保留原值,fields 列出檔案有的欄位;已有的 IP 儲存格空白 = 不變更(合併與取代都一樣;取代只刪除檔案沒有的 IP,不清空欄位;要清除請在畫面修改)。新增與覆蓋的列 source = import。不寫入;15 分鐘內呼叫 confirm 才寫入。欄名列不符回 400 NETOPS_IP_NAME_IMPORT_INVALID。`,
         tags: ['IP 對照表'],
         'x-permission': 'netops.ip-name.write',
         'x-audit-level': 'meta',
         'x-gherkin': [
-          '場景: 上傳後先預覽',
+          '場景: 上傳後先預覽(預設合併)',
+          '  假如 對照表已有 10.10.1.5、10.10.1.7',
+          '  當 呼叫 POST /api/netops/ip-name-imports 上傳 10.10.1.6 與內容不同的 10.10.1.7 的範本',
+          '  那麼 回應 200',
+          '  而且 mode 為 merge',
+          '  而且 diff 新增 10.10.1.6、覆蓋 10.10.1.7(列出原本與新值)、沒有刪除',
+          '  而且 對照表還沒有改變',
+          '',
+          '場景: 整份取代要明確指定',
           '  假如 對照表已有 10.10.1.5',
-          '  當 呼叫 POST /api/netops/ip-name-imports 上傳只有 10.10.1.6 的範本',
+          '  當 呼叫 POST /api/netops/ip-name-imports 帶 mode "replace" 上傳只有 10.10.1.6 的範本',
           '  那麼 回應 200',
           '  而且 diff 新增 10.10.1.6、刪除 10.10.1.5',
-          '  而且 對照表還沒有改變',
+          '',
+          '場景: 空白儲存格不變更',
+          '  假如 對照表的 10.10.1.5 有工號 S101027',
+          '  當 呼叫 POST /api/netops/ip-name-imports 上傳 10.10.1.5 工號欄空白的範本',
+          '  那麼 回應 200',
+          '  而且 10.10.1.5 不列為變更,工號維持 S101027',
           '',
           '場景: 不是範本格式',
           '  當 上傳第一列不是欄名的檔案',
@@ -316,10 +332,11 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
           properties: {
             fileName: { type: 'string', maxLength: 200 },
             format: { type: 'string', enum: ['csv', 'xlsx'] },
+            mode: { type: 'string', enum: [...IMPORT_MODES], default: 'merge' },
             data: { type: 'string', maxLength: Math.ceil((IMPORT_MAX_BYTES * 4) / 3) + 4, pattern: '^[A-Za-z0-9+/=\\s]*$' },
           },
         },
-        response: { 200: looseObject('預覽 { id, fileName, total, skipped, errors, counts, diff: { added, changed, removed, unchanged }, expiresAt }') },
+        response: { 200: looseObject('預覽 { id, fileName, mode, fields, total, skipped, errors, counts, diff: { added, changed: [{ before, after, fields }], removed, unchanged }, expiresAt }') },
       },
     },
     async (req) => {
@@ -334,7 +351,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
         throw err;
       }
       const fileName = req.body.fileName.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200);
-      return svc.preview(rows, fileName, ownerOf(req.identity), author(req.identity));
+      return svc.preview(rows, fileName, ownerOf(req.identity), author(req.identity), req.body.mode ?? 'merge');
     },
   );
 
@@ -344,7 +361,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
       schema: {
         operationId: 'netops.ip-name.import-confirm',
         summary: '確認匯入 IP 對照表',
-        description: '把預覽的內容寫入(整份取代);只有上傳者本人可確認。預覽不存在或逾期回 404 NETOPS_IP_NAME_IMPORT_NOT_FOUND;預覽之後對照表被改過回 409 NETOPS_IP_NAME_IMPORT_STALE(請重新上傳)。',
+        description: '依預覽的模式寫入(merge 合併、replace 整份取代);只有上傳者本人可確認。預覽不存在或逾期回 404 NETOPS_IP_NAME_IMPORT_NOT_FOUND;預覽之後對照表被改過回 409 NETOPS_IP_NAME_IMPORT_STALE(請重新上傳)。',
         tags: ['IP 對照表'],
         'x-permission': 'netops.ip-name.write',
         'x-audit-level': 'meta',
@@ -353,7 +370,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
           '  假如 已上傳預覽',
           '  當 呼叫 POST /api/netops/ip-name-imports/{id}/confirm',
           '  那麼 回應 200',
-          '  而且 對照表改成檔案的內容',
+          '  而且 檔案裡的 IP 新增或覆蓋,合併模式下檔案沒有的不刪除',
           '',
           '場景: 預覽後對照表被改過',
           '  假如 預覽之後有人新增了一筆',
@@ -361,7 +378,7 @@ const ipNameRoutes: FastifyPluginAsync<{ svc: IpNameService }> = async (app, { s
           '  那麼 回應 409 NETOPS_IP_NAME_IMPORT_STALE',
         ].join('\n'),
         params: ID,
-        response: { 200: looseObject('{ added, changed, removed, unchanged, total }') },
+        response: { 200: looseObject('{ added, changed, removed, unchanged, total, mode }') },
       },
     },
     async (req) => svc.confirm(req.params.id, ownerOf(req.identity)),

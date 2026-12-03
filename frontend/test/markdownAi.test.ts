@@ -43,4 +43,24 @@ describe('renderMarkdown(AI 回答)', () => {
   it('知識庫(非 AI)維持原本行為:HTML 交給 DOMPurify', () => {
     expect(renderMarkdown('<b>粗</b>')).toContain('<b>粗</b>');
   });
+
+  it('AC-08.3:中文緊鄰全形引號 / 括號的粗體(**「…」**、**（…）**)正確轉為 <strong>,程式碼區塊與行內程式碼不受影響', () => {
+    const md = [
+      '判斷為**「帳號密碼錯誤」**所致,另見**（高頻重試）**與**『異常來源』**。',
+      '混合行內程式碼:**「請查 `eventId=4625` 紀錄」**',
+      '行內程式碼不應轉換:`**「維持原樣」**`',
+      '',
+      '```',
+      '**「區塊程式碼維持原樣」**',
+      '```',
+    ].join('\n');
+    const out = renderMarkdown(md, { ai: true });
+    expect(out).toContain('<strong>「帳號密碼錯誤」</strong>');
+    expect(out).toContain('<strong>（高頻重試）</strong>');
+    expect(out).toContain('<strong>『異常來源』</strong>');
+    expect(out).toContain('<strong>「請查 <code>eventId=4625</code> 紀錄」</strong>');
+    expect(out).toContain('<code>**「維持原樣」**</code>');
+    expect(out).toContain('<pre><code>**「區塊程式碼維持原樣」**');
+    expect(text(out)).not.toContain('**「帳號密碼錯誤」**');
+  });
 });

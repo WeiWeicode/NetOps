@@ -17,6 +17,8 @@ export const NETOPS = {
   // TS-2 / TS-4:威脅特徵碼(清單、版本差異、命中比對、規則覆蓋)
   paSignaturePage: 'netops.pa-signature-page.read',
   paFiles: 'netops.pa-files.read',
+  // AV-4:AD 分析儀表板(儀表板 + 熱力圖;含姓名、部門個資只給網管,時段明細要 netops.ad-log.read,節點已 includes)
+  adInsight: 'netops.ad-insight.read',
   adEvents: 'netops.ad-events.read',
   adSearch: 'netops.ad-search.read',
   adFiles: 'netops.ad-files.read',
@@ -60,6 +62,8 @@ export const UI = {
   // TS-2:威脅特徵碼手動重新整理(只給網管)與 AI 摘要(admin + viewer)
   paSignatureRefresh: 'netops.pa-signature-page.refresh',
   paSignatureAi: 'netops.pa-signature-page.ai',
+  // AV-3 / AV-4:AD 分析儀表板 AI 功能(儀表板摘要、帳號解析、時段明細解讀、AD 每日摘要;includes netops.ai.use)
+  adInsightAi: 'netops.ad-insight.ai',
 } as const;
 
 export const API = {

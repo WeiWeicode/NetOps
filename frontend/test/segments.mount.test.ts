@@ -53,6 +53,17 @@ vi.mock('@/api/ipNames', async (orig) => {
       ...real.ipNames,
       list: state.ipList,
       lookup: state.ipLookup,
+      smartItStatus: vi.fn().mockResolvedValue({
+        enabled: false,
+        scheduleAt: null,
+        nextRunAt: null,
+        running: false,
+        lastRunAt: null,
+        lastSuccessAt: null,
+        lastError: null,
+        lastResult: null,
+        pending: null,
+      }),
     },
   };
 });
@@ -99,8 +110,8 @@ beforeEach(() => {
   });
   state.ipList.mockResolvedValue({
     items: [
-      { id: 'c1', ip: '10.40.1.0/24', name: '', department: '研發部', device: '', deviceType: '', note: '', updatedAt: '2026-11-18T00:00:00Z', updatedBy: 'admin' },
-      { id: 'c2', ip: '10.10.130.0/25', name: '', department: '機房', device: '', deviceType: '', note: '', updatedAt: '2026-11-18T00:00:00Z', updatedBy: 'admin' },
+      { id: 'c1', ip: '10.40.1.0/24', employeeId: '', name: '', deptCode: '', department: '研發部', device: '', deviceType: '', note: '', source: 'manual', lastSeenAt: null, updatedAt: '2026-11-18T00:00:00Z', updatedBy: 'admin' },
+      { id: 'c2', ip: '10.10.130.0/25', employeeId: '', name: '', deptCode: '', department: '機房', device: '', deviceType: '', note: '', source: 'manual', lastSeenAt: null, updatedAt: '2026-11-18T00:00:00Z', updatedBy: 'admin' },
     ] satisfies IpNameEntry[],
     total: 2,
     page: 1,
@@ -247,7 +258,7 @@ describe('搭配 C(IpNames.vue 顯示所屬網段欄)與搭配 D(WarroomCanvas.v
     } satisfies SegmentSettings);
     state.ipList.mockResolvedValue({
       items: [
-        { id: '1', ip: '10.10.130.5', name: '王小明', department: '資訊處', device: 'DB-01', deviceType: '伺服器', note: '', updatedAt: '2026-11-18T00:00:00Z', updatedBy: 'admin' },
+        { id: '1', ip: '10.10.130.5', employeeId: 'S101027', name: '王小明', deptCode: 'S1710', department: '資訊處', device: 'DB-01', deviceType: '伺服器', note: '', source: 'manual', lastSeenAt: null, updatedAt: '2026-11-18T00:00:00Z', updatedBy: 'admin' },
       ],
       total: 1,
       page: 1,

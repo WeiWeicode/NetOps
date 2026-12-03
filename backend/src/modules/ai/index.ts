@@ -15,6 +15,7 @@ import { createLlm } from '../../infra/llm/index.js';
 import { createRdap } from '../../infra/rdap/index.js';
 import type { PaStore } from '../../infra/store/index.js';
 import { createEmbedder, createQdrant } from '../../infra/vector/index.js';
+import type { AdQuerySource } from '../ad/source.js';
 import type { AdImporter } from '../ad/importer.js';
 import { AUTHOR, createIpLearner, parseRdap, TAG } from '../iplearn/core/iplearn.js';
 import kbAiRoutes, { type IpLearner, type VectorIndex } from '../kb/ai-routes.js';
@@ -44,6 +45,8 @@ export interface AiDeps {
   traffic: TrafficImporter;
   events: EventImporter;
   ad: AdImporter;
+  /** AD 事件查詢來源(AD-3,NETOPS_AD_SOURCE);未給時用 ad */
+  adSource?: AdQuerySource;
   kb: KbService;
   ftp: Ftp;
   paStore: PaStore;
@@ -60,14 +63,15 @@ export interface AiDeps {
   explain?: ExplainSources;
   /**
    * AC7 每日摘要的排程條件:autoRecon = 有自動對帳(ClickHouse + NETOPS_RECON_TIME ≥ 0);
-   * syncReady = 每日同步(AC1)今天這一輪已結束(完成、停止重試或未啟用)
+   * syncReady = 每日同步(AC1)今天這一輪已結束(完成、停止重試或未啟用);
+   * adSyncReady = AD 每日摘要可以產生(每日同步的 AD 類別前一天已匯入;沒有時用 syncReady,AC-06)
    */
-  daily?: { autoRecon: boolean; syncReady(): boolean };
+  daily?: { autoRecon: boolean; syncReady(): boolean; adSyncReady?(): boolean };
   /** WR-3 戰情室 AI 每小時分析:統計來源(WR-1、WR-2)與存檔;沒有時不啟用 */
   hourly?: { sources: HourlySources; store: HourlyInsightStore; now?: () => number };
 }
 
-export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ daily: DailySummaryScheduler }> {
+export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ daily: DailySummaryScheduler; adDaily: DailySummaryScheduler }> {
   const { config, traffic, events, ad, kb, ftp, paStore } = deps;
   const cfg = config.ai;
   const fetchImpl = deps.fetch ?? fetch;
@@ -192,6 +196,7 @@ export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ 
     traffic,
     events,
     ad,
+    adSource: deps.adSource,
     kb,
     vector,
     ftp,
@@ -219,8 +224,21 @@ export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ 
     now: deps.now,
     signal: dailyAbort.signal,
   });
+  // AV-3:AD 每日摘要(同 AC7 的排程與開關 NETOPS_AI_DAILY_SUMMARY;要有 AD 圖表資料來源);
+  //   在 PA 每日摘要之後(PA 產生中時等下一輪),兩份不同時佔用 AI 主機
+  const adDaily = createDailySummary({
+    enabled: cfg.dailySummary && Boolean(llm) && Boolean(deps.daily?.autoRecon) && Boolean(deps.explain?.adInsight),
+    at: config.reconAt,
+    generate: (day) => ai.adDailySummary(day, dailyAbort.signal),
+    store: { saveAiDaily: (day, v) => paStore.saveAdAiDaily(day, v), readAiDaily: (day) => paStore.readAdAiDaily(day), listAiDaily: () => paStore.listAdAiDaily() },
+    ready: () => (deps.daily ? (deps.daily.adSyncReady ? deps.daily.adSyncReady() : deps.daily.syncReady()) : true) && daily.status().state !== 'running',
+    log: app.log,
+    now: deps.now,
+    signal: dailyAbort.signal,
+    label: 'AD AI 每日摘要',
+  });
   const hub = createSseHub(app, { maxStreams: cfg.maxStreams, maxPerUser: cfg.maxStreamsPerUser, heartbeatMs: deps.heartbeatMs });
-  await app.register(aiRoutes, { ai, hub, daily });
+  await app.register(aiRoutes, { ai, hub, daily, adDaily });
   // WR-3:每整點分析上一小時(背景,不等結果);手動執行走 SSE
   const hourlyAbort = new AbortController();
   const hourly = createHourlyInsight({
@@ -242,5 +260,5 @@ export async function registerAi(app: FastifyInstance, deps: AiDeps): Promise<{ 
   });
   await app.register(hourlyRoutes, { hourly, hub });
   await app.register(kbAiRoutes, { kb, vector, learner, learnHour: cfg.ipLearn.hour, learnDefaults: { days: cfg.ipLearn.days, max: cfg.ipLearn.max }, log });
-  return { daily };
+  return { daily, adDaily };
 }

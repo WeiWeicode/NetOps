@@ -18,7 +18,18 @@ import { createStore, type Store } from './infra/store/index.js';
 import { createFtp, type Ftp } from './infra/ftp/index.js';
 import { createAdImporter } from './modules/ad/importer.js';
 import adRoutes from './modules/ad/routes.js';
+import adReconRoutes from './modules/ad/recon-routes.js';
+import { createAdReconciler } from './modules/ad/reconcile.js';
+import { createChAdSource, createFtpAdSource, type AdQuerySource } from './modules/ad/source.js';
+import { createAdChReader, type AdChReader } from './infra/clickhouse/ad-reader.js';
+import { connectAdStatusRedis, type AdStatusRedis } from './infra/redis/ad-status.js';
+import { connectAdBackfillQueue, type AdBackfillQueue } from './infra/redis/ad-backfill.js';
+import { ACCOUNT_CHANGES, CHANNEL_EVENTS, SECURITY_EVENTS } from './modules/ad/core/adlog.js';
 import adFtpRoutes from './modules/ftp/ad-routes.js';
+import { createAdChartReader, type AdChartReader } from './infra/clickhouse/ad-charts.js';
+import { createAdInsightService } from './modules/ad-viz/dashboard.js';
+import { createAdColdSlice, createAdHeatService, type AdColdSlice } from './modules/ad-viz/heat.js';
+import adVizRoutes from './modules/ad-viz/routes.js';
 import ftpRoutes from './modules/ftp/routes.js';
 import kbRoutes from './modules/kb/routes.js';
 import { createKbService } from './modules/kb/service.js';
@@ -45,7 +56,7 @@ import { connectDashboardCache, createDashboardCache, type DashboardCache } from
 import { createChSummaryBuilder, type ChSummaryBuilder } from './modules/pa/ch-summary.js';
 import { eventsForAi, type ChOverviewDeps } from './modules/pa/ch-overview.js';
 import { createReconciler } from './modules/pa/reconcile.js';
-import { createDailySync } from './modules/ftp/daily-sync.js';
+import { adDayReady, createDailySync } from './modules/ftp/daily-sync.js';
 import reconRoutes from './modules/pa/recon-routes.js';
 import { connectBackfillQueue, type BackfillQueue } from './infra/redis/backfill.js';
 import { connectPaQueryStore, type PaQueryStore } from './infra/redis/pa-query.js';
@@ -67,6 +78,9 @@ import paSignatureRoutes from './modules/pa-signature/routes.js';
 import { createPaSignatureService, type NewSignatureEntry } from './modules/pa-signature/service.js';
 import { connectPaSignatureRedis, type PaSignatureRedis } from './infra/redis/pa-signature.js';
 import { createIpNameService, type IpNameService } from './modules/ip-names/service.js';
+import smartItRoutes from './modules/ip-names/smartit-routes.js';
+import { createSmartItSync } from './modules/ip-names/smartit-sync.js';
+import { createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -79,6 +93,8 @@ declare module 'fastify' {
     ipNames: IpNameService;
     /** AI 每日摘要排程(AC7) */
     aiDaily: DailySummaryScheduler;
+    /** AV-3 AD AI 每日摘要排程 */
+    adAiDaily: DailySummaryScheduler;
   }
   interface FastifyRequest {
     identity: GatewayIdentity | null;
@@ -114,6 +130,17 @@ export async function buildApp(
     chNow?: () => number;
     /** FTP 補漏佇列(C3);測試注入 */
     backfillQueue?: BackfillQueue | null;
+    /** AD-3:AD 的 ClickHouse 查詢、DC Agent 心跳、AD 補漏佇列;測試注入(null = 不使用) */
+    ad?: {
+      reader?: AdChReader | null;
+      status?: AdStatusRedis | null;
+      backfillQueue?: AdBackfillQueue | null;
+      now?: () => number;
+      /** AV-2:AD 圖表查詢、冷資料(null = 不使用)、時段明細同步等待(測試縮短) */
+      charts?: AdChartReader | null;
+      cold?: AdColdSlice | null;
+      syncMs?: number;
+    };
     /** 熱力圖與時段明細(V-a);測試注入假實作。冷資料(C4 前)沒有實作,冷路由回 409 */
     heat?: { reader?: HeatReader | null; cold?: ColdSlice | null; coldLock?: ColdLock | null; now?: () => number; syncMs?: number };
     /** PA 精準查詢(C5);測試注入,null = 沒有 Redis */
@@ -122,6 +149,8 @@ export async function buildApp(
     paPolicy?: { redis?: PaPolicyRedis | null; now?: () => number; syncMs?: number };
     /** PA 威脅特徵碼(TS-2);測試注入,null = 沒有 Redis */
     paSignature?: { redis?: PaSignatureRedis | null; now?: () => number; syncMs?: number; syncWaitMs?: number };
+    /** SmartIT 比對(AV-1);測試注入假資料來源(null = 未啟用)與排程時間(-1 = 不自動) */
+    smartit?: { source?: SmartItSource | null; syncHour?: number; now?: () => number; cooldownMs?: number };
     /** 服務日誌的輸出(測試檢查日誌內容用;預設 stdout) */
     logStream?: { write(msg: string): void };
   } = {},
@@ -277,9 +306,15 @@ export async function buildApp(
   });
   // AC7:AI 每日摘要在 registerAi 建立(下面);對帳每一輪、每日同步之後在背景觸發,不等 AI 回答(AI 主機無法使用不影響對帳與同步)
   let aiDaily: { kick(): void } | null = null;
+  // AV-3:AD AI 每日摘要(PA 每日摘要之後;PA 產生中時等下一輪)
+  let adAiDaily: { kick(): void } | null = null;
+  // AD-3:AD 對帳在每日同步(含 AD 匯入)之後;錯誤只寫日誌
+  let adRecon: { run(): Promise<void> } | null = null;
   const afterRecon = async () => {
     await daily.run();
+    await adRecon?.run().catch((err) => app.log.warn({ err: (err as Error).name }, '[AD 對帳] 失敗'));
     aiDaily?.kick();
+    adAiDaily?.kick();
   };
   // 對帳發現缺口時自動送補漏(需求方 2026-11-13 決定;NETOPS_RECON_AUTO_BACKFILL=0 關閉)
   const recon =
@@ -325,11 +360,64 @@ export async function buildApp(
   const insightSvc = createInsightService({ heat: heatReader, cache, recon, log: app.log, now: deps.heat?.now });
   await app.register(insightRoutes, { svc: insightSvc });
   await app.register(paEventRoutes, { events, ch });
-  await app.register(adRoutes, { ad });
+  // AD-3:查詢來源(NETOPS_AD_SOURCE)、DC Agent 狀態、FTP 對帳與補漏
+  const adReader =
+    deps.ad?.reader !== undefined
+      ? deps.ad.reader
+      : config.clickhouse
+        ? createAdChReader(config.clickhouse, fetch, { securityEvents: SECURITY_EVENTS, channelEvents: CHANNEL_EVENTS, accountChanges: ACCOUNT_CHANGES })
+        : null;
+  if (config.ad.source === 'clickhouse' && !adReader) throw new Error('NETOPS_AD_SOURCE=clickhouse 需要 ClickHouse 設定');
+  const adSource: AdQuerySource = config.ad.source === 'clickhouse' && adReader ? createChAdSource(adReader) : createFtpAdSource(ad);
+  const adStatus = deps.ad?.status !== undefined ? deps.ad.status : config.redisUrl ? connectAdStatusRedis(config.redisUrl) : null;
+  if (adStatus) app.addHook('onClose', async () => adStatus.close());
+  const adQueue = deps.ad?.backfillQueue !== undefined ? deps.ad.backfillQueue : config.redisUrl ? connectAdBackfillQueue(config.redisUrl) : null;
+  if (adQueue) app.addHook('onClose', async () => adQueue.close());
+  const adReconciler =
+    adReader && config.ftp
+      ? createAdReconciler({
+          ad,
+          reader: adReader,
+          queue: adQueue,
+          log: app.log,
+          adDir: config.ftp.adDir,
+          ftpRetentionDays: config.ftpRetentionDays,
+          ttlDays: config.ad.ttlDays,
+          autoBackfill: config.reconAutoBackfill,
+          now: deps.ad?.now,
+        })
+      : null;
+  adRecon = adReconciler;
+  await app.register(adRoutes, { ad, source: adSource, status: adStatus, heartbeat: { staleSec: config.ad.heartbeatStaleSec, offlineSec: config.ad.heartbeatOfflineSec }, now: deps.ad?.now });
+  await app.register(adReconRoutes, { recon: adReconciler, queue: adQueue });
+  // AV-2:AD 圖表(儀表板 C1–C11、熱力圖、時段明細);只讀 ClickHouse(ad_events、ad_heat_*),冷資料讀 NAS ad-archive(冷查詢鎖和 PA 共用)
+  const adCharts = deps.ad?.charts !== undefined ? deps.ad.charts : config.clickhouse ? createAdChartReader(config.clickhouse) : null;
+  const adCold = deps.ad?.cold !== undefined ? deps.ad.cold : config.clickhouseCold ? createAdColdSlice(createColdFileClient(config.clickhouseCold), app.log) : null;
+  const adLinker = { linkAccount: app.ipNames.linkAccount, lookup: app.ipNames.lookup };
+  const adInsightSvc = createAdInsightService({ reader: adCharts, cache, linker: adLinker, rawTtlDays: config.ad.ttlDays, log: app.log, now: deps.ad?.now });
+  const adHeatSvc = createAdHeatService({ reader: adCharts, cache, linker: adLinker, rawTtlDays: config.ad.ttlDays, cold: adCold, coldLock, log: app.log, now: deps.ad?.now });
+  await app.register(adVizRoutes, {
+    insight: adInsightSvc,
+    heat: adHeatSvc,
+    syncMs: deps.ad?.syncMs,
+  });
   await app.register(adFtpRoutes, { ad, daily: daily.status });
   const kb = createKbService(app.store.kb, app.log);
   await app.register(kbRoutes, { kb });
   await app.register(ipNameRoutes, { svc: app.ipNames });
+  // SmartIT / NaNa 比對(AV-1):每天 SMARTIT_SYNC_HOUR 點比對、只產生待確認結果;未設定 SMARTIT_DB_HOST 時關閉(API 回 NETOPS_SMARTIT_DISABLED)
+  const smartIt = createSmartItSync({
+    source: deps.smartit?.source !== undefined ? deps.smartit.source : config.smartit ? createSmartItSource(config.smartit.db) : null,
+    ipNames: app.ipNames,
+    store: app.store.ipNames,
+    log: app.log,
+    syncHour: deps.smartit?.syncHour ?? config.smartit?.syncHour ?? -1,
+    now: deps.smartit?.now,
+    cooldownMs: deps.smartit?.cooldownMs,
+  });
+  await app.register(smartItRoutes, { sync: smartIt });
+  app.addHook('onReady', async () => smartIt.start());
+  app.addHook('onClose', async () => smartIt.stop());
   // PA 安全規則(PR-2):只讀 netops-pa 寫的快照;內容雜湊變了存版本(每 5 分鐘也檢查一次,沒人開頁面時版本也不漏)
   const paPolicyRedis = deps.paPolicy?.redis !== undefined ? deps.paPolicy.redis : config.redisUrl ? connectPaPolicyRedis(config.redisUrl) : null;
   if (paPolicyRedis) app.addHook('onClose', async () => paPolicyRedis.close());
@@ -374,17 +462,29 @@ export async function buildApp(
     paPolicy: (q: { unusedDays?: number }) => paPolicy.forAi(q.unusedDays ?? 90),
     // TS-3:PA 威脅特徵碼 AI 摘要(只送統計與前 50 筆新增高危特徵,不含 IP、姓名與原始 log)
     paSignature: (q: { days?: 7 | 30 | 90 }) => paSignature.forAi(q.days ?? 30),
+    // AV-3:AD AI 解析(儀表板快取、單一帳號彙整、時段明細工作);沒有 AD 圖表的 ClickHouse 時不提供(AI 回 503,AD 每日摘要不啟用)
+    ...(adCharts
+      ? {
+          adInsight: adInsightSvc.insight,
+          adAccount: adInsightSvc.account,
+          adSlice: adHeatSvc.slice,
+        }
+      : {}),
   };
   // 每日同步這一輪結束(完成 / 停止重試 / 未啟用),或沒有要同步的類型(沒有啟用 PA 三類也沒有 AD)
   const syncReady = () => {
     const s = daily.status();
     return s.categories.length === 0 || ['done', 'gave-up', 'disabled'].includes(s.state);
   };
+  // AC-06(2026-12-02):AD 每日摘要只要每日同步的 AD 類別「前一天」已匯入(或沒有 AD 類別、AD 判定中斷)就可以產生,
+  //   不等 PA 解密 / GlobalProtect / User-ID:PA 前一天的檔晚到時每日同步會一直重試到約 23:00,AD 摘要原本也跟著延到那時
+  const adSyncReady = () => syncReady() || adDayReady(daily.status());
   const aiReg = await registerAi(app, {
     config,
     traffic,
     events,
     ad,
+    adSource,
     kb,
     ftp,
     paStore: app.store.pa,
@@ -392,12 +492,14 @@ export async function buildApp(
     chBuilder,
     now: deps.chNow,
     explain,
-    daily: { autoRecon: Boolean(recon) && config.reconAt >= 0, syncReady },
+    daily: { autoRecon: Boolean(recon) && config.reconAt >= 0, syncReady, adSyncReady },
     hourly: { sources: warroom, store: app.store.warroom, now: deps.warroomNow },
     ...deps.ai,
   });
   aiDaily = aiReg.daily;
+  adAiDaily = aiReg.adDaily;
   app.decorate('aiDaily', aiReg.daily);
+  app.decorate('adAiDaily', aiReg.adDaily);
   await app.register(ftpRoutes, {
     ftp,
     traffic,

@@ -4,9 +4,212 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-03:AV 測試區驗收完成、準備上正式區
+
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-12-03」接手」。上架清單 `docs/PROD-RELEASE-AV.md`;複驗紀錄 `docs/reviews/2026-12-03-av-reacceptance.md`。下面的舊段落是歷史紀錄,其中「下一步」已被本段取代。
+
+### 已完成
+
+- AD-1 ~ AD-3、AD-6:DC Agent、`netops-ad-receiver`、`ad_events`(migration 005)、對帳補漏,已上測試區。
+- AV-0 ~ AV-4:IP 對照表工號 / 部門代號與合併匯入、SmartIT / NaNa 比對、AD 分析儀表板與熱力圖、AD AI(!202–!210)。
+- 驗收修正 !212、!215–!217(migration 006、`ad-fix-006` 測試區已執行);第 4 輪複驗 7 項通過 6、部分 1。
+- 正式區上架清單與 API / 架構 / 手冊文件(本段同一個 MR)。
+
+### 需求方決定(照做,不要重新討論)
+
+- 2026-12-03:「SmartIT寫入正常」
+- 2026-12-03:「4776 相關的先不動,等上到正式區,我開會時請系統工程師確認」——指 !212 待決定 1、2、4:需要注意的事件是否排除無帳號 4776、4776 錯誤碼 0x0 是否算失敗、`DESKTOP-26TER17` 等來源主機查證。
+- 2026-12-03:非工號帳號寫到已有資料的 IP 時保留原工號 / 姓名:「先保持這樣就好,有問題在修正」
+- 7 天期間 C3–C11 不標起點(rawPartial=false),維持現狀。
+- 未驗(沒有資料):特權時間軸下鑽、冷資料抽屜、原因「未知」不下鑽、AI 429/409/503,上正式區後有資料再看。
+
+### 下一步(依序,細節看上架清單 §4)
+
+1. 主機 3 唯讀查證;和網通約時段(**`netops-pa` 會重建,要重新 Commit Syslog**);決定 GSMC-DC1 改送正式區的時間。
+2. 主機 3:AD Token、`ad-archive` 目錄、SmartIT 連線與機密、51295 防火牆。
+3. MR `develop` → `main` → `deploy-prod` → 網通 Commit → `rbac-prod`、GigaItApp 發佈路由、再跑 `rbac-prod`。
+4. 開接收容器 → DC Agent 改指正式區 → `NETOPS_AD_SOURCE=clickhouse` → SmartIT 比對與確認。
+5. 隔天看對帳、冷歸檔、AD 每日摘要;開會請系統工程師確認 4776。
+
+### 上線前待辦 / 未確認
+
+- 主機 3 現況、主機 3 → `10.10.130.190:1433`、GSMC-DC1 → 主機 3 `:51295` 未查證。
+- repo 內沒有 AD Agent 的 DC 實測紀錄(`deploy/RUNBOOK-ad.md` §7)。
+- 超級管理員是否持有 `netops.ad-insight.*`(指派 `netops-admin` 的防提權檢查)。
+- 其他需另開 MR 的項目:上架清單 §6。
+
+## 〔前一輪〕2026-11-25:AD-1 ~ AD-3、AD-6 都已合併並上測試區,下一步 AD-2 實測
+
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-25」接手」。計畫書 `docs/AD-AGENT-PLAN.md`(§9 為 AD-6),決策 ARCHITECTURE D49。下方「2026-11-24 收工」段的需求方決定仍有效;該段「已完成」「下一步」已被本段取代。
+
+### 已合併 develop 並部署測試區(2026-11-24)
+
+| MR | 內容 |
+| --- | --- |
+| !184、!186、!187 | AD-1 接收容器與 ClickHouse 寫入、AD-2 Rust Agent、AD-3 後端(查詢切 ClickHouse、DC 狀態、對帳補漏);Gemini 審查的 M / L 項目都已修(Claude 複審,紀錄 !192) |
+| !189 | AD-3 前端(Gemini):DC Agent 狀態列、總覽 IP 名稱、明細 DC / 名稱篩選、對帳補漏卡片 |
+| !190、!191 | AD-6 擴充事件範圍(計畫書 §9;4769 / 4662 / 5136 開關預設關,等 GSMC-DC1 實測);需求方決定 `is_issue` 只留高風險 ID、接受既有事件解析改變 |
+| !193 | CI `deploy-api-test` 只檢查 `ad_agent_tokens` 存在,不讀內容 |
+| !194 | 測試區驗收報告 `docs/archive/test-reports/2026-11-24-ad-acceptance.md`:項目 0、1、3 通過,2 部分通過(補漏按鈕沒有缺口可測),4 需求方決定不做 |
+| !195 | 驗收修正(Gemini,Claude 審查通過):`RUNBOOK-ad.md` §4、§7.1、§8.1 改為「改 `/srv/giganexus/deploy/netops.env` → 重跑 `deploy-api-test`」;防火牆 FTP 頁移除 AD 列;ftp 來源不顯示資料來源徽章 |
+
+- 部署 pipeline 1325 / 1326、1335;`netops-ad-receiver` healthz 正常,`netops-pa` 沿用原容器。
+- 測試區 `NETOPS_AD_SOURCE=clickhouse`(需求方決定維持)。
+- develop 比 main 多 76 個 commit,AD 尚未上正式區。
+
+### 2026-11-25 檢查
+
+- 再看一次 !195:通過。CI 的 `netops-ad-receiver` 每次都 `--force-recreate`(`.gitlab-ci.yml` 約 261 行),所以改 Token 對應表後重跑 `deploy-api-test` 會生效。
+- 小問題(Low,待排):
+  - `deploy/host2-set-ad-secrets.sh` 第 16 行註解仍是手動 `docker compose ... up` 指令,和 RUNBOOK 不一致。
+  - 防火牆 FTP 頁「每日自動同步」的整體狀態(完成 / 失敗)仍算入 AD,只是 AD 列隱藏。
+- 11/25 08:10 的對帳與自動補漏:`netops-api` 容器日誌不記每日工作,主機唯讀查不到;要在測試區「AD › FTP Log 檔案」對帳卡片看 11/24 那一列。
+
+### 下一步(依序)
+
+1. **AD 系列 docs MR**(`docs/ad-series`,本段同一個 MR):API.md §6、AD-AGENT-PLAN、ARCHITECTURE D49、PROJECT-MAP、IMPL-PLAN、DevelopmentProcess(清單見下方「2026-11-24 收工」第 7 項)。
+2. **AD-2 實測**(需求方在 GitLab 操作):`host2-windows` Runner 指派給 `giganexus/NetOps`;`netops-ad-v*` 設為 Protected tag;打 tag 建 exe → `RUNBOOK-ad.md` §7.1 Hyper-V VM 清除記錄實測 → §7.2 GSMC-DC1 試裝(量 4624 事件量、Agent 記憶體)。同時驗補漏流程與 DC 狀態列(有回報、停止更新、離線)。
+3. **正式區上架**(AD-2 實測後):主機 3 `ad_agent_tokens`、正式區 ClickHouse AD schema、portproxy 與防火牆;develop → main 由 Maintainer 合併,看 `deploy-prod` 日誌 `netops-pa` 是否重建(重建要網通重 Commit Syslog)。
+4. **待需求方決定**:名稱表是否加 7036、3150、37、3041(驗收觀察 2);AD-4 分工;是否接 RustIt S1 簽章;`netops-redis` ACL 排程。AD-5 等 V-c。
+
+## 2026-11-24 收工:AD-1 ~ AD-3 後端都已開 MR,前端交 Gemini
+
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-24 收工」接手」,用主討論串協調模式(skill `coordinator`)。計畫書 `docs/AD-AGENT-PLAN.md`,決策 ARCHITECTURE D49。本段之後的「2026-11-23 收工」是前一天的紀錄。
+
+### 需求方 2026-11-24 決定(照做)
+
+- AD-1 接收容器讀 Redis 水位失敗時要回錯誤(原話「同意回報錯誤」):心跳回 `503 NETOPS_AD_UNAVAILABLE`,Agent 收到後不決定起點、等下一次心跳。
+- Gemini 審查 !184 的 M1、M2、L1、L2 在 AD-1 分支修正,不留給 AD-3。
+- **AD-3 只做後端,前端畫面交給 Gemini**(原話「開發到前端暫停，交給Gemini」)。
+- AD-3 設計:
+  - D1:FTP 補寫的世代判定用「CSV 分段錨定 + 水位保護」。CSV 在 RecordID 大幅下降處切段,每段用 RecordID + 時間 + EventID 對齊 Agent 列找出世代;對不出的段標 `ambiguous` 不寫入;只補 ClickHouse 已寫入的 Agent 最大 RecordID 以前的列,其餘標 `waiting-agent`,隔天再對。
+  - D2:還沒裝 Agent 的 DC,FTP 資料全量寫進 ClickHouse(世代 0)。
+  - D3:`NETOPS_AD_SOURCE` 沒設定時一律 `ftp`;測試區要切換由需求方改主機 `.env`。
+  - D4:路由和 PA 一致:`/v1/ad/reconciliations`、`/v1/ad/backfills(/:id)`。
+  - D5:Agent 長期離線時,`waiting-agent` 的列先不補,列為剩餘風險。
+- `netops.ad.read` 也綁在 PA 的 AI 按鈕上(只有 PA 權限的人也看得到 DC 狀態):**刻意的,不改**。
+
+### 已完成(三個 MR 都未合併,CI 都通過)
+
+| MR | 分支 | 最新 commit | 內容 |
+| --- | --- | --- | --- |
+| !184 | `feature/ad-1-collector-ingest` | `10c9c1d`(pipeline 1296 成功) | AD-1 接收容器、migration 005、ingest、歸檔;11-24 加 `9ed7a9c`(Redis 錯誤回 503)、`10c9c1d`(Gemini M1/M2/L1/L2)。Gemini 審查「有條件通過」,條件已修 |
+| !186 | `feature/ad-2-rust-agent` | `ad71a82`(pipeline 1298 成功) | AD-2 Rust Agent、Watchdog、安裝腳本、CI(`check:ad-agent` 分支手動、`build:ad-agent` 只在 `netops-ad-v*` tag);`deploy/RUNBOOK-ad.md` §7(測試 VM、GSMC-DC1 實測步驟);報告 `docs/archive/test-reports/2026-11-23-ad-2.md`。已 merge 進 AD-1 的修正 |
+| !187 | `feature/ad-3-api-reconcile` | `f1b0626`(pipeline 1303 成功) | AD-3 後端:`/ad/agents`、AD 查詢切 ClickHouse 並附 `names`、AI 問答來源、FTP 對帳補漏;`RUNBOOK-ad.md` §8;報告 `docs/archive/test-reports/2026-11-24-ad-3.md`。不需要新 migration、權限代碼或 Gateway 路由。**前端交接規格在 MR 描述「後續」段** |
+
+- 合併順序:!184 → !186 → !187 → Gemini 的前端 MR(三個依序堆疊)。
+- 測試(子任務回報):後端單元 597、整合測試由 CI 跑真 ClickHouse 通過;cargo 58、clippy 0 警告、腳本 68;前端 358(未改)。
+- CSV 補寫列和 Agent 列只有 `level_text` 不同(CSV 中文「稽核失敗」、Agent 英文 `Audit Failure`)。
+
+### Gemini 審查 !186、!187(11-24 收工後):有條件通過,合併前要修
+
+收工後 5h 額度已達 92%,修正未派工。額度重置後**先修 AD-2、merge 進 AD-3,再修 AD-3**(同一個目錄一次只能有一個子任務寫程式;Gemini 前端也在 `NetOps/` 目錄時要錯開)。
+
+**!186(AD-2,`feature/ad-2-rust-agent`)**:
+- M1:`ad-agent/scripts/Install-NetOpsAdAgent.ps1` 約 244–246 行 `Register-AdAgentService` 升級分支用 `sc.exe config binPath=`,PowerShell 5.1 不會跳脫內嵌雙引號,路徑有空白時升級失敗或寫成未加引號的服務路徑。改用 CIM `Win32_Service.Change`(驗證 `ReturnValue -eq 0`)或跳脫為 `\"`;`Test-AgentScripts.ps1` 補測試。
+- M2:`ad-agent/src/winlog.rs` 約 252–255 行用 `oldest + count - 1` 估 `newest_record_id`(兩次非原子 `EvtGetLogInfo`),Security Log 覆寫時可能小於水位,`agent.rs` 約 378 行 `detect_reset` 會誤把 `log_epoch` + 1、全量重灌。改用反向 `EvtQuery` 讀最新 1 筆的 `EventRecordID`,或至少觸發前用它二次確認;補測試。
+- M3:`ad-agent/src/agent.rs` 約 390、437–445 行 `collect`:讀滿 500 筆全被過濾時沒有把 `next_collect_ms` 設成 `now_ms`,要等 4 秒週期,吞吐上限約 125 筆 / 秒。改為還沒追上 `newest_record_id`(或讀滿)時立即接續;補測試。
+- L1:`RUNBOOK-ad.md` §7.2 第 5 步事件名稱改成 `agent_service_stopped`(`agent_restarted` 只用於 `cause = hung`)。
+- L3:`docs/archive/test-reports/2026-11-23-ad-2.md` §4、§5 的「`watermarks()` 回 `{}`」改標已由 `9ed7a9c`、`ad71a82` 解決。
+- L2(過濾前就 `EvtFormatMessage`):先不改,GSMC-DC1 實測 CPU 偏高再改。
+
+**!187(AD-3,`feature/ad-3-api-reconcile`)**:
+- M1:`backend/src/ingest/ad-backfill.ts` 約 207–208 行、`backend/src/ingest/ad-epoch.ts` 約 97–98 行 `Math.min(...arr)` / `Math.max(...arr)`,超過約 10 萬筆會 `RangeError`(`AD_ROWS_MAX` 是 50 萬)。改 `for` 迴圈;補大筆數測試。
+- M2:`backend/src/modules/ad/source.ts` 約 155–168 行 `createChAdSource`、`backend/src/infra/clickhouse/ad-reader.ts` 約 134–135 行 `adWhere`:`computer` / `dcDomain` 沒有正規化(ftp 來源有 `dcKey()`、小寫),clickhouse 來源傳 `gsmc-dc1` 或完整網域會查 0 筆。兩種來源行為一致;補測試。
+- L1:`backend/src/modules/ad/routes.ts` 約 50 行 `dcDomain` `maxLength` 128 → 253。
+- L2:`createChAdSource.overview` 另呼叫全表 `reader.days()` 算天數,改用 `hours` 的不重複日期。
+- L3:`backend/src/modules/ai/service.ts` 約 460 行無 AD 事件提示固定寫「從 FTP 同步」,依來源調整。
+- AD-3 修正會進 `feature/ad-3-api-reconcile`;Gemini 的前端分支若已開,之後要 merge 這些修正。
+
+### 下一步(依序)
+
+1. **Gemini 審查**:!186、!187 已審(上一節,待修);!184 複審。
+2. **Gemini 做前端**:從 `feature/ad-3-api-reconcile` 開 `feature/ad-3-frontend`,照 !187「後續」段做 4 個畫面(DC 狀態列、總覽 IP 名稱、明細查詢 DC 篩選、對帳補漏卡片)。完成後由 Claude 審查。
+3. **!184 合併前**(需求方):照 `RUNBOOK-ad.md` §2 在主機 2 產 GSMC-DC1 的 Token、建 NAS 歸檔目錄、套 ClickHouse schema、設定 portproxy 與防火牆 → 主串唯讀確認資料表 → 合併 → 看 develop 部署 pipeline,確認 `netops-pa` 沒有重啟。之後依序合併 !186、!187。
+4. **AD-2 實測**(!186 合併後):
+   - GitLab:`host2-windows` Runner 指派給 `giganexus/NetOps`;`netops-ad-v*` 設為 Protected tag(DC 只裝受保護 tag 產出的 exe)。
+   - 照 `RUNBOOK-ad.md` §7.1 在主機 2 Hyper-V 測試 VM 做清除記錄實測(期間防火牆暫時放行 `10.10.130.124`,步驟 14 改回);§7.2 在 GSMC-DC1 試裝、量 4624 事件量與 Agent 記憶體(9.5 MB 是修正前量的,要重量)。
+5. **測試區切到 ClickHouse**(!187 合併後,`RUNBOOK-ad.md` §8):主機 `.env` 加 `NETOPS_AD_SOURCE=clickhouse`,只重建 netops-api;不會重建 netops-pa。**不要用不帶服務名稱的 `docker compose up -d`**。
+6. **AD-4**(熱力圖 `metric=ad`、儀表板「AD 網域」Tab):分工待需求方決定(頁面先前的慣例是交 Gemini)。AD-5 等 V-c。
+7. **AD 系列 docs MR**(Sonnet 子任務統一寫):
+   - `API.md` §6:新增 `/ad/agents`、`/ad/reconciliations`、`/ad/backfills(/:id)`;明細新增 `computer`、`dcDomain`、`name` 條件,每筆新增 `dcDomain`、`source`、`logEpoch`,回應附 `names`;心跳 503 `NETOPS_AD_UNAVAILABLE`;註明 `netops.ad.read` 綁 PA AI 按鈕是刻意的。
+   - `AD-AGENT-PLAN.md` §4.2、§5 與 AD-3 列的分工欄(改成 Claude 後端、Gemini 前端)、ARCHITECTURE D49:實作語言、對外開放方式、去重做法、世代判定定案、水位只採信 ClickHouse、`NETOPS_AD_SOURCE` 預設 ftp、路由名稱。
+   - 心跳新增 `agent.skippedEvents`、`agent.sendRejectStreak`;管道 `get_status` 新增 `tickAgeMs`;DC 資料目錄 `installed.sha256`。
+   - `PROJECT-MAP`(`backend/src/ad-receiver/`、`netops-ad-receiver`、`ad-agent/`、migration 005、`RUNBOOK-ad.md`)、`IMPL-PLAN`、`DevelopmentProcess/NewFeatures.md`。
+   - 各批內容也列在 !184、!186、!187 的描述。
+
+### 待決 / 注意
+
+- 要不要接 RustIt 的 S1 簽章流程:需求方決定(目前安裝腳本只驗 SHA-256)。
+- 建議 `netops-redis` 加 ACL(AD-3 審查提出;補漏已改成不採信 Redis 水位),待排。
+- D5 剩餘風險:Agent 長期離線時,ClickHouse 會缺 `waiting-agent` 的事件。
+- `NETOPS_AD_SOURCE=ftp` 時,只要有 ClickHouse 設定仍會對帳並寫入 ClickHouse(刻意,切換前先補齊)。
+- Token 對應表的 DC 名稱要寫大寫主機短名(`RUNBOOK-ad.md` 已註明)。
+- 其餘(LocalSystem 執行、Redis 無 AOF、RecordID 跳號上限)同下方 11-23 段。
+- `GITLAB_TOKEN` 沒有 Job Read 權限,讀不到 job log,CI 個別筆數要從 GitLab 介面看。
+
+## 2026-11-23 收工:AD 即時收集 AD-1 已開 MR,AD-2 做到一半
+
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-23 收工」接手」,用主討論串協調模式(skill `coordinator`)。計畫書 `docs/AD-AGENT-PLAN.md`,決策 ARCHITECTURE D49,審查 `docs/archive/reviews/2026-11-23-ad-agent-plan.md`。
+
+### 需求方 2026-11-23 決定(照做)
+
+- AD-1 ~ AD-4 **改由 Claude 寫**,開子任務依序一批一批做(原話「先給 claude 做,開子任務一個一個做」);由需求方指派 Gemini 審查。CI、Compose、`.env` 範本、ClickHouse migration 都是敏感變更,合併前要有 Gemini 的審查紀錄。
+- 接收容器 `netops-ad-receiver` 用埠號 **51295**。Gateway `BACKEND-GUIDE` §3.3 已登記(giga-api-gateway-bff !34,已合併 develop)。
+- 第一台試裝 DC:`GSMC-DC1.gsmc.com.tw`(10.10.130.3),由需求方自己遠端安裝。
+- 「清除 Security Log 後 RecordID 是否從 1 重新編號」**在主機 2 的 Hyper-V 測試 VM 上測**,不在 GSMC-DC1 上清除記錄。
+- 對外開放方式和 51293 相同:Compose 只發佈 `127.0.0.1:51295`,主機用 portproxy 轉入,Windows 防火牆只放行 DC IP。
+
+### 已完成
+
+- **AD-1(!184,`feature/ad-1-collector-ingest`,`6457f0c`,未合併)**:
+  - 接收容器用 TypeScript(`backend/src/ad-receiver/`,沿用 netops-api 映像,另起 entrypoint),`pa-collector/` 沒有改動。
+  - migration `005-ad1-ad-events.sql`:`ad_events`(含 `log_epoch`)、`ad_heat_*` 與 3 個 MV。
+  - ingest 寫入與 Parquet 歸檔。
+  - `deploy/RUNBOOK-ad.md`、`host2/3-set-ad-secrets.sh`。
+  - 測試:單元 567 / 整合 45 全部通過。security-auditor 找到的 High(編碼路徑可跳過 Token 檢查)已修正。
+  - 測試報告 `docs/archive/test-reports/2026-11-23-ad-1.md`。
+- **AD-2(`feature/ad-2-rust-agent`,`cd6831f`,從 AD-1 分支堆疊,尚未開 MR)**:
+  - 已完成:Rust Agent、Watchdog、安裝與移除腳本(驗證 SHA-256)、CI job `build:ad-agent`。
+  - 測試:`cargo test` 52、clippy 無警告、腳本測試 55,全部通過。
+  - exe 約 880 KB,本機量到 working set 9.5 MB。
+  - `log_epoch` 接續做法:bookmark 遺失時,用心跳回應裡後端記錄的 `logEpoch` / `lastRecordId` 接續,沒有修改接收容器。
+  - 11-23 因 5h 額度用到 87% 暫停,子任務的進度筆記是 `ad-2-progress.md`。
+
+### 下一步(依序)
+
+1. **AD-2 收尾**(Opus 子任務,接續 `feature/ad-2-rust-agent`):
+   - `deploy/RUNBOOK-ad.md` 新增一節,分「測試 VM:清除記錄實測」和「GSMC-DC1:試裝、Watchdog、4624 事件量」兩部分;
+   - 測試報告 `docs/archive/test-reports/2026-11-23-ad-2.md`;
+   - 跑 test-runner、code-reviewer、security-auditor 並修正;
+   - 開 MR → develop,描述寫「依賴 !184、必須在它之後合併」。
+2. **!184 合併前**(需求方):
+   - 指派 Gemini 審查;
+   - 審查通過後照 `RUNBOOK-ad.md` §2 在主機 2 產生 GSMC-DC1 的 Token、建立 NAS 歸檔目錄、套用 ClickHouse schema、設定 portproxy 和防火牆;
+   - 主串唯讀確認資料表已建立後,需求方再合併;
+   - 合併後看 develop 部署 pipeline,並確認 `netops-pa` 沒有重啟(`RUNBOOK-ad.md` §2 第 6 步)。
+3. **AD-2 合併後**:需求方在測試 VM 做清除記錄實測,在 GSMC-DC1 試裝並量 4624 事件量。
+4. AD-3(查詢切 ClickHouse、FTP 對帳補漏)→ AD-4(熱力圖、儀表板)。AD-5 等 V-c 完成。
+5. 階段結束時派 Sonnet 子任務統一寫 docs MR:API.md、PROJECT-MAP、PA-LIVE-PLAN §4 / AD-AGENT-PLAN §4.2(新增的 Redis 鍵)、IMPL-PLAN、ARCHITECTURE D49(實作語言、對外開放方式、去重做法)。各批要寫的內容列在 !184 描述和 AD-2 的回報裡。
+
+### 待決 / 注意
+
+- **`host2-windows` Runner 目前只指派給 RustIt**:要在 GitLab 指派給 `giganexus/NetOps`,`build:ad-agent` 才會跑。
+- 要不要接 RustIt 的 S1 簽章流程:需求方決定。目前安裝腳本只驗證 SHA-256。
+- 兩個服務都以 LocalSystem 執行(讀 Security Log 和控制服務需要),列為剩餘風險。
+- Redis 沒有 AOF:Agent 已收到 200 的事件,在 Redis 當掉時會遺失,由 AD-3 的 FTP 對帳補回。
+- RecordID 跳號上限:Token 外洩時可能把高水位推高。上限等 AD-2 實測真實跳號幅度後再定。
+- 本機 `NetOps/` 在 develop 上會看到未追蹤的 `ad-agent/`:那是建置輸出,忽略它的 `.gitignore` 在 AD-2 分支上。
+- `GITLAB_TOKEN` 沒有 giga-api-gateway-bff 專案的讀取權限,Gateway 的 pipeline 要從 GitLab 介面看。
+
 ## 2026-11-23:正式區收集器現況與決定
 
 - docs MR !177(WR-1 / PR / TS 文件)已合併 develop(11-23 08:33)。
+- **11-23 戰情室頂列整併與跨頁規則抽屜(已上線)**:
+  - !179(戰情室頂列整併:方向切換套戰情室配色、系統狀態只留頂列一個、即時排行與 Log 明細查詢移入戰情室頂列、頁首只留「戰情室連線中」)、!180(Log 明細查詢、戰情室 Traffic Log 表與即時排行的規則名稱可點開安全規則抽屜)都已合併 develop;需求方在測試區自測正常。
+  - !181(develop → main)09:47 合併,main pipeline 1280 的 `deploy-prod` 09:54 成功,**只更新前端**,netops-pa 未重建(Syslog 未斷);`rbac-prod` 未跑(無權限 / 路由變更)。
+  - 需求方 2026-11-23 決定:規則抽屜找不到規則或無快照時維持跳出提示、不開抽屜(沿用 `usePolicyRuleDrawer`,與威脅特徵碼頁一致)。「跨頁規則抽屜」已從待辦移除。細節見 `WARROOM-DIRECTION-POLICY-PLAN.md` §3.3、`archive/WARROOM-PLAN.md` §4。
+  - 觀察:develop pipeline 1275(docs commit d8f1a83)`check:frontend` 失敗,之後 1278 / 1279 通過,推測偶發;job log 未讀(token 無 Job Read 權限)。若再發生請需求方從 GitLab 介面看 job log。
 - 正式區推版已完成:main pipeline 1269 的 `build-prod`、`rbac-prod`、`deploy-prod` 在 11-20 成功(deploy-prod 11:58)。網通已重新 Commit Syslog,`syslogOkAt` 與流量有恢復(需求方確認)。
 - 正式區 GigaItApp「服務與路由」新路由草稿已發佈(PR 與 TS 的路由),「威脅特徵碼」選單權限照 TS-Q9 分配(需求方確認)。
 - 正式區「AI 每日摘要」11-21 起有內容(需求方確認)。
@@ -16,12 +219,11 @@
 - 注意:`netops.env` 第 25、27 行 `PA_POLICY_ENABLED=1` 重複,目前無影響;改 `netops.env` 會讓下次部署重建 netops-pa、斷 Syslog,等下次本來就要重建時再清。輪詢偶有 `interfaces` / `dataplane` `Session timed out` 部分失敗,不影響收集器。
 - 剩下待辦:
   1. TS-Q6(PA API 帳號降級後怎麼辦):降級前 Claude 帶需求方確認權限,見「PA API 帳號降級前要做」。
-  2. 跨頁規則抽屜畫面(`usePolicyRuleDrawer` 邏輯已有):需求方說開工才做。
-  3. PA 弱點例外清單 22,766 vs NetOps 25,460:請網通確認計算範圍。
+  2. PA 弱點例外清單 22,766 vs NetOps 25,460:請網通確認計算範圍。
 
 ## 2026-11-20 收工:威脅特徵碼(TS)TS-1 ~ TS-4 測試區完成並驗收,推正式區
 
-**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-20 收工」接手」。計畫書 `docs/THREAT-SIGNATURE-PLAN.md`(§9 待決 Q6、Q10);審查 `docs/reviews/2026-11-20-ts-3-ts-4.md`;驗收 `docs/test-reports/2026-11-20-ts-acceptance.md`(!171)、`2026-11-20-ts-fix-1-acceptance.md`(!173)。
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-20 收工」接手」。計畫書 `docs/archive/THREAT-SIGNATURE-PLAN.md`(§9 待決 Q6、Q10);審查 `docs/archive/reviews/2026-11-20-ts-3-ts-4.md`;驗收 `docs/archive/test-reports/2026-11-20-ts-acceptance.md`(!171)、`2026-11-20-ts-fix-1-acceptance.md`(!173)。
 
 ### 分工(需求方 2026-11-20,照做)
 
@@ -64,7 +266,7 @@
 
 ## 〔前一輪〕2026-11-19 收工(晚):威脅特徵碼(TS)TS-1 已上測試區、TS-2 審查通過待合併
 
-**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-19 收工(晚)」接手,繼續 TS」。計畫書 `docs/THREAT-SIGNATURE-PLAN.md`(§1.2 需求方決定、§2.4 TS-0 結果、§9 待決);Gemini 提示詞 `docs/GEMINI-PROMPT-TS.md`;審查紀錄 `docs/reviews/2026-11-19-ts-1.md`、`2026-11-19-ts-2.md`(MR !165)。
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-19 收工(晚)」接手,繼續 TS」。計畫書 `docs/archive/THREAT-SIGNATURE-PLAN.md`(§1.2 需求方決定、§2.4 TS-0 結果、§9 待決);Gemini 提示詞 `docs/archive/GEMINI-PROMPT-TS.md`;審查紀錄 `docs/archive/reviews/2026-11-19-ts-1.md`、`2026-11-19-ts-2.md`(MR !165)。
 
 ### 分工(需求方 2026-11-19 決定,照做)
 
@@ -102,7 +304,7 @@
 ### 已完成
 
 - PR-2/3/5、規則圖、IP 對照、跨頁規則抽屜邏輯、匯出、AI 判讀 verify 標記:!145–!149、!151、!152、!157;Gemini 畫面 !148、!154。測試區 `PA_POLICY_ENABLED=1`(11-19 10:11 起,讀到 165→166 條)。
-- 驗收:`docs/test-reports/2026-11-19-pa-policy-acceptance.md`(!150,通過 6 / 部分 3 / 失敗 0)、`2026-11-19-pa-policy-reverify.md`(!155,通過 11 / 部分 2 / 無法驗 1 / 失敗 0)。
+- 驗收:`docs/archive/test-reports/2026-11-19-pa-policy-acceptance.md`(!150,通過 6 / 部分 3 / 失敗 0)、`2026-11-19-pa-policy-reverify.md`(!155,通過 11 / 部分 2 / 無法驗 1 / 失敗 0)。
 - 需求方 11-19 決定(照做):AI 判讀權限維持現狀(只有 `netops.ai.use` 也能用);規則說明欄給 viewer 與進備份可以;網段反查只回範圍內項目;匯出含規則內容、不含 IP 對照姓名 / 部門,名稱照 PA 原名並加警告;「AI 建議,需網通確認」只在開頭。
 - `savedAt` 比 `fetchedAt` 晚 0–5 分鐘是正常(版本在後端下次讀快照時才存)。
 - AI 分工改為不限制、由需求方指定互相審查(AGENT.md,!153、!156);README 去識別化(!158),公司環境對照在工作區根目錄本機檔 `COMPANY-CONTEXT.local.md`(不進 git)。
@@ -112,7 +314,7 @@
 1. 需求方合併 !158 → !159(develop → main),手動 `deploy-prod`、`rbac-prod`;主機 3 `netops.env` 不加 `PA_POLICY_ENABLED`(維持 0)。(11-23 更正:11-20 已開,見最上段)
 2. 正式區 GigaItApp「服務與路由」發佈新路由草稿(pa-policies、pa-policy-versions、pa-policy-refreshes、ip-name-range-lookups、AI 判讀)。
 3. 補驗(需求方操作):物件展開(位址 / 服務群組)對照 PA Objects、viewer 匯出無姓名、PA GUI 條數(166 + 2)、手動重新整理 5 分鐘冷卻;!157 合併後重跑 AI 判讀確認 #135 不再誤報。
-4. 跨頁規則抽屜(Log 明細、戰情室點規則名稱開規則內容):邏輯 `usePolicyRuleDrawer` 已有,畫面未接。
+4. 跨頁規則抽屜(Log 明細、戰情室點規則名稱開規則內容):(11-23 已完成,!180,見最上段)
 5. 文件 docs MR:API.md(PR API、`verify` 事件、`ip-name-range-lookups`)、PA-LIVE-PLAN §4 新 Redis 鍵、ARCHITECTURE D22 補 PR-0 結論、`PA_POLICY_*` 設定、RUNBOOK-prod 還原清單補 `papolicy`、PROJECT-MAP(`usePaPolicyExport.ts`、`verify.ts`)。
 6. 正式區是否開規則收集、PA API 帳號降級前的權限確認(見下段「PA API 帳號降級前要做」)。
 
@@ -141,7 +343,7 @@
 
 1. 子任務 [netops-wd-pr] 繼續 **PR-2 + PR-3**(API、版本歷史 `infra/store`、物件展開、權限 `netops.pa-policy.read` / `.refresh`、`deploy/gateway-rbac.yaml`、`api/paPolicy.ts`、`composables/usePaPolicy.ts`),分支疊在 `feature/pa-policy-collector` 之後。子任務 context 已長(600+ 則),建議封存後開新子任務,brief 帶本段與計畫書 §3.3。
 2. **PR-5** 排序檢查(程式)+ AI 判讀 API。
-3. Gemini 交接文件 `docs/GEMINI-PROMPT-PR.md`(仿 `GEMINI-PROMPT-SG.md`),頁面「防火牆 › 安全規則」交 Gemini。
+3. Gemini 交接文件 `docs/archive/GEMINI-PROMPT-PR.md`(仿 `GEMINI-PROMPT-SG.md`),頁面「防火牆 › 安全規則」交 Gemini。
 4. 文件 docs MR(Sonnet 子任務統一寫):API.md WR-1 新欄位(links `outConn` / `outDeny` / `outThreat`、sources / segments `outConn`)與 PR API;PA-LIVE-PLAN §4 新 Redis 鍵;ARCHITECTURE D22 補 PR-0 結論與「op Key 可讀整份 running config」;`PA_POLICY_*` 設定說明;PROJECT-MAP、IMPL-PLAN、DevelopmentProcess 三份紀錄。
 5. 開發完:測試區打開 `PA_POLICY_ENABLED` 並驗收。
 
@@ -171,7 +373,7 @@
 ### 已完成
 
 - SG-0 ~ SG-4 全部合併 `develop` 並在測試區驗收通過(需求方 2026-11-18):!127 計畫、!128 SG-0(戰情室右側連線聚集到核心)、!129 SG-1(後端 API、版本號、`warroom/history/`、NAS 備份加 `warroom/`)、!130 SG-2(前端邏輯)、!131 SG-4 邏輯(搭配 A–D、D45 範圍變更)、!132 畫面(Gemini)。文件:API.md §12、ARCHITECTURE D46–D48、IMPL-PLAN「SG」、`deploy/RUNBOOK-prod.md` §7。
-- 驗收報告:`docs/test-reports/2026-11-18-segment-settings-acceptance.md`(!133)。21 項通過;群組名稱 / 選單順序是 GigaItApp 選單設定(需求方決定維持現狀)。
+- 驗收報告:`docs/archive/test-reports/2026-11-18-segment-settings-acceptance.md`(!133)。21 項通過;群組名稱 / 選單順序是 GigaItApp 選單設定(需求方決定維持現狀)。
 - 需求方 2026-11-18 決定:戰情室兩支 API 不回 `names`,設備名稱只經 `POST /ip-name-lookups`;Log 表(stream)維持顯示名稱(已知行為:只有 `netops.pa-realtime.read` 也看得到,若要限制需另案)。
 
 ### 下一步(依序)
@@ -214,7 +416,7 @@
 ## 2026-11-17 戰情室驗收與流暢度改善(完成)
 
 - !121 / !122 / !123 已合併並上測試區;!124(Log 表 IP 名稱單行)與本次文件待合併。
-- 測試區真實流量:Canvas 每幀 2.4ms、71 fps、長任務 0、不再降級、文字清晰。細節、量測表與回歸方法見 `docs/WARROOM-PLAN.md` §7。
+- 測試區真實流量:Canvas 每幀 2.4ms、71 fps、長任務 0、不再降級、文字清晰。細節、量測表與回歸方法見 `docs/archive/WARROOM-PLAN.md` §7。
 - 未處理(待需求方 / 後端確認):系統狀態抽屜「輪詢中」與「停用」矛盾、Log 篩選「威脅」常為空、DP CPU 0%。見 WARROOM-PLAN §7 最後一段。
 - 正式區尚未上(`develop` → `main` 由需求方決定時機)。
 
@@ -279,7 +481,7 @@
 
 ## 2026-11-16 AC 驗收與修正
 
-**接手方式**:(已被上段取代)原寫「從「2026-11-16 AC 驗收與修正」接手,做正式區上架」;正式區第一段已完成,測試區待續與第二段看上段與下列。報告 `docs/test-reports/2026-11-16-ac-uat.md`。
+**接手方式**:(已被上段取代)原寫「從「2026-11-16 AC 驗收與修正」接手,做正式區上架」;正式區第一段已完成,測試區待續與第二段看上段與下列。報告 `docs/archive/test-reports/2026-11-16-ac-uat.md`。
 
 - **已完成**:!93–!99(AC1–AC7)合併上線測試區;驗收 !100(**通過 16 / 不通過 1**,另 1 項未測、2 項跨日待續);修正 **!101**(每日同步中斷判定:FTP 連續 2 天以上沒檔的類型不擋當天完成,API.md §5.4、ARCHITECTURE D43 / D44)與 **!102**(AI 回答原始 HTML 轉文字、時段資料註明沒有威脅名稱並禁止佔位符,API.md §10.3)已在測試區驗證。
 - **不通過項目 6b(對帳誤差 < 0.5%)的原因與處理**:驗收報告 §3.1。**是 PA 設定問題,不是程式**:預設規則 `interzone-default`(Deny)沒套 Log Forwarding `netops-forward`;需求方 2026-11-16 11:30 在 PA 改套並 Commit,**11:31 起 ClickHouse 收得到**(PA-FORWARDING-SPEC D.1、G11)。TRAFFIC 每天約由 350 萬增為 730 萬筆(×2.1)。
@@ -423,7 +625,7 @@
 
 **接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-11-13 V-b2 畫面驗收(第一輪)」接手」。下一步是派下面「Claude 邏輯層待修」給 Opus 子任務(需求方指示後才派)。
 
-**Gemini 畫面修正已完成**(U1–U10,`fix/viz-b2-ui-fixes` commit `ba410a4`,已推 GitLab、**尚未開 MR**;報告 `docs/test-reports/2026-11-13-viz-fixes.md`):亮色日曆 icon、年視圖直式、`null` 格不開抽屜(= C6)、嚴重度 chip 可點選並前端過濾、Top10 / IP 可點擊呼叫 `openInSearch`、畫面隱藏 AD 異常、世界地圖換日線、抽屜時間欄不折行、桑基圖標籤防重疊、`null` 橫幅只在有空值格時顯示。typecheck 過;`npm test` 160 / 164,失敗 4 項是 `test/viz.mount.test.ts` 仍驗舊規格,依分工交 Claude 改。**因為測試未全過,這個分支單獨開 MR CI 會紅**:Opus 從這個分支往上疊,MR 一起進 develop。
+**Gemini 畫面修正已完成**(U1–U10,`fix/viz-b2-ui-fixes` commit `ba410a4`,已推 GitLab、**尚未開 MR**;報告 `docs/archive/test-reports/2026-11-13-viz-fixes.md`):亮色日曆 icon、年視圖直式、`null` 格不開抽屜(= C6)、嚴重度 chip 可點選並前端過濾、Top10 / IP 可點擊呼叫 `openInSearch`、畫面隱藏 AD 異常、世界地圖換日線、抽屜時間欄不折行、桑基圖標籤防重疊、`null` 橫幅只在有空值格時顯示。typecheck 過;`npm test` 160 / 164,失敗 4 項是 `test/viz.mount.test.ts` 仍驗舊規格,依分工交 Claude 改。**因為測試未全過,這個分支單獨開 MR CI 會紅**:Opus 從這個分支往上疊,MR 一起進 develop。
 
 **結果**(admin、測試區):通過 12 / 不通過 9 / 未測 5。netops-api 路由草稿已發佈,全部回 200;熱力圖 / 儀表板 API 0.1–0.7 秒(< 10 秒);鍵盤操作、375 px 無溢出、看表格切換通過。
 
@@ -481,7 +683,7 @@
 | C4 完成條件 | 連續 7 天(約 11-20) | 每天都歸檔成功、雜湊核對通過;熱力圖點 3 天前的格子看得到明細(`source: cold`);拔 NAS 不影響寫入、恢復後補歸檔;補報告 |
 | V-a 驗收 | 畫面驗收時一起 | 日視圖今天的格子和流量總覽誤差 < 0.5%;熱路由一天 < 10 秒;冷路由 30 秒內同步、超過轉工作、第 2 個冷查詢回 429 |
 | C3 驗收 | 每天 | `GET /api/netops/pa/reconciliations` 沒有未處理 `gap`(有就 `POST /api/netops/pa/backfills`);總覽與 FTP 摘要誤差 < 0.5%;一天範圍明細 < 10 秒 |
-| C2 報告 | 補寫 | `deploy/clickhouse/verify-ingest.sh` 連續 3 天每小時差 < 0.5%,補 `docs/test-reports/2026-11-10-clickhouse-c2.md` §5,IMPL-PLAN C2 改完成 |
+| C2 報告 | 補寫 | `deploy/clickhouse/verify-ingest.sh` 連續 3 天每小時差 < 0.5%,補 `docs/archive/test-reports/2026-11-10-clickhouse-c2.md` §5,IMPL-PLAN C2 改完成 |
 | C5 實機實測 | 和網通約時間 | 主機 2 `netops.env` 設 `PA_QUERY_ENABLED=1` 只重建 `netops-api`;單一 IP、15 分鐘、`nlogs` 500;看管理平面 CPU(> 50% 回 429)、第 2 個請求 429、viewer 403、結果與 PA Monitor 一致;測完改回 0 |
 | D1 未驗項目 | D2 開頭 | 見「2026-11-04 收工」 |
 
@@ -524,12 +726,12 @@
 
 - **內容**:收集器 TRAFFIC 與威脅類保留 `seqno`(字串)、`sessionId`;`netops-ingest`(`backend/src/ingest/`,netops-api 同映像)讀 `netops:pa:log:{traffic,threat,url,data,wildfire}`(group `ch-writer`)每 5 秒批次寫 ClickHouse,成功才 ACK,重啟先補待處理(token 相同不重複),心跳 `netops:ingest:heartbeat`、缺口 `netops:ingest:gaps`;migration 001(`pa_threat_logs` 加 `session_id`、`sport`、`nat_dport`);ClickHouse 改放 `netops-ch` 網路;CI `check:ingest-int`(一次性 Redis + ClickHouse 整合測試與 `dedupe-day.sh` 測試)、`deploy-api-test` 起 `netops-ingest` 並確認心跳。
 - **合併順序**:collector 先、ingest 後。**collector 合併後 CI 會重建 `netops-pa`,TRAFFIC Syslog 斷線,請網通對 `netops-syslog` 再 Commit**。ingest 不動 `pa-collector/`,不會再重建 `netops-pa`。不需要新機密。
-- **驗收**:主機 2 `sh deploy/clickhouse/verify-ingest.sh`(只讀);報告草稿 `docs/test-reports/2026-11-10-clickhouse-c2.md`,連續 3 天的結果待補。
+- **驗收**:主機 2 `sh deploy/clickhouse/verify-ingest.sh`(只讀);報告草稿 `docs/archive/test-reports/2026-11-10-clickhouse-c2.md`,連續 3 天的結果待補。
 - **下一步**:C3(`netops-api` 加入 `netops-ch`、`infra/clickhouse` 唯讀查詢、FTP 對帳讀 `netops:ingest:gaps`)。
 
 ## 2026-11-10 C1 ClickHouse POC 與容量實測(`feature/clickhouse-c1-poc`)
 
-- **結果**:報告 `docs/test-reports/2026-11-10-clickhouse-c1.md`。一天 TRAFFIC(2026-11-09,FTP 6.55 GB、1,043 萬筆)匯入 228 秒;ClickHouse 205 MiB / 天(20.6 bytes / 筆)、Parquet 200 MB / 天;彙總查詢 7–119 ms、一天明細 30–284 ms、NAS 冷查詢 0.1–1.3 秒;記憶體最高 479 MiB。手冊 §4 已換成實測值,IMPL-PLAN C0 寫入 E2(申請 150 GB / 年)、E5(磁碟 20 GB、容器 2 GB)建議。
+- **結果**:報告 `docs/archive/test-reports/2026-11-10-clickhouse-c1.md`。一天 TRAFFIC(2026-11-09,FTP 6.55 GB、1,043 萬筆)匯入 228 秒;ClickHouse 205 MiB / 天(20.6 bytes / 筆)、Parquet 200 MB / 天;彙總查詢 7–119 ms、一天明細 30–284 ms、NAS 冷查詢 0.1–1.3 秒;記憶體最高 479 MiB。手冊 §4 已換成實測值,IMPL-PLAN C0 寫入 E2(申請 150 GB / 年)、E5(磁碟 20 GB、容器 2 GB)建議。
 - **進 develop 的內容**:`netops-clickhouse`(`clickhouse/clickhouse-server:26.3.62.3`,1536m、uid 101、只在 `netops-internal`)、`deploy/clickhouse/`(低記憶體設定、`default` 只限容器本機、查詢設定檔、DDL、`apply-schema.sh` 依部署區套 TTL)、`deploy/host2-set-clickhouse-secrets.sh`(三個帳號)、CI `deploy-api-test` 起容器與建表、POC 工具 `deploy/clickhouse/poc/`。
 - **合併前**:需求方在主機 2 WSL 執行 `sudo sh deploy/host2-set-clickhouse-secrets.sh`(沒跑時 CI 在 ClickHouse 步驟停下:前面的服務已更新,但冒煙測試、前端發佈與 RBAC 不會執行,補跑腳本後重跑 pipeline)。
 - **TRAFFIC Syslog 從 2026-11-10 13:45 起沒有進來**(`netops-pa` 重啟後 PA-560 沒重連,error 110):請網通對 `netops-syslog` 再 Commit。
@@ -560,12 +762,12 @@
 1. 需求方合併 !60(ClickHouse 決策寫回文件),再合併本 MR。
 2. C0:需求方向 FTP 管理者 / IT 問 E1、E2、E5,向網通提 E3、E4;E6 同意後派 C1(主機 2 測試區 `netops-clickhouse`,1.5 GB、TTL 3 天)。
 3. D2 正式區:發佈 A1 / R1 路由、PA-560 換公司 CA 憑證、主機 3 portproxy 與防火牆、接收開好後網通再 Commit Syslog Profile;上線一週觀察 Redis 用量。
-4. 待決定:登出後換發 403(Gateway web-kit,`docs/test-reports/2026-11-10-refresh-403.md`),建議延後。
+4. 待決定:登出後換發 403(Gateway web-kit,`docs/archive/test-reports/2026-11-10-refresh-403.md`),建議延後。
 5. 階段結束更新工作區架構資料與甘特圖 W12。
 
 ## 2026-11-09 驗收修正與測試區收集器開關(`feature/pa-live-uat-1109`)
 
-依驗收報告 `docs/test-reports/2026-11-09-a1-r1-uat.md`(§3.1、§3.7、§4、§6、§7.4、§7.5)與需求方 2026-11-09 的決定(MR 描述有細節):
+依驗收報告 `docs/archive/test-reports/2026-11-09-a1-r1-uat.md`(§3.1、§3.7、§4、§6、§7.4、§7.5)與需求方 2026-11-09 的決定(MR 描述有細節):
 - **測試區收集器開關**:即時監控頁「收集器」區加「輪詢:開啟 / 停用」「接收:開啟 / 停用」(`netops.pa-live.manage` → `netops.pa-realtime.write`,只給 `netops-admin`)。環境變數仍是總開關;按鈕只切換暫停 / 繼續,存在 Redis `netops:pa:control`(PA-LIVE-PLAN §4)。正式區 API 回 403、不顯示按鈕。決定記為 ARCHITECTURE D26。
 - 頁首分開顯示輪詢 / 接收狀態;接收未啟用時排行與即時 log 寫「接收端點未啟用,沒有 log 來源」;設備狀態顯示最後更新時間。
 - 串流 429:畫面寫「串流連線數已達上限,請關閉其他即時監控分頁」,重試間隔 30 秒起倍增到 5 分鐘。
@@ -603,7 +805,7 @@
 
 ### 下一步(依序)
 
-1. **A1 盤點**:盤點已完成,見 !42 `docs/AI-FEATURE-INVENTORY.md`(決定記為 ARCHITECTURE D25)。建議:分析、PA / AD 問答、語意搜尋、向量同步、IP 學習都搬;**整理筆記改成先回草稿**(§2.1 選項 B);翻譯可以搬,或確認沒人用就不搬;`/ai/context`、獨立翻譯模型、`vec-probe` 不搬。請需求方決定 #5 翻譯和 #6 整理筆記,再由子任務改 !35 / !36。舊版使用量沒查到,查法見盤點 §3。
+1. **A1 盤點**:盤點已完成,見 !42 `docs/archive/AI-FEATURE-INVENTORY.md`(決定記為 ARCHITECTURE D25)。建議:分析、PA / AD 問答、語意搜尋、向量同步、IP 學習都搬;**整理筆記改成先回草稿**(§2.1 選項 B);翻譯可以搬,或確認沒人用就不搬;`/ai/context`、獨立翻譯模型、`vec-probe` 不搬。請需求方決定 #5 翻譯和 #6 整理筆記,再由子任務改 !35 / !36。舊版使用量沒查到,查法見盤點 §3。
 2. **R1 補資安審查**:`netops-r1-pa-live` 對 !40 補跑 `security-auditor` 並修正。
 3. **合併**:A1 與 R1 兩組 MR 互相衝突(主討論串 2026-11-06 模擬合併:`backend/src/app.ts`、`config.ts`、`test/helpers.ts`、`test/unit/config.test.ts`、`deploy/docker-compose.yml`、`docs/API.md`、`DevelopmentProcess/*Correction.md`、`docs/Gherkin/README.md`、`frontend/mock/gateway.ts`)。建議先合併 R1(!37 → !40),A1 盤點修改後 `git merge origin/develop`,依工作區 AGENT §9.3 先回報衝突、需求方同意後再解(多半是雙方新增的段落都保留)。
 4. 合併後在測試區:發佈路由草稿、確認角色節點,再把 D1 修正、純 viewer 帳號、知識庫筆記備份、A1、R1 一起驗收(D1 修正的重驗清單見下方「2026-11-05 D1 驗收修正」)。
@@ -625,14 +827,14 @@
 
 ## 2026-11-05 S0 完成(測試區驗證通過)
 
-- NetOps !32 合併(`develop` cce67e0,pipeline #702),路由已發佈。測試區驗證全部通過(報告 `docs/test-reports/2026-11-05-s0-sse.md` §3):SSE 經 Nginx 與 BFF 穩定長連線,**不改 Gateway、不改輪詢**。
+- NetOps !32 合併(`develop` cce67e0,pipeline #702),路由已發佈。測試區驗證全部通過(報告 `docs/archive/test-reports/2026-11-05-s0-sse.md` §3):SSE 經 Nginx 與 BFF 穩定長連線,**不改 Gateway、不改輪詢**。
 - 需求方決定(2026-11-05):① 驗證完成後在 GigaItApp **停用**驗證路由 `netops.pa-live.stream-test`(需求方操作;程式留在 repo 當範本);② R1 單一連線最長 **5 分鐘**(PA-LIVE-PLAN §8);③ Gateway `docs/MONITORING-PLAN.md` 中「SSE 經 BFF 會被切斷」的說法另開 Gateway 文件 MR 更正。
 - `netops.ping.read` 已由需求方指派給 S112009(驗證用)。
 - **下一步**:A1、R1 依報告 §3.6 的規則實作串流。
 
 ## 2026-11-05 S0 串流驗證(`feature/s0-sse`)
 
-- **狀態:程式與文件完成,待合併部署後在測試區驗證**。結論先寫在這:**不需改 Gateway**,只靠 NetOps 回應標頭與路由逾時(理由見 `docs/test-reports/2026-11-05-s0-sse.md` §4)。
+- **狀態:程式與文件完成,待合併部署後在測試區驗證**。結論先寫在這:**不需改 Gateway**,只靠 NetOps 回應標頭與路由逾時(理由見 `docs/archive/test-reports/2026-11-05-s0-sse.md` §4)。
 - 驗證路由 `GET /api/netops/pa-live/stream-test`(`netops.ping.read`;`x-timeout-ms: 60000`;立即送 `open`,每 15 秒 `heartbeat`;`X-Accel-Buffering: no`;`Last-Event-ID` 接續;單一連線 10 分鐘;每人 2 條、全系統 20 條,滿了回 429)。介面見 `docs/API.md` §3.1。
 - 驗證腳本 `backend/scripts/sse-probe.mjs`:Cookie 由需求方在提示時貼上(不回顯、不留歷史),腳本不印 Cookie、只送到 GigaNexus 網域;或在 `/netops/` 頁 Console 用 `EventSource`(報告 §3.3)。
 - **合併後要做**:1. CI `deploy-api-test` 通過;2. 需求方在 GigaItApp「服務與路由」確認草稿 `netops.pa-live.stream-test` 逾時 60000 ms 後發佈;3. 驗證帳號有 `netops.ping.read`;4. 依報告 §3 跑 6 分鐘(含一次斷線重連)並查 giga-observe 斷路器;5. 結果填回報告,IMPL-PLAN S0 改為完成或改輪詢。
@@ -640,7 +842,7 @@
 
 ## 2026-11-05 D1 驗收修正(`fix/d1-uat-findings`)
 
-依驗收報告 `docs/test-reports/2026-11-05-d1-uat-pending.md` 與需求方 2026-11-05 的決定修正(MR 描述有細節):
+依驗收報告 `docs/archive/test-reports/2026-11-05-d1-uat-pending.md` 與需求方 2026-11-05 的決定修正(MR 描述有細節):
 - **測試區 `FTP_LOG_DIR=/my-data`**:寫在 `.gitlab-ci.yml` 的 `deploy-api-test`(蓋過主機 `netops.env`),合併後 CI 重新部署即生效。只有 CI 部署會帶這個值:在主機手動 `docker compose up` 時要另外 `export FTP_LOG_DIR=/my-data`(或寫進 `netops.env`),否則會回到預設 `/`。**正式區的值未定**,D2 部署前由負責人確認(IMPL-PLAN D2 第 2 步),不要沿用預設 `/`。
 - FTP 清單(PA、AD)不列 `$RECYCLE.BIN`、`System Volume Information`。
 - PA「FTP Log 檔案」:不能分析的目錄(TRAFFIC 目錄直屬與各類型目錄以外)不顯示勾選框,改顯示說明。
@@ -662,7 +864,7 @@
 
 - **取消 AI 中控台**:AI 搬進新版(A1,D23),連 `10.10.130.46`(`:8080` `Qwen3.6-35B-A3B-FP8`、`:8081` embedding;`.45` 相同作備用)。舊版 IIS 留到 A1 完成(D18)。
 - **PA 即時監控**(R0–R2):`netops-pa`(Python,pan-os-python)+ `netops-redis`(log 保留 2 天);第一版只讀;**不寫入資料庫**(D20)。
-- 規劃全文:[PA-LIVE-PLAN.md](PA-LIVE-PLAN.md)。開工前事項(§11)已定案 P3–P7:
+- 規劃全文:[PA-LIVE-PLAN.md](archive/PA-LIVE-PLAN.md)。開工前事項(§11)已定案 P3–P7:
   - 實測 TRAFFIC 每天約 1,000 萬筆(FTP `/my-data`,4.6–6.8 GB),主機 2 WSL 5.8 GiB、主機 3 7.8 GiB。定案 TRAFFIC 統計 1 天、明細 1 小時,其他類型 2 天;`maxmemory` 2 GB;開 RDB 不開 AOF。
   - TRAFFIC 用 Syslog(:51294),其他類型 HTTP(:51293);Python 與兩個 port 登記在 Gateway(Gateway MR)。
   - AI:沿用 Qdrant(A1 先比對 `.46:8081` embedding 維度)、翻譯沿用 LLM。
@@ -674,10 +876,10 @@
 
 **已完成**
 - **D1 測試區部署**:Gateway !20(Nginx `/netops/`、`gw.app`)、!21(`gw-super-admin` 只新增權限的套用流程,已在主機 2 補上 `netops.*`)、giga-observe !3(拓樸)、NetOps !24(CI 發佈 SPA、`gateway-rbac.yaml`、監控 Key、知識庫 NAS 備份)、!25(D1 文件)、!26(安全事件頁無資料時不送出查詢)全部合併並部署。
-- **驗收**(報告見 !27 `docs/test-reports/2026-11-04-d1-uat.md`):`netops-admin`、`netops-viewer`、無權限三種帳號的畫面與導回、應用切換、1440px / 375px、架構觀測(`netops-api` 心跳與請求、`netops-web` 事件)、NAS 備份產生都通過。指派角色曾被防提權擋下(403),以 Gateway !21 替 `gw-super-admin` 補 `netops.*` 後指派成功。
+- **驗收**(報告見 !27 `docs/archive/test-reports/2026-11-04-d1-uat.md`):`netops-admin`、`netops-viewer`、無權限三種帳號的畫面與導回、應用切換、1440px / 375px、架構觀測(`netops-api` 心跳與請求、`netops-web` 事件)、NAS 備份產生都通過。指派角色曾被防提權擋下(403),以 Gateway !21 替 `gw-super-admin` 補 `netops.*` 後指派成功。
 
 **D1 未驗項目(下一階段先做)**
-1. **Log 明細查詢**的送出、結果表、取消、匯出(admin 與 viewer 各一次):~~測試區還沒有已分析的 TRAFFIC log~~ 2026-11-09 驗收時 `/my-data` 已有 3,466 個已分析檔(2026-10-15 ~ 11-08),不需要再分析;已驗證通過(`docs/test-reports/2026-11-09-a1-r1-uat.md` §3.2、§4.1)。之後別再全選分析(一天約 110~170 檔、約 6 GB)。
+1. **Log 明細查詢**的送出、結果表、取消、匯出(admin 與 viewer 各一次):~~測試區還沒有已分析的 TRAFFIC log~~ 2026-11-09 驗收時 `/my-data` 已有 3,466 個已分析檔(2026-10-15 ~ 11-08),不需要再分析;已驗證通過(`docs/archive/test-reports/2026-11-09-a1-r1-uat.md` §3.2、§4.1)。之後別再全選分析(一天約 110~170 檔、約 6 GB)。
 2. **安全事件頁無資料時**不再呼叫 API(!26):驗收時測試區已有資料,要找沒有資料的類型再看一次,並確認架構觀測不再新增 `pa-events/overview` 的 400。
 3. **知識庫備份可還原**:目前測試區 0 則筆記,備份是空的(`files=0`)。有筆記後解開一份備份核對內容與檔數。
 

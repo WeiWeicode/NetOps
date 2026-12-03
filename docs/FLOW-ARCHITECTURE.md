@@ -127,7 +127,7 @@ flowchart TD
 
 ## 3. 未來目標(A1 AI 搬移、R1 即時監控完成後)
 
-2026-11-04 取消 AI 中控台(原規劃見工作區 `GigaNexusAIPlan/docs/AI-CONSOLE-PRD.md`,已標示取消)。AI 搬進 `netops-api`(D23),PA 即時資料走 Redis(D19),不寫資料庫(D20);A1 完成後停用舊版 IIS。細節見 [PA-LIVE-PLAN.md](PA-LIVE-PLAN.md),虛線是之後才做的部分。
+2026-11-04 取消 AI 中控台(原規劃見工作區 `GigaNexusAIPlan/docs/AI-CONSOLE-PRD.md`,已標示取消)。AI 搬進 `netops-api`(D23),PA 即時資料走 Redis(D19),不寫資料庫(D20);A1 完成後停用舊版 IIS。細節見 [PA-LIVE-PLAN.md](archive/PA-LIVE-PLAN.md),虛線是之後才做的部分。
 
 ```mermaid
 flowchart TD

@@ -6,13 +6,13 @@
  *   - 主題:從 CSS 變數讀(--chart-1..8、--text*、--line、--glass-strong…),明暗 / 風格切換時 GEChart 重新套用;頁面不自己指定顏色
  *   - 地圖:Natural Earth 1:110m(world/world.geo.json,feature.properties.name = ISO2),打包進前端,不連外部 CDN
  */
-import { BarChart, LineChart, MapChart, PieChart, SankeyChart, TreemapChart } from 'echarts/charts';
+import { BarChart, LineChart, MapChart, PieChart, SankeyChart, ScatterChart, TreemapChart } from 'echarts/charts';
 import { AriaComponent, DataZoomComponent, GeoComponent, GridComponent, LegendComponent, TooltipComponent, VisualMapComponent } from 'echarts/components';
 import * as echarts from 'echarts/core';
 import { SVGRenderer } from 'echarts/renderers';
 import world from './world/world.geo.json';
 
-echarts.use([LineChart, BarChart, PieChart, SankeyChart, TreemapChart, MapChart, GridComponent, TooltipComponent, LegendComponent, VisualMapComponent, GeoComponent, AriaComponent, DataZoomComponent, SVGRenderer]);
+echarts.use([LineChart, BarChart, PieChart, SankeyChart, ScatterChart, TreemapChart, MapChart, GridComponent, TooltipComponent, LegendComponent, VisualMapComponent, GeoComponent, AriaComponent, DataZoomComponent, SVGRenderer]);
 // 地圖名稱 'world';series / geo 用 map: 'world',資料的 name 用 ISO2(api/insight.ts CountryCount.iso2)
 echarts.registerMap('world', world as unknown as Parameters<typeof echarts.registerMap>[1]);
 

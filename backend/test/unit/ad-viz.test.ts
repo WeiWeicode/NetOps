@@ -171,6 +171,16 @@ describe('AD 圖表純函式', () => {
     assert.equal(fn({ eventId: 4625, account: '', message: '' } as never), true);
   });
 
+  it('RA-04:adWhere 與 FTP buildAdFilter 支援 reason 參數完全比對(參數化)', () => {
+    const { where, params } = adWhere({ fromMs: 0, toMs: HOUR, reason: "帳號不存在（0xC0000064）' OR 1=1" });
+    assert.ok(!where.includes('1=1'), '不可直接拼接 SQL');
+    assert.match(where, /reason = \{p\d+:String\}/);
+    assert.ok(Object.values(params).includes("帳號不存在（0xC0000064）' OR 1=1"));
+    const fn = buildAdFilter({ reason: '帳號不存在（0xC0000064）' });
+    assert.equal(fn({ eventId: 4776, reason: '帳號不存在（0xC0000064）', message: '' } as never), true);
+    assert.equal(fn({ eventId: 4625, reason: '不明的使用者名稱或錯誤密碼', message: '子狀態碼 0xC0000064' } as never), false);
+  });
+
   it('RA-03 / RA-02:runAdSlice 在 metric=fail 時仍以時段全部事件算 summary.noAccount(>0)並回傳 pairs', async () => {
     const sqls: string[] = [];
     const fakeRows = async <R>(sql: string): Promise<R[]> => {

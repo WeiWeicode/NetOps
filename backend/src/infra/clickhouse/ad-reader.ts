@@ -36,6 +36,8 @@ export interface AdChFilter {
   privileged?: boolean;
   /** 排除無帳號的驗證失敗(event_id = 4776 且 account 空白;RA-01) */
   excludeNoAccount?: boolean;
+  /** 登入失敗原因(完全比對 reason 欄;RA-04) */
+  reason?: string;
   /** DC 主機名(Agent 的寫法,例 GSMC-DC1) */
   computer?: string;
   /** DC 所屬網域 */
@@ -155,6 +157,8 @@ export function adWhere(f: AdChFilter, bag = paramBag(), withFilters = true): { 
     if (f.issueOnly) w.push('is_issue = 1');
     if (f.privileged) w.push('(privileged = 1 OR event_id IN (1102, 4794))');
     if (f.excludeNoAccount) w.push("NOT (event_id = 4776 AND account = '')");
+    const reason = String(f.reason ?? '').trim();
+    if (reason) w.push(`reason = ${p(reason, 'String')}`);
     const ids = String(f.eventId ?? '')
       .split(/[,\s]+/)
       .filter(Boolean)

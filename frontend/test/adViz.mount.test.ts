@@ -1141,4 +1141,54 @@ describe('AV-4 AD 時段明細抽屜(202 輪詢與取消、source、409 / 404 / 
     expect(sliceFailCall.query.excludeNoAccount).toBe('true');
     dw.unmount();
   });
+
+  it('RA-04 / C5 起點:C5 下鑽帶 reason(不帶 q)且「未知」不觸發下鑽;coverage.rawPartial 時 C3–C11 標示「自 {rawFrom} 起」', async () => {
+    mocks.adInsight.mockResolvedValueOnce(
+      sampleInsight({
+        coverage: { since: '2026-11-29T11:00:00+08:00', rawFrom: '2026-11-28T00:00:00+08:00', rawPartial: true },
+        failReasons: [
+          { reason: '帳號不存在（0xC0000064）', count: 1326 },
+          { reason: '未知', count: 12 },
+        ],
+      }),
+    );
+    const w = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+
+    // C3–C11 卡片標題旁顯示「自 2026-11-28 00:00 起」
+    const rawBadges = w.findAll('.g-badge').filter((b) => b.text().trim() === '自 2026-11-28 00:00 起');
+    expect(rawBadges.length).toBeGreaterThanOrEqual(9);
+
+    // 切到 C5 表格模式並點擊原因
+    const c5Card = w.findAll('.g-card').find((c) => c.text().includes('C5 登入失敗原因分布'))!;
+    await c5Card.findAll('button').find((b) => b.text().includes('看表格'))!.trigger('click');
+    await flush();
+
+    const reasonRow = c5Card.findAll('tbody tr').find((tr) => tr.text().includes('帳號不存在（0xC0000064）'))!;
+    await reasonRow.trigger('click');
+    const c5Call = mocks.routerPush.mock.calls.at(-1)?.[0] as { path: string; query: Record<string, string> };
+    expect(c5Call.path).toBe('/ad/search');
+    expect(c5Call.query.eventId).toBe('4625,4771,4776');
+    expect(c5Call.query.reason).toBe('帳號不存在（0xC0000064）');
+    expect(c5Call.query.excludeNoAccount).toBe('true');
+    expect(c5Call.query.q).toBeUndefined();
+
+    // 「未知」不提供下鑽
+    const prevCount = mocks.routerPush.mock.calls.length;
+    const unknownRow = c5Card.findAll('tbody tr').find((tr) => tr.text().includes('未知'))!;
+    await unknownRow.trigger('click');
+    expect(mocks.routerPush.mock.calls.length).toBe(prevCount);
+    w.unmount();
+
+    // coverage.rawPartial = false 時不顯示「自 {rawFrom} 起」
+    mocks.adInsight.mockResolvedValueOnce(
+      sampleInsight({
+        coverage: { since: '2026-11-20T00:00:00+08:00', rawFrom: '2026-11-20T00:00:00+08:00', rawPartial: false },
+      }),
+    );
+    const wFull = mount(AdInsightPage, { global: globalOpts() });
+    await flush();
+    expect(wFull.text()).not.toContain('自 2026-11-20 00:00 起');
+    wFull.unmount();
+  });
 });

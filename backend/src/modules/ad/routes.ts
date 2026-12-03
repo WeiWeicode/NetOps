@@ -48,6 +48,7 @@ const filterProps = {
   issueOnly: { type: 'boolean', description: '只看需要注意的事件' },
   privileged: { type: 'boolean', description: '只看特權異動(特權群組的異動,或 1102 清除稽核記錄、4794 DSRM 密碼;同 AD 儀表板「特權群組異動」卡片的計數)' },
   excludeNoAccount: { type: 'boolean', description: '排除無帳號的驗證失敗(event_id = 4776 且帳號空白;同 AD 儀表板登入失敗統計,RA-01)' },
+  reason: { type: 'string', maxLength: 200, description: '登入失敗原因(完全比對 reason 欄;RA-04)' },
   computer: { type: 'string', maxLength: 64, pattern: '^[\\w.-]*$', description: 'DC 主機名(例 GSMC-DC1;不分大小寫、忽略網域後段)' },
   dcDomain: { type: 'string', maxLength: 253, pattern: '^[\\w.-]*$', description: 'DC 所屬網域(例 gsmc.com.tw)' },
   name: { type: 'string', maxLength: 100, description: 'IP 對照表的使用者姓名、部門或設備名稱(包含),換成來源 IP 範圍後查' },
@@ -88,6 +89,7 @@ const adRoutes: FastifyPluginAsync<AdRouteOptions> = async (app, { ad, source, s
       issueOnly: q.issueOnly === true,
       privileged: q.privileged === true,
       excludeNoAccount: q.excludeNoAccount === true,
+      reason: q.reason?.trim() || undefined,
       computer: q.computer || undefined,
       dcDomain: q.dcDomain || undefined,
     };
@@ -242,7 +244,7 @@ const adRoutes: FastifyPluginAsync<AdRouteOptions> = async (app, { ad, source, s
       schema: {
         operationId: 'netops.ad-log.list',
         summary: 'AD Log 明細查詢',
-        description: `依時間與條件(記錄、等級、事件 ID、關鍵字、帳號、IP、只看需要注意的、只看特權異動 privileged、排除無帳號的 4776 excludeNoAccount、DC computer、DC 網域 dcDomain、IP 對照表名稱 name)查詢 AD 事件,新的在前、分頁回傳;scanned 為期間內篩選前的總數。期間最長 ${AD_MAX_DAYS} 天。每筆另有 dcDomain(DC 網域;ftp 來源為空)、source(agent / ftp)、logEpoch(Event Log 世代;ftp 來源為 null)。name 換成 IP 範圍比對來源 IP(對照表沒有符合的回 400,範圍超過 ${AD_NAME_RANGE_MAX} 個回 400)。附 names(IP 對照表)。資料來源依 NETOPS_AD_SOURCE;ClickHouse 無法使用回 503 NETOPS_CLICKHOUSE_UNAVAILABLE。`,
+        description: `依時間與條件(記錄、等級、事件 ID、關鍵字、帳號、IP、只看需要注意的、只看特權異動 privileged、排除無帳號的 4776 excludeNoAccount、登入失敗原因 reason、DC computer、DC 網域 dcDomain、IP 對照表名稱 name)查詢 AD 事件,新的在前、分頁回傳;scanned 為期間內篩選前的總數。期間最長 ${AD_MAX_DAYS} 天。每筆另有 dcDomain(DC 網域;ftp 來源為空)、source(agent / ftp)、logEpoch(Event Log 世代;ftp 來源為 null)。name 換成 IP 範圍比對來源 IP(對照表沒有符合的回 400,範圍超過 ${AD_NAME_RANGE_MAX} 個回 400)。附 names(IP 對照表)。資料來源依 NETOPS_AD_SOURCE;ClickHouse 無法使用回 503 NETOPS_CLICKHOUSE_UNAVAILABLE。`,
         tags: ['AD 事件'],
         'x-permission': 'netops.ad-log.read',
         'x-audit-level': AUDIT,

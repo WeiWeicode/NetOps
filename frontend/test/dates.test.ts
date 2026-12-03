@@ -27,12 +27,3 @@ describe('checkDayRange(安全事件總覽是否送出查詢)', () => {
     expect(checkDayRange('2026-11-01', '2026-11-02', true, 92)).toEqual({ ok: true, error: '' });
   });
 });
-
-describe('reasonQuery', () => {
-  it('取結尾括號內的代碼(全形 / 半形)', async () => {
-    const { reasonQuery } = await import('@/composables/adEvents');
-    expect(reasonQuery('使用者名稱或密碼錯誤（0xC000006A）')).toBe('0xC000006A');
-    expect(reasonQuery('帳戶已停用(0x25)')).toBe('0x25');
-    expect(reasonQuery('其他原因')).toBe('其他原因');
-  });
-});

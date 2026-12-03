@@ -161,6 +161,7 @@ export function createChAdSource(reader: AdChReader): AdQuerySource {
     issueOnly: q.issueOnly,
     privileged: q.privileged,
     excludeNoAccount: q.excludeNoAccount,
+    reason: q.reason || undefined,
     // 正規化與 FTP 來源一致:DC 忽略大小寫與網域後段,dcDomain 轉小寫(審查 M2)
     computer: q.computer ? dcKey(q.computer) : undefined,
     dcDomain: q.dcDomain ? q.dcDomain.trim().toLowerCase() : undefined,

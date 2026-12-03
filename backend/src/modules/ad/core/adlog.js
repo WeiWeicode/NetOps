@@ -594,6 +594,9 @@ export function buildAdFilter(f = {}) {
   if (f.privileged) tests.push((e) => Boolean(e.privileged) || e.eventId === 1102 || e.eventId === 4794)
   // RA-01：排除無帳號的驗證失敗（eventId = 4776 且帳號空白）
   if (f.excludeNoAccount) tests.push((e) => !(e.eventId === 4776 && !String(e.account ?? '').trim()))
+  // RA-04：登入失敗原因（完全比對 reason 欄）
+  const reason = String(f.reason ?? '').trim()
+  if (reason) tests.push((e) => String(e.reason ?? '').trim() === reason)
   const ids = String(f.eventId ?? '').split(/[,\s]+/).filter(Boolean).map(Number)
   if (ids.length) tests.push((e) => ids.includes(e.eventId))
   for (const k of ['account', 'ip']) {

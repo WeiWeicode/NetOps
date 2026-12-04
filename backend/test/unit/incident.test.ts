@@ -11,7 +11,7 @@ import { buildApp } from '../../src/app.js';
 import { loadConfig } from '../../src/config.js';
 import { AppError } from '../../src/errors.js';
 import type { IncidentDetail, IncidentStore } from '../../src/infra/db/incidents.js';
-import { isValidTransition } from '../../src/modules/incident/service.js';
+import { isValidTransition, validateEvidenceLink } from '../../src/modules/incident/service.js';
 import { MAX_EVIDENCE_BYTES, MAX_LOG_SNAPSHOT_ROWS, prepareEvidencePayload } from '../../src/modules/incident/sources.js';
 
 /** 記憶體假 IncidentStore,驗證路由、狀態機、樂觀鎖、證據清理與權限宣告 */
@@ -139,7 +139,7 @@ function createMemoryIncidentStore(): IncidentStore {
       r.version = nextVer();
       return { entry: clone(created), incident: clone(r) };
     },
-    async addEvidence(code, evidence, keys, entry, mergeMeta) {
+    async addEvidence(code, evidence, keys, entry, auditMeta) {
       const r = rows.get(code);
       if (!r) return null;
       const created = {
@@ -158,11 +158,11 @@ function createMemoryIncidentStore(): IncidentStore {
       for (const k of keys) {
         if (!r.keys.some((x) => x.type === k.type && x.value.toLowerCase() === k.value.toLowerCase())) r.keys.push(k);
       }
-      r.sources = mergeMeta.sources;
-      r.occurredFrom = mergeMeta.occurredFrom ? mergeMeta.occurredFrom.toISOString() : null;
-      r.occurredTo = mergeMeta.occurredTo ? mergeMeta.occurredTo.toISOString() : null;
-      r.updatedAt = mergeMeta.updatedAt.toISOString();
-      r.updatedByEmp = mergeMeta.updatedByEmp;
+      r.sources = [...new Set([...r.sources, evidence.source])].sort();
+      if (evidence.eventFrom && (!r.occurredFrom || evidence.eventFrom < r.occurredFrom)) r.occurredFrom = evidence.eventFrom;
+      if (evidence.eventTo && (!r.occurredTo || evidence.eventTo > r.occurredTo)) r.occurredTo = evidence.eventTo;
+      r.updatedAt = auditMeta.updatedAt.toISOString();
+      r.updatedByEmp = auditMeta.updatedByEmp;
       r.version = nextVer();
       r.entries.push({ id: ++enId, at: entry.at.toISOString(), by: entry.by, type: entry.type, text: entry.text, meta: entry.meta });
       return { evidence: clone(created), incident: clone(r) };
@@ -207,13 +207,15 @@ function createMemoryIncidentStore(): IncidentStore {
 }
 
 describe('證據來源白名單與大小上限(IR-1 §3.4)', () => {
-  it('AD 證據絕不存 message 全文,並抽出 account / ip / host keys', () => {
+  it('M2:AD 證據絕不存 message 全文(含 stats / query / 列欄位巢狀繞過),並抽出 account / ip / host keys', () => {
     const res = prepareEvidencePayload({
       source: 'ad',
       kind: 'log',
       data: {
         message: '機密全文不應留存',
         rawMessage: '也不應留存',
+        stats: { total: 5, message: '藏在 stats 的全文', nested: { MESSAGE: '藏在深層的全文', ok: 1 } },
+        query: { account: 'S112009', message: '藏在 query 的全文', raw_message: '也應刪除' },
         events: [
           {
             time: '2026-12-04T01:00:00Z',
@@ -225,21 +227,45 @@ describe('證據來源白名單與大小上限(IR-1 §3.4)', () => {
             reason: '密碼錯誤',
             message: 'An account failed to log on... FULL MESSAGE',
           },
+          {
+            time: '2026-12-04T01:05:00Z',
+            eventId: 4625,
+            account: { message: '藏在列物件裡的全文' },
+          },
         ],
       },
     });
-    assert.equal('message' in res.sanitizedData, false);
-    assert.equal('rawMessage' in res.sanitizedData, false);
+    const dumped = JSON.stringify(res.sanitizedData);
+    assert.equal(dumped.includes('全文'), false, '任何巢狀層級都不應殘留 message 全文');
+    assert.equal(dumped.includes('FULL MESSAGE'), false);
     const ev0 = (res.sanitizedData.events as Record<string, unknown>[])[0]!;
-    assert.equal('message' in ev0, false);
+    const ev1 = (res.sanitizedData.events as Record<string, unknown>[])[1]!;
     assert.equal(ev0.account, 'S112009');
     assert.equal(ev0.dc, 'GSMC-DC1');
+    assert.equal('account' in ev1, false, '列欄位值為物件時應被丟棄');
     assert.deepEqual(res.keys, [
       { type: 'account', value: 'S112009' },
       { type: 'ip', value: '10.10.1.5' },
       { type: 'host', value: 'PC-01' },
     ]);
     assert.equal(res.eventFrom, '2026-12-04T01:00:00.000Z');
+  });
+
+  it('M1:證據 link 只接受站內單一 / 路徑,拒絕 javascript:、//host、https://、反斜線與控制字元', () => {
+    assert.equal(validateEvidenceLink('/firewall/search?ip=203.0.113.5'), '/firewall/search?ip=203.0.113.5');
+    assert.equal(validateEvidenceLink(null), null);
+    for (const bad of ['javascript:alert(1)', '//evil.example/x', 'https://evil.example', '/\\evil', '/path\nnewline']) {
+      assert.throws(() => validateEvidenceLink(bad), (e: unknown) => e instanceof AppError && e.status === 400 && e.code === 'VALIDATION_FAILED', bad);
+    }
+  });
+
+  it('建議 1:PA keysOf 排除內網 dstIp,只保留外部 dstIp 與 srcIp', () => {
+    const res = prepareEvidencePayload({
+      source: 'pa',
+      kind: 'log',
+      data: { srcIp: '203.0.113.5', dstIp: '10.10.130.3' },
+    });
+    assert.deepEqual(res.keys, [{ type: 'ip', value: '203.0.113.5' }]);
   });
 
   it('PA 證據超過 200 筆截斷並標記 truncated + totalCount;未知來源回 400;超過 256 KB 回 413', () => {
@@ -436,5 +462,23 @@ describe('事件處理紀錄 API(IR-1 §3.8)', () => {
 
     const del = await app.inject({ method: 'DELETE', url: '/v1/incidents/INC-2026-0001', headers: { 'x-internal-token': token } });
     assert.equal(del.statusCode, 404);
+
+    // S2:不合法的 evidence.eventFrom、過長 assignee、未知 source 篩選皆回 400
+    const badEvDate = await app.inject({
+      method: 'POST',
+      url: '/v1/incidents',
+      headers: { 'x-internal-token': token },
+      payload: {
+        title: '日期格式錯誤測試',
+        severity: 'low',
+        category: 'other',
+        evidence: [{ source: 'pa', kind: 'ip', summary: 'x', data: { ip: '1.2.3.4' }, eventFrom: 'not-a-date' }],
+      },
+    });
+    assert.equal(badEvDate.statusCode, 400);
+
+    const badSrcFilter = await app.inject({ method: 'GET', url: '/v1/incidents?source=bogus', headers: { 'x-internal-token': token } });
+    assert.equal(badSrcFilter.statusCode, 400);
+    assert.equal(badSrcFilter.json().code, 'NETOPS_INCIDENT_SOURCE_UNKNOWN');
   });
 });

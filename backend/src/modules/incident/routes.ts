@@ -25,8 +25,8 @@ const RES_EVIDENCE = looseObject('{ evidence, incident }');
 
 const incidentRoutes: FastifyPluginAsync<{ svc: IncidentService }> = async (app, { svc }) => {
   const actorOf = (identity: { emp?: string; name?: string } | null): IncidentActor => {
-    const emp = identity?.emp?.trim() ?? '';
-    const name = identity?.name?.trim() ?? '';
+    const emp = (identity?.emp?.trim() ?? '').slice(0, 20);
+    const name = (identity?.name?.trim() ?? '').slice(0, 50);
     if (!emp) throw new AppError(403, 'NETOPS_INCIDENT_AUTHOR_UNKNOWN', '無法識別操作者工號,禁止寫入事件單');
     return { emp, name: name || emp };
   };
@@ -343,7 +343,6 @@ const incidentRoutes: FastifyPluginAsync<{ svc: IncidentService }> = async (app,
           properties: {
             type: { type: 'string' },
             text: { type: 'string' },
-            meta: { type: ['object', 'null'] },
           },
         },
         response: { 201: RES_ENTRY },

@@ -190,7 +190,7 @@ export interface IncidentStore {
     evidence: NewEvidenceInput,
     keys: IncidentKeyItem[],
     entry: NewEntryInput,
-    mergeMeta: { sources: string[]; occurredFrom: Date | null; occurredTo: Date | null; updatedAt: Date; updatedByEmp: string },
+    auditMeta: { updatedAt: Date; updatedByEmp: string },
   ): Promise<{ evidence: IncidentEvidenceRecord; incident: IncidentDetail } | null>;
   timeline(filter: Omit<ListIncidentsFilter, 'page' | 'pageSize'> & { from: Date; to: Date }): Promise<{ items: TimelineItem[]; truncated: boolean }>;
   calendar(month: string): Promise<{ month: string; days: CalendarDay[] }>;
@@ -365,9 +365,11 @@ function buildWhereClause(
     conds.push('i.assignee_emp = @assignee');
   }
   if (filter.q) {
-    req.input('q', sql.NVarChar(220), `%${filter.q}%`);
+    // 跳脫 LIKE 萬用字元(審查建議 2)
+    const escaped = filter.q.replace(/([%_[\]\\])/g, '\\$1');
+    req.input('q', sql.NVarChar(250), `%${escaped}%`);
     conds.push(
-      `(i.title LIKE @q OR i.code LIKE @q OR EXISTS (SELECT 1 FROM [netops].[incident_key] k WHERE k.incident_id = i.id AND k.key_value LIKE @q))`,
+      `(i.title LIKE @q ESCAPE '\\' OR i.code LIKE @q ESCAPE '\\' OR EXISTS (SELECT 1 FROM [netops].[incident_key] k WHERE k.incident_id = i.id AND k.key_value LIKE @q ESCAPE '\\'))`,
     );
   }
   if (filter.from) {
@@ -709,21 +711,34 @@ export function createIncidentDbStore(dbClient: NetOpsDbClient): IncidentStore {
       );
     },
 
-    async addEvidence(code, evidence, keys, entry, mergeMeta) {
+    async addEvidence(code, evidence, keys, entry, auditMeta) {
       return dbClient.withDb(async (_db, pool) =>
         runInTransaction(pool, async (tx) => {
+          // S1:交易內鎖定主表列再合併 sources / occurred_from / occurred_to,避免並行附加證據互蓋
           const cur = await new sql.Request(tx)
             .input('code', sql.VarChar(20), code)
-            .query<{ id: number | string }>(`SELECT id FROM [netops].[incident] WHERE code = @code`);
-          if (!cur.recordset[0]) return null;
-          const dbId = Number(cur.recordset[0].id);
+            .query<{ id: number | string; sources: string; occurred_from: Date | null; occurred_to: Date | null }>(
+              `SELECT id, sources, occurred_from, occurred_to FROM [netops].[incident] WITH (UPDLOCK) WHERE code = @code`,
+            );
+          const row = cur.recordset[0];
+          if (!row) return null;
+          const dbId = Number(row.id);
+
+          const existingSources = row.sources ? row.sources.split(',').filter(Boolean) : [];
+          const mergedSources = [...new Set([...existingSources, evidence.source])].sort();
+          const evFrom = evidence.eventFrom ? new Date(evidence.eventFrom) : null;
+          const evTo = evidence.eventTo ? new Date(evidence.eventTo) : null;
+          const curFrom = row.occurred_from ? new Date(row.occurred_from) : null;
+          const curTo = row.occurred_to ? new Date(row.occurred_to) : null;
+          const mergedFrom = !curFrom ? evFrom : !evFrom ? curFrom : curFrom.getTime() <= evFrom.getTime() ? curFrom : evFrom;
+          const mergedTo = !curTo ? evTo : !evTo ? curTo : curTo.getTime() >= evTo.getTime() ? curTo : evTo;
 
           const ins = await new sql.Request(tx)
             .input('incidentId', sql.BigInt, dbId)
             .input('source', sql.VarChar(20), evidence.source)
             .input('kind', sql.VarChar(20), evidence.kind)
-            .input('eventFrom', sql.DateTime2(3), evidence.eventFrom ? new Date(evidence.eventFrom) : null)
-            .input('eventTo', sql.DateTime2(3), evidence.eventTo ? new Date(evidence.eventTo) : null)
+            .input('eventFrom', sql.DateTime2(3), evFrom)
+            .input('eventTo', sql.DateTime2(3), evTo)
             .input('summary', sql.NVarChar(500), evidence.summary)
             .input('data', sql.NVarChar(sql.MAX), evidence.serializedData)
             .input('link', sql.NVarChar(1000), evidence.link)
@@ -756,11 +771,11 @@ export function createIncidentDbStore(dbClient: NetOpsDbClient): IncidentStore {
 
           await new sql.Request(tx)
             .input('id', sql.BigInt, dbId)
-            .input('sources', sql.VarChar(100), mergeMeta.sources.join(','))
-            .input('occurredFrom', sql.DateTime2(3), mergeMeta.occurredFrom)
-            .input('occurredTo', sql.DateTime2(3), mergeMeta.occurredTo)
-            .input('updatedAt', sql.DateTime2(3), mergeMeta.updatedAt)
-            .input('updatedByEmp', sql.NVarChar(20), mergeMeta.updatedByEmp)
+            .input('sources', sql.VarChar(100), mergedSources.join(','))
+            .input('occurredFrom', sql.DateTime2(3), mergedFrom)
+            .input('occurredTo', sql.DateTime2(3), mergedTo)
+            .input('updatedAt', sql.DateTime2(3), auditMeta.updatedAt)
+            .input('updatedByEmp', sql.NVarChar(20), auditMeta.updatedByEmp)
             .query(`
               UPDATE [netops].[incident]
               SET sources = @sources, occurred_from = @occurredFrom, occurred_to = @occurredTo,

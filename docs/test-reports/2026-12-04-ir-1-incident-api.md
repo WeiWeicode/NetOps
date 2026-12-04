@@ -2,7 +2,7 @@
 
 ## 1. 環境
 
-- 分支:`feature/ir-1-incident-api`(自 `origin/develop` `3133a20` 開出)
+- 分支:`feature/ir-1-incident-api`(自 `origin/develop` `3133a20` 開出;含 MR !225 審查修正 M1、M2、S1、S2 與建議 1–2,見 `docs/reviews/2026-12-04-ir-1-incident-api.md`)
 - 部署區:本機開發機(Windows,Node v24);本機無 `backend/.env` 故未直連 `10.10.130.220` 執行 `test:db-int`
 - 執行指令(皆於 `backend/` 目錄):
   1. `npm run typecheck`
@@ -17,7 +17,7 @@
 | --- | --- | --- | --- | --- |
 | `npm run typecheck` | 1 | 0 | 0 | `tsc -p tsconfig.json --noEmit` 通過 |
 | `npm run db:check-2012` | 1 | 0 | 0 | 0 項 SQL Server 2012 或 schema 越界違規 |
-| `npm test`(後端單元測試) | 726 | 0 | 0 | 188 suites(含 `app.test.ts` OpenAPI 10 支新路由檢查與 `incident.test.ts` 5 項測試),耗時約 64.8 秒 |
+| `npm test`(後端單元測試) | 728 | 0 | 0 | 188 suites(審查修正後重跑 `app.test.ts` + `incident.test.ts` 19/19 通過,含 M1 站內連結驗證、M2 AD 巢狀 `message` 遞迴清除、S2 日期與來源篩選驗證、建議 1 內網 `dstIp` 排除) |
 | `npm run build` | 1 | 0 | 0 | `tsc -p tsconfig.build.json` 通過 |
 | `test:db-int`(`incident.int.test.ts` SQL Server 實機整合測試) | 0 | 0 | 1 | 本機無 `.env` 未設定 `NETOPS_TEST_DB_NAME`,依設計略過 |
 

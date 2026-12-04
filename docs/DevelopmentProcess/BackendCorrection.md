@@ -2,9 +2,9 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
-## 2026-12-04 事件處理紀錄與管理報告 IR-1:事件單後端 API、來源擴充介面與 SQL Server 儲存層
-- 工作項目:IR-1(`docs/INCIDENT-REPORT-PLAN.md` §3.3–§3.8、§6;`docs/API.md` §15)
-- 內容:新增 `backend/src/infra/db/incidents.ts`(事件單全部 SQL / 交易封裝於 `infra/db/`,含 `UPDLOCK + HOLDLOCK` 年度取號、`ROWVERSION` 樂觀鎖、日曆 `daily_metric` 缺資料回 `null`)、`backend/src/modules/incident/{sources,service,routes}.ts`(PA / AD `IncidentSource` 擴充介面、AD 絕不存 `message` 全文、log 上限 200 筆、單筆上限 256 KB 回 413、狀態機轉換與 10 支 `/v1/incidents*` API,每支具 `operationId`/`summary`/`description`/`x-permission`/`x-gherkin`,不提供 DELETE API);`openapi.ts` 宣告 `netops.incident.read` / `netops.incident.write`;新增單元測試 `test/unit/incident.test.ts` 與整合測試 `test/integration/incident.int.test.ts`(只允許 `giganexus_gw_poc_test`)。另配合開啟 Gateway MR !40 於 `giga-api-gateway-bff/docs/DATABASE.md` 登記 schema `netops`。
+## 2026-12-04 事件處理紀錄與管理報告 IR-1:事件單後端 API、來源擴充介面與 SQL Server 儲存層(含 MR !225 審查修正)
+- 工作項目:IR-1(`docs/INCIDENT-REPORT-PLAN.md` §3.3–§3.8、§6;`docs/API.md` §15;審查紀錄 `docs/reviews/2026-12-04-ir-1-incident-api.md`)
+- 內容:新增 `backend/src/infra/db/incidents.ts`(事件單全部 SQL / 交易封裝於 `infra/db/`,含 `UPDLOCK + HOLDLOCK` 年度取號、`ROWVERSION` 樂觀鎖、`addEvidence` 交易內 `WITH (UPDLOCK)` 鎖列合併 `sources` / 發生期間 S1、`q` 搜尋跳脫 LIKE 萬用字元、日曆 `daily_metric` 缺資料回 `null`)、`backend/src/modules/incident/{sources,service,routes}.ts`(PA / AD `IncidentSource` 擴充介面、M2 遞迴清理 `query`/`stats` 與列基本型別防 AD `message` 巢狀繞過、M1 證據 `link` 僅限站內單一 `/` 路徑、S2 `eventFrom/eventTo` / `assignee` / `actor` / `source` 篩選驗證與移除前端 `entries.meta`、PA `keysOf` 排除內網 `dstIp`、log 上限 200 筆、單筆上限 256 KB 回 413、狀態機轉換與 10 支 `/v1/incidents*` API);`openapi.ts` 宣告 `netops.incident.read` / `netops.incident.write`;新增單元測試 `test/unit/incident.test.ts` 與整合測試 `test/integration/incident.int.test.ts`(只允許 `giganexus_gw_poc_test`)。另配合開啟 Gateway MR !40(已審過)。
 - 檔案:`backend/src/infra/db/{incidents,index}.ts`、`backend/src/modules/incident/{sources,service,routes}.ts`、`backend/src/{openapi,app}.ts`、`backend/package.json`、`backend/test/{unit/incident.test.ts,integration/incident.int.test.ts}`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-1-incident-api.md`
 - 驗證:`npm run typecheck`、`npm run db:check-2012`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-1-incident-api.md`
 

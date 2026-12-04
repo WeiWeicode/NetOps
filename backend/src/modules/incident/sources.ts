@@ -40,6 +40,7 @@ export type IncidentKeyType = (typeof INCIDENT_KEY_TYPES)[number];
 
 export const MAX_LOG_SNAPSHOT_ROWS = 200;
 export const MAX_EVIDENCE_BYTES = 256 * 1024;
+const MAX_NESTED_DEPTH = 3;
 
 export interface IncidentKeyItem {
   type: IncidentKeyType;
@@ -50,7 +51,7 @@ export interface IncidentSource {
   code: string;
   label: string;
   kinds: readonly string[];
-  /** 白名單欄位、去掉不該存的欄位(例 AD message 全文)與超過 200 筆的 log */
+  /** 白名單欄位、去掉不該存的欄位(例 AD message 全文,含巢狀物件)與超過 200 筆的 log */
   sanitize(kind: string, data: unknown): Record<string, unknown>;
   /** 抽出用於「同來源未結案事件單」比對的關鍵對象 */
   keysOf(kind: string, data: unknown): IncidentKeyItem[];
@@ -62,11 +63,58 @@ function asObj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
-function pickAllowed(src: Record<string, unknown>, allowed: ReadonlySet<string>): Record<string, unknown> {
+function isPrimitive(v: unknown): v is string | number | boolean | null {
+  return v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+}
+
+/** 禁止出現在任何巢狀層級的欄位名稱(M2:防 AD message 全文繞過白名單) */
+const FORBIDDEN_NESTED_KEY = /(?:^|_)message$|^raw(?:message)?$|^fullmessage$|^xml$/i;
+
+/** 遞迴清理 query / stats 等巢狀物件:只保留基本型別、限制深度、一律刪除 message 類欄位 */
+function sanitizeNested(val: unknown, depth = 0): unknown {
+  if (isPrimitive(val)) return val;
+  if (depth >= MAX_NESTED_DEPTH) return undefined;
+  if (Array.isArray(val)) {
+    const out: unknown[] = [];
+    for (const item of val) {
+      const cleaned = sanitizeNested(item, depth + 1);
+      if (cleaned !== undefined) out.push(cleaned);
+    }
+    return out;
+  }
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (FORBIDDEN_NESTED_KEY.test(k) || v === undefined) continue;
+      const cleaned = sanitizeNested(v, depth + 1);
+      if (cleaned !== undefined) out[k] = cleaned;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+/** 列(logs / events)內欄位只接受基本型別(string / number / boolean / null),物件或陣列一律丟棄(M2) */
+function pickAllowedPrimitives(src: Record<string, unknown>, allowed: ReadonlySet<string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (!allowed.has(k) || !isPrimitive(v)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/** 頂層欄位:query / stats 走遞迴清理(刪除 message、限深度),其餘只接受基本型別 */
+function pickTopAllowed(src: Record<string, unknown>, allowed: ReadonlySet<string>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(src)) {
     if (!allowed.has(k) || v === undefined) continue;
-    out[k] = v;
+    if (k === 'query' || k === 'stats') {
+      const cleaned = sanitizeNested(v, 0);
+      if (cleaned !== undefined) out[k] = cleaned;
+    } else if (isPrimitive(v)) {
+      out[k] = v;
+    }
   }
   return out;
 }
@@ -110,6 +158,19 @@ function dedupeKeys(items: IncidentKeyItem[]): IncidentKeyItem[] {
 
 function strVal(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
+
+/** 判斷是否為內網 / 本機保留 IPv4(審查建議 1:dst 為內部伺服器時不列入 key,避免 open-by-key 誤聚) */
+function isPrivateIpv4(ip: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a === 10 || a === 127) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
 }
 
 // ===== PA-560 白名單(§3.4)=====
@@ -170,12 +231,12 @@ function sanitizeList(
   rowAllowed: ReadonlySet<string>,
   topAllowed: ReadonlySet<string>,
 ): Record<string, unknown> {
-  const out = pickAllowed(raw, topAllowed);
+  const out = pickTopAllowed(raw, topAllowed);
   const arr = raw[listKey];
   if (Array.isArray(arr)) {
     const totalCount = typeof raw.totalCount === 'number' && raw.totalCount >= arr.length ? raw.totalCount : arr.length;
     const truncated = arr.length > MAX_LOG_SNAPSHOT_ROWS || raw.truncated === true;
-    out[listKey] = arr.slice(0, MAX_LOG_SNAPSHOT_ROWS).map((row) => pickAllowed(asObj(row), rowAllowed));
+    out[listKey] = arr.slice(0, MAX_LOG_SNAPSHOT_ROWS).map((row) => pickAllowedPrimitives(asObj(row), rowAllowed));
     out.totalCount = totalCount;
     if (truncated) out.truncated = true;
   }
@@ -195,9 +256,14 @@ const paSource: IncidentSource = {
     const all = [o, ...rows];
     const keys: IncidentKeyItem[] = [];
     for (const r of all) {
-      for (const f of ['ip', 'src', 'srcIp', 'dst', 'dstIp'] as const) {
+      for (const f of ['ip', 'src', 'srcIp'] as const) {
         const v = strVal(r[f]);
         if (v) keys.push({ type: 'ip', value: v });
+      }
+      // 審查建議 1:dst / dstIp 只在外部 IP 時納入 key,避免內部伺服器(DC / 檔案伺服器)造成 open-by-key 誤判
+      for (const f of ['dst', 'dstIp'] as const) {
+        const v = strVal(r[f]);
+        if (v && !isPrivateIpv4(v)) keys.push({ type: 'ip', value: v });
       }
       for (const f of ['threat', 'threatName'] as const) {
         const v = strVal(r[f]);
@@ -213,7 +279,7 @@ const paSource: IncidentSource = {
   },
 };
 
-// ===== AD 網域白名單(§3.4:絕不存 message 全文)=====
+// ===== AD 網域白名單(§3.4:絕不存 message 全文,含巢狀物件)=====
 const AD_ROW_FIELDS = new Set([
   'time',
   'eventId',

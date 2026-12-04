@@ -24,6 +24,7 @@ import {
   INCIDENT_ROOT_CAUSES,
   INCIDENT_SEVERITIES,
   INCIDENT_STATUSES,
+  listIncidentSources,
   prepareEvidencePayload,
   type IncidentCategory,
   type IncidentEntryType,
@@ -46,9 +47,42 @@ const MAX_TITLE_LEN = 100;
 const MAX_TEXT_LEN = 2000;
 const MAX_SUMMARY_LEN = 500;
 const MAX_LINK_LEN = 1000;
+const MAX_EMP_LEN = 20;
+const MAX_NAME_LEN = 50;
 
 export function isValidTransition(from: IncidentStatus, to: IncidentStatus): boolean {
   return ALLOWED_TRANSITIONS[from].includes(to);
+}
+
+/** M1:證據 link 只接受 NetOps 站內 SPA 路徑(單一 / 開頭,不可含 ://、\ 或控制字元,防 XSS / 外部轉址) */
+export function validateEvidenceLink(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const link = String(raw).trim();
+  if (!link) return null;
+  if (link.length > MAX_LINK_LEN) {
+    throw new AppError(400, 'VALIDATION_FAILED', `證據連結最長 ${MAX_LINK_LEN} 字`);
+  }
+  if (!link.startsWith('/') || link.startsWith('//') || link.includes('://') || link.includes('\\') || /[\x00-\x1f\x7f]/.test(link)) {
+    throw new AppError(400, 'VALIDATION_FAILED', '證據連結只接受站內路徑(須以單一 / 開頭,不可含協定、反斜線或控制字元)');
+  }
+  return link;
+}
+
+function validateAssignee(raw: IncidentActor | null | undefined): IncidentActor | null {
+  if (!raw || !raw.emp?.trim()) return null;
+  const emp = raw.emp.trim();
+  const name = (raw.name ?? '').trim();
+  if (emp.length > MAX_EMP_LEN) throw new AppError(400, 'VALIDATION_FAILED', `assignee.emp 最長 ${MAX_EMP_LEN} 字`);
+  if (name.length > MAX_NAME_LEN) throw new AppError(400, 'VALIDATION_FAILED', `assignee.name 最長 ${MAX_NAME_LEN} 字`);
+  return { emp, name };
+}
+
+function validateSourceFilter(raw: string | undefined): string | undefined {
+  const s = raw?.trim();
+  if (!s) return undefined;
+  const valid = listIncidentSources().map((x) => x.code);
+  if (!valid.includes(s)) throw new AppError(400, 'NETOPS_INCIDENT_SOURCE_UNKNOWN', `不支援的事件來源:${s}`);
+  return s;
 }
 
 function assertIn<T extends string>(val: unknown, list: readonly T[], field: string): T {
@@ -135,7 +169,6 @@ export interface UpdateIncidentRequest {
 export interface AddEntryRequest {
   type: 'note' | 'action';
   text: string;
-  meta?: Record<string, unknown> | null;
 }
 
 export interface IncidentService {
@@ -195,16 +228,18 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
     if (!summary || summary.length > MAX_SUMMARY_LEN) {
       throw new AppError(400, 'VALIDATION_FAILED', `證據摘要必填且最長 ${MAX_SUMMARY_LEN} 字`);
     }
-    const link = raw.link ? String(raw.link).trim() : null;
-    if (link && link.length > MAX_LINK_LEN) {
-      throw new AppError(400, 'VALIDATION_FAILED', `證據連結最長 ${MAX_LINK_LEN} 字`);
+    const link = validateEvidenceLink(raw.link);
+    const parsedFrom = parseDateOpt(raw.eventFrom, 'evidence.eventFrom');
+    const parsedTo = parseDateOpt(raw.eventTo, 'evidence.eventTo');
+    if (parsedFrom && parsedTo && parsedTo.getTime() < parsedFrom.getTime()) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'evidence.eventTo 不可早於 evidence.eventFrom');
     }
     const prepared = prepareEvidencePayload({
       source: raw.source,
       kind: raw.kind,
       data: raw.data,
-      eventFrom: raw.eventFrom ?? null,
-      eventTo: raw.eventTo ?? null,
+      eventFrom: parsedFrom ? parsedFrom.toISOString() : null,
+      eventTo: parsedTo ? parsedTo.toISOString() : null,
     });
     return {
       dbInput: {
@@ -231,7 +266,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
         status: q.status ? assertIn(q.status, INCIDENT_STATUSES, 'status') : undefined,
         severity: q.severity ? assertIn(q.severity, INCIDENT_SEVERITIES, 'severity') : undefined,
         category: q.category ? assertIn(q.category, INCIDENT_CATEGORIES, 'category') : undefined,
-        source: q.source?.trim() || undefined,
+        source: validateSourceFilter(q.source),
         assignee: q.assignee?.trim() || undefined,
         q: q.q?.trim() || undefined,
         from: parseDateOpt(q.from, 'from') ?? undefined,
@@ -268,7 +303,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
         status: q.status ? assertIn(q.status, INCIDENT_STATUSES, 'status') : undefined,
         severity: q.severity ? assertIn(q.severity, INCIDENT_SEVERITIES, 'severity') : undefined,
         category: q.category ? assertIn(q.category, INCIDENT_CATEGORIES, 'category') : undefined,
-        source: q.source?.trim() || undefined,
+        source: validateSourceFilter(q.source),
         assignee: q.assignee?.trim() || undefined,
         q: q.q?.trim() || undefined,
       });
@@ -361,7 +396,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
         keys: dedupeKeys(allKeys),
         occurredFrom,
         occurredTo,
-        assignee: body.assignee?.emp ? { emp: body.assignee.emp.trim(), name: (body.assignee.name ?? '').trim() } : null,
+        assignee: validateAssignee(body.assignee),
         openedAt: now,
         openedBy: actor,
         evidence: evInputs,
@@ -399,7 +434,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
       }
 
       if (body.assignee !== undefined) {
-        const nextAssignee = body.assignee?.emp ? { emp: body.assignee.emp.trim(), name: (body.assignee.name ?? '').trim() } : null;
+        const nextAssignee = validateAssignee(body.assignee);
         if ((current.assignee?.emp ?? null) !== (nextAssignee?.emp ?? null)) {
           patch.assignee = nextAssignee;
           autoEntries.push({
@@ -503,20 +538,15 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
               },
             }
           : undefined;
-      const res = await store.addEntry(code, { at: now, by: actor, type, text, meta: body.meta ?? null }, autoInvestigate);
+      const res = await store.addEntry(code, { at: now, by: actor, type, text, meta: null }, autoInvestigate);
       if (!res) throw new AppError(404, 'NETOPS_INCIDENT_NOT_FOUND', `找不到事件單:${code}`);
       return { entry: res.entry, incident: stripDbId(res.incident) as IncidentDetail };
     },
 
     async addEvidence(actor, code, body) {
       const store = requireStore();
-      const current = await store.getByCode(code);
-      if (!current) throw new AppError(404, 'NETOPS_INCIDENT_NOT_FOUND', `找不到事件單:${code}`);
       const now = nowFn();
       const { dbInput, keys } = validateEvidence(actor, body, now);
-      const mergedSources = [...new Set([...current.sources, dbInput.source])].sort();
-      const mergedFrom = minDate(current.occurredFrom ? new Date(current.occurredFrom) : null, dbInput.eventFrom ? new Date(dbInput.eventFrom) : null);
-      const mergedTo = maxDate(current.occurredTo ? new Date(current.occurredTo) : null, dbInput.eventTo ? new Date(dbInput.eventTo) : null);
 
       const entry: NewEntryInput = {
         at: now,
@@ -526,9 +556,6 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
         meta: { source: dbInput.source, kind: dbInput.kind },
       };
       const res = await store.addEvidence(code, dbInput, dedupeKeys(keys), entry, {
-        sources: mergedSources,
-        occurredFrom: mergedFrom,
-        occurredTo: mergedTo,
         updatedAt: now,
         updatedByEmp: actor.emp,
       });

@@ -4,6 +4,17 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP DB-1(Drizzle 資料庫存取層與 baseline migration)待審查
+
+- **企劃與架構**:`docs/INCIDENT-REPORT-PLAN.md`(§3.6、§6 DB-1)、`docs/DATABASE.md`、`docs/ARCHITECTURE.md` D51。Gemini 實作、Claude 審查。
+- **已完成**:
+  - DB-0 已合併(!222),需求方已於三個資料庫執行 `01-netops-schema.sql`、`02-netops-tables.sql`,並於主機 2、3 寫入 `netops_db_password`。
+  - DB-1:新增 `backend/src/infra/db/`(Drizzle ORM `1.0.0-rc.4`、`schema.ts` 對齊 `02-netops-tables.sql`、`client.ts` 連線逾時 ≤ 5s / 斷線轉 424 `NETOPS_DB_UNAVAILABLE`、`sql2012-guard.ts`、`migrate.ts` 開發機手動執行不接 CI)、冪等 baseline migration(`20261204023759_init`,含 `netops_app_role` 存在檢查與 `DENY UPDATE, DELETE`)、`db:check-2012` 接進 CI `check:backend`、`docker-compose.yml` 接 `NETOPS_DB_*` 與 `netops_db_password`、單元與整合測試(`db.test.ts`、`db.int.test.ts`)與 `docs/DATABASE.md`。
+- **下一步**:
+  1. 請 Claude 審查 DB-1 MR(敏感變更:DB、部署、CI)。
+  2. MR 合併後,由需求方在開發機依 `docs/DATABASE.md` §0.3 對三個庫執行一次 `npm run db:migrate` 寫入 baseline 紀錄,並可對 `giganexus_gw_poc_test` 跑一次 `npm run test:db-int`。
+  3. 開始 IR-1(事件單後端 API)。
+
 ## 2026-12-04:IR / RP DB-0(SQL Server schema 與帳號腳本)待審查與執行
 
 - **企劃與架構**:`docs/INCIDENT-REPORT-PLAN.md`(§3.6、§6 DB-0)、`docs/ARCHITECTURE.md` D51。Gemini 實作、Claude 審查。

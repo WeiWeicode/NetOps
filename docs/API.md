@@ -1402,5 +1402,15 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | --- | --- | --- | --- | --- |
 | POST | `/api/netops/reports/rollups/backfill` | `netops.report.rollups-backfill` | `netops.report.write` | 啟動每日統計回補工作(202 `{ jobId, from, to, totalDays }`,預設跳過已 `ok` 日期可中斷續跑;`x-audit-level: meta`) |
 | GET | `/api/netops/reports/rollups/status` | `netops.report.rollups-status` | `netops.report.write` | 每日統計涵蓋範圍、缺漏日期、失敗清單與最後錯誤 |
+| GET | `/api/netops/reports` | `netops.report.list` | `netops.report.read` | 已發布報告清單(`?type=weekly\|monthly\|quarterly`,僅回 `published`) |
+| GET | `/api/netops/reports/drafts` | `netops.report.list-drafts` | `netops.report.write` | 全部報告清單含草稿(`?type=weekly\|monthly\|quarterly`,網管專用) |
+| GET | `/api/netops/reports/{type}/{periodKey}` | `netops.report.get` | `netops.report.read` | 單份已發布報告(`2026-W49`、`2026-12`、`2026-Q4`),草稿一律回 404 |
+| GET | `/api/netops/reports/{type}/{periodKey}/draft` | `netops.report.get-draft` | `netops.report.write` | 單份報告含草稿(網管編輯與預覽用) |
+| POST | `/api/netops/reports/{type}/{periodKey}/regenerate` | `netops.report.regenerate` | `netops.report.write` | 產生或重新產生草稿(期間未結束回 400、已發布回 409;`x-audit-level: meta`) |
+| PATCH | `/api/netops/reports/{type}/{periodKey}` | `netops.report.update` | `netops.report.write` | 更新 R8 重點摘要(需帶 `version`,不一致回 409;`x-audit-level: meta`) |
+| POST | `/api/netops/reports/{type}/{periodKey}/publish` | `netops.report.publish` | `netops.report.write` | 發布報告(`x-audit-level: meta`) |
+| POST | `/api/netops/reports/{type}/{periodKey}/unpublish` | `netops.report.unpublish` | `netops.report.write` | 撤回發布(舊版歸檔至 `netops.report_history` 保留最近 5 版;`x-audit-level: meta`) |
+| POST | `/api/netops/reports/{type}/{periodKey}/ai-draft` | `netops.report.ai-draft` | `netops.report.write` | 啟動 AI 擬定 R8 摘要背景工作(202 `{ jobId }`,經 `infra/llm` 僅送統計數字,完成後於 `/reports/jobs/{id}` 取 `{ draft }`;`x-audit-level: meta`) |
+| GET | `/api/netops/reports/jobs/{id}` | `netops.report.job-get` | `netops.report.write` | 查詢每日統計回補或 AI 擬稿工作狀態與結果(僅建立者本人可查,D6) |
 
-- **錯誤代碼**:400 `NETOPS_REPORT_PERIOD_INVALID`、`VALIDATION_FAILED`;403 `NETOPS_JOB_OWNER_UNKNOWN`;424 `NETOPS_DB_UNAVAILABLE`。
+- **錯誤代碼**:400 `NETOPS_REPORT_PERIOD_INVALID`、`VALIDATION_FAILED`;403 `NETOPS_JOB_OWNER_UNKNOWN`、`NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_REPORT_NOT_FOUND`;409 `NETOPS_REPORT_PUBLISHED`、`NETOPS_REPORT_VERSION_CONFLICT`、`NETOPS_AI_DISABLED`;424 `NETOPS_DB_UNAVAILABLE`。

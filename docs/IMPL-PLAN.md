@@ -32,7 +32,7 @@
 | AD-5 | V-d 偵測規則 8 / 9 / 10 | **等 V-c 完成**(`AD-AGENT-PLAN.md` §6.3);正式區上架在 AD-2 實測後 |
 | V-d | AD:AD 事件進 ClickHouse、AD 指標與圖表、規則 8–9 | **拆為 AD-1 ~ AD-6**(見上;原 V-d 的指標與圖表屬 AD-4,規則屬 AD-5) |
 | AC1–AC7 | AI 改用 ClickHouse、PA 頁面新增 AI 功能、IP 對照表(IP 自動帶出名稱) | **規劃(2026-11-13,需求方已決定範圍)**;AC1 可先開工(D44、D45) |
-| IR / RP(DB-0 ~ RP-4) | 事件處理紀錄(IR:事件單、處理時間軸、甘特圖 / 日曆、各頁標記)與管理報告(RP:每日統計、週 / 月 / 季報、AI 擬稿、列印),寫 SQL Server schema `netops`(`docs/INCIDENT-REPORT-PLAN.md`、`docs/DATABASE.md`、ARCHITECTURE D51) | **DB-0、DB-1、IR-1、IR-2(!226)完成並合併;IR-3(!227)、IR-4(!228)、IR-5(!229)、RP-1 完成待 Claude 統一審查**;RP-2 ~ RP-4 接續實作 |
+| IR / RP(DB-0 ~ RP-4) | 事件處理紀錄(IR:事件單、處理時間軸、甘特圖 / 日曆、各頁標記)與管理報告(RP:每日統計、週 / 月 / 季報、AI 擬稿、列印),寫 SQL Server schema `netops`(`docs/INCIDENT-REPORT-PLAN.md`、`docs/DATABASE.md`、ARCHITECTURE D51) | **DB-0、DB-1、IR-1、IR-2(!226)完成並合併;IR-3(!227)、IR-4(!228)、IR-5(!229)、RP-1(!230)、RP-2 完成待 Claude 統一審查**;RP-3 ~ RP-4 接續實作 |
 | ~~後續~~ | ~~服務寫入資料庫~~ | 取消(D20;PA log 改寫 ClickHouse 見 C0–C6,D27) |
 | ~~後續~~ | ~~接入 AI 中控台~~ | 取消(D17 → D23) |
 

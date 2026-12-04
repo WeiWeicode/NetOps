@@ -5,6 +5,8 @@ import { AppError } from '../../errors.js';
 import type { DailyMetricStore } from '../../infra/db/daily-metrics.js';
 import type { IncidentStore } from '../../infra/db/incidents.js';
 import type { ReportRecord, ReportStore, ReportSummaryItem } from '../../infra/db/reports.js';
+import type { JobRunner } from '../../infra/jobs/index.js';
+import type { Llm } from '../../infra/llm/index.js';
 import { buildAiDraftPrompt, composeReportContent, type ReportContent } from './composer.js';
 import { isPeriodEnded, latestCompletedPeriodKey, parsePeriod, REPORT_TYPES, type ReportType } from './period.js';
 
@@ -12,13 +14,15 @@ const TAIPEI_OFFSET_MS = 8 * 3_600_000;
 const MAX_SUMMARY_LEN = 2000;
 
 export interface ReportService {
-  list(opts: { type?: string; canWrite: boolean }): Promise<{ items: ReportSummaryItem[] }>;
-  get(type: string, periodKey: string, opts: { canWrite: boolean }): Promise<ReportRecord>;
+  listPublished(type?: string): Promise<{ items: ReportSummaryItem[] }>;
+  listDrafts(type?: string): Promise<{ items: ReportSummaryItem[] }>;
+  getPublished(type: string, periodKey: string): Promise<ReportRecord>;
+  getDraft(type: string, periodKey: string): Promise<ReportRecord>;
   regenerate(type: string, periodKey: string): Promise<ReportRecord>;
   updateSummary(type: string, periodKey: string, body: { version?: string; summary?: string | null }): Promise<ReportRecord>;
   publish(type: string, periodKey: string, actor: { emp: string; name: string }): Promise<ReportRecord>;
   unpublish(type: string, periodKey: string): Promise<ReportRecord>;
-  aiDraft(type: string, periodKey: string): Promise<{ draft: string }>;
+  startAiDraftJob(owner: string, type: string, periodKey: string): Promise<{ jobId: string }>;
   start(): void;
   stop(): void;
 }
@@ -34,13 +38,12 @@ export function createReportService(deps: {
   reportStore: ReportStore | null;
   dailyStore: DailyMetricStore | null;
   incidentStore: IncidentStore | null;
-  llm?: { url: string; model: string; apiKey: string; timeoutMs: number };
-  fetchImpl?: typeof fetch;
+  llm?: Llm | null;
+  jobs: JobRunner;
   now?: () => Date;
   scheduleEnabled?: boolean;
 }): ReportService {
   const nowFn = deps.now ?? (() => new Date());
-  const fetchFn = deps.fetchImpl ?? fetch;
   let timer: ReturnType<typeof setInterval> | null = null;
   let lastAutoRunKey = '';
 
@@ -119,19 +122,37 @@ export function createReportService(deps: {
   }
 
   return {
-    async list({ type, canWrite }) {
+    async listPublished(type) {
       const { reportStore } = requireStores();
       const validType = type ? assertReportType(type) : undefined;
-      const items = await reportStore.list({ type: validType, includeDrafts: canWrite });
+      const items = await reportStore.list({ type: validType, includeDrafts: false });
       return { items };
     },
 
-    async get(typeRaw, periodKey, { canWrite }) {
+    async listDrafts(type) {
+      const { reportStore } = requireStores();
+      const validType = type ? assertReportType(type) : undefined;
+      const items = await reportStore.list({ type: validType, includeDrafts: true });
+      return { items };
+    },
+
+    async getPublished(typeRaw, periodKey) {
       const { reportStore } = requireStores();
       const type = assertReportType(typeRaw);
       parsePeriod(type, periodKey);
       const rec = await reportStore.get(type, periodKey);
-      if (!rec || (!canWrite && rec.status !== 'published')) {
+      if (!rec || rec.status !== 'published') {
+        throw new AppError(404, 'NETOPS_REPORT_NOT_FOUND', `找不到已發布報告:${type}/${periodKey}`);
+      }
+      return rec;
+    },
+
+    async getDraft(typeRaw, periodKey) {
+      const { reportStore } = requireStores();
+      const type = assertReportType(typeRaw);
+      parsePeriod(type, periodKey);
+      const rec = await reportStore.get(type, periodKey);
+      if (!rec) {
         throw new AppError(404, 'NETOPS_REPORT_NOT_FOUND', `找不到報告:${type}/${periodKey}`);
       }
       return rec;
@@ -173,35 +194,34 @@ export function createReportService(deps: {
       return updated;
     },
 
-    async aiDraft(typeRaw, periodKey) {
+    async startAiDraftJob(owner, typeRaw, periodKey) {
       const { reportStore } = requireStores();
       const type = assertReportType(typeRaw);
       parsePeriod(type, periodKey);
-      if (!deps.llm?.url) {
+      const llm = deps.llm;
+      if (!llm) {
         throw new AppError(409, 'NETOPS_AI_DISABLED', '未設定內部 AI 服務位址(LLM_URL)');
       }
       const rec = await reportStore.get(type, periodKey);
       if (!rec) throw new AppError(404, 'NETOPS_REPORT_NOT_FOUND', `找不到報告:${type}/${periodKey}`);
       const prompt = buildAiDraftPrompt(rec.content as ReportContent);
-      const base = deps.llm.url.replace(/\/+$/, '');
-      const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
-      const headers: Record<string, string> = { 'content-type': 'application/json' };
-      if (deps.llm.apiKey) headers.authorization = `Bearer ${deps.llm.apiKey}`;
-      const res = await fetchFn(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: deps.llm.model,
-          messages: [{ role: 'user', content: prompt }],
-          temperature: 0.2,
-          max_tokens: 600,
-        }),
-        signal: AbortSignal.timeout(deps.llm.timeoutMs || 30_000),
-      });
-      if (!res.ok) throw new AppError(502, 'NETOPS_AI_UPSTREAM_ERROR', `內部 AI 服務回應錯誤(${res.status})`);
-      const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-      const draft = (data.choices?.[0]?.message?.content ?? '').trim().slice(0, MAX_SUMMARY_LEN);
-      return { draft };
+      const job = deps.jobs.submit(
+        'report-ai-draft',
+        owner,
+        async (ctx) => {
+          ctx.progress({ done: 0, total: 1, message: 'AI 擬稿中…' });
+          const raw = await llm.chatOnce({
+            messages: [{ role: 'user', content: prompt }],
+            maxTokens: 600,
+            temperature: 0.2,
+            signal: ctx.signal,
+          });
+          ctx.progress({ done: 1, total: 1, message: '完成' });
+          return { draft: raw.trim().slice(0, MAX_SUMMARY_LEN) };
+        },
+        { timeoutMs: 180_000 },
+      );
+      return { jobId: job.id };
     },
 
     start() {

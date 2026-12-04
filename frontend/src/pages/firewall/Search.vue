@@ -33,6 +33,8 @@ import { ipNameOf, ipNameTitle } from '@/composables/ipNames';
 import DateRangeField from '@/components/DateRangeField.vue';
 import PolicyRuleDrawer from '@/components/policies/PolicyRuleDrawer.vue';
 import SignatureDrawer from '@/components/signatures/SignatureDrawer.vue';
+import MarkButton from '@/components/incident/MarkButton.vue';
+import type { MarkEvidenceDraft } from '@/components/incident/MarkDialog.vue';
 import ThreatAiDialog from '@/components/ThreatAiDialog.vue';
 import { usePaSignatureDrawer } from '@/composables/usePaSignatureDrawer';
 import type { UsePaPolicyOptions } from '@/composables/usePaPolicy';
@@ -237,6 +239,43 @@ function explainThreat(row: PaLogRow) {
 }
 
 // ---------- TS-4:威脅名稱點開特徵碼說明抽屜 ----------
+const detailMarkDraft = computed<MarkEvidenceDraft | null>(() => {
+  const row = detail.value;
+  if (!row) return null;
+  const isThreat = result.value?.type === 'THREAT' || Boolean(row.threat);
+  const sev = row.severity === 'critical' || row.severity === 'high' || row.severity === 'medium' || row.severity === 'low' ? row.severity : 'medium';
+  const summary = row.threat
+    ? `PA 威脅 ${row.threat}（${row.src} → ${row.dst}）`
+    : `PA 連線 ${row.src}:${row.sport ?? ''} → ${row.dst}:${row.dport ?? ''}（${row.action}）`;
+  return {
+    source: 'pa',
+    kind: isThreat ? 'threat' : 'log',
+    summary,
+    defaultTitle: summary.slice(0, 100),
+    defaultSeverity: sev,
+    defaultCategory: isThreat ? 'threat' : 'abnormal-traffic',
+    eventFrom: row.time || null,
+    eventTo: row.time || null,
+    link: row.src ? `/firewall/search?src=${encodeURIComponent(row.src)}` : '/firewall/search',
+    lookupKey: row.threat ? { type: 'threat', value: row.threat } : row.src ? { type: 'ip', value: row.src } : null,
+    data: {
+      time: row.time,
+      type: result.value?.type ?? 'TRAFFIC',
+      srcIp: row.src,
+      srcPort: row.sport,
+      dstIp: row.dst,
+      dstPort: row.dport,
+      app: row.app,
+      rule: row.rule,
+      action: row.action,
+      threat: row.threat,
+      severity: row.severity,
+      srcName: row.src ? ipNameOf(row.src) : undefined,
+      dstName: row.dst ? ipNameOf(row.dst) : undefined,
+    },
+  };
+});
+
 const sigDrawer = usePaSignatureDrawer();
 async function openSignature(nameOrId: string) {
   const r = await sigDrawer.show(nameOrId);
@@ -469,6 +508,7 @@ const asRow = (r: unknown) => r as PaLogRow;
         >
           規則內容
         </GButton>
+        <MarkButton v-if="detailMarkDraft" :draft="detailMarkDraft" label="標記為事件" variant="secondary" />
         <GButton v-if="canThreatAi && result?.type === 'THREAT' && detail?.threat" variant="primary" icon="sparkles" @click="detail && explainThreat(detail)">AI 說明這個威脅</GButton>
         <GButton @click="detail = null">關閉</GButton>
       </template>

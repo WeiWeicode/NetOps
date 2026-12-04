@@ -17,6 +17,8 @@ import { useWarroom } from '@/composables/useWarroom';
 import { useWarroomAi } from '@/composables/useWarroomAi';
 import PolicyRuleDrawer from '@/components/policies/PolicyRuleDrawer.vue';
 import SignatureDrawer from '@/components/signatures/SignatureDrawer.vue';
+import MarkButton from '@/components/incident/MarkButton.vue';
+import type { MarkEvidenceDraft } from '@/components/incident/MarkDialog.vue';
 import AiPanel from '@/components/warroom/AiPanel.vue';
 import EventFeed, { readFeedOpen } from '@/components/warroom/EventFeed.vue';
 import LegendPanel, { readLegendOpen } from '@/components/warroom/LegendPanel.vue';
@@ -31,6 +33,38 @@ import { toast } from '@/ui';
 
 const w = useWarroom();
 const a = useWarroomAi();
+const liveMarkDraft = computed<MarkEvidenceDraft>(() => {
+  const focusId = w.focus.value?.id ?? null;
+  const focusedIp = focusId && /^\d{1,3}(\.\d{1,3}){3}$/.test(focusId) ? focusId : null;
+  const nowIso = new Date().toISOString();
+  const summary = focusedIp
+    ? `PA 即時監控聚焦 IP ${focusedIp}（阻擋 ${kpiDeny.value}/分、威脅 ${kpiThreat.value}/5分）`
+    : `PA 即時監控異常快照（阻擋 ${kpiDeny.value}/分、威脅 ${kpiThreat.value}/5分）`;
+  return {
+    source: 'pa',
+    kind: focusedIp ? 'ip' : 'stat',
+    summary,
+    defaultTitle: summary.slice(0, 100),
+    defaultSeverity: 'high',
+    defaultCategory: 'abnormal-traffic',
+    eventFrom: nowIso,
+    eventTo: nowIso,
+    link: focusedIp ? `/firewall/search?src=${encodeURIComponent(focusedIp)}` : '/firewall/live',
+    lookupKey: focusedIp ? { type: 'ip', value: focusedIp } : null,
+    data: {
+      ip: focusedIp ?? undefined,
+      stats: {
+        focus: focusId ?? null,
+        bps: kpiBps.value,
+        sessions: kpiSess.value,
+        cps: kpiCps.value,
+        denyPerMin: kpiDeny.value,
+        threat5m: kpiThreat.value,
+      },
+    },
+  };
+});
+
 const sigDrawer = usePaSignatureDrawer();
 
 async function openSignature(nameOrId: string) {
@@ -161,6 +195,7 @@ const kpiCpu = computed(() => {
         <GIcon name="search" :size="13" />
         Log 明細查詢
       </RouterLink>
+      <MarkButton :draft="liveMarkDraft" label="標記事件" variant="secondary" />
 
       <GSegmented v-model="w.direction.value" class="wr-dir" size="sm" :options="DIRECTION_OPTIONS" aria-label="進出方向篩選" />
 

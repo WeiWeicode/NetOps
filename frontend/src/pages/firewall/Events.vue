@@ -22,6 +22,8 @@ import { askLink } from '@/composables/aiChat';
 import type { ExplainEventType, ExplainInput, ExplainMeta } from '@/api/ai';
 import AiExplainPanel from '@/components/AiExplainPanel.vue';
 import SignatureDrawer from '@/components/signatures/SignatureDrawer.vue';
+import MarkButton from '@/components/incident/MarkButton.vue';
+import type { MarkEvidenceDraft } from '@/components/incident/MarkDialog.vue';
 import { EVENT_TYPE_LABELS } from '@/composables/useAiExplain';
 import { usePaSignatureDrawer } from '@/composables/usePaSignatureDrawer';
 import { toast } from '@/ui';
@@ -152,6 +154,38 @@ const IP = /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1
 const canAsk = computed(() => can(UI.paAskUse));
 const hasIp = (key: string) => canAsk.value && IP.test(key);
 /** TS-4:威脅類型排行點威脅名稱開啟特徵碼說明抽屜(安全事件 › 威脅 name / highName) */
+const eventMarkDraft = computed<MarkEvidenceDraft | null>(() => {
+  if (!data.value) return null;
+  const topThreat = tops.value.find((t) => isThreatNameList(t.key))?.items[0];
+  const label = data.value.label || type.value || '安全事件';
+  const summary = topThreat
+    ? `PA ${label}：${topThreat.key}（${fmtNum(topThreat.n)} 次，共 ${fmtNum(data.value.rows)} 筆）`
+    : `PA ${label}（${range.from} ~ ${range.to}，共 ${fmtNum(data.value.rows)} 筆）`;
+  return {
+    source: 'pa',
+    kind: type.value === 'threat' ? 'threat' : 'stat',
+    summary,
+    defaultTitle: summary.slice(0, 100),
+    defaultSeverity: type.value === 'threat' ? 'high' : 'medium',
+    defaultCategory: 'threat',
+    eventFrom: data.value.timeMin || null,
+    eventTo: data.value.timeMax || null,
+    link: `/firewall/events?type=${encodeURIComponent(type.value || 'threat')}`,
+    lookupKey: topThreat ? { type: 'threat', value: topThreat.key } : null,
+    data: {
+      type: type.value,
+      from: range.from,
+      to: range.to,
+      threat: topThreat?.key,
+      count: topThreat?.n,
+      stats: {
+        rows: data.value.rows,
+        topCount: topThreat?.n ?? null,
+      },
+    },
+  };
+});
+
 const sigDrawer = usePaSignatureDrawer();
 const isThreatNameList = (listKey: string) => type.value === 'threat' && (listKey === 'name' || listKey === 'highName');
 const pickableFor = (listKey: string) => (key: string) => (isThreatNameList(listKey) && sigDrawer.linkable(key)) || hasIp(key);
@@ -208,6 +242,7 @@ const typeAria = (t: ExplainEventType) =>
 <template>
   <div class="stack" style="--gap: 16px">
     <Teleport to="#page-actions" defer>
+      <MarkButton v-if="eventMarkDraft" :draft="eventMarkDraft" label="標記為事件" variant="secondary" />
       <GButton icon="refresh" :loading="loading || typesLoading" @click="() => void refresh()">重新整理</GButton>
       <GButton v-if="canAi && types.length" variant="primary" icon="sparkles" :disabled="!aiInput" @click="aiOpen = true">AI 摘要安全事件</GButton>
     </Teleport>

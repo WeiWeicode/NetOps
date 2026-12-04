@@ -4,6 +4,13 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP IR-4(各頁標記入口)完成待統一審查
+
+- **已完成(IR-4)**:
+  - 共用元件:`frontend/src/components/incident/{MarkButton,MarkDialog}.vue`,依 `netops.incident-page.write` / `netops.incident.write` 控管顯示(無權限不顯示);開啟時依 `lookupKey` 查 `open-by-key` 提示併入既有未結案事件單或另開新單;424 斷線或驗證失敗保留使用者輸入內容;AD 證據防禦性移除 `message`。
+  - 掛載至 PA / AD 各頁(§3.2):`pages/firewall/{Live,Search,Events}.vue`、`components/SliceDrawer.vue`(涵蓋 `firewall/Heatmap.vue` 與 `firewall/Insight.vue`)、`pages/ad/{Search,Insight}.vue`。
+  - 測試:`frontend/test/incidentMark.mount.test.ts`。
+
 ## 2026-12-04:IR / RP IR-3(時間線甘特圖 / 日曆 + 後端 retentionDays)待審查;IR-2(!226)已合併
 
 - **IR-2 合併(2026-12-04)**:MR !226 經 Claude 審查通過(#1549)並合併至 `develop`(`17f3a80`)。

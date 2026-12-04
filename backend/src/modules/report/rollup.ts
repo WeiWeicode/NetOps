@@ -76,11 +76,26 @@ export function createDailyRollupService(deps: {
     const skipped: string[] = [];
     const failed: { source: string; error: string }[] = [];
 
+    const now = nowFn();
     for (const src of targets) {
       if (opts?.signal?.aborted) break;
       if (!opts?.force && okSet.has(src.code)) {
         skipped.push(src.code);
         continue;
+      }
+      // !230 M1:依各來源原始資料保留期限制可計算最早日期(TTL - 1 天),超過保留期不寫 0、直接記 failed
+      if (src.retentionDays !== undefined && src.retentionDays > 0) {
+        const earliest = taipeiDateString(now.getTime() - Math.max(0, src.retentionDays - 1) * 86_400_000);
+        if (day < earliest) {
+          const msg = `超過原始資料保留期(僅保留近 ${src.retentionDays} 天,最早可計算 ${earliest})`;
+          failed.push({ source: src.code, error: msg });
+          try {
+            await store.recordFailure(day, src.code, ROLLUP_VERSION, msg, now);
+          } catch {
+            // 資料庫本身失敗時不覆蓋原錯誤
+          }
+          continue;
+        }
       }
       try {
         const payload = await src.rollupDay(day, opts?.signal);
@@ -224,7 +239,17 @@ export function createDailyRollupService(deps: {
       try {
         const cutoff = taipeiDateString(now.getTime() - maxDays * 86_400_000);
         const rows = await deps.store.readStatus(cutoff);
-        const failed = rows.filter((r) => r.status === 'failed');
+        const srcMap = new Map(deps.sources.map((s) => [s.code, s]));
+        const failed = rows.filter((r) => {
+          if (r.status !== 'failed') return false;
+          const s = srcMap.get(r.source);
+          if (!s) return false;
+          if (s.retentionDays !== undefined && s.retentionDays > 0) {
+            const earliest = taipeiDateString(now.getTime() - Math.max(0, s.retentionDays - 1) * 86_400_000);
+            if (r.day < earliest) return false;
+          }
+          return true;
+        });
         for (const f of failed.slice(0, 5)) {
           await runDay(f.day, { sources: [f.source], force: true }).catch(() => undefined);
         }

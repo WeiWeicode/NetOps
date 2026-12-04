@@ -76,13 +76,15 @@ const sliceMarkDraft = computed<MarkEvidenceDraft | null>(() => {
     link: typeof props.slice.searchLink.value === 'string' ? props.slice.searchLink.value : '/firewall/heatmap',
     lookupKey: ip ? { type: 'ip', value: ip } : null,
     data: {
-      start: q.start,
-      end: q.end,
+      from: q.start,
+      to: q.end,
       type: r.type,
       ip: ip || undefined,
-      sessions: r.summary.sessions,
       bytes: r.summary.bytes,
-      deny: r.summary.deny,
+      stats: {
+        sessions: r.summary.sessions,
+        deny: r.summary.deny,
+      },
     },
   };
 });

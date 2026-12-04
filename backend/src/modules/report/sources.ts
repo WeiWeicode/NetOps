@@ -33,6 +33,8 @@ export const TOP_DIMENSIONS = {
 export interface ReportSource {
   code: string;
   label: string;
+  /** 原始資料保留天數(企劃 §4.4、!230 M1):早於 today - (retentionDays - 1) 的日期不計算、不寫 0 */
+  retentionDays?: number;
   rollupDay(day: string, signal?: AbortSignal): Promise<DailyRollupPayload>;
 }
 
@@ -47,10 +49,11 @@ export function taipeiDayBoundsMs(day: string): { fromMs: number; toMs: number }
   return { fromMs, toMs: fromMs + 86_400_000 };
 }
 
-export function createPaReportSource(heatReader: HeatReader): ReportSource {
+export function createPaReportSource(heatReader: HeatReader, retentionDays = 90): ReportSource {
   return {
     code: 'pa',
     label: '防火牆 PA-560',
+    retentionDays,
     async rollupDay(day, signal) {
       const { fromMs, toMs } = taipeiDayBoundsMs(day);
       const rows = await heatReader.heatRows('1d', fromMs, toMs, signal);
@@ -101,10 +104,11 @@ export function createPaReportSource(heatReader: HeatReader): ReportSource {
   };
 }
 
-export function createAdReportSource(adCharts: AdChartReader): ReportSource {
+export function createAdReportSource(adCharts: AdChartReader, retentionDays = 90): ReportSource {
   return {
     code: 'ad',
     label: 'AD 網域',
+    retentionDays,
     async rollupDay(day, signal) {
       const { fromMs, toMs } = taipeiDayBoundsMs(day);
       const [rows, accounts] = await Promise.all([

@@ -297,6 +297,7 @@ const AD_ROW_FIELDS = new Set([
   'computer',
   'dc',
   'dcDomain',
+  'domain',
   'reason',
   'status',
   'subStatus',

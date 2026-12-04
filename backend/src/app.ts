@@ -552,8 +552,8 @@ export async function buildApp(
   const reportSources: ReportSource[] =
     deps.reportSources ??
     [
-      ...(heatReader ? [createPaReportSource(heatReader)] : []),
-      ...(adCharts ? [createAdReportSource(adCharts)] : []),
+      ...(heatReader ? [createPaReportSource(heatReader, config.paTtlDays.threat)] : []),
+      ...(adCharts ? [createAdReportSource(adCharts, config.ad.ttlDays)] : []),
     ];
   const rollupSvc = createDailyRollupService({
     store: dailyMetricStore,

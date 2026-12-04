@@ -302,6 +302,48 @@ describe('證據來源白名單與大小上限(IR-1 §3.4)', () => {
     assert.equal(isValidTransition('resolved', 'open'), false);
     assert.equal(isValidTransition('false-positive', 'investigating'), true);
   });
+
+  it('IR-4 M1:各頁標記 draft 經 prepareEvidencePayload 清理後保留關鍵欄位與 stats / query', () => {
+    const slice = prepareEvidencePayload({
+      source: 'pa',
+      kind: 'slice',
+      data: { from: '2026-12-03T00:00:00Z', to: '2026-12-03T01:00:00Z', type: 'threat', ip: '203.0.113.5', bytes: 1024, stats: { sessions: 50, deny: 12 } },
+    });
+    assert.equal((slice.sanitizedData.stats as Record<string, unknown>).sessions, 50);
+    assert.equal((slice.sanitizedData.stats as Record<string, unknown>).deny, 12);
+    assert.equal(slice.sanitizedData.from, '2026-12-03T00:00:00Z');
+
+    const events = prepareEvidencePayload({
+      source: 'pa',
+      kind: 'threat',
+      data: { type: 'threat', from: '2026-12-01', to: '2026-12-03', threat: 'SQLi', count: 15, stats: { rows: 100, topCount: 15 } },
+    });
+    assert.equal(events.sanitizedData.threat, 'SQLi');
+    assert.equal((events.sanitizedData.stats as Record<string, unknown>).rows, 100);
+
+    const live = prepareEvidencePayload({
+      source: 'pa',
+      kind: 'ip',
+      data: { ip: '203.0.113.5', stats: { focus: '203.0.113.5', bps: '10M', sessions: '120', cps: '5', denyPerMin: '3', threat5m: '1' } },
+    });
+    assert.equal(live.sanitizedData.ip, '203.0.113.5');
+    assert.equal((live.sanitizedData.stats as Record<string, unknown>).denyPerMin, '3');
+
+    const adSearch = prepareEvidencePayload({
+      source: 'ad',
+      kind: 'log',
+      data: { eventId: 4728, account: 'admin', domain: 'GSMC', actor: 'ops', targetAccount: 'bob', group: 'Domain Admins', privileged: true },
+    });
+    assert.equal(adSearch.sanitizedData.domain, 'GSMC');
+    assert.equal(adSearch.sanitizedData.targetAccount, 'bob');
+
+    const adInsight = prepareEvidencePayload({
+      source: 'ad',
+      kind: 'stat',
+      data: { from: '2026-12-01', to: '2026-12-03', query: { includeMachine: false } },
+    });
+    assert.equal((adInsight.sanitizedData.query as Record<string, unknown>).includeMachine, false);
+  });
 });
 
 describe('事件處理紀錄 API(IR-1 §3.8)', () => {

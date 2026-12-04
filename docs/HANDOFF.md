@@ -7,7 +7,7 @@
 ## 2026-12-04:IR / RP DB-0(SQL Server schema 與帳號腳本)待審查與執行
 
 - **企劃與架構**:`docs/INCIDENT-REPORT-PLAN.md`(§3.6、§6 DB-0)、`docs/ARCHITECTURE.md` D51。Gemini 實作、Claude 審查。
-- **已完成(DB-0)**:新增 `deploy/db/01-netops-schema.sql`(SQL Server 2012 RTM 語法、冪等、sqlcmd 變數不寫密碼、`netops_app` / `netops_migrate` 最小權限、對 `incident_entry` / `incident_evidence` 的條件式 `DENY UPDATE, DELETE`)與 `deploy/db/README.md`(需求方執行與驗證說明)。
+- **已完成(DB-0)**:新增 `deploy/db/01-netops-schema.sql`(SQL Server 2012 RTM 語法、冪等、sqlcmd 變數不寫密碼、測試庫 `netops_app` / `netops_migrate` 與正式庫 `netops_prod_app` / `netops_prod_migrate` 強制以 SID 隔離、既有 USER SID 核對、最小權限與對 `incident_entry` / `incident_evidence` 的條件式 `DENY UPDATE, DELETE`)與 `deploy/db/README.md`(需求方分區執行、備份查詢與負向驗證說明);已依 Claude 審查(`docs/reviews/2026-12-04-db-0-netops-schema.md`)完成 M1、S1 與建議 1–5 修正。
 - **下一步**:
   1. 請 Claude 審查 DB-0 MR(敏感變更:資料庫與部署)。
   2. MR 合併後,由需求方本人依 `deploy/db/README.md` 以 `sa` 在 `10.10.130.220` 對 `giganexus_gw_test`、`giganexus_gw_poc_test`、`giganexus_gw` 執行腳本,確認每日備份並回報完成。

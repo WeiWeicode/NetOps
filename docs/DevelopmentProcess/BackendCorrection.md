@@ -2,11 +2,11 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
-## 2026-12-04 事件處理紀錄與管理報告 DB-0:SQL Server schema 與帳號初始化腳本
-- 工作項目:DB-0(`docs/INCIDENT-REPORT-PLAN.md` §3.6、§6;ARCHITECTURE D51)
-- 內容:新增 `deploy/db/01-netops-schema.sql`(建立 schema `netops`、LOGIN / USER `netops_app` / `netops_migrate` 與 `netops_app_role`,只授權 `netops` schema;對 `incident_entry` / `incident_evidence` 採 schema 層級授權 + 條件式 `DENY UPDATE, DELETE` + DB-1 migration 補下 `DENY`;支援 `giganexus_gw` / `giganexus_gw_test` / `giganexus_gw_poc_test`、`sqlcmd` 變數不寫密碼、可重複執行、僅用 SQL Server 2012 語法)與 `deploy/db/README.md`(需求方執行與驗證說明)。
-- 檔案:`deploy/db/01-netops-schema.sql`、`deploy/db/README.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`docs/IMPL-PLAN.md`、`docs/test-reports/2026-12-04-db-0-netops-schema.md`
-- 驗證:SQL Server 2012 靜態語法檢查(`sql2012-guard` 0 違規)與 `backend` `npm test`,詳見 `docs/test-reports/2026-12-04-db-0-netops-schema.md`
+## 2026-12-04 事件處理紀錄與管理報告 DB-0:SQL Server schema 與帳號初始化腳本(含 MR !222 審查修正)
+- 工作項目:DB-0(`docs/INCIDENT-REPORT-PLAN.md` §3.6、§6;ARCHITECTURE D51;審查紀錄 `docs/reviews/2026-12-04-db-0-netops-schema.md`)
+- 內容:新增 `deploy/db/01-netops-schema.sql`(建立 schema `netops`、強制隔離測試庫 `netops_app` / `netops_migrate` 與正式庫 `netops_prod_app` / `netops_prod_migrate`、跨庫 SID 隔離檢查 M1、既有 USER SID 核對 S1、`CHECK_EXPIRATION = OFF`、`ALTER ROLE ... ADD MEMBER`、只授權 `netops` schema;對 `incident_entry` / `incident_evidence` 採 schema 層級授權 + 條件式 `DENY UPDATE, DELETE` + DB-1 migration 補下 `DENY`;支援 `giganexus_gw` / `giganexus_gw_test` / `giganexus_gw_poc_test`、`sqlcmd` 變數不寫密碼、可重複執行、僅用 SQL Server 2012 語法)與 `deploy/db/README.md`(需求方分區執行步驟、`msdb.dbo.backupset` 備份查詢、負向權限驗證清單與 `netops_prod_migrate` 保管規則),並同步更新企劃 §3.6 帳號欄。
+- 檔案:`deploy/db/01-netops-schema.sql`、`deploy/db/README.md`、`docs/INCIDENT-REPORT-PLAN.md`、`docs/reviews/2026-12-04-db-0-netops-schema.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`docs/IMPL-PLAN.md`、`docs/test-reports/2026-12-04-db-0-netops-schema.md`
+- 驗證:SQL Server 2012 靜態語法檢查(`sql2012-guard` 0 違規,M1/S1 修正後重跑通過)與 `backend` `npm test`,詳見 `docs/test-reports/2026-12-04-db-0-netops-schema.md`
 
 ## 2026-12-02 AV 驗收後端修正(AC-01 / 02 / 03 / 06 / 08 / 09 / 11、CR-07)
 - 工作項目:AD-VIZ-PLAN AV 驗收(`docs/reviews/2026-12-02-av-acceptance.md`、`docs/reviews/2026-12-02-av-4-code-review.md` CR-07)

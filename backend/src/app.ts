@@ -83,8 +83,12 @@ import { createSmartItSync } from './modules/ip-names/smartit-sync.js';
 import { createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
 import { createNetOpsDbClient, type NetOpsDbClient } from './infra/db/client.js';
 import { createIncidentDbStore, type IncidentStore } from './infra/db/incidents.js';
+import { createDailyMetricDbStore, type DailyMetricStore } from './infra/db/daily-metrics.js';
 import incidentRoutes from './modules/incident/routes.js';
 import { createIncidentService } from './modules/incident/service.js';
+import { createDailyRollupService } from './modules/report/rollup.js';
+import reportRoutes from './modules/report/routes.js';
+import { createAdReportSource, createPaReportSource, type ReportSource } from './modules/report/sources.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -127,6 +131,10 @@ export async function buildApp(
     db?: NetOpsDbClient | null;
     /** 事件單儲存(IR-1;單元測試可注入假 store,正式執行由 db 建立) */
     incidentStore?: IncidentStore | null;
+    /** 每日統計儲存與來源(RP-1;單元測試可注入假 store / sources) */
+    dailyMetricStore?: DailyMetricStore | null;
+    reportSources?: ReportSource[];
+    reportSchedule?: boolean;
     /** 戰情室的「現在」(測試用) */
     warroomNow?: () => number;
     /** 測試區手動開關可否使用(預設依 GW_ENV:正式區 false) */
@@ -534,5 +542,25 @@ export async function buildApp(
       },
     }),
   });
+  // RP-1:每日統計排程與回補 API(SQL Server netops.daily_*;無 DB 設定時回 424 NETOPS_DB_UNAVAILABLE)
+  const dailyMetricStore =
+    deps.dailyMetricStore !== undefined ? deps.dailyMetricStore : dbClient ? createDailyMetricDbStore(dbClient) : null;
+  const reportSources: ReportSource[] =
+    deps.reportSources ??
+    [
+      ...(heatReader ? [createPaReportSource(heatReader)] : []),
+      ...(adCharts ? [createAdReportSource(adCharts)] : []),
+    ];
+  const rollupSvc = createDailyRollupService({
+    store: dailyMetricStore,
+    sources: reportSources,
+    jobs: app.jobs,
+    log: app.log,
+    maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays),
+    scheduleEnabled: deps.reportSchedule ?? Boolean(dailyMetricStore && reportSources.length),
+  });
+  await app.register(reportRoutes, { rollup: rollupSvc });
+  app.addHook('onReady', async () => rollupSvc.start());
+  app.addHook('onClose', async () => rollupSvc.stop());
   return app;
 }

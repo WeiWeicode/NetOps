@@ -4,6 +4,13 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP RP-1(每日統計排程與回補 API)完成待統一審查
+
+- **已完成(RP-1)**:
+  - `backend/src/infra/db/daily-metrics.ts`:SQL Server 2012 同交易刪除再寫入(冪等)與狀態讀寫。
+  - `backend/src/modules/report/{sources,rollup,routes}.ts`:`ReportSource` 擴充介面(PA 重用 `HeatReader`、AD 重用 `AdChartReader`,確保與儀表板數字一致且 AD 不存帳號名)、台灣時間 03:30 每日排程與每小時失敗重試、可中斷續跑回補工作(`POST /v1/reports/rollups/backfill` 202、`GET /v1/reports/rollups/status`);`openapi.ts` 登記 `netops.report.read` / `netops.report.write`。
+  - 測試:`backend/test/unit/rollup.test.ts` + `openapi.test.ts`。
+
 ## 2026-12-04:IR / RP IR-5(權限 `deploy/gateway-rbac.yaml`)完成待統一審查
 
 - **已完成(IR-5,敏感變更:RBAC)**:`deploy/gateway-rbac.yaml` 依企劃 §5 與 K3 新增群組 `netops.group.ops`(事件與報告)與四個權限節點(`netops.incident-page.read/write`、`netops.report-page.read/manage`),`netops-admin` 賦予全部,`netops-viewer` 僅賦予 `netops.incident-page.read` 與 `netops.report-page.read`(唯讀,主管不另開角色)。

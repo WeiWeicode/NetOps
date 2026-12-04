@@ -1391,3 +1391,16 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 
 - **狀態轉換**(§3.5):`open` → `investigating` / `false-positive`;`investigating` → `resolved`(必填 `resolution` 與 `rootCause`)/ `false-positive`(必填 `resolution`);`resolved` / `false-positive` → `investigating`(重開,必填 `reopenReason`)。
 - **錯誤代碼**:400 `NETOPS_INCIDENT_SOURCE_UNKNOWN`、`VALIDATION_FAILED`;403 `NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_INCIDENT_NOT_FOUND`;409 `NETOPS_INCIDENT_VERSION_CONFLICT`、`NETOPS_INCIDENT_INVALID_TRANSITION`;413 `NETOPS_INCIDENT_TOO_LARGE`;424 `NETOPS_DB_UNAVAILABLE`。
+
+---
+
+## 16. 每日統計與管理報告 — RP-1 / RP-2(INCIDENT-REPORT-PLAN §4.4–§4.6,ARCHITECTURE D51)
+
+每日統計由 `netops-api` 每天台灣時間 03:30 彙整前一天 ClickHouse PA / AD 指標寫入 SQL Server `netops.daily_metric`、`netops.daily_top`、`netops.daily_rollup_status`(只經 `backend/src/infra/db/daily-metrics.ts`);失敗日期每小時自動重試。
+
+| 方法 | 路徑(對外 `/api/netops/*`) | `operationId` | 權限 | 說明 |
+| --- | --- | --- | --- | --- |
+| POST | `/api/netops/reports/rollups/backfill` | `netops.report.rollups-backfill` | `netops.report.write` | 啟動每日統計回補工作(202 `{ jobId, from, to, totalDays }`,預設跳過已 `ok` 日期可中斷續跑;`x-audit-level: meta`) |
+| GET | `/api/netops/reports/rollups/status` | `netops.report.rollups-status` | `netops.report.write` | 每日統計涵蓋範圍、缺漏日期、失敗清單與最後錯誤 |
+
+- **錯誤代碼**:400 `NETOPS_REPORT_PERIOD_INVALID`、`VALIDATION_FAILED`;403 `NETOPS_JOB_OWNER_UNKNOWN`;424 `NETOPS_DB_UNAVAILABLE`。

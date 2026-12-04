@@ -4,6 +4,23 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP IR-1(事件單後端 API)待審查;DB-1 驗收通過
+
+- **企劃與規格**:`docs/INCIDENT-REPORT-PLAN.md`(§3.3–§3.8、§6 IR-1)、`docs/DATABASE.md`、`docs/API.md` §15。Gemini 實作、Claude 審查。
+- **DB-0 / DB-1 驗收紀錄(2026-12-04,需求方開發機)**:
+  - `npm run test:db-int` 對 `giganexus_gw_poc_test` **2/2 通過**(從零建表、baseline 冪等、`gw.*` 被拒、`incident_entry` / `incident_evidence` UPDATE / DELETE 被拒)。
+  - `npm run db:migrate` 對 `giganexus_gw_test` baseline 完成(只寫 `netops.__netops_migrations` 紀錄);正式庫 `giganexus_gw` 的 baseline 等 `develop` → `main` 前再以 `netops_prod_migrate` 執行。
+  - **M1 驗收通過**:測試區 IP 對照表頁「立即比對」正常(`mssql` 11.0.2 / `tedious` 18.6.2 連 SmartIT SQL Server 2019 TLS 正常)。
+  - **DB-0 實機修補紀錄**:DB-0 執行時正式庫 `giganexus_gw` 曾誤用測試帳號,已由需求方改為 `netops_prod_app` / `netops_prod_migrate` 並移除測試帳號;`giganexus_gw_poc_test` 當時漏建 schema 與使用者,已補上。
+  - **跨 repo 登記**:Gateway MR **!40**(`giga-api-gateway-bff` `docs/netops-schema-note` → `develop`)已開啟,於 `giga-api-gateway-bff/docs/DATABASE.md` 註明 schema `netops` 屬 NetOps。
+- **已完成(IR-1)**:
+  - `backend/src/infra/db/incidents.ts`(SQL Server 2012 具名查詢與交易、`UPDLOCK + HOLDLOCK` 並行取號、樂觀鎖 `ROWVERSION`、日曆無統計回 `null`)。
+  - `backend/src/modules/incident/{sources,service,routes}.ts`(PA / AD `IncidentSource` 白名單、AD 絕不存 `message` 全文、256 KB 上限 413、狀態機與 10 支 `/v1/incidents*` API,完整 `operationId`/`x-permission`/`x-gherkin`)。
+  - `backend/src/openapi.ts` 新增 `netops.incident.read` / `netops.incident.write`;`docs/API.md` §8、§15 更新;單元與整合測試(`incident.test.ts`、`incident.int.test.ts`)。
+- **下一步**:
+  1. 請 Claude 審查 IR-1 MR(與 Gateway MR !40)。
+  2. IR-1 合併後,可於開發機跑 `npm run test:db-int` 驗證 10 筆並行取號與實機 API 儲存層,並開始 **IR-2(事件處理頁)**(或與 **RP-1 每日統計** 平行)。
+
 ## 2026-12-04:IR / RP DB-1(Drizzle 資料庫存取層與 baseline migration)待審查
 
 - **企劃與架構**:`docs/INCIDENT-REPORT-PLAN.md`(§3.6、§6 DB-1)、`docs/DATABASE.md`、`docs/ARCHITECTURE.md` D51。Gemini 實作、Claude 審查。

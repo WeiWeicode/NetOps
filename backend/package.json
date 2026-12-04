@@ -17,7 +17,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test --test-timeout=60000 test/unit/*.test.ts",
     "test:int": "tsx --test --test-concurrency=1 test/integration/*.int.test.ts",
-    "test:db-int": "tsx --env-file-if-exists=.env --test --test-concurrency=1 test/integration/db.int.test.ts",
+    "test:db-int": "tsx --env-file-if-exists=.env --test --test-concurrency=1 test/integration/db.int.test.ts test/integration/incident.int.test.ts",
     "db:generate": "drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "tsx --env-file-if-exists=.env src/infra/db/migrate.ts",
     "db:check-2012": "tsx scripts/check-sql2012.ts",

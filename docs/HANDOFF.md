@@ -4,6 +4,14 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP RP-2(管理報告組合、API、AI 擬稿與 04:00 排程)完成待統一審查
+
+- **已完成(RP-2)**:
+  - `backend/src/modules/report/period.ts`:支援週報(週一起算、跨年 `2026-W53` / `2027-W01`)、月報(閏年 `2028-02` 與去年同月 YoY)、季報(`Q1–Q4`)與期間未結束檢查。
+  - `backend/src/infra/db/reports.ts`:`netops.report` / `netops.report_history` SQL Server 2012 存取層(樂觀鎖 `ROWVERSION`、撤回歸檔保留最近 5 版)。
+  - `backend/src/modules/report/{composer,service,routes}.ts`:R1–R7 組合(缺資料標 `insufficient: true` / `null` 絕不顯示 0、Top 5 近似與新出現標記 `isNew`、R7 精簡甘特圖最多 10 筆)、R8 AI 擬稿(只送統計數字)、viewer 草稿隔離、7 支 `/v1/reports*` API 與 04:00 自動產出草稿排程。
+  - 測試:`backend/test/unit/report.test.ts` + `openapi.test.ts`。
+
 ## 2026-12-04:IR / RP RP-1(每日統計排程與回補 API)完成待統一審查
 
 - **已完成(RP-1)**:

@@ -2,6 +2,12 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-04 管理報告 RP-2:週 / 月 / 季報告組合、CRUD / 發布 / 撤回歷史、R8 AI 擬稿與 04:00 排程
+- 工作項目:RP-2(`docs/INCIDENT-REPORT-PLAN.md` §4.2、§4.3、§4.5、§4.6、§6)
+- 內容:新增 `backend/src/infra/db/reports.ts`(SQL Server 2012 `netops.report` / `report_history` 存取、`ROWVERSION` 樂觀鎖、撤回歸檔保留最近 5 版)、`backend/src/modules/report/{period,composer,service}.ts`(跨年週 / 閏年 / 季邊界、R1–R7 組合與缺資料 `insufficient` 標記、R7 精簡甘特圖最多 10 筆、R8 AI 擬稿只送統計數字、viewer 看不到草稿、04:00 自動產出草稿排程),並於 `routes.ts` 補齊 7 支 `/v1/reports*` API;新增 `test/unit/report.test.ts`。
+- 檔案:`backend/src/infra/db/{reports,index}.ts`、`backend/src/modules/report/{period,composer,service,routes}.ts`、`backend/src/app.ts`、`backend/test/unit/report.test.ts`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-rp-2-report-api.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`report.test.ts` + `rollup.test.ts` + `openapi.test.ts`、`npm run build`,詳見 `docs/test-reports/2026-12-04-rp-2-report-api.md`
+
 ## 2026-12-04 管理報告 RP-1:每日統計排程、PA / AD 來源與回補工作 API
 - 工作項目:RP-1(`docs/INCIDENT-REPORT-PLAN.md` §4.4、§4.6、§4.7、§6)
 - 內容:新增 `backend/src/infra/db/daily-metrics.ts`(SQL Server 2012 同交易冪等取代 `daily_metric` / `daily_top` 與更新 `daily_rollup_status`)、`backend/src/modules/report/{sources,rollup,routes}.ts`(`ReportSource` 擴充介面,PA / AD 重用 `HeatReader` / `AdChartReader` 確保與儀表板一致、AD 只計 `repeat_lockout_accounts` 數量不存帳號、03:30 每日排程與每小時失敗重試、`POST /v1/reports/rollups/backfill` 202 續跑工作、`GET /v1/reports/rollups/status`);`openapi.ts` 新增 `netops.report.read/write`;新增 `test/unit/rollup.test.ts`。

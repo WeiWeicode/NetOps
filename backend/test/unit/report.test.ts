@@ -1,0 +1,297 @@
+/**
+ * RP-2 管理報告單元測試:
+ *   - 跨年週(2026-W53 / 2027-W01)、閏年(2028-02 / 2027-02 YoY)、季邊界(2026-Q1 → 2025-Q4)
+ *   - 資料缺漏標示 insufficient: true / null(絕不顯示 0)、Top 5 新出現標 isNew、R7 精簡甘特圖最多 10 筆
+ *   - 已發布不可重新產生(409)、撤回發布退回 draft 並歸檔歷史、版本衝突 409、viewer 看不到草稿(404)、AI 擬稿只送統計數字
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../../src/app.js';
+import { loadConfig } from '../../src/config.js';
+import { AppError } from '../../src/errors.js';
+import type { DailyMetricStore } from '../../src/infra/db/daily-metrics.js';
+import type { IncidentStore } from '../../src/infra/db/incidents.js';
+import type { ReportRecord, ReportStore } from '../../src/infra/db/reports.js';
+import { buildAiDraftPrompt, composeReportContent } from '../../src/modules/report/composer.js';
+import { isPeriodEnded, parsePeriod } from '../../src/modules/report/period.js';
+
+function createMemoryReportStore(): { store: ReportStore; historyCount: () => number } {
+  const map = new Map<string, ReportRecord>();
+  const history: unknown[] = [];
+  let ver = 1;
+  const nextVer = () => (ver++).toString(16).padStart(16, '0');
+
+  const store: ReportStore = {
+    async list({ type, includeDrafts }) {
+      return [...map.values()]
+        .filter((r) => (!type || r.type === type) && (includeDrafts || r.status === 'published'))
+        .map(({ summary: _s, content: _c, ...rest }) => rest);
+    },
+    async get(type, periodKey) {
+      return map.get(`${type}:${periodKey}`) ?? null;
+    },
+    async upsertDraft(input) {
+      const k = `${input.type}:${input.periodKey}`;
+      const cur = map.get(k);
+      if (cur && cur.status === 'published') {
+        throw new AppError(409, 'NETOPS_REPORT_PUBLISHED', '報告已發布,請先撤回發布後再重新產生');
+      }
+      const next: ReportRecord = {
+        type: input.type as 'weekly' | 'monthly' | 'quarterly',
+        periodKey: input.periodKey,
+        status: 'draft',
+        summary: cur?.summary ?? null,
+        content: input.content,
+        missingDays: input.missingDays,
+        generatedAt: input.generatedAt.toISOString(),
+        publishedAt: null,
+        publishedBy: null,
+        version: nextVer(),
+      };
+      map.set(k, next);
+      return next;
+    },
+    async updateSummary(type, periodKey, version, summary) {
+      const k = `${type}:${periodKey}`;
+      const cur = map.get(k);
+      if (!cur) return null;
+      if (cur.status === 'published') throw new AppError(409, 'NETOPS_REPORT_PUBLISHED', '已發布不可編輯');
+      if (cur.version !== version) throw new AppError(409, 'NETOPS_REPORT_VERSION_CONFLICT', '版本衝突');
+      const next: ReportRecord = { ...cur, summary, version: nextVer() };
+      map.set(k, next);
+      return next;
+    },
+    async publish(type, periodKey, actor, at) {
+      const k = `${type}:${periodKey}`;
+      const cur = map.get(k);
+      if (!cur) return null;
+      const next: ReportRecord = { ...cur, status: 'published', publishedAt: at.toISOString(), publishedBy: actor, version: nextVer() };
+      map.set(k, next);
+      return next;
+    },
+    async unpublish(type, periodKey, at) {
+      const k = `${type}:${periodKey}`;
+      const cur = map.get(k);
+      if (!cur) return null;
+      if (cur.status === 'published') history.push({ ...cur, archivedAt: at.toISOString() });
+      const next: ReportRecord = { ...cur, status: 'draft', publishedAt: null, publishedBy: null, version: nextVer() };
+      map.set(k, next);
+      return next;
+    },
+  };
+  return { store, historyCount: () => history.length };
+}
+
+describe('RP-2 期間計算與報告組合純函式', () => {
+  it('跨年 ISO 週(2026-W53 / 2027-W01)、閏年(2028-02)與季邊界(2026-Q1 → 2025-Q4)', () => {
+    const w53 = parsePeriod('weekly', '2026-W53');
+    assert.equal(w53.fromDay, '2026-12-28');
+    assert.equal(w53.toDay, '2027-01-03');
+    assert.equal(w53.prevPeriodKey, '2026-W52');
+
+    const w01 = parsePeriod('weekly', '2027-W01');
+    assert.equal(w01.fromDay, '2027-01-04');
+    assert.equal(w01.toDay, '2027-01-10');
+    assert.equal(w01.prevPeriodKey, '2026-W53');
+
+    const leap = parsePeriod('monthly', '2028-02');
+    assert.equal(leap.fromDay, '2028-02-01');
+    assert.equal(leap.toDay, '2028-02-29');
+    assert.equal(leap.yoyPeriodKey, '2027-02');
+    assert.equal(leap.yoyToDay, '2027-02-28');
+
+    const q1 = parsePeriod('quarterly', '2026-Q1');
+    assert.equal(q1.fromDay, '2026-01-01');
+    assert.equal(q1.toDay, '2026-03-31');
+    assert.equal(q1.prevPeriodKey, '2025-Q4');
+    assert.equal(q1.prevFromDay, '2025-10-01');
+    assert.equal(q1.prevToDay, '2025-12-31');
+
+    // 尚未結束判定
+    assert.equal(isPeriodEnded(w53, new Date('2027-01-03T10:00:00Z')), false);
+    assert.equal(isPeriodEnded(w53, new Date('2027-01-04T00:00:00Z')), true);
+  });
+
+  it('資料缺漏標示 insufficient / null(不顯示 0)、Top 5 標 isNew、R7 甘特圖最多 10 筆且 AI 提示只送統計', () => {
+    const bounds = parsePeriod('weekly', '2026-W48');
+    const content = composeReportContent({
+      bounds,
+      curMetrics: [{ day: '2026-11-23', source: 'pa', metric: 'threat_total', value: 120 }],
+      prevMetrics: [],
+      curTops: [
+        { day: '2026-11-23', source: 'pa', dimension: 'threat_name', rankNo: 1, name: 'New Exploit', value: 80, extra: 'critical' },
+      ],
+      prevTops: [
+        { day: '2026-11-16', source: 'pa', dimension: 'threat_name', rankNo: 1, name: 'Old Scan', value: 50, extra: 'medium' },
+      ],
+      curIncStats: { opened: 2, resolved: 1, open: 1, investigating: 0, falsePositive: 0, avgResolveMinutes: 45, byCategory: { threat: 2 }, bySeverity: {}, bySource: {} },
+      prevIncStats: { opened: 1, resolved: 1, open: 0, investigating: 0, falsePositive: 0, avgResolveMinutes: 30, byCategory: {}, bySeverity: {}, bySource: {} },
+      timelineItems: Array.from({ length: 12 }, (_, i) => ({
+        id: `INC-2026-${String(i + 1).padStart(4, '0')}`,
+        title: `高危事件 ${i + 1}`,
+        severity: 'high' as const,
+        category: 'threat' as const,
+        status: 'open' as const,
+        sources: ['pa'],
+        occurredFrom: null,
+        occurredTo: null,
+        openedAt: '2026-11-24T00:00:00.000Z',
+        resolvedAt: null,
+        entries: [],
+      })),
+    });
+
+    // AD 無資料 → insufficient: true, value: null(絕不是 0)
+    const adFailKpi = content.r1Kpis.find((k) => k.key === 'adAuthFail');
+    assert.equal(adFailKpi?.insufficient, true);
+    assert.equal(adFailKpi?.value, null);
+    assert.equal(content.r6AdSecurity.insufficient, true);
+    assert.equal(content.meta.missingDays.length, 6);
+
+    // Top 5 新出現標 isNew: true
+    assert.equal(content.r4TopThreats[0]?.isNew, true);
+
+    // R7 精簡甘特圖最多 10 筆
+    assert.equal(content.r7Incidents.gantt.length, 10);
+
+    // AI 提示只含統計與「資料不足」
+    const prompt = buildAiDraftPrompt(content);
+    assert.ok(prompt.includes('資料不足'));
+    assert.ok(prompt.includes('New Exploit'));
+  });
+});
+
+describe('RP-2 管理報告 API 流程(草稿 / 發布 / 撤回 / viewer 隔離 / AI 擬稿)', () => {
+  let app: FastifyInstance;
+  let jwks: http.Server;
+  let dataDir: string;
+  let sign: (claims: Record<string, unknown>) => Promise<string>;
+  let historyCount: () => number;
+
+  before(async () => {
+    const { publicKey, privateKey } = await generateKeyPair('ES256');
+    const jwk = { ...(await exportJWK(publicKey)), kid: 'test', alg: 'ES256', use: 'sig' };
+    jwks = http.createServer((_req, res) => res.setHeader('content-type', 'application/json').end(JSON.stringify({ keys: [jwk] })));
+    await new Promise<void>((r) => jwks.listen(0, '127.0.0.1', r));
+    const jwksUrl = `http://127.0.0.1:${(jwks.address() as AddressInfo).port}/.well-known/jwks.json`;
+    sign = (claims) =>
+      new SignJWT(claims).setProtectedHeader({ alg: 'ES256', kid: 'test' }).setIssuer('giganexus-bff').setAudience('netops-api').setExpirationTime('60s').sign(privateKey);
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-rp2-'));
+    const cfg = loadConfig({
+      GW_ENV: 'dev',
+      SERVICE_CODE: 'netops-api',
+      GW_JWKS_URL: jwksUrl,
+      LOG_LEVEL: 'silent',
+      NETOPS_DATA_DIR: dataDir,
+      LLM_URL: 'http://127.0.0.1:9999/v1',
+      LLM_MODEL: 'test-model',
+    });
+
+    const rep = createMemoryReportStore();
+    historyCount = rep.historyCount;
+    const emptyDaily: DailyMetricStore = {
+      async replaceDay() {},
+      async recordFailure() {},
+      async readMetrics() { return []; },
+      async readTops() { return []; },
+      async readStatus() { return []; },
+    };
+    const emptyInc = {
+      async stats() {
+        return { opened: 1, resolved: 1, open: 0, investigating: 0, falsePositive: 0, avgResolveMinutes: 20, byCategory: {}, bySeverity: {}, bySource: {} };
+      },
+      async timeline() {
+        return { items: [], truncated: false };
+      },
+    } as unknown as IncidentStore;
+
+    app = await buildApp(cfg, {
+      reportStore: rep.store,
+      dailyMetricStore: emptyDaily,
+      incidentStore: emptyInc,
+      reportSchedule: false,
+      ai: {
+        fetch: (async () =>
+          new Response(JSON.stringify({ choices: [{ message: { content: '本期威脅平穩，事件單皆已結案。' } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })) as typeof fetch,
+      },
+    });
+  });
+
+  after(async () => {
+    await app.close();
+    jwks.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('完整流程:regenerate → viewer 不可看草稿 → AI 擬稿 → 更新 R8 → publish → 已發布不可重產(409) → unpublish 寫歷史', async () => {
+    const adminTok = await sign({ sub: '1', emp: 'S112009', name: '王網管', permissions: ['netops.report.read', 'netops.report.write'] });
+    const viewerTok = await sign({ sub: '2', emp: 'S999999', name: '主管', permissions: ['netops.report.read'] });
+
+    // 1. 產生過去一期草稿
+    const gen = await app.inject({
+      method: 'POST',
+      url: '/v1/reports/weekly/2026-W48/regenerate',
+      headers: { 'x-internal-token': adminTok },
+    });
+    assert.equal(gen.statusCode, 200);
+    const draft = gen.json();
+    assert.equal(draft.status, 'draft');
+
+    // 2. viewer 看不到草稿(清單空、單份 404)
+    const vList = await app.inject({ method: 'GET', url: '/v1/reports?type=weekly', headers: { 'x-internal-token': viewerTok } });
+    assert.equal(vList.json().items.length, 0);
+    const vGet = await app.inject({ method: 'GET', url: '/v1/reports/weekly/2026-W48', headers: { 'x-internal-token': viewerTok } });
+    assert.equal(vGet.statusCode, 404);
+
+    // 3. AI 擬稿
+    const ai = await app.inject({ method: 'POST', url: '/v1/reports/weekly/2026-W48/ai-draft', headers: { 'x-internal-token': adminTok } });
+    assert.equal(ai.statusCode, 200);
+    assert.ok(ai.json().draft.includes('本期威脅平穩'));
+
+    // 4. 更新摘要(舊 version 409、正確 version 200)
+    const badPatch = await app.inject({
+      method: 'PATCH',
+      url: '/v1/reports/weekly/2026-W48',
+      headers: { 'x-internal-token': adminTok },
+      payload: { version: 'ffffffffffffffff', summary: '衝突' },
+    });
+    assert.equal(badPatch.statusCode, 409);
+    assert.equal(badPatch.json().code, 'NETOPS_REPORT_VERSION_CONFLICT');
+
+    const okPatch = await app.inject({
+      method: 'PATCH',
+      url: '/v1/reports/weekly/2026-W48',
+      headers: { 'x-internal-token': adminTok },
+      payload: { version: draft.version, summary: ai.json().draft },
+    });
+    assert.equal(okPatch.statusCode, 200);
+
+    // 5. 發布 → viewer 看得到;已發布不可重新產生(409)
+    const pub = await app.inject({ method: 'POST', url: '/v1/reports/weekly/2026-W48/publish', headers: { 'x-internal-token': adminTok } });
+    assert.equal(pub.statusCode, 200);
+    assert.equal(pub.json().status, 'published');
+
+    const vGet2 = await app.inject({ method: 'GET', url: '/v1/reports/weekly/2026-W48', headers: { 'x-internal-token': viewerTok } });
+    assert.equal(vGet2.statusCode, 200);
+
+    const regenPub = await app.inject({ method: 'POST', url: '/v1/reports/weekly/2026-W48/regenerate', headers: { 'x-internal-token': adminTok } });
+    assert.equal(regenPub.statusCode, 409);
+    assert.equal(regenPub.json().code, 'NETOPS_REPORT_PUBLISHED');
+
+    // 6. 撤回發布 → 歸檔至 report_history 並退回 draft
+    const unpub = await app.inject({ method: 'POST', url: '/v1/reports/weekly/2026-W48/unpublish', headers: { 'x-internal-token': adminTok } });
+    assert.equal(unpub.statusCode, 200);
+    assert.equal(unpub.json().status, 'draft');
+    assert.equal(historyCount(), 1);
+  });
+});

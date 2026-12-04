@@ -4,11 +4,20 @@
 import { computed, reactive, ref } from 'vue';
 import { ApiError, can, describeError } from '@/api/gateway';
 import {
+  currentTaipeiMonth,
   incidentApi,
+  shiftTimelineAnchor,
+  shiftYearMonth,
+  taipeiDayUtcRange,
+  timelineRangeBounds,
+  type CalendarDay,
   type CreateIncidentPayload,
   type IncidentDetail,
   type IncidentRecord,
   type IncidentStats,
+  type TimelineGroupBy,
+  type TimelineItem,
+  type TimelineZoom,
   type UpdateIncidentPayload,
 } from '@/api/incident';
 import { API, UI } from '@/api/perms';
@@ -32,15 +41,35 @@ export function useIncidents() {
     category: '',
     source: '',
     q: '',
+    from: '',
+    to: '',
     page: 1,
     pageSize: 20,
   });
+  /** 從日曆點某一天帶入清單篩選時記錄 YYYY-MM-DD(供畫面顯示與清除) */
+  const dayFilter = ref<string | null>(null);
 
   const items = ref<IncidentRecord[]>([]);
   const total = ref(0);
   const stats = ref<IncidentStats | null>(null);
   const loading = ref(false);
   const error = ref<string | null>(null);
+
+  // IR-3:時間線(甘特圖)狀態
+  const timelineZoom = ref<TimelineZoom>('month');
+  const timelineGroupBy = ref<TimelineGroupBy>('source');
+  const timelineAnchorMs = ref<number>(Date.now());
+  const timelineRange = computed(() => timelineRangeBounds(timelineZoom.value, timelineAnchorMs.value));
+  const timelineItems = ref<TimelineItem[]>([]);
+  const timelineTruncated = ref(false);
+  const timelineLoading = ref(false);
+  const timelineError = ref<string | null>(null);
+
+  // IR-3:日曆狀態
+  const calendarMonth = ref<string>(currentTaipeiMonth());
+  const calendarDays = ref<CalendarDay[]>([]);
+  const calendarLoading = ref(false);
+  const calendarError = ref<string | null>(null);
 
   const selectedId = ref<string | null>(null);
   const drawerOpen = ref(false);
@@ -65,6 +94,8 @@ export function useIncidents() {
           category: filters.category || undefined,
           source: filters.source || undefined,
           q: filters.q.trim() || undefined,
+          from: filters.from || undefined,
+          to: filters.to || undefined,
           page: filters.page,
           pageSize: filters.pageSize,
         }),
@@ -155,18 +186,95 @@ export function useIncidents() {
     }
   }
 
+  async function refreshTimeline() {
+    timelineLoading.value = true;
+    timelineError.value = null;
+    try {
+      const bounds = timelineRange.value;
+      const res = await incidentApi.timeline({
+        from: bounds.from,
+        to: bounds.to,
+        status: filters.status || undefined,
+        severity: filters.severity || undefined,
+        category: filters.category || undefined,
+        source: filters.source || undefined,
+        q: filters.q.trim() || undefined,
+      });
+      timelineItems.value = res.items;
+      timelineTruncated.value = res.truncated;
+    } catch (e) {
+      timelineError.value = describeError(e);
+    } finally {
+      timelineLoading.value = false;
+    }
+  }
+
+  function shiftTimeline(dir: -1 | 1) {
+    timelineAnchorMs.value = shiftTimelineAnchor(timelineZoom.value, timelineAnchorMs.value, dir);
+    void refreshTimeline();
+  }
+
+  function jumpTimelineToday() {
+    timelineAnchorMs.value = Date.now();
+    void refreshTimeline();
+  }
+
+  async function refreshCalendar() {
+    calendarLoading.value = true;
+    calendarError.value = null;
+    try {
+      const res = await incidentApi.calendar(calendarMonth.value);
+      calendarDays.value = res.days;
+    } catch (e) {
+      calendarError.value = describeError(e);
+    } finally {
+      calendarLoading.value = false;
+    }
+  }
+
+  function shiftCalendarMonth(delta: number) {
+    calendarMonth.value = shiftYearMonth(calendarMonth.value, delta);
+    void refreshCalendar();
+  }
+
+  function jumpCalendarThisMonth() {
+    calendarMonth.value = currentTaipeiMonth();
+    void refreshCalendar();
+  }
+
+  function filterByDay(day: string) {
+    const range = taipeiDayUtcRange(day);
+    dayFilter.value = day;
+    filters.from = range.from;
+    filters.to = range.to;
+    filters.page = 1;
+    void refreshList();
+  }
+
+  function clearDayFilter() {
+    dayFilter.value = null;
+    filters.from = '';
+    filters.to = '';
+    filters.page = 1;
+    void refreshList();
+  }
+
   function resetFilters() {
     filters.status = '';
     filters.severity = '';
     filters.category = '';
     filters.source = '';
     filters.q = '';
+    filters.from = '';
+    filters.to = '';
+    dayFilter.value = null;
     filters.page = 1;
   }
 
   return {
     canWrite,
     filters,
+    dayFilter,
     items,
     total,
     stats,
@@ -181,7 +289,27 @@ export function useIncidents() {
     detailError,
     versionConflict,
     saving,
+    timelineZoom,
+    timelineGroupBy,
+    timelineAnchorMs,
+    timelineRange,
+    timelineItems,
+    timelineTruncated,
+    timelineLoading,
+    timelineError,
+    calendarMonth,
+    calendarDays,
+    calendarLoading,
+    calendarError,
     refreshList,
+    refreshTimeline,
+    shiftTimeline,
+    jumpTimelineToday,
+    refreshCalendar,
+    shiftCalendarMonth,
+    jumpCalendarThisMonth,
+    filterByDay,
+    clearDayFilter,
     openDetail,
     reloadDetail,
     create,

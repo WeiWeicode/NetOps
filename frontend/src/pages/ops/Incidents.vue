@@ -5,7 +5,7 @@
  *   - 4 張 KPI 指標卡:未結案、處理中、本週新增、本週結案
  *   - 篩選列 + 事件清單表格 + 右側詳情抽屜(含迷你時間線、證據快照、不可變處理時間軸)
  */
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 import {
   CATEGORY_LABELS,
   formatElapsed,
@@ -14,9 +14,13 @@ import {
   SOURCE_LABELS,
   STATUS_META,
   type CreateIncidentPayload,
+  type TimelineGroupBy,
+  type TimelineZoom,
 } from '@/api/incident';
+import IncidentCalendarView from '@/components/incident/IncidentCalendarView.vue';
 import IncidentCreateModal from '@/components/incident/IncidentCreateModal.vue';
 import IncidentDetailDrawer from '@/components/incident/IncidentDetailDrawer.vue';
+import IncidentTimelineView from '@/components/incident/IncidentTimelineView.vue';
 import { useIncidents } from '@/composables/useIncidents';
 
 const inc = useIncidents();
@@ -46,14 +50,21 @@ const sourceOptions = [
   ...Object.entries(SOURCE_LABELS).map(([value, label]) => ({ value, label })),
 ];
 
+function refreshActiveView() {
+  if (viewMode.value === 'timeline') void inc.refreshTimeline();
+  else if (viewMode.value === 'calendar') void inc.refreshCalendar();
+  else void inc.refreshList();
+}
+
 function applyFilter() {
   inc.filters.page = 1;
-  void inc.refreshList();
+  if (viewMode.value === 'timeline') void inc.refreshTimeline();
+  else void inc.refreshList();
 }
 
 function clearFilter() {
   inc.resetFilters();
-  void inc.refreshList();
+  refreshActiveView();
 }
 
 function gotoPage(p: number) {
@@ -61,10 +72,31 @@ function gotoPage(p: number) {
   void inc.refreshList();
 }
 
+function onZoomChange(z: TimelineZoom) {
+  inc.timelineZoom.value = z;
+  void inc.refreshTimeline();
+}
+
+function onGroupByChange(g: TimelineGroupBy) {
+  inc.timelineGroupBy.value = g;
+}
+
+function onPickCalendarDay(day: string) {
+  viewMode.value = 'list';
+  inc.filterByDay(day);
+}
+
 async function onCreate(payload: CreateIncidentPayload) {
   await inc.create(payload);
   createOpen.value = false;
+  if (viewMode.value === 'timeline') void inc.refreshTimeline();
+  else if (viewMode.value === 'calendar') void inc.refreshCalendar();
 }
+
+watch(viewMode, (mode) => {
+  if (mode === 'timeline') void inc.refreshTimeline();
+  else if (mode === 'calendar') void inc.refreshCalendar();
+});
 
 onMounted(() => {
   void inc.refreshList();
@@ -78,7 +110,14 @@ onMounted(() => {
       <GSegmented v-model="viewMode" :options="viewOptions" />
       <div class="toolbar-actions">
         <GButton v-if="inc.canWrite.value" tone="primary" icon="plus" @click="createOpen = true">新增事件單</GButton>
-        <GButton variant="ghost" icon="refresh" :loading="inc.loading.value" @click="inc.refreshList()">重新整理</GButton>
+        <GButton
+          variant="ghost"
+          icon="refresh"
+          :loading="inc.loading.value || inc.timelineLoading.value || inc.calendarLoading.value"
+          @click="refreshActiveView()"
+        >
+          重新整理
+        </GButton>
       </div>
     </div>
 
@@ -102,6 +141,10 @@ onMounted(() => {
         <GInput v-model="inc.filters.q" placeholder="搜尋標題 / 編號 / IP / 帳號" @keyup.enter="applyFilter" />
         <GButton size="sm" tone="primary" @click="applyFilter">查詢</GButton>
         <GButton size="sm" variant="ghost" @click="clearFilter">重設</GButton>
+        <span v-if="inc.dayFilter.value" class="day-chip">
+          日期：{{ inc.dayFilter.value }}
+          <GButton size="sm" variant="ghost" @click="inc.clearDayFilter()">清除</GButton>
+        </span>
       </div>
     </GCard>
 
@@ -157,13 +200,36 @@ onMounted(() => {
       </div>
     </GCard>
 
-    <!-- 時間線 / 日曆佔位(IR-3 實作) -->
-    <GCard v-else>
-      <GEmpty
-        :title="viewMode === 'timeline' ? '時間線(甘特圖)將於 IR-3 上線' : '事件日曆將於 IR-3 上線'"
-        description="共用上方篩選條件;目前請先切換回「清單」檢視與處理事件單。"
-      />
-    </GCard>
+    <!-- 時間線(甘特圖)檢視(IR-3;§3.9) -->
+    <IncidentTimelineView
+      v-else-if="viewMode === 'timeline'"
+      :items="inc.timelineItems.value"
+      :truncated="inc.timelineTruncated.value"
+      :loading="inc.timelineLoading.value"
+      :error="inc.timelineError.value"
+      :zoom="inc.timelineZoom.value"
+      :group-by="inc.timelineGroupBy.value"
+      :range-from-ms="inc.timelineRange.value.fromMs"
+      :range-to-ms="inc.timelineRange.value.toMs"
+      :range-label="inc.timelineRange.value.label"
+      @update:zoom="onZoomChange"
+      @update:group-by="onGroupByChange"
+      @shift="inc.shiftTimeline($event)"
+      @today="inc.jumpTimelineToday()"
+      @select="inc.openDetail($event)"
+    />
+
+    <!-- 日曆檢視(IR-3;§3.9) -->
+    <IncidentCalendarView
+      v-else
+      :month="inc.calendarMonth.value"
+      :days="inc.calendarDays.value"
+      :loading="inc.calendarLoading.value"
+      :error="inc.calendarError.value"
+      @shift="inc.shiftCalendarMonth($event)"
+      @this-month="inc.jumpCalendarThisMonth()"
+      @pick-day="onPickCalendarDay"
+    />
 
     <!-- 新增事件單 -->
     <IncidentCreateModal v-model:open="createOpen" :saving="inc.saving.value" @submit="onCreate" />
@@ -216,6 +282,15 @@ onMounted(() => {
   gap: 8px;
   flex-wrap: wrap;
   align-items: center;
+}
+.day-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--bg-hover, rgba(128, 128, 128, 0.1));
 }
 .table-wrap {
   overflow-x: auto;

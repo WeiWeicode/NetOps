@@ -197,24 +197,49 @@ export interface IncidentService {
   }): Promise<{ items: TimelineItem[]; truncated: boolean }>;
   calendar(month: string): Promise<{ month: string; days: CalendarDay[] }>;
   stats(from: string, to: string): Promise<IncidentStatsResult>;
-  get(code: string): Promise<IncidentDetail>;
-  create(actor: IncidentActor, body: CreateIncidentRequest): Promise<IncidentDetail>;
-  update(actor: IncidentActor, code: string, body: UpdateIncidentRequest): Promise<IncidentDetail>;
-  addEntry(actor: IncidentActor, code: string, body: AddEntryRequest): Promise<{ entry: IncidentEntryRecord; incident: IncidentDetail }>;
+  get(code: string): Promise<IncidentDetailWithRetention>;
+  create(actor: IncidentActor, body: CreateIncidentRequest): Promise<IncidentDetailWithRetention>;
+  update(actor: IncidentActor, code: string, body: UpdateIncidentRequest): Promise<IncidentDetailWithRetention>;
+  addEntry(actor: IncidentActor, code: string, body: AddEntryRequest): Promise<{ entry: IncidentEntryRecord; incident: IncidentDetailWithRetention }>;
   addEvidence(
     actor: IncidentActor,
     code: string,
     body: CreateEvidenceRequest,
-  ): Promise<{ evidence: IncidentEvidenceRecord; incident: IncidentDetail }>;
+  ): Promise<{ evidence: IncidentEvidenceRecord; incident: IncidentDetailWithRetention }>;
 }
+
+export interface IncidentRetentionDays {
+  paTraffic: number;
+  paThreat: number;
+  ad: number;
+}
+
+export type IncidentDetailWithRetention = IncidentDetail & {
+  retentionDays: IncidentRetentionDays;
+};
+
+const DEFAULT_RETENTION_DAYS: IncidentRetentionDays = {
+  paTraffic: 30,
+  paThreat: 90,
+  ad: 90,
+};
 
 function stripDbId<T extends IncidentRecord>(rec: T): Omit<T, 'dbId'> {
   const { dbId: _drop, ...rest } = rec;
   return rest;
 }
 
-export function createIncidentService(deps: { store: IncidentStore | null; now?: () => Date }): IncidentService {
+export function createIncidentService(deps: {
+  store: IncidentStore | null;
+  now?: () => Date;
+  retentionDays?: IncidentRetentionDays;
+}): IncidentService {
   const nowFn = deps.now ?? (() => new Date());
+  const retentionDays: IncidentRetentionDays = { ...(deps.retentionDays ?? DEFAULT_RETENTION_DAYS) };
+  const toDetail = (rec: IncidentDetail): IncidentDetailWithRetention => ({
+    ...(stripDbId(rec) as IncidentDetail),
+    retentionDays,
+  });
   const requireStore = (): IncidentStore => {
     if (!deps.store) throw new AppError(424, 'NETOPS_DB_UNAVAILABLE', 'NetOps 資料庫尚未啟用或無法連線');
     return deps.store;
@@ -331,7 +356,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
       const store = requireStore();
       const detail = await store.getByCode(code);
       if (!detail) throw new AppError(404, 'NETOPS_INCIDENT_NOT_FOUND', `找不到事件單:${code}`);
-      return stripDbId(detail) as IncidentDetail;
+      return toDetail(detail);
     },
 
     async create(actor, body) {
@@ -402,7 +427,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
         evidence: evInputs,
         entries,
       });
-      return stripDbId(created) as IncidentDetail;
+      return toDetail(created);
     },
 
     async update(actor, code, body) {
@@ -511,7 +536,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
 
       const updated = await store.update(code, body.version, patch, autoEntries);
       if (!updated) throw new AppError(404, 'NETOPS_INCIDENT_NOT_FOUND', `找不到事件單:${code}`);
-      return stripDbId(updated) as IncidentDetail;
+      return toDetail(updated);
     },
 
     async addEntry(actor, code, body) {
@@ -540,7 +565,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
           : undefined;
       const res = await store.addEntry(code, { at: now, by: actor, type, text, meta: null }, autoInvestigate);
       if (!res) throw new AppError(404, 'NETOPS_INCIDENT_NOT_FOUND', `找不到事件單:${code}`);
-      return { entry: res.entry, incident: stripDbId(res.incident) as IncidentDetail };
+      return { entry: res.entry, incident: toDetail(res.incident) };
     },
 
     async addEvidence(actor, code, body) {
@@ -560,7 +585,7 @@ export function createIncidentService(deps: { store: IncidentStore | null; now?:
         updatedByEmp: actor.emp,
       });
       if (!res) throw new AppError(404, 'NETOPS_INCIDENT_NOT_FOUND', `找不到事件單:${code}`);
-      return { evidence: res.evidence, incident: stripDbId(res.incident) as IncidentDetail };
+      return { evidence: res.evidence, incident: toDetail(res.incident) };
     },
   };
 }

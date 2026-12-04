@@ -4,6 +4,20 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP IR-3(時間線甘特圖 / 日曆 + 後端 retentionDays)待審查;IR-2(!226)已合併
+
+- **IR-2 合併(2026-12-04)**:MR !226 經 Claude 審查通過(#1549)並合併至 `develop`(`17f3a80`)。
+- **已完成(IR-3)**:
+  - **後端(MR !226 建議 1)**:`backend/src/modules/incident/service.ts` 與 `app.ts` 將 `config.paTtlDays` / `config.ad.ttlDays` 注入事件單詳情回應 `retentionDays: { paTraffic, paThreat, ad }`;前端 `IncidentDetailDrawer.vue` 與 `isEvidenceLinkExpired` 改優先使用後端設定(測試區 3/3/14 天與正式區 30/90/90 天一致)。
+  - **ECharts 擴充**:`frontend/src/ui/charts/echarts.ts` 按需註冊既有套件的 `CustomChart`、`HeatmapChart`、`CalendarComponent`、`MarkLineComponent`(不加新套件,維持 `<GEChart>` 動態載入)。
+  - **時間線(甘特圖)與日曆檢視**:`components/incident/{timelineOption.ts,IncidentTimelineView.vue,IncidentCalendarView.vue}` 接進 `pages/ops/Incidents.vue` 與 `composables/useIncidents.ts`,共用同一組篩選條件。
+    - 時間線:週 / 月 / 季縮放、上一期 / 下一期 / 回到今天、依來源 / 類別分組、`dataZoom` 拖曳平移、今天垂直 `markLine`、發生到發現(淺色)+ 處理中(嚴重度色,未結案斜線紋樣延伸到今天)、處理紀錄節點滑過顯示時間 / 人 / 類型 / 前 50 字(全經 `escapeHtml` 跳脫)、超過 500 張顯示警告、點條開詳情抽屜。
+    - 日曆:ECharts `calendar` 座標 + `heatmap` 底色(PA 威脅量,缺資料 `threatCount === null` 不上色且標「無資料」,不當 0)+ 每天顯示「新增 N / 結案 M」與最高嚴重度色點;點日期切回清單並帶入當日篩選條件。
+  - **測試**:前端 `test/{incidentTimeline.test.ts,incidentTimeline.mount.test.ts}`(53 檔 / 428 通過);後端 `test/unit/incident.test.ts` 補 `retentionDays` 斷言(728/728 通過)。
+- **下一步**:
+  1. 請 Claude 審查 IR-3 MR。
+  2. IR-3 合併後,繼續 **IR-4**(各頁標記入口),並可平行進行 **RP-1**(每日統計後端)。
+
 ## 2026-12-04:IR / RP IR-2(事件處理頁)待審查;IR-1 實機驗收 4/4 通過並合併
 
 - **IR-1 驗收與合併(2026-12-04)**:MR !225 複審(#1544)通過;需求方開發機執行 `npm run test:db-int` 對 `giganexus_gw_poc_test` **4/4 通過**,已合併至 `develop`(`0f95361`),結果已補記於 `docs/test-reports/2026-12-04-ir-1-incident-api.md`。

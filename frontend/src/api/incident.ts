@@ -64,9 +64,59 @@ export interface IncidentEntryRecord {
   meta: Record<string, unknown> | null;
 }
 
+export interface IncidentRetentionDays {
+  paTraffic: number;
+  paThreat: number;
+  ad: number;
+}
+
 export interface IncidentDetail extends IncidentRecord {
   evidence: IncidentEvidenceRecord[];
   entries: IncidentEntryRecord[];
+  retentionDays?: IncidentRetentionDays;
+}
+
+export type TimelineZoom = 'week' | 'month' | 'quarter';
+export type TimelineGroupBy = 'source' | 'category';
+
+export interface TimelineEntryItem {
+  at: string;
+  by: IncidentActor;
+  type: IncidentEntryType;
+  textPreview: string;
+}
+
+export interface TimelineItem {
+  id: string;
+  title: string;
+  severity: IncidentSeverity;
+  category: IncidentCategory;
+  status: IncidentStatus;
+  sources: string[];
+  occurredFrom: string | null;
+  occurredTo: string | null;
+  openedAt: string;
+  resolvedAt: string | null;
+  entries: TimelineEntryItem[];
+}
+
+export interface TimelineResponse {
+  items: TimelineItem[];
+  truncated: boolean;
+}
+
+export interface CalendarDay {
+  day: string;
+  opened: number;
+  resolved: number;
+  active: number;
+  maxSeverity: IncidentSeverity | null;
+  threatCount: number | null;
+}
+
+export interface CalendarResponse {
+  month: string;
+  days: CalendarDay[];
 }
 
 export interface IncidentListResponse {
@@ -203,16 +253,99 @@ export function formatElapsed(openedAt: string, resolvedAt: string | null, nowMs
 }
 
 /**
- * 判斷證據對應的原始 log 是否已超過保留期限(企劃 §3.4、§3.10、§7):
- *   - PA TRAFFIC(log / ip / slice / stat):30 天
- *   - PA 威脅(threat)與 AD:90 天
+ * 判斷證據對應的原始 log 是否已超過保留期限(企劃 §3.4、§3.10、§7;MR !226 建議 1 由後端提供 retentionDays):
+ *   - PA TRAFFIC(非 threat):預設 30 天(或後端 paTraffic)
+ *   - PA 威脅(threat):預設 90 天(或後端 paThreat)
+ *   - AD:預設 90 天(或後端 ad)
  */
-export function isEvidenceLinkExpired(ev: Pick<IncidentEvidenceRecord, 'source' | 'kind' | 'eventTo' | 'eventFrom' | 'capturedAt'>, nowMs = Date.now()): boolean {
+export function isEvidenceLinkExpired(
+  ev: Pick<IncidentEvidenceRecord, 'source' | 'kind' | 'eventTo' | 'eventFrom' | 'capturedAt'>,
+  nowMs = Date.now(),
+  retention?: IncidentRetentionDays,
+): boolean {
   const refIso = ev.eventTo ?? ev.eventFrom ?? ev.capturedAt;
   const refMs = Date.parse(refIso);
   if (!Number.isFinite(refMs)) return false;
-  const retentionDays = ev.source === 'pa' && ev.kind !== 'threat' ? 30 : 90;
-  return nowMs - refMs > retentionDays * 86_400_000;
+  const days =
+    ev.source === 'ad'
+      ? (retention?.ad ?? 90)
+      : ev.source === 'pa' && ev.kind !== 'threat'
+        ? (retention?.paTraffic ?? 30)
+        : (retention?.paThreat ?? 90);
+  return nowMs - refMs > days * 86_400_000;
+}
+
+const TAIPEI_OFFSET_MS = 8 * 3_600_000;
+
+/** 依 Asia/Taipei 計算時間線縮放區間(週 = 週一~週日、月 = 1日~月底、季 = Q1~Q4) */
+export function timelineRangeBounds(zoom: TimelineZoom, anchorMs: number): { from: string; to: string; fromMs: number; toMs: number; label: string } {
+  const t = new Date(anchorMs + TAIPEI_OFFSET_MS);
+  const y = t.getUTCFullYear();
+  const m = t.getUTCMonth();
+  const d = t.getUTCDate();
+  let startTaipeiMs: number;
+  let endTaipeiMs: number;
+  let label: string;
+
+  if (zoom === 'week') {
+    const dow = (t.getUTCDay() + 6) % 7; // 0 = 週一
+    startTaipeiMs = Date.UTC(y, m, d - dow, 0, 0, 0, 0);
+    endTaipeiMs = Date.UTC(y, m, d - dow + 7, 0, 0, 0, 0) - 1;
+    const s = new Date(startTaipeiMs);
+    const e = new Date(endTaipeiMs);
+    const fmt = (dt: Date) => `${dt.getUTCFullYear()}/${String(dt.getUTCMonth() + 1).padStart(2, '0')}/${String(dt.getUTCDate()).padStart(2, '0')}`;
+    label = `${fmt(s)} – ${fmt(e)}`;
+  } else if (zoom === 'month') {
+    startTaipeiMs = Date.UTC(y, m, 1, 0, 0, 0, 0);
+    endTaipeiMs = Date.UTC(y, m + 1, 1, 0, 0, 0, 0) - 1;
+    label = `${y}-${String(m + 1).padStart(2, '0')}`;
+  } else {
+    const qIdx = Math.floor(m / 3);
+    startTaipeiMs = Date.UTC(y, qIdx * 3, 1, 0, 0, 0, 0);
+    endTaipeiMs = Date.UTC(y, qIdx * 3 + 3, 1, 0, 0, 0, 0) - 1;
+    label = `${y} Q${qIdx + 1}`;
+  }
+
+  const fromMs = startTaipeiMs - TAIPEI_OFFSET_MS;
+  const toMs = endTaipeiMs - TAIPEI_OFFSET_MS;
+  return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), fromMs, toMs, label };
+}
+
+/** 時間線切換上一段 / 下一段(dir = -1 | 1) */
+export function shiftTimelineAnchor(zoom: TimelineZoom, anchorMs: number, dir: -1 | 1): number {
+  const t = new Date(anchorMs + TAIPEI_OFFSET_MS);
+  const y = t.getUTCFullYear();
+  const m = t.getUTCMonth();
+  const d = t.getUTCDate();
+  if (zoom === 'week') return anchorMs + dir * 7 * 86_400_000;
+  if (zoom === 'month') return Date.UTC(y, m + dir, 15, 0, 0, 0, 0) - TAIPEI_OFFSET_MS;
+  return Date.UTC(y, m + dir * 3, 15, 0, 0, 0, 0) - TAIPEI_OFFSET_MS;
+}
+
+/** 取得台灣時間目前年月 YYYY-MM */
+export function currentTaipeiMonth(nowMs = Date.now()): string {
+  const t = new Date(nowMs + TAIPEI_OFFSET_MS);
+  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** YYYY-MM 加減月份 */
+export function shiftYearMonth(ym: string, delta: number): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(ym);
+  if (!m) return currentTaipeiMonth();
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1 + delta, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** 將台灣日期 YYYY-MM-DD 轉為該日 UTC 起迄 ISO */
+export function taipeiDayUtcRange(day: string): { from: string; to: string } {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return { from: day, to: day };
+  const startTaipeiMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+  const endTaipeiMs = startTaipeiMs + 86_400_000 - 1;
+  return {
+    from: new Date(startTaipeiMs - TAIPEI_OFFSET_MS).toISOString(),
+    to: new Date(endTaipeiMs - TAIPEI_OFFSET_MS).toISOString(),
+  };
 }
 
 export const incidentApi = {
@@ -230,6 +363,17 @@ export const incidentApi = {
   }) => http.get<IncidentListResponse>('/api/netops/incidents', { query }),
   openByKey: (type: IncidentKeyType, value: string) =>
     http.get<{ items: IncidentRecord[] }>('/api/netops/incidents/open-by-key', { query: { type, value } }),
+  timeline: (query: {
+    from: string;
+    to: string;
+    status?: string;
+    severity?: string;
+    category?: string;
+    source?: string;
+    assignee?: string;
+    q?: string;
+  }) => http.get<TimelineResponse>('/api/netops/incidents/timeline', { query }),
+  calendar: (month: string) => http.get<CalendarResponse>('/api/netops/incidents/calendar', { query: { month } }),
   stats: (from: string, to: string) => http.get<IncidentStats>('/api/netops/incidents/stats', { query: { from, to } }),
   get: (id: string) => http.get<IncidentDetail>(`/api/netops/incidents/${encodeURIComponent(id)}`),
   create: (body: CreateIncidentPayload) => http.post<IncidentDetail>('/api/netops/incidents', body),

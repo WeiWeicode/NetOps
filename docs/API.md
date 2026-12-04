@@ -1383,7 +1383,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | GET | `/api/netops/incidents/timeline` | `netops.incident.timeline` | `netops.incident.read` | 甘特圖時間線:`from`、`to`(最長 366 天)+ 清單篩選;最多 500 張(`truncated`),紀錄節點只回前 50 字 |
 | GET | `/api/netops/incidents/calendar` | `netops.incident.calendar` | `netops.incident.read` | 日曆月資料:`month=YYYY-MM`(台灣時間);每天新增 / 結案 / 進行中、最高嚴重度、`threatCount`(無 `daily_metric` 資料時為 `null`,不當 0) |
 | GET | `/api/netops/incidents/stats` | `netops.incident.stats` | `netops.incident.read` | 期間統計(`from`、`to`):新增、結案、未結、平均處理時間、依類別 / 嚴重度 / 來源 |
-| GET | `/api/netops/incidents/{id}` | `netops.incident.get` | `netops.incident.read` | 單張事件單詳情(含 `keys`、`evidence`、`entries`) |
+| GET | `/api/netops/incidents/{id}` | `netops.incident.get` | `netops.incident.read` | 單張事件單詳情(含 `keys`、`evidence`、`entries` 與後端實際保留天數 `retentionDays: { paTraffic, paThreat, ad }` 供前端判斷證據連結是否過期) |
 | POST | `/api/netops/incidents` | `netops.incident.create` | `netops.incident.write` | 建立事件單(201,`UPDLOCK + HOLDLOCK` 並行取號 `INC-YYYY-NNNN`,可帶初始證據與說明;`x-audit-level: meta`) |
 | PATCH | `/api/netops/incidents/{id}` | `netops.incident.update` | `netops.incident.write` | 更新欄位與狀態(`version` 樂觀鎖比對 `ROWVERSION`;不合法狀態轉換回 409;`x-audit-level: meta`) |
 | POST | `/api/netops/incidents/{id}/entries` | `netops.incident.add-entry` | `netops.incident.write` | 新增處理紀錄(201,`type: note | action`,`text` ≤ 2000 字;`open` 新增 `action` 自動轉 `investigating`;`x-audit-level: meta`) |

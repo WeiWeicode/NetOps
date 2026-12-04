@@ -16,7 +16,7 @@
 
 ## 3. 發現問題與修正
 
-- 無。`Reports.vue` 沿用既有 `<GEChart>` 元件與主題 token，未新增任何 npm 套件；`@media print` 規則強制 A4 橫式、淺色背景、隱藏 `.no-print` 操作列並於各卡片加上 `break-inside: avoid`。
+- **修正 1（配合 MR !231 M1 / M2 與 MR !232 審查）**：管理員（`canManage`）改呼叫 `/reports/drafts` 與 `/reports/:type/:periodKey/draft`，一般檢視者僅呼叫已發布路由 `/reports` 與 `/reports/:type/:periodKey`；AI 擬稿改為接收 202 `{ jobId }` 並輪詢 `/reports/jobs/:id` 取得草稿。`report.mount.test.ts` 已補上兩種角色的路由隔離與 202 輪詢驗證。
 
 ## 4. 驗收項目對照（企劃 §4.3、§4.5、§4.8、§6 RP-3）
 

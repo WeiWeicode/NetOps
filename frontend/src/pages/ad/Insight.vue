@@ -71,7 +71,9 @@ const adInsightMarkDraft = computed<MarkEvidenceDraft | null>(() => {
     data: {
       from: r.from,
       to: r.to,
-      includeMachine: Boolean(dashRef.value?.includeMachine),
+      query: {
+        includeMachine: Boolean(dashRef.value?.includeMachine),
+      },
     },
   };
 });

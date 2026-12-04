@@ -158,6 +158,53 @@ describe('RP-1 每日統計計算與續跑回補', () => {
     const st2 = await svc.getStatus();
     assert.deepEqual(st2.missingDays, []);
   });
+
+  it('!230 M1:超過各來源原始資料保留期(TTL - 1 天)不寫 0、直接記 failed', async () => {
+    const store = createMemoryDailyStore();
+    let paCalls = 0;
+    let adCalls = 0;
+    // 今天 2026-12-04:PA 保留 3 天(最早 2026-12-02)、AD 保留 14 天(最早 2026-11-21)
+    const svc = createDailyRollupService({
+      store,
+      jobs: new JobRunner(),
+      scheduleEnabled: false,
+      now: () => new Date('2026-12-04T04:00:00.000Z'),
+      sources: [
+        {
+          code: 'pa',
+          label: 'PA',
+          retentionDays: 3,
+          async rollupDay() {
+            paCalls++;
+            return { metrics: { threat_total: 10 }, tops: {} };
+          },
+        },
+        {
+          code: 'ad',
+          label: 'AD',
+          retentionDays: 14,
+          async rollupDay() {
+            adCalls++;
+            return { metrics: { auth_fail: 5 }, tops: {} };
+          },
+        },
+      ],
+    });
+
+    // 2026-12-01:PA 已超過 3 天保留期(不可算、不寫 0),AD 在 14 天內(正常寫入)
+    const r = await svc.runDay('2026-12-01');
+    assert.deepEqual(r.ok, ['ad']);
+    assert.equal(r.failed.length, 1);
+    assert.equal(r.failed[0]?.source, 'pa');
+    assert.ok(r.failed[0]?.error.includes('超過原始資料保留期'));
+    assert.equal(paCalls, 0);
+    assert.equal(adCalls, 1);
+
+    const paMetrics = await store.readMetrics('2026-12-01', '2026-12-01', 'pa');
+    assert.equal(paMetrics.length, 0);
+    const adMetrics = await store.readMetrics('2026-12-01', '2026-12-01', 'ad');
+    assert.equal(adMetrics.length, 1);
+  });
 });
 
 describe('RP-1 API 路由(/v1/reports/rollups/*)', () => {

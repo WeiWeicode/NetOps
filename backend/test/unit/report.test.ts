@@ -233,9 +233,8 @@ describe('RP-2 管理報告 API 流程(草稿 / 發布 / 撤回 / viewer 隔離 
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
-  it('完整流程:regenerate → viewer 不可看草稿 → AI 擬稿 → 更新 R8 → publish → 已發布不可重產(409) → unpublish 寫歷史', async () => {
-    const adminTok = await sign({ sub: '1', emp: 'S112009', name: '王網管', permissions: ['netops.report.read', 'netops.report.write'] });
-    const viewerTok = await sign({ sub: '2', emp: 'S999999', name: '主管', permissions: ['netops.report.read'] });
+  it('完整流程:regenerate → 已發布路由不可看草稿(404) / 草稿路由可看 → AI 擬稿 202 工作模式 → 更新 R8 → publish → 已發布不可重產(409) → unpublish 寫歷史', async () => {
+    const adminTok = await sign({ sub: '1', emp: 'S112009', name: '王網管' });
 
     // 1. 產生過去一期草稿
     const gen = await app.inject({
@@ -247,16 +246,36 @@ describe('RP-2 管理報告 API 流程(草稿 / 發布 / 撤回 / viewer 隔離 
     const draft = gen.json();
     assert.equal(draft.status, 'draft');
 
-    // 2. viewer 看不到草稿(清單空、單份 404)
-    const vList = await app.inject({ method: 'GET', url: '/v1/reports?type=weekly', headers: { 'x-internal-token': viewerTok } });
-    assert.equal(vList.json().items.length, 0);
-    const vGet = await app.inject({ method: 'GET', url: '/v1/reports/weekly/2026-W48', headers: { 'x-internal-token': viewerTok } });
-    assert.equal(vGet.statusCode, 404);
+    // 2. !231 M1:已發布路由(/v1/reports、/v1/reports/:t/:p)不回草稿;草稿路由(/drafts、/:t/:p/draft)回草稿
+    const pubList = await app.inject({ method: 'GET', url: '/v1/reports?type=weekly', headers: { 'x-internal-token': adminTok } });
+    assert.equal(pubList.json().items.length, 0);
+    const pubGet = await app.inject({ method: 'GET', url: '/v1/reports/weekly/2026-W48', headers: { 'x-internal-token': adminTok } });
+    assert.equal(pubGet.statusCode, 404);
 
-    // 3. AI 擬稿
+    const draftList = await app.inject({ method: 'GET', url: '/v1/reports/drafts?type=weekly', headers: { 'x-internal-token': adminTok } });
+    assert.equal(draftList.statusCode, 200);
+    assert.equal(draftList.json().items.length, 1);
+    const draftGet = await app.inject({ method: 'GET', url: '/v1/reports/weekly/2026-W48/draft', headers: { 'x-internal-token': adminTok } });
+    assert.equal(draftGet.statusCode, 200);
+    assert.equal(draftGet.json().status, 'draft');
+
+    // 3. !231 M2:AI 擬稿回 202 + jobId,經 infra/llm 執行完成後可由 /v1/jobs/:id 取得 draft
     const ai = await app.inject({ method: 'POST', url: '/v1/reports/weekly/2026-W48/ai-draft', headers: { 'x-internal-token': adminTok } });
-    assert.equal(ai.statusCode, 200);
-    assert.ok(ai.json().draft.includes('本期威脅平穩'));
+    assert.equal(ai.statusCode, 202);
+    const jobId = ai.json().jobId as string;
+    assert.ok(jobId);
+
+    let aiDraftText = '';
+    for (let i = 0; i < 20; i++) {
+      const jr = await app.inject({ method: 'GET', url: `/v1/reports/jobs/${jobId}`, headers: { 'x-internal-token': adminTok } });
+      const jb = jr.json();
+      if (jb.status === 'done') {
+        aiDraftText = jb.result.draft;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(aiDraftText.includes('本期威脅平穩'));
 
     // 4. 更新摘要(舊 version 409、正確 version 200)
     const badPatch = await app.inject({
@@ -272,17 +291,17 @@ describe('RP-2 管理報告 API 流程(草稿 / 發布 / 撤回 / viewer 隔離 
       method: 'PATCH',
       url: '/v1/reports/weekly/2026-W48',
       headers: { 'x-internal-token': adminTok },
-      payload: { version: draft.version, summary: ai.json().draft },
+      payload: { version: draft.version, summary: aiDraftText },
     });
     assert.equal(okPatch.statusCode, 200);
 
-    // 5. 發布 → viewer 看得到;已發布不可重新產生(409)
+    // 5. 發布 → 已發布路由看得到;已發布不可重新產生(409)
     const pub = await app.inject({ method: 'POST', url: '/v1/reports/weekly/2026-W48/publish', headers: { 'x-internal-token': adminTok } });
     assert.equal(pub.statusCode, 200);
     assert.equal(pub.json().status, 'published');
 
-    const vGet2 = await app.inject({ method: 'GET', url: '/v1/reports/weekly/2026-W48', headers: { 'x-internal-token': viewerTok } });
-    assert.equal(vGet2.statusCode, 200);
+    const pubGet2 = await app.inject({ method: 'GET', url: '/v1/reports/weekly/2026-W48', headers: { 'x-internal-token': adminTok } });
+    assert.equal(pubGet2.statusCode, 200);
 
     const regenPub = await app.inject({ method: 'POST', url: '/v1/reports/weekly/2026-W48/regenerate', headers: { 'x-internal-token': adminTok } });
     assert.equal(regenPub.statusCode, 409);

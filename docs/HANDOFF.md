@@ -4,6 +4,18 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP 全系列（DB-0 ~ RP-4）實作完成，待 Claude 統一審查
+
+- **已完成(RP-4)**：撰寫正式區上架清單 `docs/PROD-RELEASE-IR-RP.md`（依 `PROD-RELEASE-AV.md` 慣例，含開發機 `netops_prod_migrate` baseline migration、主機 3 `netops_prod_app` 核對、Gateway 路由發佈與 `rbac-prod`、近 89 天每日統計回補、驗證與回滾步驟）。
+- **待審查堆疊 MR 清單（依序審查合併至 `develop`）**：
+  1. `!227` `feature/ir-3-timeline-calendar` → `develop`（IR-3 時間線 / 日曆 + 後端 `retentionDays`）
+  2. `!228` `feature/ir-4-mark-entry` → `feature/ir-3-timeline-calendar`（IR-4 各頁標記入口）
+  3. `!229` `feature/ir-5-rbac` → `feature/ir-4-mark-entry`（IR-5 權限 `gateway-rbac.yaml`，**敏感變更：RBAC**）
+  4. `!230` `feature/rp-1-daily-metrics` → `feature/ir-5-rbac`（RP-1 每日統計排程與回補 API）
+  5. `!231` `feature/rp-2-report-api` → `feature/rp-1-daily-metrics`（RP-2 週/月/季報告組合、API、AI 擬稿與 04:00 排程）
+  6. `!232` `feature/rp-3-report-ui` → `feature/rp-2-report-api`（RP-3 管理報告前端與 A4 橫式列印）
+  7. RP-4 `feature/rp-4-prod-release` → `feature/rp-3-report-ui`（RP-4 正式區上架清單與收尾文件）
+
 ## 2026-12-04:IR / RP RP-3(管理報告前端與 A4 橫式列印)完成待統一審查
 
 - **已完成(RP-3)**:

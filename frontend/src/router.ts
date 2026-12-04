@@ -273,6 +273,18 @@ const PAGES: PageDef[] = [
     },
     view: page(() => import('./pages/ops/Incidents.vue')),
   },
+  {
+    path: 'ops/reports',
+    meta: {
+      permission: NETOPS.reportPage,
+      requires: [API.reportRead],
+      title: '管理報告',
+      subtitle: 'Management Reports',
+      icon: 'file-text',
+      group: 'ops',
+    },
+    view: page(() => import('./pages/ops/Reports.vue')),
+  },
   // 網通設定群組(SEGMENT-SETTINGS-PLAN §6 Q5):網段設定 → IP 對照表 → 知識庫;BFF 有 sort 時以 BFF 為準
   {
     // SG-2:選單只給網管;畫面由 Gemini 在 SG-3 組裝(composables/useSegmentSettings.ts)

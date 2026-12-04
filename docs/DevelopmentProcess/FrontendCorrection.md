@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-04 管理報告 RP-3:管理報告頁(R1–R8、精簡甘特圖、AI 擬稿、每日統計回補與 A4 橫式列印)
+- 工作項目:RP-3(`docs/INCIDENT-REPORT-PLAN.md` §4.3、§4.5、§4.8、§6)
+- 內容:`api/perms.ts`、`router.ts` 新增 `/ops/reports`(`netops.report-page.read` / `netops.report-page.manage`);新增 `api/report.ts`、`composables/useReports.ts`、`mock/report.ts`、`components/report/reportCharts.ts`、`pages/ops/Reports.vue`(週 / 月 / 季報切換、R8 重點摘要與 AI 擬稿、R1 語意色指標卡與「資料不足」、R2–R7 ECharts 圖表與 R7 精簡甘特圖、草稿逾 3 工作天提醒、每日統計狀態 / 回補對話框、`@media print` A4 橫式淺色列印樣式);新增 `test/{report.test.ts,report.mount.test.ts}`。
+- 檔案:`frontend/src/{api/perms.ts,api/report.ts,router.ts,composables/useReports.ts,pages/ops/Reports.vue,components/report/reportCharts.ts}`、`frontend/mock/{gateway.ts,report.ts}`、`frontend/test/{report.test.ts,report.mount.test.ts}`、`docs/{PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-rp-3-report-ui.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-rp-3-report-ui.md`
+
 ## 2026-12-04 事件處理紀錄 IR-4:各頁標記入口(MarkButton / MarkDialog)
 - 工作項目:IR-4(`docs/INCIDENT-REPORT-PLAN.md` §3.2、§3.6、§6)
 - 內容:新增共用標記元件 `components/incident/{MarkButton,MarkDialog}.vue`(依 `netops.incident-page.write` 決定顯示、查 `open-by-key` 支援併入既有單或建新單、424 斷線保留使用者輸入、AD 防禦性移除 `message`),掛載至 `pages/firewall/{Live,Search,Events}.vue`、`components/SliceDrawer.vue`(Heatmap / Insight 共用)、`pages/ad/{Search,Insight}.vue`;新增 `test/incidentMark.mount.test.ts`。

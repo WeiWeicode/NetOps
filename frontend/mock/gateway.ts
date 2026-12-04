@@ -12,6 +12,7 @@ import { handleAd } from './ad.ts';
 import { handleAi } from './ai.ts';
 import { handleFtp } from './ftp.ts';
 import { handleKb } from './kb.ts';
+import { handleIncident } from './incident.ts';
 import { handleIpNames, withNames } from './ipNames.ts';
 import { handlePaLog } from './paLog.ts';
 import { handlePa } from './pa.ts';
@@ -29,6 +30,7 @@ const MENUS = [
   { code: 'netops.app.access', name: '資訊網通管理系統使用權限', kind: 'app', parentCode: null, sort: 30, icon: null },
   { code: 'netops.group.firewall', name: '防火牆 PA-560', kind: 'group', parentCode: 'netops.app.access', sort: 10, icon: 'shield' },
   { code: 'netops.group.ad', name: 'AD 網域', kind: 'group', parentCode: 'netops.app.access', sort: 20, icon: 'gateway' },
+  { code: 'netops.group.ops', name: '事件與報告', kind: 'group', parentCode: 'netops.app.access', sort: 25, icon: 'ticket' },
   { code: 'netops.group.knowledge', name: '網通知識', kind: 'group', parentCode: 'netops.app.access', sort: 30, icon: 'book-open' },
   { code: 'netops.pa-live.read', name: '即時監控', kind: 'menu', parentCode: 'netops.group.firewall', sort: 5, icon: null },
   { code: 'netops.pa-live.manage', name: '測試區暫停 / 繼續收集器', kind: 'button', parentCode: 'netops.pa-live.read', sort: 10, icon: null },
@@ -67,11 +69,14 @@ const MENUS = [
   // AC5:Log 明細查詢威脅列「AI 說明威脅」
   { code: 'netops.pa-search.ai', name: 'AI 說明威脅', kind: 'button', parentCode: 'netops.pa-search.read', sort: 10, icon: null },
   { code: 'netops.pa-events.ai', name: 'AI 摘要安全事件', kind: 'button', parentCode: 'netops.pa-events.read', sort: 10, icon: null },
+  // IR-2:事件處理頁
+  { code: 'netops.incident-page.read', name: '事件處理', kind: 'menu', parentCode: 'netops.group.ops', sort: 10, icon: null },
+  { code: 'netops.incident-page.write', name: '標記 / 新增 / 處理 / 結案', kind: 'button', parentCode: 'netops.incident-page.read', sort: 10, icon: null },
 ];
-const READ_API = ['netops.ping.read', 'netops.pa-realtime.read', 'netops.pa.read', 'netops.pa-log.read', 'netops.ftp.read', 'netops.ad.read', 'netops.ad-log.read', 'netops.kb.read', 'netops.ai.use', 'netops.pa-policy.read'];
+const READ_API = ['netops.ping.read', 'netops.pa-realtime.read', 'netops.pa.read', 'netops.pa-log.read', 'netops.ftp.read', 'netops.ad.read', 'netops.ad-log.read', 'netops.kb.read', 'netops.ai.use', 'netops.pa-policy.read', 'netops.incident.read'];
 /** viewer 也有的 AI 按鈕(netops.ai.use 給 admin 與 viewer,2026-11-05 決定) */
 const AI_BUTTONS = ['netops.pa-ask.use', 'netops.pa-dashboard.ai', 'netops.ad-ask.use', 'netops.pa-heatmap.ai', 'netops.pa-insight.ai', 'netops.pa-search.ai', 'netops.pa-events.ai', 'netops.pa-policy-page.ai'];
-const WRITE_API = ['netops.ftp.write', 'netops.kb.write', 'netops.pa-realtime.write', 'netops.pa-query.read', 'netops.ip-name.read', 'netops.ip-name.write', 'netops.pa-policy.refresh'];
+const WRITE_API = ['netops.ftp.write', 'netops.kb.write', 'netops.pa-realtime.write', 'netops.pa-query.read', 'netops.ip-name.read', 'netops.ip-name.write', 'netops.pa-policy.refresh', 'netops.incident.write'];
 /** 只給 admin 的選單(viewer 沒有;AC3 IP 對照表) */
 const ADMIN_ONLY = new Set(['netops.ip-name-page.read']);
 const BUTTONS = MENUS.filter((m) => m.kind === 'button').map((m) => m.code);
@@ -117,7 +122,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 /** 各模組的假 API(依序嘗試,處理了就回 true) */
-const HANDLERS: ((ctx: MockCtx) => boolean)[] = [handleViz, handlePaQuery, handleAi, handleFtp, handleAd, handlePaEvents, handlePa, handlePaLog, handleKb, handlePaPolicy, handleIpNames, handlePaLive];
+const HANDLERS: ((ctx: MockCtx) => boolean)[] = [handleIncident, handleViz, handlePaQuery, handleAi, handleFtp, handleAd, handlePaEvents, handlePa, handlePaLog, handleKb, handlePaPolicy, handleIpNames, handlePaLive];
 const fail = (res: ServerResponse, status: number, code: string, message: string) => send(res, status, { code, message, requestId: rid() });
 
 export function mockGateway(role: string | undefined): Plugin | null {

@@ -4,6 +4,18 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP IR-2(事件處理頁)待審查;IR-1 實機驗收 4/4 通過並合併
+
+- **IR-1 驗收與合併(2026-12-04)**:MR !225 複審(#1544)通過;需求方開發機執行 `npm run test:db-int` 對 `giganexus_gw_poc_test` **4/4 通過**,已合併至 `develop`(`0f95361`),結果已補記於 `docs/test-reports/2026-12-04-ir-1-incident-api.md`。
+- **已完成(IR-2)**:
+  - 權限與路由:`frontend/src/api/perms.ts`、`router.ts` 新增群組 `netops.group.ops`(事件與報告)與頁面 `/ops/incidents`(`netops.incident-page.read` / `netops.incident-page.write`)。
+  - API 與狀態:`frontend/src/api/incident.ts`、`composables/useIncidents.ts`、`mock/incident.ts`(支援 `MOCK=admin|viewer`)。
+  - 畫面與元件:`pages/ops/Incidents.vue`(4 張 KPI 卡、篩選列、分頁清單、檢視切換預留 IR-3)、`components/incident/{IncidentMiniTimeline,IncidentCreateModal,IncidentDetailDrawer}.vue`(建單、編輯、狀態轉換、結案 / 誤報 / 重開、409 版本衝突重載、過期證據連結灰掉、不可變處理時間軸)。
+  - 測試:`frontend/test/{incident.test.ts,incident.mount.test.ts}`。
+- **下一步**:
+  1. 請 Claude 審查 IR-2 MR。
+  2. IR-2 合併後,依序進行 **IR-3**(時間線甘特圖 / 日曆)或 **IR-4**(各頁標記入口),並可平行進行 **RP-1**(每日統計後端)。
+
 ## 2026-12-04:IR / RP IR-1(事件單後端 API)待審查;DB-1 驗收通過
 
 - **企劃與規格**:`docs/INCIDENT-REPORT-PLAN.md`(§3.3–§3.8、§6 IR-1)、`docs/DATABASE.md`、`docs/API.md` §15。Gemini 實作、Claude 審查。

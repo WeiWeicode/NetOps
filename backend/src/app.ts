@@ -82,6 +82,9 @@ import smartItRoutes from './modules/ip-names/smartit-routes.js';
 import { createSmartItSync } from './modules/ip-names/smartit-sync.js';
 import { createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
 import { createNetOpsDbClient, type NetOpsDbClient } from './infra/db/client.js';
+import { createIncidentDbStore, type IncidentStore } from './infra/db/incidents.js';
+import incidentRoutes from './modules/incident/routes.js';
+import { createIncidentService } from './modules/incident/service.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -122,6 +125,8 @@ export async function buildApp(
     geoIp?: GeoIp;
     /** NetOps 自有 SQL Server(DB-1;測試注入,預設依 config.db) */
     db?: NetOpsDbClient | null;
+    /** 事件單儲存(IR-1;單元測試可注入假 store,正式執行由 db 建立) */
+    incidentStore?: IncidentStore | null;
     /** 戰情室的「現在」(測試用) */
     warroomNow?: () => number;
     /** 測試區手動開關可否使用(預設依 GW_ENV:正式區 false) */
@@ -517,5 +522,8 @@ export async function buildApp(
     root: config.ftp?.root ?? '',
     pattern: config.ftp?.pattern.source ?? '',
   });
+  // IR-1:事件處理紀錄 API(SQL Server schema netops;無 DB 設定時回 424 NETOPS_DB_UNAVAILABLE)
+  const incidentStore = deps.incidentStore !== undefined ? deps.incidentStore : dbClient ? createIncidentDbStore(dbClient) : null;
+  await app.register(incidentRoutes, { svc: createIncidentService({ store: incidentStore }) });
   return app;
 }

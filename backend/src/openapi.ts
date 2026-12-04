@@ -57,6 +57,9 @@ export const PERMISSIONS = [
   // TS-2:PA 威脅特徵碼(讀:admin、viewer;手動重新整理只給 admin,THREAT-SIGNATURE-PLAN §7、TS-Q9)
   { code: 'netops.pa-signature.read', name: 'NetOps PA 威脅特徵碼:查詢' },
   { code: 'netops.pa-signature.refresh', name: 'NetOps PA 威脅特徵碼:手動重新整理' },
+  // IR-1:事件處理紀錄(讀:admin、viewer;寫:只給 admin,INCIDENT-REPORT-PLAN §3.8、§5)
+  { code: 'netops.incident.read', name: 'NetOps 事件處理紀錄:查詢' },
+  { code: 'netops.incident.write', name: 'NetOps 事件處理紀錄:建立與處理' },
 ];
 
 /** project:開發專案(package.json gateway.project,由 SDK loadGatewayEnv 讀取) */

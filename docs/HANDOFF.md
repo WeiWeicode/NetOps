@@ -4,6 +4,15 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP DB-0(SQL Server schema 與帳號腳本)待審查與執行
+
+- **企劃與架構**:`docs/INCIDENT-REPORT-PLAN.md`(§3.6、§6 DB-0)、`docs/ARCHITECTURE.md` D51。Gemini 實作、Claude 審查。
+- **已完成(DB-0)**:新增 `deploy/db/01-netops-schema.sql`(SQL Server 2012 RTM 語法、冪等、sqlcmd 變數不寫密碼、`netops_app` / `netops_migrate` 最小權限、對 `incident_entry` / `incident_evidence` 的條件式 `DENY UPDATE, DELETE`)與 `deploy/db/README.md`(需求方執行與驗證說明)。
+- **下一步**:
+  1. 請 Claude 審查 DB-0 MR(敏感變更:資料庫與部署)。
+  2. MR 合併後,由需求方本人依 `deploy/db/README.md` 以 `sa` 在 `10.10.130.220` 對 `giganexus_gw_test`、`giganexus_gw_poc_test`、`giganexus_gw` 執行腳本,確認每日備份並回報完成。
+  3. 需求方回報完成後,開始 DB-1(Drizzle ORM、`infra/db/`、初始 migration 補下 `DENY UPDATE, DELETE`、CI 與 `test:int`)。
+
 ## 2026-12-03:AV 測試區驗收完成、準備上正式區
 
 **接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-12-03」接手」。上架清單 `docs/PROD-RELEASE-AV.md`;複驗紀錄 `docs/reviews/2026-12-03-av-reacceptance.md`。下面的舊段落是歷史紀錄,其中「下一步」已被本段取代。

@@ -10,7 +10,7 @@
 2. **正式區 SQL Server 帳號已隔離**：DB-0 實機修補已於 `10.10.130.220` `giganexus_gw` 建立獨立帳號 `netops_prod_app` / `netops_prod_migrate`（並移除測試帳號），10 張業務表與防竄改 `DENY UPDATE, DELETE` 已由 `deploy/db/02-netops-tables.sql` 建立。
 3. **正式區 migration 必須在開發機手動執行（不接 CI）**：`netops_prod_migrate` 密碼只於當次 shell 輸入，**不放主機 2 或主機 3**。
 4. **主管不另開角色（K3）**：需要看管理報告的主管由系統負責人在 GigaItApp 指派既有角色 `netops-viewer`（唯讀，看不到報告草稿、不能標記或寫處理紀錄）。
-5. **每日統計 89 天回補**：正式區 ClickHouse 原始表保留 90 天，上線後由網管於「管理報告 › 每日統計狀態」或呼叫 `POST /api/netops/reports/rollups/backfill` 啟動近 89 天回補（工作模式，可中斷續跑）；更早的日期報告顯示「資料不足」（不顯示 0）。
+5. **每日統計回補**：上線後由網管於「管理報告 › 每日統計狀態」或呼叫 `POST /api/netops/reports/rollups/backfill`，回補到各來源原始資料保留期內的最早一天（正式區 PA 威脅與 AD 皆 90 天，最早可算至 `today - 89` 天）；超過保留期的更早日期系統不寫 `0`，報告顯示「資料不足」。
 
 ## 1. 這次帶上正式區的功能
 
@@ -43,10 +43,13 @@ Set-Location 'd:\檔案分享\程式碼\GigaNexusAI\NetOps\backend'
 $env:NETOPS_DB_HOST = '10.10.130.220'
 $env:NETOPS_DB_PORT = '1433'
 $env:NETOPS_DB_NAME = 'giganexus_gw'
-$env:NETOPS_DB_USER = 'netops_prod_migrate'
-$env:NETOPS_DB_PASSWORD = Read-Host -AsSecureString 'netops_prod_migrate password' | ForEach-Object { [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($_)) }
-npm run db:migrate
-Remove-Item Env:NETOPS_DB_PASSWORD
+$env:NETOPS_MIGRATE_USER = 'netops_prod_migrate'
+$env:NETOPS_MIGRATE_PASSWORD = Read-Host -AsSecureString 'netops_prod_migrate password' | ForEach-Object { [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($_)) }
+try {
+  npm run db:migrate
+} finally {
+  Remove-Item Env:NETOPS_DB_HOST, Env:NETOPS_DB_PORT, Env:NETOPS_DB_NAME, Env:NETOPS_MIGRATE_USER, Env:NETOPS_MIGRATE_PASSWORD -ErrorAction SilentlyContinue
+}
 ```
 
 ## 3. 上架順序
@@ -57,7 +60,7 @@ Remove-Item Env:NETOPS_DB_PASSWORD
 4. **合併 `develop` → `main` 並執行 `build-prod` / `deploy-prod`**：確認 `netops-api` 容器 `healthy`，日誌顯示新路由註冊為草稿且 `netops-pa` 未重建。
 5. **Gateway 發佈路由與套用權限**：
    - 於正式區 GigaItApp 發佈新註冊的 `/api/netops/incidents*` 與 `/api/netops/reports*` 路由草稿。
-   - 執行 `rbac-prod` 套用 `deploy/gateway-rbac.yaml`（新增群組「事件與報告」與 4 個權限節點，並更新 `netops-admin` / `netops-viewer`）。
+   - 執行 `rbac-prod` 套用 `deploy/gateway-rbac.yaml`（新增群組「事件與報告」與 4 個權限節點，並更新 `netops-admin` / `netops-viewer`）。若 `rbac-prod` 比 `netops-api` 新路由註冊早跑，`includes` 會略過未註冊的 API 權限，須於 `netops-api` 註冊完畢後再重跑一次 `rbac-prod`。
    - 於 GigaItApp「選單管理」確認群組「事件與報告」排序與圖示。
 6. **啟動近 89 天每日統計回補**：以 `netops-admin` 登入正式區「事件與報告 › 管理報告」→ 點「每日統計狀態」→「回補近 89 天」，確認工作完成且無失敗日期。
 7. **上線後驗證**：

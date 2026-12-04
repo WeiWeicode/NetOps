@@ -60,6 +60,9 @@ export const PERMISSIONS = [
   // IR-1:事件處理紀錄(讀:admin、viewer;寫:只給 admin,INCIDENT-REPORT-PLAN §3.8、§5)
   { code: 'netops.incident.read', name: 'NetOps 事件處理紀錄:查詢' },
   { code: 'netops.incident.write', name: 'NetOps 事件處理紀錄:建立與處理' },
+  // RP-1 / RP-2:管理報告(讀:admin、viewer;寫:只給 admin,INCIDENT-REPORT-PLAN §4.6、§5)
+  { code: 'netops.report.read', name: 'NetOps 管理報告:查詢' },
+  { code: 'netops.report.write', name: 'NetOps 管理報告:編輯、發布與每日統計回補' },
 ];
 
 /** project:開發專案(package.json gateway.project,由 SDK loadGatewayEnv 讀取) */

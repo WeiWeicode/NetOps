@@ -103,7 +103,7 @@ stateDiagram-v2
 | 主機 | `10.10.130.220`(公司 SQL Server **2012 RTM**,與 Gateway 同一台) |
 | 資料庫 | **沿用 Gateway 的資料庫,開獨立 schema `netops`**(和附件服務的 `file_svc` 同做法;量小,不另建資料庫):正式 `giganexus_gw`、開發 + 測試 `giganexus_gw_test`、整合測試 `giganexus_gw_poc_test` |
 | 帳號 | NetOps 自有 LOGIN,測試兩庫與正式庫**強制分開**(避免主機 2 測試機密連入正式庫,比照附件服務 `04-create-prod-schema.sql`):測試 / 整合測試庫(`giganexus_gw_test`、`giganexus_gw_poc_test`)用 `netops_app` / `netops_migrate`;正式庫(`giganexus_gw`)用 `netops_prod_app` / `netops_prod_migrate`(不同強密碼,`netops_prod_migrate` 只在開發機跑正式區 migration,**不放任何主機**)。App 帳號經 `netops_app_role` 擁有 `netops` 的 SELECT / INSERT / UPDATE / DELETE(對 `incident_entry` / `incident_evidence` 另設 DENY UPDATE / DELETE);Migrate 帳號僅具 `CREATE TABLE` + `SCHEMA::[netops] CONTROL`,**只授權 `netops`**,不讀寫 `gw.*`、`file_svc.*`。**建 schema、LOGIN 與密碼由需求方執行**(DB-0),AI 不經手 |
-| 機密 | `DB_HOST`、`DB_PORT`、`DB_NAME`、`DB_USER`、`DB_PASSWORD_FILE`(測試區、正式區只接受 `*_FILE`,AGENT §6) |
+| 機密 | `NETOPS_DB_HOST`、`NETOPS_DB_PORT`、`NETOPS_DB_NAME`、`NETOPS_DB_USER`、`NETOPS_DB_PASSWORD_FILE`(加 `NETOPS_` 前綴,和既有 `SMARTIT_DB_*` 區分;測試區、正式區只接受 `*_FILE`,AGENT §6);範本見 `backend/.env.example`、`deploy/test.env.example`、`deploy/netops-prod.env.example` |
 | 連線加密 | 不加密(SQL Server 2012 RTM 不支援 TLS 1.2,Gateway DATABASE.md 已決定內網不加密) |
 | 存取層 | **Drizzle ORM + drizzle-kit,版本鎖定和 Gateway 相同**(新增套件理由:沿用 Gateway 已驗證可用於 2012 的組合);只經 `backend/src/infra/db/` 的具名函式存取,`modules/` 不寫 SQL |
 | migration | 紀錄表放 `netops.__netops_migrations`,**不用 `drizzle` schema**(Gateway `reset-test-db` 會清空它);產生的 SQL 人工審查,只能出現 `netops.`,遵守 2012 語法限制(不可用 JSON 函式、`CREATE OR ALTER`、`DROP … IF EXISTS`、`STRING_AGG`、`TRIM`) |

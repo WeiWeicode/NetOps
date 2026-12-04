@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GatewayEnvError, isGatewayPort, loadGatewayEnv, loadMonitorEnv, type GatewayEnv, type GwEnv, type MonitorEnv } from '@giganexus/backend-sdk';
+import type { NetOpsDbConfig } from './infra/db/client.js';
 import type { SmartItDbConfig } from './infra/mssql/smartit.js';
 
 /** 服務代碼與 port(ARCHITECTURE D1、Gateway BACKEND-GUIDE §3.3) */
@@ -143,6 +144,12 @@ export interface Config {
    * syncHour:每天幾點(台灣時間)自動比對(SMARTIT_SYNC_HOUR,預設 7;-1 = 不自動,仍可手動)
    */
   smartit: { db: SmartItDbConfig; syncHour: number } | null;
+  /**
+   * NetOps 自有 SQL Server(DB-1;docs/DATABASE.md、ARCHITECTURE D51):事件單、每日統計、管理報告。
+   * NETOPS_DB_HOST 未設定時為 null(dev / 尚未啟用時事件單與報告 API 回 424 NETOPS_DB_UNAVAILABLE,不影響 PA / AD)。
+   * 正式區只接受 NETOPS_DB_PASSWORD_FILE,設定明文 NETOPS_DB_PASSWORD 啟動失敗(AGENT.md §6)。
+   */
+  db: NetOpsDbConfig | null;
   /** 啟動時要寫進服務日誌的設定提醒(例:不再使用的設定);不含機密 */
   startupWarnings?: string[];
 }
@@ -437,7 +444,44 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
     clickhouseCold: loadClickHouseCold(env, gateway.gwEnv),
     ad: loadAd(env, gateway.gwEnv, Boolean(clickhouse)),
     smartit: loadSmartIt(env, gateway.gwEnv, startupWarnings),
+    db: loadNetOpsDb(env, gateway.gwEnv, startupWarnings),
     startupWarnings,
+  };
+}
+
+/**
+ * NetOps 自有 SQL Server 設定(DB-1;docs/DATABASE.md、企劃 §3.6)。
+ *   - 正式區設定明文 NETOPS_DB_PASSWORD 一律啟動失敗(即使未設主機也擋)
+ *   - NETOPS_DB_HOST 空白時回 null(功能未啟用,API 回 424 NETOPS_DB_UNAVAILABLE,不影響 PA / AD)
+ *   - 連線逾時上限 5000ms(企劃 §3.6),避免累積 BFF 斷路器失敗
+ */
+export function loadNetOpsDb(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: string[]): NetOpsDbConfig | null {
+  if (gwEnv === 'prod' && str(env, 'NETOPS_DB_PASSWORD')) readSecret(env, 'NETOPS_DB_PASSWORD', gwEnv);
+  const host = str(env, 'NETOPS_DB_HOST');
+  if (!host) return null;
+  let password = '';
+  try {
+    password = readSecret(env, 'NETOPS_DB_PASSWORD', gwEnv);
+  } catch (err) {
+    if (gwEnv === 'prod') throw err;
+    warnings.push(`NetOps 資料庫未啟用:${(err as Error).message}`);
+    return null;
+  }
+  const database = str(env, 'NETOPS_DB_NAME');
+  const user = str(env, 'NETOPS_DB_USER');
+  const missing = [!database && 'NETOPS_DB_NAME', !user && 'NETOPS_DB_USER', !password && 'NETOPS_DB_PASSWORD_FILE'].filter(Boolean);
+  if (missing.length) {
+    warnings.push(`NetOps 資料庫未啟用:缺少 ${missing.join('、')}`);
+    return null;
+  }
+  return {
+    host,
+    port: int(env, 'NETOPS_DB_PORT', 1433, 1, 65535),
+    database,
+    user,
+    password,
+    connectTimeoutMs: int(env, 'NETOPS_DB_CONNECT_TIMEOUT_MS', 5000, 500, 5000),
+    requestTimeoutMs: int(env, 'NETOPS_DB_REQUEST_TIMEOUT_MS', 15000, 1000, 60000),
   };
 }
 

@@ -81,6 +81,7 @@ import { createIpNameService, type IpNameService } from './modules/ip-names/serv
 import smartItRoutes from './modules/ip-names/smartit-routes.js';
 import { createSmartItSync } from './modules/ip-names/smartit-sync.js';
 import { createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
+import { createNetOpsDbClient, type NetOpsDbClient } from './infra/db/client.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -95,6 +96,8 @@ declare module 'fastify' {
     aiDaily: DailySummaryScheduler;
     /** AV-3 AD AI 每日摘要排程 */
     adAiDaily: DailySummaryScheduler;
+    /** NetOps 自有 SQL Server(DB-1,D51;未設定時為 null) */
+    db: NetOpsDbClient | null;
   }
   interface FastifyRequest {
     identity: GatewayIdentity | null;
@@ -117,6 +120,8 @@ export async function buildApp(
     liveStream?: LiveStreamOptions;
     /** 戰情室 GeoIP(測試注入;預設依 GEOIP_DB) */
     geoIp?: GeoIp;
+    /** NetOps 自有 SQL Server(DB-1;測試注入,預設依 config.db) */
+    db?: NetOpsDbClient | null;
     /** 戰情室的「現在」(測試用) */
     warroomNow?: () => number;
     /** 測試區手動開關可否使用(預設依 GW_ENV:正式區 false) */
@@ -162,6 +167,9 @@ export async function buildApp(
   });
   app.decorate('config', config);
   app.decorate('store', createStore(config.dataDir));
+  const dbClient = deps.db !== undefined ? deps.db : config.db ? createNetOpsDbClient(config.db, { guard: config.gateway.gwEnv === 'dev' }) : null;
+  app.decorate('db', dbClient);
+  if (dbClient) app.addHook('onClose', async () => dbClient.close());
   app.decorate('jobs', new JobRunner({}, (kind, err) => app.log.error({ err, kind }, '工作執行發生非預期錯誤')));
   app.addHook('onClose', async () => app.jobs.close());
   const verify = createTokenVerifier({ jwksUrl: config.gateway.jwksUrl!, audience: config.gateway.serviceCode });

@@ -42,7 +42,7 @@ const detailMarkDraft = computed<MarkEvidenceDraft | null>(() => {
       account: row.account,
       domain: row.domain,
       actor: row.actor,
-      target: row.target,
+      targetAccount: row.target,
       group: row.group,
       privileged: row.privileged,
       srcIp: row.ip,

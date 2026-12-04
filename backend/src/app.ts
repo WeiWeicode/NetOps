@@ -90,6 +90,7 @@ import { createIncidentService } from './modules/incident/service.js';
 import { createDailyRollupService } from './modules/report/rollup.js';
 import reportRoutes from './modules/report/routes.js';
 import { createReportService } from './modules/report/service.js';
+import { createLlm } from './infra/llm/index.js';
 import { createAdReportSource, createPaReportSource, type ReportSource } from './modules/report/sources.js';
 
 declare module 'fastify' {
@@ -552,8 +553,8 @@ export async function buildApp(
   const reportSources: ReportSource[] =
     deps.reportSources ??
     [
-      ...(heatReader ? [createPaReportSource(heatReader)] : []),
-      ...(adCharts ? [createAdReportSource(adCharts)] : []),
+      ...(heatReader ? [createPaReportSource(heatReader, config.paTtlDays.threat)] : []),
+      ...(adCharts ? [createAdReportSource(adCharts, config.ad.ttlDays)] : []),
     ];
   const rollupSvc = createDailyRollupService({
     store: dailyMetricStore,
@@ -563,12 +564,13 @@ export async function buildApp(
     maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays),
     scheduleEnabled: deps.reportSchedule ?? Boolean(dailyMetricStore && reportSources.length),
   });
+  const reportLlm = config.ai.llm.url ? createLlm(config.ai.llm, deps.ai?.fetch ?? fetch) : null;
   const reportSvc = createReportService({
     reportStore,
     dailyStore: dailyMetricStore,
     incidentStore,
-    llm: config.ai.llm,
-    fetchImpl: deps.ai?.fetch,
+    llm: reportLlm,
+    jobs: app.jobs,
     scheduleEnabled: deps.reportSchedule ?? Boolean(reportStore && dailyMetricStore && incidentStore),
   });
   await app.register(reportRoutes, { rollup: rollupSvc, report: reportSvc });

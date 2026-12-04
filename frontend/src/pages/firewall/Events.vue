@@ -173,12 +173,15 @@ const eventMarkDraft = computed<MarkEvidenceDraft | null>(() => {
     link: `/firewall/events?type=${encodeURIComponent(type.value || 'threat')}`,
     lookupKey: topThreat ? { type: 'threat', value: topThreat.key } : null,
     data: {
-      eventType: type.value,
+      type: type.value,
       from: range.from,
       to: range.to,
-      rows: data.value.rows,
-      topThreat: topThreat?.key,
-      topCount: topThreat?.n,
+      threat: topThreat?.key,
+      count: topThreat?.n,
+      stats: {
+        rows: data.value.rows,
+        topCount: topThreat?.n ?? null,
+      },
     },
   };
 });

@@ -22,7 +22,8 @@
 
 ## 3. 發現問題與修正
 
-- **修正 1（`GButton` variant 與各頁資料型別）**：將 `MarkButton` `variant` 對齊 `GButton` 的 `primary | secondary | ghost | danger`，並修正 `SliceDrawer`（`summary.sessions` / `summary.deny`）、`Live.vue`（`w.focus.value?.id`）與 `firewall/Search.vue` 的型別對應後，`vue-tsc` 全數通過。
+- **修正 1（`GButton` variant 與各頁資料型別）**：將 `MarkButton` `variant` 對齊 `GButton` 的 `primary | secondary | ghost | danger`，並修正 `SliceDrawer`、`Live.vue` 與 `firewall/Search.vue` 的型別對應。
+- **修正 2（MR !228 審查 M1）**：`SliceDrawer.vue`、`Events.vue`、`Live.vue` 的統計數字統一改放 `stats: { ... }`、`ad/Insight.vue` 的 `includeMachine` 改放 `query: { ... }`、`ad/Search.vue` 的 `target` 對齊白名單改為 `targetAccount` 並於後端 `AD_ROW_FIELDS` 補入 `domain`，且於 `backend/test/unit/incident.test.ts` 新增測試驗證 5 頁 draft 經 `prepareEvidencePayload` 後關鍵欄位皆完整保留。
 
 ## 4. 驗收項目對照（企劃 §3.2、§6 IR-4）
 

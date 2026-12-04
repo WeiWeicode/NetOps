@@ -2,6 +2,12 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-04 事件處理紀錄與管理報告 IR-5:權限節點與角色登記(`deploy/gateway-rbac.yaml`)
+- 工作項目:IR-5(`docs/INCIDENT-REPORT-PLAN.md` §5、§6,K3;敏感變更:RBAC)
+- 內容:`deploy/gateway-rbac.yaml` 新增 `netops.group.ops`(事件與報告,`icon: ticket`)、`netops.incident-page.read`、`netops.incident-page.write`、`netops.report-page.read`、`netops.report-page.manage`;`netops-admin` 納入全部 4 個節點,`netops-viewer` 僅納入兩個 `.read` 節點(主管直接指派 `netops-viewer`,不另開角色,且不指派成員)。
+- 檔案:`deploy/gateway-rbac.yaml`、`docs/{HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-5-rbac.md`
+- 驗證:靜態 YAML 與權限代碼一致性檢查,詳見 `docs/test-reports/2026-12-04-ir-5-rbac.md`
+
 ## 2026-12-04 事件處理紀錄 IR-3(MR !226 建議 1):事件單詳情附帶後端實際保留天數 retentionDays
 - 工作項目:IR-3(MR !226 建議 1)
 - 內容:`backend/src/modules/incident/service.ts` 與 `backend/src/app.ts` 將 `config.paTtlDays` 與 `config.ad.ttlDays` 注入 `createIncidentService`,於事件單詳情回應(`GET / POST / PATCH / entries / evidence`)附加 `retentionDays: { paTraffic, paThreat, ad }`,讓前端依各環境實際保留天數(如測試區 3/3/14 天、正式區 30/90/90 天)判斷「回原頁查詢」連結是否過期,不再寫死 30/90 天;補 `backend/test/unit/incident.test.ts` 斷言並更新 `docs/API.md` §15。

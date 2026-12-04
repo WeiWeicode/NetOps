@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-04 事件處理紀錄與管理報告企劃
+- 工作項目:IR-1 ~ IR-4、RP-1 ~ RP-5(只寫企劃,不改程式碼)
+- 內容:新增 `docs/INCIDENT-REPORT-PLAN.md`:事件單標記與處理時間軸(PA、AD 與之後的來源)、週 / 月 / 季管理報告(每日快照組合、與上一期比較、草稿發布)、權限草案、工作項目與待決事項 Q1–Q12。分工:Gemini 實作、Claude 審查。
+- 檔案:`docs/INCIDENT-REPORT-PLAN.md`
+- 驗證:對照 ARCHITECTURE D20 / D40 / §5、AGENT §7、`infra/store/`、ClickHouse 彙總表名稱;未執行測試(沒有程式變更)。
+
 ## 2026-12-03 AD / AV 正式區上架文件
 - 工作項目:AV-6(只改文件,不改程式碼)
 - 內容:新增 `docs/PROD-RELEASE-AV.md`;`API.md` §6.2、§6.6、§10.5、§11 與錯誤代碼;`ARCHITECTURE.md` D50;`PROJECT-MAP.md`;`AD-VIZ-PLAN.md` 狀態;`RUNBOOK-prod.md` §10 SmartIT 與 NAS 分享名稱更正;`HANDOFF.md`;AV 測試報告封存到 `docs/archive/test-reports/`。AV-0 ~ AV-4 功能紀錄見各 MR(!202–!217)。

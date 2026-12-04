@@ -115,10 +115,20 @@ export function kpiDeltaTone(deltaPct: number | null, higherIsWorse: boolean): '
   return deltaPct > 0 ? 'success' : 'danger';
 }
 
+export interface ReportJobView<R = unknown> {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  result?: R | null;
+  error?: { code: string; message: string } | null;
+}
+
 export const reportApi = {
   list: (type?: ReportType) => http.get<{ items: ReportSummaryItem[] }>('/api/netops/reports', { query: type ? { type } : {} }),
+  listDrafts: (type?: ReportType) => http.get<{ items: ReportSummaryItem[] }>('/api/netops/reports/drafts', { query: type ? { type } : {} }),
   get: (type: ReportType, periodKey: string) =>
     http.get<ReportRecord>(`/api/netops/reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}`),
+  getDraft: (type: ReportType, periodKey: string) =>
+    http.get<ReportRecord>(`/api/netops/reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}/draft`),
   regenerate: (type: ReportType, periodKey: string) =>
     http.post<ReportRecord>(`/api/netops/reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}/regenerate`, {}),
   updateSummary: (type: ReportType, periodKey: string, body: { version: string; summary: string | null }) =>
@@ -128,7 +138,8 @@ export const reportApi = {
   unpublish: (type: ReportType, periodKey: string) =>
     http.post<ReportRecord>(`/api/netops/reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}/unpublish`, {}),
   aiDraft: (type: ReportType, periodKey: string) =>
-    http.post<{ draft: string }>(`/api/netops/reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}/ai-draft`, {}),
+    http.post<{ jobId: string }>(`/api/netops/reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}/ai-draft`, {}),
+  getJob: <R = unknown>(jobId: string) => http.get<ReportJobView<R>>(`/api/netops/reports/jobs/${encodeURIComponent(jobId)}`),
   rollupStatus: () => http.get<RollupStatusSummary>('/api/netops/reports/rollups/status'),
   rollupBackfill: (body: { from?: string; to?: string; days?: number; force?: boolean }) =>
     http.post<{ jobId: string; from: string; to: string; totalDays: number }>('/api/netops/reports/rollups/backfill', body),

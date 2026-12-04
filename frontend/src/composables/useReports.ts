@@ -29,11 +29,15 @@ export function useReports() {
   const rollupLoading = ref(false);
   const backfillMsg = ref<string | null>(null);
 
+  async function fetchList() {
+    return canManage.value ? reportApi.listDrafts(reportType.value) : reportApi.list(reportType.value);
+  }
+
   async function refreshList() {
     loading.value = true;
     error.value = null;
     try {
-      const res = await reportApi.list(reportType.value);
+      const res = await fetchList();
       items.value = res.items;
       if (res.items.length > 0) {
         if (!res.items.some((i) => i.periodKey === selectedPeriod.value)) {
@@ -58,7 +62,9 @@ export function useReports() {
     error.value = null;
     versionConflict.value = false;
     try {
-      detail.value = await reportApi.get(reportType.value, periodKey);
+      detail.value = canManage.value
+        ? await reportApi.getDraft(reportType.value, periodKey)
+        : await reportApi.get(reportType.value, periodKey);
     } catch (e) {
       error.value = describeError(e);
       detail.value = null;
@@ -74,7 +80,7 @@ export function useReports() {
       const rec = await reportApi.regenerate(reportType.value, periodKey);
       detail.value = rec;
       selectedPeriod.value = rec.periodKey;
-      const listRes = await reportApi.list(reportType.value);
+      const listRes = await fetchList();
       items.value = listRes.items;
     } catch (e) {
       error.value = describeError(e);
@@ -108,8 +114,18 @@ export function useReports() {
     aiLoading.value = true;
     error.value = null;
     try {
-      const res = await reportApi.aiDraft(detail.value.type, detail.value.periodKey);
-      return res.draft;
+      const { jobId } = await reportApi.aiDraft(detail.value.type, detail.value.periodKey);
+      for (let i = 0; i < 180; i++) {
+        const job = await reportApi.getJob<{ draft?: string }>(jobId);
+        if (job.status === 'done') return job.result?.draft ?? '';
+        if (job.status === 'failed' || job.status === 'cancelled') {
+          error.value = job.error?.message || 'AI 擬稿失敗';
+          return null;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      error.value = 'AI 擬稿逾時，請稍後再試';
+      return null;
     } catch (e) {
       error.value = describeError(e);
       return null;
@@ -124,7 +140,7 @@ export function useReports() {
     error.value = null;
     try {
       detail.value = await reportApi.publish(detail.value.type, detail.value.periodKey);
-      const listRes = await reportApi.list(reportType.value);
+      const listRes = await fetchList();
       items.value = listRes.items;
     } catch (e) {
       error.value = describeError(e);
@@ -139,7 +155,7 @@ export function useReports() {
     error.value = null;
     try {
       detail.value = await reportApi.unpublish(detail.value.type, detail.value.periodKey);
-      const listRes = await reportApi.list(reportType.value);
+      const listRes = await fetchList();
       items.value = listRes.items;
     } catch (e) {
       error.value = describeError(e);

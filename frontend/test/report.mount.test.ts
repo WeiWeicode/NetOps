@@ -26,8 +26,11 @@ vi.mock('@/api/gateway', async (orig) => {
 
 const apiMocks = vi.hoisted(() => ({
   list: vi.fn(),
+  listDrafts: vi.fn(),
   get: vi.fn(),
+  getDraft: vi.fn(),
   aiDraft: vi.fn(),
+  getJob: vi.fn(),
   publish: vi.fn(),
 }));
 
@@ -38,8 +41,11 @@ vi.mock('@/api/report', async (orig) => {
     reportApi: {
       ...real.reportApi,
       list: apiMocks.list,
+      listDrafts: apiMocks.listDrafts,
       get: apiMocks.get,
+      getDraft: apiMocks.getDraft,
       aiDraft: apiMocks.aiDraft,
+      getJob: apiMocks.getJob,
       publish: apiMocks.publish,
     },
   };
@@ -92,14 +98,21 @@ describe('RP-3 管理報告頁(Reports.vue)', () => {
     vi.clearAllMocks();
     perms.manage = true;
     const { summary: _s, content: _c, ...meta } = SAMPLE_DRAFT;
-    apiMocks.list.mockResolvedValue({ items: [meta] });
-    apiMocks.get.mockResolvedValue(SAMPLE_DRAFT);
-    apiMocks.aiDraft.mockResolvedValue({ draft: 'AI 擬稿內容' });
+    apiMocks.list.mockResolvedValue({ items: [{ ...meta, status: 'published' }] });
+    apiMocks.listDrafts.mockResolvedValue({ items: [meta] });
+    apiMocks.get.mockResolvedValue({ ...SAMPLE_DRAFT, status: 'published' });
+    apiMocks.getDraft.mockResolvedValue(SAMPLE_DRAFT);
+    apiMocks.aiDraft.mockResolvedValue({ jobId: 'job-ai-1' });
+    apiMocks.getJob.mockResolvedValue({ id: 'job-ai-1', status: 'done', result: { draft: 'AI 擬稿內容' } });
   });
 
-  it('admin 可見草稿操作、AI 擬稿、發布與每日統計狀態,缺資料 KPI 顯示「資料不足」', async () => {
+  it('admin 呼叫草稿路由(/drafts、/draft)、AI 擬稿 202 輪詢並顯示「資料不足」', async () => {
     const w = mount(Reports, { global: { plugins: [ui], stubs: { GEChart: GEChartStub } } });
     await flushPromises();
+
+    expect(apiMocks.listDrafts).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getDraft).toHaveBeenCalledWith('weekly', '2026-W48');
+    expect(apiMocks.list).not.toHaveBeenCalled();
 
     expect(w.text()).toContain('2026-W48');
     expect(w.text()).toContain('資料不足');
@@ -112,15 +125,20 @@ describe('RP-3 管理報告頁(Reports.vue)', () => {
     await aiBtn!.trigger('click');
     await flushPromises();
     expect(apiMocks.aiDraft).toHaveBeenCalledWith('weekly', '2026-W48');
+    expect(apiMocks.getJob).toHaveBeenCalledWith('job-ai-1');
     expect((w.find('textarea').element as HTMLTextAreaElement).value).toBe('AI 擬稿內容');
   });
 
-  it('viewer 僅能唯讀檢視,不顯示管理與發布按鈕', async () => {
+  it('viewer 僅呼叫已發布路由(list / get)且不顯示管理與發布按鈕', async () => {
     perms.manage = false;
-    apiMocks.get.mockResolvedValue({ ...SAMPLE_DRAFT, status: 'published' });
 
     const w = mount(Reports, { global: { plugins: [ui], stubs: { GEChart: GEChartStub } } });
     await flushPromises();
+
+    expect(apiMocks.list).toHaveBeenCalledTimes(1);
+    expect(apiMocks.get).toHaveBeenCalledWith('weekly', '2026-W48');
+    expect(apiMocks.listDrafts).not.toHaveBeenCalled();
+    expect(apiMocks.getDraft).not.toHaveBeenCalled();
 
     expect(w.text()).toContain('2026-W48');
     expect(w.text()).toContain('列印 / 存 PDF');

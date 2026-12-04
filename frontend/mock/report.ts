@@ -106,22 +106,41 @@ export function handleReport(ctx: MockCtx): boolean {
   if (ctx.method === 'GET' && sub === '') {
     if (!ctx.need('netops.report.read')) return true;
     const { summary: _s, content: _c, ...meta } = SAMPLE_REPORT;
+    ctx.send(200, { items: SAMPLE_REPORT.status === 'published' ? [meta] : [] });
+    return true;
+  }
+
+  if (ctx.method === 'GET' && sub === '/drafts') {
+    if (!ctx.need('netops.report.write')) return true;
+    const { summary: _s, content: _c, ...meta } = SAMPLE_REPORT;
     ctx.send(200, { items: [meta] });
     return true;
   }
 
-  const m = /^\/(weekly|monthly|quarterly)\/([^/]+)(\/regenerate|\/publish|\/unpublish|\/ai-draft)?$/.exec(sub);
+  if (ctx.method === 'GET' && sub.startsWith('/jobs/')) {
+    if (!ctx.need('netops.report.write')) return true;
+    ctx.send(200, { id: sub.slice('/jobs/'.length), status: 'done', result: { draft: SAMPLE_REPORT.summary } });
+    return true;
+  }
+
+  const m = /^\/(weekly|monthly|quarterly)\/([^/]+)(\/draft|\/regenerate|\/publish|\/unpublish|\/ai-draft)?$/.exec(sub);
   if (!m) return false;
   const tail = m[3] ?? '';
 
   if (ctx.method === 'GET' && !tail) {
     if (!ctx.need('netops.report.read')) return true;
+    if (SAMPLE_REPORT.status !== 'published') return ctx.fail(404, 'NETOPS_REPORT_NOT_FOUND', '找不到已發布報告'), true;
+    ctx.send(200, SAMPLE_REPORT);
+    return true;
+  }
+  if (ctx.method === 'GET' && tail === '/draft') {
+    if (!ctx.need('netops.report.write')) return true;
     ctx.send(200, SAMPLE_REPORT);
     return true;
   }
   if (ctx.method === 'POST' && tail === '/ai-draft') {
     if (!ctx.need('netops.report.write')) return true;
-    ctx.send(200, { draft: SAMPLE_REPORT.summary });
+    ctx.send(202, { jobId: 'mock-ai-draft-1' });
     return true;
   }
   if (ctx.method === 'PATCH' && !tail) {

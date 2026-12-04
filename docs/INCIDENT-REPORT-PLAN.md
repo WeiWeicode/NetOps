@@ -106,7 +106,7 @@ stateDiagram-v2
 | 機密 | `NETOPS_DB_HOST`、`NETOPS_DB_PORT`、`NETOPS_DB_NAME`、`NETOPS_DB_USER`、`NETOPS_DB_PASSWORD_FILE`(加 `NETOPS_` 前綴,和既有 `SMARTIT_DB_*` 區分;測試區、正式區只接受 `*_FILE`,AGENT §6);範本見 `backend/.env.example`、`deploy/test.env.example`、`deploy/netops-prod.env.example` |
 | 連線加密 | 不加密(SQL Server 2012 RTM 不支援 TLS 1.2,Gateway DATABASE.md 已決定內網不加密) |
 | 存取層 | **Drizzle ORM + drizzle-kit,版本鎖定和 Gateway 相同**(新增套件理由:沿用 Gateway 已驗證可用於 2012 的組合);只經 `backend/src/infra/db/` 的具名函式存取,`modules/` 不寫 SQL |
-| migration | 紀錄表放 `netops.__netops_migrations`,**不用 `drizzle` schema**(Gateway `reset-test-db` 會清空它);產生的 SQL 人工審查,只能出現 `netops.`,遵守 2012 語法限制(不可用 JSON 函式、`CREATE OR ALTER`、`DROP … IF EXISTS`、`STRING_AGG`、`TRIM`) |
+| migration | **在開發機手動執行,不接 CI**(比照附件服務 `giga-file-service/docs/DEPLOYMENT.md`;migrate 帳號不放任何主機):測試區 `netops_migrate`、正式區 `netops_prod_migrate`,密碼只在當次 shell 輸入。**資料表已由需求方 2026-12-04 以 `deploy/db/02-netops-tables.sql` 在三個庫手動建立**(含 DENY),Drizzle schema 以該檔為準,初始 migration 是 baseline。紀錄表放 `netops.__netops_migrations`,**不用 `drizzle` schema**(Gateway `reset-test-db` 會清空它);產生的 SQL 人工審查,只能出現 `netops.`,遵守 2012 語法限制(不可用 JSON 函式、`CREATE OR ALTER`、`DROP … IF EXISTS`、`STRING_AGG`、`TRIM`) |
 | 整合測試 | `test:int` 只清空 `netops` schema,使用 `giganexus_gw_poc_test`,**不可指向 `giganexus_gw_test`** |
 | 時間 | `DATETIME2(3)` 存 UTC,畫面轉台灣時間 |
 | 備份 | 跟著 `giganexus_gw` 一起備份;**DB-0 時確認 `giganexus_gw` / `giganexus_gw_test` 有每日備份** |
@@ -403,7 +403,7 @@ netops.app.access
 | # | 項目 | 內容 | 完成條件 |
 | --- | --- | --- | --- |
 | DB-0 | 建 schema 與帳號(**需求方執行**) | Gemini 寫授權腳本 `deploy/db/01-netops-schema.sql`(建 schema `netops`、LOGIN `netops_app` / `netops_migrate`、授權;`incident_entry` / `incident_evidence` 只給 SELECT / INSERT;密碼用變數,不寫進檔案);需求方在三個資料庫執行並把密碼放主機機密檔 | **Claude 審查紀錄**;需求方回報執行完成 |
-| DB-1 | 資料庫存取層 | `infra/db/`、Drizzle schema、migration(`netops.__netops_migrations`)、migrate 步驟接進 CI / 部署、`test:int` | migration 在 `giganexus_gw_poc_test` 可從零建立;SQL 只含 `netops.` 且符合 2012 語法;**Claude 審查紀錄**(DB、CI、部署) |
+| DB-1 | 資料庫存取層 | `infra/db/`、Drizzle schema(**對齊 `deploy/db/02-netops-tables.sql`**)、baseline migration(`netops.__netops_migrations`)、開發機執行 migration 的指令與說明(**不接 CI**,比照附件服務)、`test:int`、compose 讀 `NETOPS_DB_*` 與密碼檔 `netops_db_password`(主機 2、3 已由 `deploy/host2-set-netops-db-secrets.sh` 寫入) | 三個庫已有的表:baseline 只寫 migration 紀錄、不重建、不報錯;空的 `netops` schema(`test:int` 清空後):可從零建出和 `02-netops-tables.sql` 相同的表與 DENY;用 `drizzle-kit` 比對 schema 無差異;SQL 只含 `netops.` 且符合 2012 語法;**Claude 審查紀錄**(DB、部署) |
 | IR-1 | 事件單後端 | `modules/incident/`、來源介面(PA、AD)、§3.8 API(含 timeline / calendar)、錯誤代碼、`docs/API.md` | 單元 + 整合測試:狀態轉換(含不合法)、版本衝突、證據白名單(AD 不存 `message`)、大小上限、`open-by-key`、取號並行、資料庫斷線回 424、無權限 403 |
 | IR-2 | 事件處理頁 | 清單、單張頁、迷你時間線 | 測試區可建單、處理、結案、重開;時間軸不能改 |
 | IR-3 | 時間線 / 日曆 | §3.9 甘特圖與日曆 | 週 / 月 / 季縮放、分組切換、未結案延伸、日曆缺資料標「無資料」;明暗主題 |
@@ -412,7 +412,7 @@ netops.app.access
 | RP-1 | 每日統計 | `modules/report/` 每日排程、PA / AD `rollupDay`、回補工作、狀態 API | 回補可中斷續跑、重算冪等;缺日標示;數字和既有儀表板同期間一致(差異寫進測試報告) |
 | RP-2 | 報告組合 | 週 / 月 / 季組合、與上一期差異、R7、草稿 / 發布 / 撤回 / 歷史、AI 擬稿 | 單元測試:跨年週(`2026-W53` / `2027-W01`)、閏年、季邊界、資料不足顯示;已發布不可重新產生;viewer 看不到草稿 |
 | RP-3 | 報告頁 | §4.8 畫面、列印樣式 | 三種報告在測試區可看、可列印成 A4 橫式 1–2 頁 |
-| RP-4 | 正式區 | 依 `docs/PROD-RELEASE-*` 慣例寫上架步驟(含正式區 migration、回補 89 天) | 需求方驗收後由 Maintainer 合併 `main` |
+| RP-4 | 正式區 | 依 `docs/PROD-RELEASE-*` 慣例寫上架步驟(含正式區 migration:開發機以 `netops_prod_migrate` 執行;回補 89 天) | 需求方驗收後由 Maintainer 合併 `main` |
 
 - 順序:DB-0 → DB-1 → IR-1 → IR-2 → IR-3 / IR-4;RP-1 在 DB-1 之後可和 IR-2 平行;RP-2 需要 IR-1 的 `/incidents/stats`;IR-3 日曆的威脅量需要 RP-1(RP-1 還沒好時日曆先不上底色)。
 - 一個項目一個 MR,分支 `feature/ir-1-incident-api` 這類命名,從最新 `origin/develop` 開;不推 `develop` / `main`。

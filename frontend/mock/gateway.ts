@@ -13,6 +13,7 @@ import { handleAi } from './ai.ts';
 import { handleFtp } from './ftp.ts';
 import { handleKb } from './kb.ts';
 import { handleIncident } from './incident.ts';
+import { handleReport } from './report.ts';
 import { handleIpNames, withNames } from './ipNames.ts';
 import { handlePaLog } from './paLog.ts';
 import { handlePa } from './pa.ts';
@@ -72,11 +73,14 @@ const MENUS = [
   // IR-2:事件處理頁
   { code: 'netops.incident-page.read', name: '事件處理', kind: 'menu', parentCode: 'netops.group.ops', sort: 10, icon: null },
   { code: 'netops.incident-page.write', name: '標記 / 新增 / 處理 / 結案', kind: 'button', parentCode: 'netops.incident-page.read', sort: 10, icon: null },
+  // RP-3:管理報告頁
+  { code: 'netops.report-page.read', name: '管理報告', kind: 'menu', parentCode: 'netops.group.ops', sort: 20, icon: null },
+  { code: 'netops.report-page.manage', name: '編輯摘要 / AI 擬稿 / 發布 / 重新產生 / 回補', kind: 'button', parentCode: 'netops.report-page.read', sort: 10, icon: null },
 ];
-const READ_API = ['netops.ping.read', 'netops.pa-realtime.read', 'netops.pa.read', 'netops.pa-log.read', 'netops.ftp.read', 'netops.ad.read', 'netops.ad-log.read', 'netops.kb.read', 'netops.ai.use', 'netops.pa-policy.read', 'netops.incident.read'];
+const READ_API = ['netops.ping.read', 'netops.pa-realtime.read', 'netops.pa.read', 'netops.pa-log.read', 'netops.ftp.read', 'netops.ad.read', 'netops.ad-log.read', 'netops.kb.read', 'netops.ai.use', 'netops.pa-policy.read', 'netops.incident.read', 'netops.report.read'];
 /** viewer 也有的 AI 按鈕(netops.ai.use 給 admin 與 viewer,2026-11-05 決定) */
 const AI_BUTTONS = ['netops.pa-ask.use', 'netops.pa-dashboard.ai', 'netops.ad-ask.use', 'netops.pa-heatmap.ai', 'netops.pa-insight.ai', 'netops.pa-search.ai', 'netops.pa-events.ai', 'netops.pa-policy-page.ai'];
-const WRITE_API = ['netops.ftp.write', 'netops.kb.write', 'netops.pa-realtime.write', 'netops.pa-query.read', 'netops.ip-name.read', 'netops.ip-name.write', 'netops.pa-policy.refresh', 'netops.incident.write'];
+const WRITE_API = ['netops.ftp.write', 'netops.kb.write', 'netops.pa-realtime.write', 'netops.pa-query.read', 'netops.ip-name.read', 'netops.ip-name.write', 'netops.pa-policy.refresh', 'netops.incident.write', 'netops.report.write'];
 /** 只給 admin 的選單(viewer 沒有;AC3 IP 對照表) */
 const ADMIN_ONLY = new Set(['netops.ip-name-page.read']);
 const BUTTONS = MENUS.filter((m) => m.kind === 'button').map((m) => m.code);
@@ -122,7 +126,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 /** 各模組的假 API(依序嘗試,處理了就回 true) */
-const HANDLERS: ((ctx: MockCtx) => boolean)[] = [handleIncident, handleViz, handlePaQuery, handleAi, handleFtp, handleAd, handlePaEvents, handlePa, handlePaLog, handleKb, handlePaPolicy, handleIpNames, handlePaLive];
+const HANDLERS: ((ctx: MockCtx) => boolean)[] = [handleIncident, handleReport, handleViz, handlePaQuery, handleAi, handleFtp, handleAd, handlePaEvents, handlePa, handlePaLog, handleKb, handlePaPolicy, handleIpNames, handlePaLive];
 const fail = (res: ServerResponse, status: number, code: string, message: string) => send(res, status, { code, message, requestId: rid() });
 
 export function mockGateway(role: string | undefined): Plugin | null {

@@ -4,6 +4,14 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-04:IR / RP RP-3(管理報告前端與 A4 橫式列印)完成待統一審查
+
+- **已完成(RP-3)**:
+  - 權限與路由:`frontend/src/api/perms.ts`、`router.ts` 新增 `/ops/reports`(`netops.report-page.read` / `netops.report-page.manage`)。
+  - API、狀態與假資料:`api/report.ts`(含草稿逾期 3 工作天判斷與語意升降色)、`composables/useReports.ts`、`mock/report.ts`(支援 `MOCK=admin|viewer`)。
+  - 頁面與圖表:`pages/ops/Reports.vue` + `components/report/reportCharts.ts`(R8 摘要編輯與 AI 擬稿、R1 語意色 KPI 卡與「資料不足」顯示、R2–R7 ECharts 圖表含 R7 精簡甘特圖、每日統計狀態與回補對話框、`@media print` A4 橫式列印樣式)。
+  - 測試:`frontend/test/{report.test.ts,report.mount.test.ts}`。
+
 ## 2026-12-04:IR / RP RP-2(管理報告組合、API、AI 擬稿與 04:00 排程)完成待統一審查
 
 - **已完成(RP-2)**:

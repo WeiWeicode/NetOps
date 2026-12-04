@@ -32,6 +32,8 @@ export const NETOPS = {
   adAsk: 'netops.ad-ask.read',
   // IR-2:事件處理頁(群組 netops.group.ops;admin + viewer 皆可看,寫入看 UI.incidentWrite)
   incidentPage: 'netops.incident-page.read',
+  // RP-3:管理報告頁(群組 netops.group.ops;admin + viewer 皆可看,管理看 UI.reportManage)
+  reportPage: 'netops.report-page.read',
 } as const;
 
 export const UI = {
@@ -68,6 +70,8 @@ export const UI = {
   adInsightAi: 'netops.ad-insight.ai',
   // IR-2 / IR-4:標記 / 新增 / 處理 / 結案(只給 netops-admin)
   incidentWrite: 'netops.incident-page.write',
+  // RP-3:編輯摘要 / AI 擬稿 / 發布 / 重新產生 / 回補(只給 netops-admin)
+  reportManage: 'netops.report-page.manage',
 } as const;
 
 export const API = {
@@ -94,4 +98,6 @@ export const API = {
   paSignatureRefresh: 'netops.pa-signature.refresh',
   incidentRead: 'netops.incident.read',
   incidentWrite: 'netops.incident.write',
+  reportRead: 'netops.report.read',
+  reportWrite: 'netops.report.write',
 } as const;

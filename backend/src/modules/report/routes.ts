@@ -30,7 +30,7 @@ const reportRoutes: FastifyPluginAsync<ReportRoutesOpts> = async (app, opts) => 
         'x-permission': 'netops.report.write',
         'x-audit-level': 'meta',
         'x-gherkin':
-          'Scenario: 網管啟動每日統計回補\n  Given 使用者持有 netops.report.write\n  When 呼叫 POST /api/netops/reports/rollups/backfill\n  Then 回傳 202 與工作 ID 並可於 /jobs/{id} 查詢進度',
+          '場景: 網管啟動每日統計回補\n  假設 使用者持有 netops.report.write\n  當 呼叫 POST /api/netops/reports/rollups/backfill\n  則 回傳 202 與工作 ID 並可於 /jobs/{id} 查詢進度',
       } as Record<string, unknown>,
     },
     async (req, reply) => {
@@ -50,7 +50,7 @@ const reportRoutes: FastifyPluginAsync<ReportRoutesOpts> = async (app, opts) => 
         description: '回傳每日統計已涵蓋期間、缺少日期、失敗清單與最後一筆錯誤訊息。',
         'x-permission': 'netops.report.write',
         'x-gherkin':
-          'Scenario: 網管檢視每日統計狀態\n  Given 使用者持有 netops.report.write\n  When 呼叫 GET /api/netops/reports/rollups/status\n  Then 回傳涵蓋區間、缺漏日期與失敗狀態',
+          '場景: 網管檢視每日統計狀態\n  假設 使用者持有 netops.report.write\n  當 呼叫 GET /api/netops/reports/rollups/status\n  則 回傳涵蓋區間、缺漏日期與失敗狀態',
       } as Record<string, unknown>,
     },
     async () => rollup.getStatus(),

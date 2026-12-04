@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-04 事件處理企劃定案:時間線甘特圖、寫 SQL Server
+- 工作項目:DB-0、DB-1、IR-1 ~ IR-5、RP-1 ~ RP-4(只改文件)
+- 內容:需求方 K1–K4:加時間線 / 日曆甘特圖;事件單、每日統計、報告改寫 SQL Server `giganexus_gw` schema `netops`(ARCHITECTURE D51,修改 D20;AGENT §2、§7.2 加例外);主管不另開角色;其他 Q 照建議。
+- 檔案:`docs/INCIDENT-REPORT-PLAN.md`、`docs/ARCHITECTURE.md`、`AGENT.md`
+- 驗證:對照 Gateway / 附件服務 DATABASE.md 的 2012 限制與 schema 共用規則;未執行測試(沒有程式變更)。
+
 ## 2026-12-04 事件處理紀錄與管理報告企劃
 - 工作項目:IR-1 ~ IR-4、RP-1 ~ RP-5(只寫企劃,不改程式碼)
 - 內容:新增 `docs/INCIDENT-REPORT-PLAN.md`:事件單標記與處理時間軸(PA、AD 與之後的來源)、週 / 月 / 季管理報告(每日快照組合、與上一期比較、草稿發布)、權限草案、工作項目與待決事項 Q1–Q12。分工:Gemini 實作、Claude 審查。

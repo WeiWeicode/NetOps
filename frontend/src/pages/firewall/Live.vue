@@ -52,13 +52,15 @@ const liveMarkDraft = computed<MarkEvidenceDraft>(() => {
     link: focusedIp ? `/firewall/search?src=${encodeURIComponent(focusedIp)}` : '/firewall/live',
     lookupKey: focusedIp ? { type: 'ip', value: focusedIp } : null,
     data: {
-      focus: focusId ?? undefined,
       ip: focusedIp ?? undefined,
-      bps: kpiBps.value,
-      sessions: kpiSess.value,
-      cps: kpiCps.value,
-      denyPerMin: kpiDeny.value,
-      threat5m: kpiThreat.value,
+      stats: {
+        focus: focusId ?? null,
+        bps: kpiBps.value,
+        sessions: kpiSess.value,
+        cps: kpiCps.value,
+        denyPerMin: kpiDeny.value,
+        threat5m: kpiThreat.value,
+      },
     },
   };
 });

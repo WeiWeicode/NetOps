@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-04 事件處理紀錄 IR-2:事件處理頁(清單、單張詳情抽屜、迷你時間線)
+- 工作項目:IR-2(`docs/INCIDENT-REPORT-PLAN.md` §3.5、§3.9、§3.10、§6)
+- 內容:新增選單群組 `netops.group.ops`(事件與報告)與路由 `/ops/incidents`(`netops.incident-page.read` / `netops.incident-page.write`);新增 `api/incident.ts`、`composables/useIncidents.ts`、`mock/incident.ts`(支援 `MOCK=admin|viewer`)、`pages/ops/Incidents.vue`(4 張 KPI 指標卡、篩選列、分頁清單、檢視切換預留 IR-3)、`components/incident/{IncidentMiniTimeline,IncidentCreateModal,IncidentDetailDrawer}.vue`(建單、編輯、狀態轉換、結案 / 誤報 / 重開、409 版本衝突重載、過期證據連結灰掉、不可變處理時間軸);新增單元與掛載測試 `test/incident.test.ts`、`test/incident.mount.test.ts`。
+- 檔案:`frontend/src/{api/perms.ts,api/incident.ts,router.ts,composables/useIncidents.ts,pages/ops/Incidents.vue,components/incident/*}`、`frontend/mock/{gateway.ts,incident.ts}`、`frontend/test/{incident.test.ts,incident.mount.test.ts}`、`docs/{PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-2-incident-page.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-2-incident-page.md`
+
 ## 2026-11-24 AD 測試區驗收修正(防火牆 FTP 頁移除 AD 列、ftp 來源隱藏 AD 徽章)
 - 工作項目:AD 測試區驗收修正(`docs/archive/test-reports/2026-11-24-ad-acceptance.md` §3、§5;Gemini 修正,待 Claude 審查)
 - 內容:

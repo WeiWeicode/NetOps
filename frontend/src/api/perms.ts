@@ -30,6 +30,8 @@ export const NETOPS = {
   // A1:AI 問答(選單只綁該頁的讀取權限;使用 AI 由按鈕 UI.paAskUse / UI.adAskUse 綁定 netops.ai.use)
   paAsk: 'netops.pa-ask.read',
   adAsk: 'netops.ad-ask.read',
+  // IR-2:事件處理頁(群組 netops.group.ops;admin + viewer 皆可看,寫入看 UI.incidentWrite)
+  incidentPage: 'netops.incident-page.read',
 } as const;
 
 export const UI = {
@@ -64,6 +66,8 @@ export const UI = {
   paSignatureAi: 'netops.pa-signature-page.ai',
   // AV-3 / AV-4:AD 分析儀表板 AI 功能(儀表板摘要、帳號解析、時段明細解讀、AD 每日摘要;includes netops.ai.use)
   adInsightAi: 'netops.ad-insight.ai',
+  // IR-2 / IR-4:標記 / 新增 / 處理 / 結案(只給 netops-admin)
+  incidentWrite: 'netops.incident-page.write',
 } as const;
 
 export const API = {
@@ -88,4 +92,6 @@ export const API = {
   paPolicyRefresh: 'netops.pa-policy.refresh',
   paSignatureRead: 'netops.pa-signature.read',
   paSignatureRefresh: 'netops.pa-signature.refresh',
+  incidentRead: 'netops.incident.read',
+  incidentWrite: 'netops.incident.write',
 } as const;

@@ -169,7 +169,7 @@ NetOps/
 | 每日統計與管理報告(RP-1 ~ RP-3) | 後端 `backend/src/infra/db/{daily-metrics,reports}.ts`、`backend/src/modules/report/{sources,rollup,period,composer,service,routes}.ts`;前端 `api/report.ts`、`composables/useReports.ts`、`pages/ops/Reports.vue`(`/ops/reports`,R1–R8 含精簡甘特圖與 A4 橫式 `@media print` 列印樣式)、`components/report/reportCharts.ts`、`mock/report.ts`;API.md §16、`docs/INCIDENT-REPORT-PLAN.md` §4 |
 | PA log 寫入 ClickHouse(C2) | `backend/src/ingest/`、`backend/src/infra/{clickhouse,redis/ingest.ts}`、`deploy/clickhouse/`、手冊 `docs/PA-LOG-CLICKHOUSE-GUIDE.md` §6;Redis 鍵 `docs/archive/PA-LIVE-PLAN.md` §4 |
 | 新版部署 | `.gitlab-ci.yml`、`deploy/` |
-| 正式區部署(主機 3) | `.gitlab-ci.yml` 的 `build-prod` / `deploy-prod` / `rbac-prod`、`deploy/host3-*.sh`、`deploy/netops-prod.env.example`、`deploy/RUNBOOK-prod.md` |
+| 正式區部署(主機 3) | `.gitlab-ci.yml` 的 `build-prod` / `deploy-prod` / `rbac-prod`、`deploy/host3-*.sh`、`deploy/netops-prod.env.example`、`deploy/RUNBOOK-prod.md`、`docs/PROD-RELEASE-IR-RP.md` |
 | 接入規劃與決策 | `docs/ARCHITECTURE.md`、`docs/IMPL-PLAN.md`、`docs/archive/PA-LIVE-PLAN.md`(PA 即時監控與 AI 搬移) |
 | 資料與 AI 流程(現況、過渡期、未來目標) | `docs/FLOW-ARCHITECTURE.md` |
 | 新版畫面與主題色 | `docs/UI-GUIDE.md` |

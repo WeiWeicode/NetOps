@@ -295,7 +295,7 @@ function jumpLink(link: string | null) {
               <span>擷取:{{ ev.capturedBy.emp }} {{ ev.capturedBy.name }} · {{ formatTaipeiTime(ev.capturedAt) }}</span>
               <template v-if="ev.link">
                 <GButton
-                  v-if="!isEvidenceLinkExpired(ev)"
+                  v-if="!isEvidenceLinkExpired(ev, Date.now(), incident.retentionDays)"
                   size="sm"
                   variant="ghost"
                   icon="external"

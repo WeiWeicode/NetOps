@@ -355,6 +355,9 @@ describe('事件處理紀錄 API(IR-1 §3.8)', () => {
     assert.equal(created.status, 'open');
     assert.deepEqual(created.sources, ['pa']);
     assert.equal(created.openedBy.emp, 'S112009');
+    assert.equal(typeof created.retentionDays?.paTraffic, 'number');
+    assert.equal(typeof created.retentionDays?.paThreat, 'number');
+    assert.equal(typeof created.retentionDays?.ad, 'number');
 
     // 2. open-by-key 查得到
     const obk = await app.inject({ method: 'GET', url: '/v1/incidents/open-by-key?type=ip&value=203.0.113.5', headers });

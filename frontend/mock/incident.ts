@@ -150,15 +150,106 @@ export function handleIncident(ctx: MockCtx): boolean {
     const category = ctx.url.searchParams.get('category') ?? '';
     const source = ctx.url.searchParams.get('source') ?? '';
     const q = (ctx.url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const fromStr = ctx.url.searchParams.get('from');
+    const toStr = ctx.url.searchParams.get('to');
+    const fromMs = fromStr ? Date.parse(fromStr) : NaN;
+    const toMs = toStr ? Date.parse(toStr) : NaN;
     let list = STORE.slice();
     if (status) list = list.filter((i) => i.status === status);
     if (severity) list = list.filter((i) => i.severity === severity);
     if (category) list = list.filter((i) => i.category === category);
     if (source) list = list.filter((i) => i.sources.includes(source));
     if (q) list = list.filter((i) => i.title.toLowerCase().includes(q) || i.id.toLowerCase().includes(q));
+    if (Number.isFinite(fromMs)) {
+      list = list.filter((i) => !i.resolvedAt || Date.parse(i.resolvedAt) >= fromMs);
+    }
+    if (Number.isFinite(toMs)) {
+      list = list.filter((i) => Date.parse(i.openedAt) <= toMs);
+    }
     const page = Math.max(1, Number(ctx.url.searchParams.get('page') ?? 1));
     const pageSize = Math.min(100, Math.max(1, Number(ctx.url.searchParams.get('pageSize') ?? 20)));
     ctx.send(200, { items: list.slice((page - 1) * pageSize, page * pageSize), total: list.length, page, pageSize });
+    return true;
+  }
+
+  if (ctx.method === 'GET' && sub === '/timeline') {
+    if (!ctx.need('netops.incident.read')) return true;
+    const status = ctx.url.searchParams.get('status') ?? '';
+    const severity = ctx.url.searchParams.get('severity') ?? '';
+    const category = ctx.url.searchParams.get('category') ?? '';
+    const source = ctx.url.searchParams.get('source') ?? '';
+    const q = (ctx.url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const fromMs = Date.parse(ctx.url.searchParams.get('from') ?? '');
+    const toMs = Date.parse(ctx.url.searchParams.get('to') ?? '');
+    let list = STORE.slice();
+    if (status) list = list.filter((i) => i.status === status);
+    if (severity) list = list.filter((i) => i.severity === severity);
+    if (category) list = list.filter((i) => i.category === category);
+    if (source) list = list.filter((i) => i.sources.includes(source));
+    if (q) list = list.filter((i) => i.title.toLowerCase().includes(q) || i.id.toLowerCase().includes(q));
+    if (Number.isFinite(fromMs) && Number.isFinite(toMs)) {
+      list = list.filter((i) => {
+        const start = Math.min(Date.parse(i.openedAt), i.occurredFrom ? Date.parse(i.occurredFrom) : Infinity);
+        const end = i.resolvedAt ? Date.parse(i.resolvedAt) : Date.now();
+        return start <= toMs && end >= fromMs;
+      });
+    }
+    const items = list.slice(0, 500).map((i) => ({
+      id: i.id,
+      title: i.title,
+      severity: i.severity,
+      category: i.category,
+      status: i.status,
+      sources: i.sources,
+      occurredFrom: i.occurredFrom,
+      occurredTo: i.occurredTo,
+      openedAt: i.openedAt,
+      resolvedAt: i.resolvedAt,
+      entries: i.entries.map((e) => ({
+        at: e.at,
+        by: e.by,
+        type: e.type,
+        textPreview: (e.text ?? '').slice(0, 50),
+      })),
+    }));
+    ctx.send(200, { items, truncated: list.length > 500 });
+    return true;
+  }
+
+  if (ctx.method === 'GET' && sub === '/calendar') {
+    if (!ctx.need('netops.incident.read')) return true;
+    const month = ctx.url.searchParams.get('month') ?? '2026-12';
+    const match = /^(\d{4})-(\d{2})$/.exec(month);
+    const y = match ? Number(match[1]) : 2026;
+    const m = match ? Number(match[2]) : 12;
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const sevRank: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+    const days = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dayStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const startMs = Date.UTC(y, m - 1, d, 0, 0, 0) - 8 * 3_600_000;
+      const endMs = startMs + 86_400_000 - 1;
+      let opened = 0;
+      let resolved = 0;
+      let active = 0;
+      let maxSeverity: string | null = null;
+      for (const inc of STORE) {
+        const op = Date.parse(inc.openedAt);
+        const rs = inc.resolvedAt ? Date.parse(inc.resolvedAt) : null;
+        if (op >= startMs && op <= endMs) opened++;
+        if (rs !== null && rs >= startMs && rs <= endMs) resolved++;
+        if (op <= endMs && (rs === null || rs >= startMs)) {
+          active++;
+          if (!maxSeverity || (sevRank[inc.severity] ?? 0) > (sevRank[maxSeverity] ?? 0)) {
+            maxSeverity = inc.severity;
+          }
+        }
+      }
+      // 模擬部分日期有每日統計威脅量,其餘為 null(畫面須標示「無資料」而非 0)
+      const threatCount = d <= 4 ? [142, 310, 580, 95][d - 1]! : null;
+      days.push({ day: dayStr, opened, resolved, active, maxSeverity, threatCount });
+    }
+    ctx.send(200, { month, days });
     return true;
   }
 
@@ -231,7 +322,7 @@ export function handleIncident(ctx: MockCtx): boolean {
   if (ctx.method === 'GET' && !tail) {
     if (!ctx.need('netops.incident.read')) return true;
     if (!target) return ctx.fail(404, 'NETOPS_INCIDENT_NOT_FOUND', `找不到事件單:${code}`), true;
-    ctx.send(200, target);
+    ctx.send(200, { ...target, retentionDays: { paTraffic: 30, paThreat: 90, ad: 90 } });
     return true;
   }
 

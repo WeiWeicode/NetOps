@@ -524,6 +524,15 @@ export async function buildApp(
   });
   // IR-1:事件處理紀錄 API(SQL Server schema netops;無 DB 設定時回 424 NETOPS_DB_UNAVAILABLE)
   const incidentStore = deps.incidentStore !== undefined ? deps.incidentStore : dbClient ? createIncidentDbStore(dbClient) : null;
-  await app.register(incidentRoutes, { svc: createIncidentService({ store: incidentStore }) });
+  await app.register(incidentRoutes, {
+    svc: createIncidentService({
+      store: incidentStore,
+      retentionDays: {
+        paTraffic: config.paTtlDays.traffic,
+        paThreat: config.paTtlDays.threat,
+        ad: config.ad.ttlDays,
+      },
+    }),
+  });
   return app;
 }

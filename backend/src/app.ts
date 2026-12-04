@@ -167,7 +167,7 @@ export async function buildApp(
   });
   app.decorate('config', config);
   app.decorate('store', createStore(config.dataDir));
-  const dbClient = deps.db !== undefined ? deps.db : config.db ? createNetOpsDbClient(config.db, { guard: config.gateway.gwEnv === 'dev' }) : null;
+  const dbClient = deps.db !== undefined ? deps.db : config.db ? createNetOpsDbClient(config.db, { guard: config.gateway.gwEnv === 'dev', log: app.log }) : null;
   app.decorate('db', dbClient);
   if (dbClient) app.addHook('onClose', async () => dbClient.close());
   app.decorate('jobs', new JobRunner({}, (kind, err) => app.log.error({ err, kind }, '工作執行發生非預期錯誤')));

@@ -2,7 +2,7 @@
 
 ## 1. 環境
 
-- 分支:`feature/db-1-netops-db`(自 `origin/develop` `a947a15` 開出)
+- 分支:`feature/db-1-netops-db`(自 `origin/develop` `a947a15` 開出;含 MR !224 審查修正 M1、S1、S2 與建議 1–3,見 `docs/reviews/2026-12-04-db-1-drizzle-layer.md`)
 - 部署區:本機開發機(Windows,Node v24);本機無 `backend/.env` 故未直連 `10.10.130.220` 執行 `test:db-int` 與 `db:migrate`
 - 執行指令(皆於 `backend/` 目錄):
   1. `npm run typecheck`
@@ -30,13 +30,14 @@
 ## 4. 可能問題
 
 1. **`test:db-int` 與 `db:migrate` 尚未於真實 SQL Server 2012 RTM (`10.10.130.220`) 實跑**:因本機未配置 `.env`(AI 不讀寫機密),baseline migration 在「已有 10 張表」與「清空 `netops` schema 後從零建表」兩種情境,以及 `netops_app` 被拒 `UPDATE / DELETE` `incident_entry` / `incident_evidence` 的實機驗證,需由需求方在開發機設定 `.env` 後執行 `npm run test:db-int` 與 `npm run db:migrate` 確認。
-2. **`mssql` 與 `@types/mssql` 版本調整**:為對齊 Gateway 與 `giga-file-service` 鎖定的 `drizzle-orm@1.0.0-rc.4`(其 `peerOptional` 要求 `mssql@^11.0.1` 與 `@types/mssql@^9.1.4`),本變更將 `backend/package.json` 的 `mssql` 由 `12.7.14`(原 `overrides.tedious: 20.3.9`)降回與 Gateway 相同的 `11.0.2`、`@types/mssql` 改為 `9.1.11`。既有 SmartIT 查詢(`infra/mssql/smartit.ts`)已通過型別檢查、建置與全數單元測試,但主機 2 / 3 實際連 SmartIT SQL Server 2019(TLS)的行為建議於測試區部署後觀察一次。
+2. **`mssql` 與 `@types/mssql` 降版對既有 AV-1 SmartIT / NaNa 比對的影響(M1)**:為對齊 Gateway 與 `giga-file-service` 鎖定的 `drizzle-orm@1.0.0-rc.4`(其 `peerOptional` 要求 `mssql@^11.0.1` 與 `@types/mssql@^9.1.4`),本變更將 `backend/package.json` 的 `mssql` 由 `12.7.14`(原 `overrides.tedious: 20.3.9`)降為 `11.0.2`、`@types/mssql` 降為 `9.1.11`。這會讓既有 **AV-1 SmartIT / NaNa 比對**(`infra/mssql/smartit.ts`,TLS 加密連 SQL Server 2019)改跑在 `tedious` 18.6.2(註:`@types/mssql@9.1.11` 底下另帶一份 `tedious@20.3.9`,僅為型別相依,執行期不會載入)。既有測試皆通過,但實際 TLS 連線須於測試區實測驗證。
 3. **跨 repo 登記**:Gateway `docs/DATABASE.md` 加註 schema `netops` 屬 NetOps 屬跨 repo 變更,尚未在本 MR 修改(將另開 Gateway MR)。
 
 ## 5. 建議的處理項目
 
-1. **請 Claude 審查本 MR**:包含敏感變更(`backend/db/migrations/`、`deploy/docker-compose.yml`、`.gitlab-ci.yml`)與 `mssql` 版本對齊 Gateway。
-2. **需求方開發機實跑**:MR 合併後,依 `docs/DATABASE.md` §0.3 於開發機執行:
-   - `npm run test:db-int`(對 `giganexus_gw_poc_test` 驗證清空重建、baseline 冪等、SQL 2012 守門與 `DENY UPDATE, DELETE`)
-   - `npm run db:migrate`(依序對 `giganexus_gw_test`、`giganexus_gw_poc_test`、`giganexus_gw` 寫入 baseline 紀錄至 `netops.__netops_migrations`)
-3. **另開 Gateway MR**:於 `giga-api-gateway-bff/docs/DATABASE.md` 開頭加註 schema `netops` 屬 NetOps。
+1. **請 Claude 複審本 MR(!224)**:確認 M1、S1、S2 與建議 1–3 皆已妥善修正(審查紀錄 `docs/reviews/2026-12-04-db-1-drizzle-layer.md`)。
+2. **合併上測試區後必驗(阻擋上正式區條件,M1)**:合併進 `develop` 並部署測試區後,於「IP 對照表」頁按**「立即比對」**,確認 `GET /api/netops/ip-name-smartit-status` 的 `lastError` 為 `null`。**此項驗證通過前,不可把 `develop` 合併到 `main`**。
+3. **需求方開發機實跑**:MR 合併後,依 `docs/DATABASE.md` §0.3 於開發機執行:
+   - `npm run test:db-int`(對白名單庫 `giganexus_gw_poc_test` 驗證清空重建、baseline 冪等、SQL 2012 守門與 `DENY UPDATE, DELETE`,同時涵蓋 DB-0 README §4 驗證 7)
+   - `npm run db:migrate`(先對 `giganexus_gw_test` 寫入 baseline 紀錄至 `netops.__netops_migrations`;正式庫 `giganexus_gw` 等 `develop` → `main` 前再以 `netops_prod_migrate` 執行)
+4. **另開 Gateway MR**:於 `giga-api-gateway-bff/docs/DATABASE.md` 開頭加註 schema `netops` 屬 NetOps。

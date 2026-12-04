@@ -1,6 +1,7 @@
 # NetOps — 資料庫設計(SQL Server 2012,schema `netops`)
 
 > 本文件為 NetOps 關聯式資料表的**唯一維護來源**(ARCHITECTURE **D51**,修改 D20);`docs/INCIDENT-REPORT-PLAN.md` §3.6、§4.4、§4.5 之後以本文件為準。
+> **資料表數量**:NetOps 業務資料表共 **10 張**(事件單 5 張、每日統計 3 張、管理報告 2 張;不含 Drizzle 系統紀錄表 `netops.__netops_migrations`。MR !223 曾筆誤寫為 11 張,以 10 張為準)。
 > 初始建表:`deploy/db/01-netops-schema.sql`(DB-0,schema 與帳號)、`deploy/db/02-netops-tables.sql`(需求方 2026-12-04 手動於三個庫建立 10 張表與 DENY)。
 > Drizzle baseline migration:`backend/db/migrations/20261204023759_init/migration.sql`(紀錄表 `netops.__netops_migrations`)。
 

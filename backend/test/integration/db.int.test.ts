@@ -30,12 +30,11 @@ import {
 } from '../../src/infra/db/index.js';
 import { MIGRATIONS_SCHEMA, MIGRATIONS_TABLE, migrateSqlConfig, runMigrations } from '../../src/infra/db/migrate.js';
 
+const ALLOWED_TEST_DB = 'giganexus_gw_poc_test';
 const testDbName = process.env.NETOPS_TEST_DB_NAME?.trim();
 
-if (testDbName) {
-  if (testDbName === process.env.NETOPS_DB_NAME || testDbName === 'giganexus_gw_test' || testDbName === 'giganexus_gw') {
-    throw new Error(`NETOPS_TEST_DB_NAME 不可指向 ${testDbName}(整合測試會清空 netops schema,只能用 giganexus_gw_poc_test)`);
-  }
+if (testDbName && testDbName !== ALLOWED_TEST_DB) {
+  throw new Error(`NETOPS_TEST_DB_NAME 必須為 ${ALLOWED_TEST_DB}(收到 ${testDbName};整合測試會清空 netops schema,白名單不允許其他資料庫)`);
 }
 
 describe('NetOps SQL Server 2012(schema netops,giganexus_gw_poc_test)', { skip: !testDbName ? '未設定 NETOPS_TEST_DB_NAME,略過 SQL Server 整合測試' : false }, () => {

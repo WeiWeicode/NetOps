@@ -463,7 +463,7 @@ export function loadNetOpsDb(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: str
   try {
     password = readSecret(env, 'NETOPS_DB_PASSWORD', gwEnv);
   } catch (err) {
-    if (gwEnv === 'prod') throw err;
+    if (gwEnv !== 'dev') throw err;
     warnings.push(`NetOps 資料庫未啟用:${(err as Error).message}`);
     return null;
   }
@@ -471,6 +471,7 @@ export function loadNetOpsDb(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: str
   const user = str(env, 'NETOPS_DB_USER');
   const missing = [!database && 'NETOPS_DB_NAME', !user && 'NETOPS_DB_USER', !password && 'NETOPS_DB_PASSWORD_FILE'].filter(Boolean);
   if (missing.length) {
+    if (gwEnv !== 'dev') throw new GatewayEnvError(`${gwEnv} 已設定 NETOPS_DB_HOST,但缺少必要設定:${missing.join('、')}`);
     warnings.push(`NetOps 資料庫未啟用:缺少 ${missing.join('、')}`);
     return null;
   }

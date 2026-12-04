@@ -111,20 +111,26 @@ describe('loadNetOpsDb 設定(DB-1)', () => {
     );
   });
 
-  it('正式區設定明文 NETOPS_DB_PASSWORD 一律啟動失敗(即使未設主機)', () => {
+  it('正式區設定明文 NETOPS_DB_PASSWORD 一律啟動失敗;test / prod 有設主機但缺密碼或必填欄也啟動失敗', () => {
     const warnings: string[] = [];
     assert.throws(() => loadNetOpsDb({ NETOPS_DB_PASSWORD: 'plain' }, 'prod', warnings), /NETOPS_DB_PASSWORD_FILE|明文/);
+    assert.throws(
+      () => loadNetOpsDb({ NETOPS_DB_HOST: '10.10.130.220', NETOPS_DB_NAME: 'giganexus_gw_test', NETOPS_DB_USER: 'netops_app' }, 'test', warnings),
+      /NETOPS_DB_PASSWORD_FILE/,
+    );
   });
 });
 
 describe('NetOpsDbClient 斷線轉 424 NETOPS_DB_UNAVAILABLE', () => {
-  it('連線失敗與逾時轉成 424 NETOPS_DB_UNAVAILABLE,不回 5xx;ping 回 false', async () => {
+  it('連線失敗與逾時轉成 424 NETOPS_DB_UNAVAILABLE,先記 warn(含錯誤代碼、不含密碼);ping 回 false', async () => {
+    const logged: { obj: Record<string, unknown>; msg: string }[] = [];
     const client = createNetOpsDbClient(
-      { host: '127.0.0.1', port: 1433, database: 'giganexus_gw_poc_test', user: 'netops_app', password: 'x', connectTimeoutMs: 1000, requestTimeoutMs: 5000 },
+      { host: '127.0.0.1', port: 1433, database: 'giganexus_gw_poc_test', user: 'netops_app', password: 'SUPER_SECRET_PASSWORD', connectTimeoutMs: 1000, requestTimeoutMs: 5000 },
       {
+        log: { warn: (obj, msg) => logged.push({ obj, msg }) },
         openPool: async () => {
-          const err = new Error('connect ETIMEDOUT') as Error & { code: string };
-          err.code = 'ESOCKET';
+          const err = new Error('Login failed for user') as Error & { code: string };
+          err.code = 'ELOGIN';
           throw err;
         },
       },
@@ -135,6 +141,9 @@ describe('NetOpsDbClient 斷線轉 424 NETOPS_DB_UNAVAILABLE', () => {
       () => client.withDb(async () => 'ok'),
       (err: unknown) => err instanceof AppError && err.status === 424 && err.code === 'NETOPS_DB_UNAVAILABLE',
     );
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0]!.obj.code, 'ELOGIN');
+    assert.equal(JSON.stringify(logged[0]).includes('SUPER_SECRET_PASSWORD'), false);
     assert.equal(await client.ping(), false);
   });
 });

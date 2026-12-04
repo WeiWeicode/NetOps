@@ -77,8 +77,21 @@ export function isDbUnavailableError(err: unknown): boolean {
   return false;
 }
 
-export function toDbUnavailableError(err: unknown): AppError {
+export function toDbUnavailableError(): AppError {
   return new AppError(424, 'NETOPS_DB_UNAVAILABLE', 'NetOps 資料庫暫時無法連線', undefined);
+}
+
+/** 只擷取錯誤代碼與訊息給日誌(S2:保留 ELOGIN / ESOCKET / ETIMEOUT 判斷依據,不記 config 或密碼) */
+export function extractDbErrorSummary(err: unknown): { code?: string; message: string } {
+  if (!err || typeof err !== 'object') return { message: String(err) };
+  const e = err as { code?: unknown; message?: unknown; originalError?: { code?: unknown; message?: unknown } };
+  const code = typeof e.code === 'string' ? e.code : typeof e.originalError?.code === 'string' ? e.originalError.code : undefined;
+  const message = typeof e.message === 'string' ? e.message : typeof e.originalError?.message === 'string' ? e.originalError.message : String(err);
+  return code ? { code, message } : { message };
+}
+
+export interface DbLogger {
+  warn(obj: Record<string, unknown>, msg: string): void;
 }
 
 export interface NetOpsDbClient {
@@ -92,15 +105,17 @@ export interface NetOpsDbClient {
 
 /**
  * 具容錯的 NetOps DB 用戶端:延遲連線(資料庫暫時停止時不影響 netops-api 啟動與 PA / AD 頁面),
- * 連線斷開時下次請求自動重連,連線失敗一律拋 424 NETOPS_DB_UNAVAILABLE(企劃 §3.6)。
+ * 連線斷開時下次請求自動重連,連線失敗記錄錯誤代碼後拋 424 NETOPS_DB_UNAVAILABLE(企劃 §3.6)。
+ * 非連線錯誤(例權限被拒 EREQUEST)原樣拋出成 500,由 Fastify 統一錯誤處理遮蔽 SQL 訊息不回前端。
  */
 export function createNetOpsDbClient(
   cfg: NetOpsDbConfig,
-  opts: { appName?: string; poolMax?: number; guard?: boolean; openPool?: typeof openNetOpsPool } = {},
+  opts: { appName?: string; poolMax?: number; guard?: boolean; log?: DbLogger; openPool?: typeof openNetOpsPool } = {},
 ): NetOpsDbClient {
   const open = opts.openPool ?? openNetOpsPool;
   const appName = opts.appName ?? 'netops-api';
   const guard = opts.guard ?? false;
+  const log = opts.log;
   let pool: sql.ConnectionPool | null = null;
   let db: NetOpsDatabase | null = null;
   let connecting: Promise<sql.ConnectionPool> | null = null;
@@ -135,11 +150,12 @@ export function createNetOpsDbClient(
       } catch (err) {
         if (err instanceof AppError) throw err;
         if (isDbUnavailableError(err)) {
+          log?.warn(extractDbErrorSummary(err), 'NetOps 資料庫無法連線,回傳 424 NETOPS_DB_UNAVAILABLE');
           const old = pool;
           pool = null;
           db = null;
           void old?.close().catch(() => undefined);
-          throw toDbUnavailableError(err);
+          throw toDbUnavailableError();
         }
         throw err;
       }

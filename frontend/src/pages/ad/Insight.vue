@@ -11,6 +11,8 @@ import type { ExplainInput } from '@/api/ai';
 import { can } from '@/api/gateway';
 import { UI } from '@/api/perms';
 import AiExplainPanel from '@/components/AiExplainPanel.vue';
+import MarkButton from '@/components/incident/MarkButton.vue';
+import type { MarkEvidenceDraft } from '@/components/incident/MarkDialog.vue';
 import AdDashboardTab from './AdDashboardTab.vue';
 import AdHeatmapTab from './AdHeatmapTab.vue';
 
@@ -51,6 +53,29 @@ const aiSubtitle = computed(() => {
   return dashRef.value?.includeMachine ? `${period} · 含電腦帳號` : period;
 });
 
+const adInsightMarkDraft = computed<MarkEvidenceDraft | null>(() => {
+  const r = dashRef.value?.range;
+  if (!r?.from || !r?.to) return null;
+  const summary = `AD 分析儀表板異常（${r.from} ~ ${r.to}）`;
+  return {
+    source: 'ad',
+    kind: 'stat',
+    summary,
+    defaultTitle: summary,
+    defaultSeverity: 'high',
+    defaultCategory: 'bruteforce',
+    eventFrom: `${r.from}T00:00:00+08:00`,
+    eventTo: `${r.to}T23:59:59+08:00`,
+    link: `/ad/search?from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}`,
+    lookupKey: null,
+    data: {
+      from: r.from,
+      to: r.to,
+      includeMachine: Boolean(dashRef.value?.includeMachine),
+    },
+  };
+});
+
 function refreshActive() {
   if (activeTab.value === 'dashboard') dashRef.value?.refresh();
   else heatRef.value?.refresh();
@@ -67,6 +92,7 @@ function refreshActive() {
       <GButton size="sm" variant="secondary" icon="refresh" :loading="activeLoading" @click="refreshActive">
         重新整理
       </GButton>
+      <MarkButton v-if="adInsightMarkDraft" :draft="adInsightMarkDraft" label="標記異常" variant="secondary" />
       <GButton
         v-if="canAi && activeTab === 'dashboard'"
         size="sm"

@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-04 事件處理紀錄 IR-4:各頁標記入口(MarkButton / MarkDialog)
+- 工作項目:IR-4(`docs/INCIDENT-REPORT-PLAN.md` §3.2、§3.6、§6)
+- 內容:新增共用標記元件 `components/incident/{MarkButton,MarkDialog}.vue`(依 `netops.incident-page.write` 決定顯示、查 `open-by-key` 支援併入既有單或建新單、424 斷線保留使用者輸入、AD 防禦性移除 `message`),掛載至 `pages/firewall/{Live,Search,Events}.vue`、`components/SliceDrawer.vue`(Heatmap / Insight 共用)、`pages/ad/{Search,Insight}.vue`;新增 `test/incidentMark.mount.test.ts`。
+- 檔案:`frontend/src/components/incident/{MarkButton,MarkDialog}.vue`、`frontend/src/components/SliceDrawer.vue`、`frontend/src/pages/firewall/{Live,Search,Events}.vue`、`frontend/src/pages/ad/{Search,Insight}.vue`、`frontend/test/incidentMark.mount.test.ts`、`docs/{PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-4-mark-entry.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-4-mark-entry.md`
+
 ## 2026-12-04 事件處理紀錄 IR-3:時間線(甘特圖)、日曆檢視與後端保留天數套用
 - 工作項目:IR-3(`docs/INCIDENT-REPORT-PLAN.md` §3.9、§6;併處理 MR !226 建議 1)
 - 內容:`ui/charts/echarts.ts` 按需註冊既有 ECharts 的 `CustomChart`、`HeatmapChart`、`CalendarComponent`、`MarkLineComponent`(不加新套件,維持 `GEChart` 動態載入);`api/incident.ts`、`composables/useIncidents.ts`、`mock/incident.ts` 補齊 `timeline` / `calendar` API、台灣時間週 / 月 / 季範圍與日期篩選工具,並讓 `isEvidenceLinkExpired` 與 `IncidentDetailDrawer.vue` 優先採用後端回傳的 `retentionDays`;新增 `components/incident/{timelineOption.ts,IncidentTimelineView.vue,IncidentCalendarView.vue}` 接進 `pages/ops/Incidents.vue`(時間線支援週 / 月 / 季、依來源 / 類別分組、`dataZoom`、今天垂直線、兩段條與未結案斜線延伸、處理紀錄節點 tooltip 全經 `escapeHtml` 跳脫、500 筆 truncated 警告、點條開抽屜;日曆以 ECharts `calendar` + `heatmap` 呈現每日新增 / 結案、最高嚴重度色點與 PA 威脅量底色,缺資料 `null` 不上色並標「無資料」,點日期切回清單並帶入當日篩選)。

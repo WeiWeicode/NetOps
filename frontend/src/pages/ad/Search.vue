@@ -12,7 +12,45 @@ import { describeError, download } from '@/api/gateway';
 import { fmtNum, fmtTime } from '@/api/format';
 import { collectDcOptions, fieldValidationError, isClickHouseUnavailable, isDcToken } from '@/composables/adEvents';
 import { isEventIds, localToIso, pickQuery, toLocalInput } from '@/composables/searchQuery';
+import MarkButton from '@/components/incident/MarkButton.vue';
+import type { MarkEvidenceDraft } from '@/components/incident/MarkDialog.vue';
 import { toast } from '@/ui';
+
+const detailMarkDraft = computed<MarkEvidenceDraft | null>(() => {
+  const row = detail.value;
+  if (!row) return null;
+  const acct = row.domain ? `${row.domain}\\${row.account}` : row.account;
+  const summary = `AD 事件 ${row.eventId} ${evName(row)}（${acct || row.ip || row.computer}）`;
+  return {
+    source: 'ad',
+    kind: 'log',
+    summary,
+    defaultTitle: summary.slice(0, 100),
+    defaultSeverity: row.privileged ? 'high' : 'medium',
+    defaultCategory: row.privileged ? 'privilege' : row.eventId === 4740 ? 'lockout' : 'bruteforce',
+    eventFrom: row.time || null,
+    eventTo: row.time || null,
+    link: row.account ? `/ad/search?account=${encodeURIComponent(row.account)}` : '/ad/search',
+    lookupKey: row.account ? { type: 'account', value: row.account } : row.ip ? { type: 'ip', value: row.ip } : null,
+    // 企劃 §3.4:AD 不存 message 全文,只存判斷欄位
+    data: {
+      time: row.time,
+      eventId: row.eventId,
+      channel: row.channel,
+      computer: row.computer,
+      dcDomain: row.dcDomain,
+      account: row.account,
+      domain: row.domain,
+      actor: row.actor,
+      target: row.target,
+      group: row.group,
+      privileged: row.privileged,
+      srcIp: row.ip,
+      workstation: row.workstation,
+      reason: row.reason,
+    },
+  };
+});
 
 const PAGE_SIZE = 50;
 const KEYS = ['channel', 'level', 'eventId', 'account', 'ip', 'q', 'reason', 'computer', 'dcDomain', 'name'] as const;
@@ -358,6 +396,7 @@ const rows = computed(() => (result.value?.items ?? []).map((e, i) => ({ ...e, _
         <pre class="ad-msg">{{ detail.message }}</pre>
       </div>
       <template #footer>
+        <MarkButton v-if="detailMarkDraft" :draft="detailMarkDraft" label="標記為事件" variant="secondary" />
         <GButton @click="detail = null">關閉</GButton>
       </template>
     </GModal>

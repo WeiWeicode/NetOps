@@ -28,6 +28,8 @@ import type { Column } from '@/ui/components/GTable.vue';
 import { usePaSignatureDrawer } from '@/composables/usePaSignatureDrawer';
 import { toast } from '@/ui';
 import AiExplainPanel from './AiExplainPanel.vue';
+import MarkButton from './incident/MarkButton.vue';
+import type { MarkEvidenceDraft } from './incident/MarkDialog.vue';
 import SignatureDrawer from './signatures/SignatureDrawer.vue';
 
 const props = withDefaults(
@@ -56,6 +58,35 @@ const emit = defineEmits<{
 
 const livePa = useLivePaQuery();
 /** TS-4:威脅類明細列點威脅名稱開特徵碼說明抽屜 */
+const sliceMarkDraft = computed<MarkEvidenceDraft | null>(() => {
+  const q = props.slice.query.value;
+  const r = props.slice.result.value;
+  if (!q || !r) return null;
+  const ip = activeIp.value;
+  const summary = `PA 時段明細 ${formatRange(q.start, q.end)}${ip ? `（${ip}）` : ''} · ${fmtNum(r.summary.sessions)} 筆`;
+  return {
+    source: 'pa',
+    kind: 'slice',
+    summary,
+    defaultTitle: summary.slice(0, 100),
+    defaultSeverity: r.type === 'threat' ? 'high' : 'medium',
+    defaultCategory: r.type === 'threat' ? 'threat' : 'abnormal-traffic',
+    eventFrom: q.start,
+    eventTo: q.end,
+    link: typeof props.slice.searchLink.value === 'string' ? props.slice.searchLink.value : '/firewall/heatmap',
+    lookupKey: ip ? { type: 'ip', value: ip } : null,
+    data: {
+      start: q.start,
+      end: q.end,
+      type: r.type,
+      ip: ip || undefined,
+      sessions: r.summary.sessions,
+      bytes: r.summary.bytes,
+      deny: r.summary.deny,
+    },
+  };
+});
+
 const sigDrawer = usePaSignatureDrawer();
 async function openSignature(nameOrId: string) {
   const r = await sigDrawer.show(nameOrId);
@@ -298,6 +329,7 @@ watch(
         <GButton v-if="livePa.canQuery.value && activeIp" size="sm" variant="primary" icon="zap" @click="livePa.query(activeIp)">
           查詢該 IP 當下 PA 即時連線
         </GButton>
+        <MarkButton v-if="sliceMarkDraft" :draft="sliceMarkDraft" label="標記此時段" variant="secondary" />
       </div>
     </div>
 

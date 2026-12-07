@@ -327,6 +327,31 @@ input[type='datetime-local']::-webkit-calendar-picker-indicator:hover {
   margin: 10mm;
 }
 @media print {
+  /* N3:即使未觸發 beforeprint(例如瀏覽器列印模擬或暗色屬性殘留),列印時仍強制套用淺色文字與面板 token */
+  :root,
+  :root[data-theme='dark'],
+  :root[data-theme='dark'][data-style='flat'] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --text: #0b2233;
+    --text-2: #475d6e;
+    --text-3: #566b7c;
+    --c-primary: #0369a1;
+    --c-primary-text: #075985;
+    --c-info: #2f7de1;
+    --c-success: #12a150;
+    --c-warning: #b86e00;
+    --c-danger: #d23f35;
+    --glass: #ffffff;
+    --glass-strong: #ffffff;
+    --glass-soft: #f4f7fa;
+    --glass-border: rgb(11 34 51 / 0.14);
+    --glass-border-2: rgb(11 34 51 / 0.12);
+    --line: rgb(11 34 51 / 0.12);
+    --line-strong: rgb(11 34 51 / 0.22);
+    --field: #ffffff;
+    --field-border: rgb(11 34 51 / 0.18);
+  }
   html,
   body {
     background: #ffffff !important;

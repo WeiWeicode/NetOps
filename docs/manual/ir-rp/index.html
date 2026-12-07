@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>NetOps 事件標記與管理報告 操作手冊</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--ink:#1f2937;--muted:#6b7280;--line:#d8dee6;--accent:#1d5f99;--bg:#f6f8fb;--warn:#b45309;--warnbg:#fef3c7;--danger:#b91c1c;--dangerbg:#fee2e2;--ok:#166534;--okbg:#dcfce7}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif;color:var(--ink);line-height:1.75;font-size:15px;background:#fff}
+.wrap{max-width:900px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:28px;margin:0 0 6px}
+h2{font-size:22px;border-bottom:2px solid var(--accent);padding-bottom:6px;margin:48px 0 14px;color:var(--accent)}
+h3{font-size:17px;margin:28px 0 8px}
+.meta{color:var(--muted);font-size:14px;margin-bottom:20px}
+.meta b{color:var(--ink)}
+nav.toc{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:14px 22px;margin:18px 0}
+nav.toc ol{margin:6px 0;padding-left:20px}
+nav.toc a{color:var(--accent);text-decoration:none}
+figure{margin:14px 0 20px;break-inside:avoid;page-break-inside:avoid}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:6px;display:block}
+figcaption{font-size:13px;color:var(--muted);margin-top:4px}
+table{border-collapse:collapse;width:100%;margin:10px 0 16px;font-size:14px;break-inside:avoid}
+th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:var(--bg)}
+code,pre{font-family:Consolas,"Courier New",monospace;font-size:13px}
+code{background:#eef1f5;padding:1px 5px;border-radius:4px}
+pre{background:#111827;color:#e5e7eb;padding:12px 14px;border-radius:6px;overflow:auto;break-inside:avoid;white-space:pre-wrap}
+.note,.warn,.danger{padding:10px 14px;border-radius:6px;margin:12px 0;break-inside:avoid;border-left:4px solid}
+.note{background:#eaf3fb;border-color:var(--accent)}
+.warn{background:var(--warnbg);border-color:var(--warn)}
+.danger{background:var(--dangerbg);border-color:var(--danger)}
+ol.steps{padding-left:22px}
+ol.steps li{margin:4px 0}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0;break-inside:avoid}
+.flow span.s{border:1px solid var(--accent);border-radius:14px;padding:3px 12px;background:#eaf3fb;font-size:14px}
+.flow span.a{color:var(--muted);font-size:12px}
+.tag{display:inline-block;font-size:12px;padding:0 8px;border-radius:10px;background:var(--okbg);color:var(--ok)}
+.tag.w{background:var(--warnbg);color:var(--warn)}
+.tag.d{background:var(--dangerbg);color:var(--danger)}
+@page{size:A4 landscape;margin:12mm}
+@media print{
+  body{font-size:12px}
+  .wrap{max-width:none;padding:0}
+  h2{margin-top:18px}
+
+  h3,h2{break-after:avoid}
+  figure,table,pre,.note,.warn,.danger,.flow{break-inside:avoid}
+  figure img{max-height:92mm;width:auto;max-width:100%}
+  a{color:inherit;text-decoration:none}
+  nav.toc{break-after:page}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>NetOps 事件標記與管理報告 操作手冊</h1>
+<div class="meta">
+適用版本:main <code>68ff0c8</code>(2026-12-07 上正式區的 IR / RP) ・ 撰寫日期:2026-12-07 ・ 讀者:系統工程師、網路工程師<br>
+本手冊截圖取自<b>測試區</b>,示範資料的標題都有「[手冊示範]」;正式區沒有放任何測試資料。測試區的 ClickHouse 只留 2–3 天,所以報告裡「資料不足」比正式區多,這是環境差異。
+</div>
+
+<nav class="toc">
+<b>目錄</b>
+<ol>
+<li><a href="#s1">用途與適用對象</a></li>
+<li><a href="#s2">權限</a></li>
+<li><a href="#s3">標記事件</a></li>
+<li><a href="#s4">處理事件單</a></li>
+<li><a href="#s5">管理報告</a></li>
+<li><a href="#s6">管理員(admin)</a></li>
+<li><a href="#s7">常見問題與疑難排解</a></li>
+</ol>
+</nav>
+
+<h2 id="s1">1. 用途與適用對象</h2>
+<p>防火牆(PA-560)與 AD 的紀錄很多,看到可疑的東西以前只能口頭交接或貼在聊天室。這套功能解決兩件事:</p>
+<ul>
+<li><b>事件標記與處理紀錄(IR)</b>:在各頁把可疑紀錄標記成「事件單」,留下當下的證據快照,之後的處理過程都記在同一張單上,誰、何時、做了什麼都查得到。</li>
+<li><b>管理報告(RP)</b>:每週、每月、每季依「每日統計」自動產生報告草稿,網管補上重點摘要後發布,給主管看。</li>
+</ul>
+<table>
+<tr><th>角色</th><th>主要會用到</th></tr>
+<tr><td>網路工程師</td><td>從即時監控、安全事件、Log 查詢、熱力圖 / Insight 標記 PA 事件;處理事件單、寫處理紀錄、結案。</td></tr>
+<tr><td>系統工程師</td><td>從 AD 分析、AD Log 查詢標記 AD 事件(暴力破解、帳號鎖定、特權異動);處理事件單。管理員身分時另外負責報告發布與每日統計回補(第 6 章)。</td></tr>
+</table>
+
+<h2 id="s2">2. 權限</h2>
+<table>
+<tr><th>角色</th><th>事件處理</th><th>管理報告</th></tr>
+<tr><td><code>netops-admin</code></td><td>看得到所有頁面的「標記」按鈕;可新增事件單、寫處理紀錄、改狀態、結案。</td><td>看得到草稿;可編輯 R8、AI 擬稿、重新產生、發布 / 撤回、看每日統計狀態與回補。</td></tr>
+<tr><td><code>netops-viewer</code></td><td>只能看清單、時間線、日曆與單張內容,<b>沒有「標記」按鈕</b>,不能寫處理紀錄。</td><td>只能看<b>已發布</b>的報告,看不到草稿。</td></tr>
+</table>
+<div class="note">主管不另開角色(需求方決定 K3):需要看報告的主管,請指派 <code>netops-viewer</code>。viewer 也會一併看到 PA / AD 各頁與事件單,但都是唯讀。</div>
+<p><b>怎麼申請:</b>跟你的主管說明用途,由主管向資訊服務部提出,由需求方在 Gateway 指派 <code>netops-admin</code> 或 <code>netops-viewer</code>。指派後請<b>登出再登入</b>,新權限才會生效。畫面上按鈕隱藏只是方便使用,實際的權限檢查在伺服器端。</p>
+
+<h2 id="s3">3. 標記事件</h2>
+<h3>3.1 觀念</h3>
+<ul>
+<li><b>事件單</b>:一件要處理的事。一張單可以掛多筆證據,同一件事常同時出現在 PA 與 AD。</li>
+<li><b>證據快照</b>:標記當下把判斷需要的欄位存進事件單。原始 log 過期後,事件單裡的快照還在。</li>
+<li>快照只存判斷需要的欄位(時間、IP、port、應用、規則、動作、威脅名稱、次數;AD 存帳號、事件 ID、來源 IP、原因、DC),<b>AD 的 message 全文不存</b>。一次標記最多存 200 筆 log。</li>
+</ul>
+<table>
+<tr><th>資料</th><th>正式區原始 log 保留期</th></tr>
+<tr><td>PA 流量(TRAFFIC)</td><td>30 天</td></tr>
+<tr><td>PA 威脅類(威脅、URL、資料、WildFire)</td><td>90 天</td></tr>
+<tr><td>AD 事件</td><td>90 天</td></tr>
+</table>
+<p>超過保留期後,證據卡片右側「回原頁查詢」的連結會查不到資料(灰掉或無資料),但快照內容仍保留在事件單裡。</p>
+
+<h3>3.2 標記入口</h3>
+<table>
+<tr><th>來源</th><th>頁面</th><th>可標記的對象</th></tr>
+<tr><td>PA</td><td>即時監控</td><td>即時統計快照、戰情室節點(IP)</td></tr>
+<tr><td>PA</td><td>Log 明細查詢</td><td>單筆或勾選多筆 log</td></tr>
+<tr><td>PA</td><td>安全事件</td><td>目前分頁(威脅、URL 過濾…)的查詢結果</td></tr>
+<tr><td>PA</td><td>流量分析(Insight)、熱力圖</td><td>排行中的 IP / 威脅、熱力圖時段</td></tr>
+<tr><td>AD</td><td>AD 分析儀表板</td><td>帳號、來源 IP</td></tr>
+<tr><td>AD</td><td>AD Log 明細查詢</td><td>單筆或多筆事件</td></tr>
+<tr><td>手動</td><td>事件處理頁「新增事件單」</td><td>外部通報、使用者回報(先不帶證據)</td></tr>
+</table>
+<div class="note">本手冊的截圖以「安全事件」頁示範完整流程,其他頁的對話框相同,只是帶入的證據不同。Log 明細查詢、熱力圖、AD 各頁的按鈕位置請以畫面為準,找不到按鈕代表你沒有 <code>netops.incident-page.write</code> 權限。</div>
+
+<h3>3.3 標記步驟(以安全事件頁為例)</h3>
+<ol class="steps">
+<li>先把查詢條件(分頁、日期)調到你要標記的範圍。</li>
+<li>按頁面上方的<b>「標記為事件」</b>(即時監控頁是工具列的「標記事件」)。</li>
+</ol>
+<figure><img src="img/03-mark-events-page.jpg" alt="安全事件頁"><figcaption>圖 1 安全事件頁,左上「標記為事件」。</figcaption></figure>
+<figure><img src="img/01-mark-live-button.jpg" alt="即時監控頁標記按鈕"><figcaption>圖 2 即時監控頁:工具列的「標記事件」。</figcaption></figure>
+<ol class="steps" start="3">
+<li>對話框上方灰底區塊是系統帶入的證據摘要(來源、種類、內容),<b>不能改</b>。</li>
+<li>填寫下列欄位,按<b>「建立事件單」</b>。</li>
+</ol>
+<figure><img src="img/04-mark-filled.jpg" alt="標記對話框填寫"><figcaption>圖 3 標記對話框。</figcaption></figure>
+<table>
+<tr><th>欄位</th><th>怎麼填</th></tr>
+<tr><td>標題(必填,最長 100 字)</td><td>系統先帶一個自動標題,請改成別人一看就懂的句子,例如「203.0.113.5 掃描內網」。</td></tr>
+<tr><td>嚴重度</td><td>嚴重 / 高 / 中 / 低(和 PA 威脅嚴重度同一套)。預設依證據帶入,依你的判斷調整。</td></tr>
+<tr><td>類別</td><td>威脅、掃描、暴力破解 / 密碼噴灑、帳號鎖定、特權異動、規則 / 設定、異常流量、其他。AD 來源預設「暴力破解」。</td></tr>
+<tr><td>第一筆處理說明(選填)</td><td>寫初步觀察、影響範圍或待查事項。純文字,最長 2,000 字。送出後會成為時間軸的第一筆說明。</td></tr>
+</table>
+<ol class="steps" start="5">
+<li>成功後對話框顯示單號(例如 <code>INC-2026-0008</code>),可按「前往事件處理頁」。</li>
+</ol>
+<figure><img src="img/05-mark-done.jpg" alt="建單成功"><figcaption>圖 4 建立成功,顯示單號。</figcaption></figure>
+
+<h3>3.4 同來源已有未結案的單:併入或另開</h3>
+<p>系統會用證據裡的關鍵對象(IP、帳號、威脅名稱)找「同來源、未結案」的事件單。找到時,對話框改成兩個分頁:</p>
+<figure><img src="img/06-mark-attach.jpg" alt="併入既有事件單"><figcaption>圖 5 「併入既有事件單」。</figcaption></figure>
+<table>
+<tr><th>情況</th><th>選擇</th></tr>
+<tr><td>同一件事再次出現(同 IP 持續掃描、同帳號又被鎖)</td><td><b>併入既有事件單</b>:選一張單,按「併入事件單」。證據加到該單,時間軸自動記一筆。</td></tr>
+<tr><td>只是剛好同 IP / 同帳號,但是另一件事</td><td><b>另開新事件單</b>:切到該分頁,照 3.3 填寫。</td></tr>
+</table>
+<p>已結案的單不會出現在清單裡;需要時請在事件處理頁把那張單<b>重開</b>(4.5)再併入。</p>
+
+<h2 id="s4">4. 處理事件單</h2>
+<h3>4.1 清單與篩選</h3>
+<p>選單「事件與報告 → 事件處理」。上方四張卡是未結案、處理中、本週新增、本週結案的張數。可用狀態、嚴重度、類別、來源與關鍵字(標題、單號、IP、帳號)篩選,按「查詢」;「重設」清除條件。</p>
+<figure><img src="img/10-incident-list.jpg" alt="事件清單"><figcaption>圖 6 事件處理清單。表格最右邊還有「建立時間」與「經過時間」。</figcaption></figure>
+
+<h3>4.2 詳情抽屜</h3>
+<p>點清單中的任一列,右側開啟抽屜。內容由上到下:狀態與操作按鈕、處理歷程時間軸、事件資訊(標題、嚴重度、類別、負責人)、證據快照、處理時間軸、新增紀錄表單。</p>
+<figure><img src="img/11-incident-drawer.jpg" alt="詳情抽屜"><figcaption>圖 7 詳情抽屜上半部。</figcaption></figure>
+<ul>
+<li>改標題、嚴重度、類別、負責人後,按「儲存事件資訊」。</li>
+<li>證據卡片的「原始資料(JSON)」展開可看快照全文;「回原頁查詢」回到原本的查詢條件。</li>
+</ul>
+
+<h3>4.3 加處理紀錄</h3>
+<ol class="steps">
+<li>捲到抽屜最下方的表單。</li>
+<li>類型選<b>說明(note)</b>或<b>處置動作(action)</b>。選處置動作時,狀態是「新建」的單會<b>自動轉成處理中</b>。</li>
+<li>輸入內容(純文字,最長 2,000 字),按「新增紀錄」。</li>
+</ol>
+<figure><img src="img/12-entry-form.jpg" alt="新增處理紀錄"><figcaption>圖 8 新增處理紀錄表單。</figcaption></figure>
+<figure><img src="img/13-timeline-after-action.jpg" alt="送出後的時間軸"><figcaption>圖 9 送出後時間軸多兩筆:處置動作與自動的狀態變更。</figcaption></figure>
+<div class="danger"><b>處理紀錄一旦送出就不能改、不能刪。</b>這是稽核需求。寫錯時請再新增一筆說明更正,不要想辦法覆蓋舊的。送出前請確認內容沒有帳號密碼等機密。</div>
+
+<h3>4.4 狀態流程</h3>
+<div class="flow"><span class="s">新建</span><span class="a">開始處理 / 第一筆處置動作 →</span><span class="s">處理中</span><span class="a">結案 →</span><span class="s">已解決</span></div>
+<div class="flow"><span class="s">新建 / 處理中</span><span class="a">判定誤報 →</span><span class="s">誤報</span></div>
+<div class="flow"><span class="s">已解決 / 誤報</span><span class="a">重開(必填原因)→</span><span class="s">處理中</span></div>
+<ol class="steps">
+<li><b>結案</b>:按右上「結案」,選<b>原因分類</b>(外部攻擊、內部設備異常、使用者操作、設定錯誤、誤報、其他),填<b>結案說明(必填)</b>,按「確認送出」。</li>
+<li><b>判定誤報</b>:說明必填。</li>
+<li><b>重開</b>:按「重開事件單」,<b>原因必填</b>,單回到「處理中」,時間軸留一筆「重開」。</li>
+</ol>
+<figure><img src="img/14-close-form.jpg" alt="結案表單"><figcaption>圖 10 結案表單。</figcaption></figure>
+<figure><img src="img/15-resolved.jpg" alt="已解決"><figcaption>圖 11 結案後狀態變「已解決」,按鈕變「重開事件單」,結案說明顯示在事件資訊下方。</figcaption></figure>
+<figure><img src="img/15b-reopen-form.jpg" alt="重開表單"><figcaption>圖 12 重開表單。</figcaption></figure>
+<table>
+<tr><th>結案(已解決)</th><th>誤報</th></tr>
+<tr><td>事情是真的,已處理完畢。計入報告 R7 的結案率與處理時間。</td><td>判斷不是真正的威脅或異常(例如測試流量、規則誤判)。用來保留「看過、判定不用處理」的紀錄。</td></tr>
+</table>
+
+<h3>4.5 版本衝突</h3>
+<p>兩個人同時修改同一張單的資訊(標題、負責人…),後送出的人會被擋下並提示資料已被別人更新。處理方式:<b>重新整理</b>(關掉抽屜再開),看對方改了什麼,再決定要不要重新修改。處理紀錄是新增式的,不會互相覆蓋。</p>
+
+<h3>4.6 時間線與日曆</h3>
+<p>清單上方的「清單 / 時間線 / 日曆」共用同一組篩選條件。</p>
+<figure><img src="img/16-timeline.jpg" alt="時間線"><figcaption>圖 13 時間線(甘特圖)。</figcaption></figure>
+<ul>
+<li>一列一張單。淡色段是「發生到發現」,深色段是處理中,斜線紋樣表示未結案(延伸到今天),圓點是處理紀錄,紅色虛線是今天。</li>
+<li>右上切換「週 / 月 / 季」與「依來源 / 依類別」分組,有「上一期 / 下一期 / 回到今天」。</li>
+</ul>
+<figure><img src="img/17-calendar.jpg" alt="日曆"><figcaption>圖 14 日曆。</figcaption></figure>
+<ul>
+<li>每一格顯示「新增 N / 結案 M」與當天最高嚴重度的色點;底色越深代表當天 PA 威脅量越高。</li>
+<li>沒有每日統計的日子標「無資料」、不上色,不當成 0。</li>
+<li>點某一天切回清單,篩選當天有新增或處理中的單。</li>
+</ul>
+
+<h3>4.7 分享單號連結</h3>
+<p>事件處理頁網址加上 <code>?id=INC-…</code> 會直接開啟那張單的抽屜,例如:</p>
+<pre>https://&lt;網址&gt;/netops/ops/incidents?id=INC-2026-0008</pre>
+<p>把這個連結貼給同事即可,對方需要有事件處理的讀取權限。</p>
+
+<h2 id="s5">5. 管理報告</h2>
+<h3>5.1 期間與排程</h3>
+<table>
+<tr><th>種類</th><th>期間(台灣時間)</th><th>比較對象</th><th>草稿產生時間</th></tr>
+<tr><td>週報</td><td>週一 00:00 ~ 週日 24:00</td><td>上一週</td><td>週一 04:00</td></tr>
+<tr><td>月報</td><td>1 日 ~ 月底</td><td>上個月</td><td>每月 1 日 04:00</td></tr>
+<tr><td>季報</td><td>Q1 ~ Q4</td><td>上一季</td><td>每季第一天 04:00</td></tr>
+</table>
+<p>報告由「每日統計」組成。每日統計每天 <b>03:30</b> 計算前一天;<b>週報草稿週一 04:00</b> 才產生,所以週一早上就有上週的草稿。期間還沒結束時不能產生報告。</p>
+
+<h3>5.2 畫面操作</h3>
+<ol class="steps">
+<li>選單「事件與報告 → 管理報告」。</li>
+<li>左上切換<b>週報 / 月報 / 季報</b>,旁邊下拉選週期,選項會標「草稿」或「已發布」。</li>
+<li>內容會顯示該週期的報告;沒有草稿的週期,用右邊的下拉選週期後按「產生草稿」。</li>
+</ol>
+<figure><img src="img/20-report-top.jpg" alt="報告頂部"><figcaption>圖 15 週報頂部:摘要(R8)與重點指標(R1)。</figcaption></figure>
+<figure><img src="img/26-report-monthly.jpg" alt="月報"><figcaption>圖 16 切換到月報。測試區沒有 11 月的每日統計,所以全部顯示資料不足。</figcaption></figure>
+
+<h3>5.3 R1–R8 各區塊</h3>
+<table>
+<tr><th>#</th><th>區塊</th><th>內容</th></tr>
+<tr><td>R1</td><td>重點指標</td><td>8 張卡片:PA 威脅總數、嚴重 + 高危威脅、防火牆阻擋率;AD 登入失敗、帳號鎖定、特權群組異動;事件單新增 / 結案、未結案事件單。附上一期數值。</td></tr>
+<tr><td>R2</td><td>威脅趨勢</td><td>本期與上一期疊在同一張折線圖(週報、月報按天,季報按週)。</td></tr>
+<tr><td>R3</td><td>威脅嚴重度組成</td><td>critical / high / medium / low,本期對上一期。</td></tr>
+<tr><td>R4</td><td>Top 5 威脅</td><td>威脅名稱、次數與變化;本期新出現的標「新」。由每日前 50 合併,是近似值。</td></tr>
+<tr><td>R5</td><td>外部來源 Top 5 國家</td><td>私有網段 IP 不計入。同為近似值。</td></tr>
+<tr><td>R6</td><td>AD 帳號安全</td><td>登入失敗、鎖定趨勢;反覆鎖定帳號數(只有數量,不列帳號)。</td></tr>
+<tr><td>R7</td><td>事件處理統計</td><td>依類別的甜甜圈、平均處理時間、結案率,以及重大(critical / high)與未結案事件的精簡時間線(最多 10 張)。</td></tr>
+<tr><td>R8</td><td>重點摘要</td><td>唯一的人工內容,放在最上方。3–5 行給主管看的本期重點。</td></tr>
+</table>
+<figure><img src="img/21-report-charts.jpg" alt="R2-R7"><figcaption>圖 17 R2 ~ R6。R2 有 12/03 起的資料;R3、R4、R5、R6 因缺資料顯示「資料不足」。</figcaption></figure>
+<figure><img src="img/22-report-r7.jpg" alt="R7"><figcaption>圖 18 R7 事件處理統計與精簡時間線。有「事件處理」讀取權限的人可以<b>點時間線上的事件條</b>,直接開啟該張單(<code>/ops/incidents?id=…</code>)。</figcaption></figure>
+
+<h3>5.4 「資料不足」是什麼意思</h3>
+<p>報告只採用每日統計狀態為 <span class="tag">ok</span> 的日子。某個來源(PA 或 AD)在期間內缺了某幾天,<b>只有該來源的區塊</b>標「資料不足」(PA 缺 → PA 指標、R2–R5;AD 缺 → AD 指標、R6),頁面頂端的黃色提示會寫出缺幾天與日期。</p>
+<div class="warn"><b>為什麼不顯示 0:</b>「沒有資料」和「確實是 0」是兩件事。把沒收到資料的日子顯示成 0,主管會以為那段時間很平靜。所以缺漏日在趨勢圖是斷點,不補 0。</div>
+
+<h3>5.5 草稿 → 編輯 → 發布 → 撤回(需 admin)</h3>
+<ol class="steps">
+<li><b>補 R8 摘要</b>:在「重點摘要(R8)」框直接寫,按「儲存摘要」。</li>
+<li><b>AI 擬稿</b>(選用):按「AI 擬稿」,等幾秒,系統用 R1–R7 的統計數字擬一段摘要填入框內。<b>只送統計數字,不送 IP、帳號或 log</b>。擬稿填進框裡還沒儲存,請讀過、修改,再按「儲存摘要」。</li>
+<li><b>重新產生</b>:補了每日統計(回補)之後,按「重新產生」讓草稿重算。只有草稿可以。</li>
+<li><b>發布報告</b>:發布後內容固定,<code>netops-viewer</code> 才看得到。</li>
+<li><b>撤回發布</b>:已發布的報告要修改或重新產生,先撤回(舊版會存進歷史,每份保留最近 5 版),變回草稿再改。</li>
+</ol>
+<figure><img src="img/23-ai-draft.jpg" alt="AI 擬稿結果"><figcaption>圖 19 AI 擬稿填入 R8(上方黃色提示是資料缺漏)。</figcaption></figure>
+<figure><img src="img/24-published.jpg" alt="已發布"><figcaption>圖 20 已發布:標示「已發布」與發布時間、人員,右上變成「撤回發布」,摘要欄變成唯讀。</figcaption></figure>
+<div class="note">草稿超過 <b>3 個工作天</b>未發布,報告清單會標示提醒(第一版不寄信)。每週一請記得檢查上週草稿。</div>
+
+<h3>5.6 列印成 A4 橫式 PDF</h3>
+<ol class="steps">
+<li>選好要印的報告,按右上「列印 / 存 PDF」。</li>
+<li>在瀏覽器的列印視窗,印表機選「另存為 PDF」,<b>紙張 A4、方向橫式</b>。</li>
+<li>側邊欄、頂端列、按鈕會自動隱藏,深色主題會暫時切成淺色。報告預期印成 1–2 頁。</li>
+</ol>
+<div class="note">請在列印視窗確認「邊界」與「縮放」是預設值,並勾選「背景圖形」,否則圖表底色可能消失。</div>
+
+<h2 id="s6">6. 管理員(admin)</h2>
+<h3>6.1 每日統計狀態</h3>
+<p>報告頁的「每日統計狀態」按鈕開啟視窗,顯示資料來源、涵蓋期間、各狀態筆數、缺漏日期與最後一次錯誤。</p>
+<figure><img src="img/25-rollup-status.jpg" alt="每日統計狀態"><figcaption>圖 21 每日統計狀態與回補。</figcaption></figure>
+<table>
+<tr><th>狀態</th><th>意思</th><th>要做什麼</th></tr>
+<tr><td><span class="tag">ok</span> 已完成</td><td>該日該來源已正確計算並寫入。</td><td>不用處理。</td></tr>
+<tr><td><span class="tag w">nodata</span> 無資料</td><td>該日超過原始資料保留期,或早於來源最早的資料。屬正常現象,不算錯誤、不會自動重試,報告仍標「資料不足」。</td><td>通常不用處理;資料回不來。</td></tr>
+<tr><td><span class="tag d">failed</span> 失敗</td><td>計算時出錯(例如 ClickHouse 連不上)。每小時自動重試。</td><td>看「最後錯誤」的原因,排除後等自動重試,或手動回補。</td></tr>
+</table>
+
+<h3>6.2 回補</h3>
+<ul>
+<li>視窗下方「回補近 30 天」「回補近 89 天」。一般回補<b>跳過已 ok 的日子</b>,可中斷續跑;工作在背景執行,結果只有建立者能查。</li>
+<li>回補後,草稿要按「重新產生」才會用到新的每日統計;已發布的報告要先撤回。</li>
+</ul>
+<h3>6.3 什麼時候需要 force</h3>
+<p>一般回補不會重算已經是 ok 的日子。如果計算邏輯修正過,或某天當時來源沒資料卻被記成 ok(值是 0),要用 <code>force</code> 重算。畫面上的按鈕不帶 force,請在瀏覽器 Console 執行(<b>要帶 CSRF 標頭</b>,值取 cookie <code>gn_csrf</code>):</p>
+<pre>fetch('/api/netops/reports/rollups/backfill', {
+  method: 'POST',
+  credentials: 'include',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-CSRF-Token': document.cookie.split('; ').find(c =&gt; c.startsWith('gn_csrf='))?.split('=')[1]
+  },
+  body: JSON.stringify({ days: 89, force: true, sources: ['pa', 'ad'] })
+}).then(r =&gt; r.json()).then(console.log)</pre>
+<ul>
+<li><code>days</code> 最多 90;也可改用 <code>from</code> / <code>to</code>(<code>YYYY-MM-DD</code>,<code>to</code> 最晚是昨天)。</li>
+<li><code>sources</code> 可只給 <code>['ad']</code> 或 <code>['pa']</code>。</li>
+<li>成功回 202 與 <code>jobId</code>,進度查 <code>GET /api/netops/reports/jobs/{jobId}</code>。</li>
+<li>只在 F12 Console 對自己登入的網站執行,<b>不要執行別人傳給你的 Console 指令</b>。</li>
+</ul>
+
+<h3>6.4 新增權限節點時:補綁 <code>netops.report.write</code></h3>
+<div class="warn">此段給負責權限設定的 <code>gw-super-admin</code>。<code>rbac-prod</code> 套用權限設定時,只在節點「還沒有任何綁定」時才登記綁定。<code>netops.report-page.manage</code> 已先綁了 <code>netops.ai.use</code>,所以 <code>netops.report.write</code> 不會自動補上。<b>沒補綁,管理報告的每日統計狀態、回補、草稿、重新產生、發布都會回 403。</b></div>
+<ol class="steps">
+<li>以 <code>gw-super-admin</code> 登入 GigaItApp「選單管理」,為節點 <code>netops.report-page.manage</code> 補綁 API 權限 <code>netops.report.write</code>。</li>
+<li>被指派的使用者<b>重新登入</b>。</li>
+<li>確認 <code>GET /api/netops/reports/rollups/status</code> 回 200(回 403 代表沒補到或沒重新登入)。</li>
+</ol>
+<p>之後若再新增權限節點,先確認它的綁定是否已被別的 API 權限佔用,避免同樣的情況。</p>
+
+<h2 id="s7">7. 常見問題與疑難排解</h2>
+<table>
+<tr><th>狀況</th><th>可能原因與處理</th></tr>
+<tr><td>看不到「標記」按鈕</td><td>你是 <code>netops-viewer</code> 或沒有 <code>netops.incident-page.write</code>。向主管申請 <code>netops-admin</code>,指派後重新登入。</td></tr>
+<tr><td>按鈕按了回 403</td><td>權限沒有生效:登出再登入。若是報告頁的狀態、回補、發布 403,檢查是否漏補綁 <code>netops.report.write</code>(6.4)。</td></tr>
+<tr><td>回 424,訊息是資料庫連不上</td><td>事件單與報告存在 SQL Server。連不上時畫面會明確報錯、不會顯示空清單。稍後重試;持續發生請通知資訊服務部檢查資料庫與 <code>netops-api</code> 設定。</td></tr>
+<tr><td>證據的「回原頁查詢」查不到、灰掉</td><td>原始 log 已超過保留期(流量 30 天、威脅 90 天、AD 90 天)。事件單內的快照仍在,可展開「原始資料(JSON)」看。</td></tr>
+<tr><td>報告有缺漏日、區塊顯示「資料不足」</td><td>看頁面頂端黃色提示的日期,再開「每日統計狀態」。<code>nodata</code> 是資料過期,無法補;<code>failed</code> 請回補後重新產生。</td></tr>
+<tr><td>重新產生按不了</td><td>已發布的報告不能重新產生,要先「撤回發布」;期間尚未結束也不能產生。</td></tr>
+<tr><td>AI 擬稿逾時或失敗</td><td>AI 主機忙或暫時連不上。等一下再按一次,或直接手寫 R8。擬稿失敗不影響報告其他內容。</td></tr>
+<tr><td>寫錯處理紀錄</td><td>不能改、不能刪,再新增一筆說明更正。</td></tr>
+<tr><td>即時監控頁開著標記對話框,欄位被洗掉</td><td>即時頁資料每幾秒更新,可能把對話框內容重設成預設值。需要仔細填寫時,改在「安全事件」或「Log 明細查詢」頁標記,或建單後到事件處理頁改標題。</td></tr>
+</table>
+
+<h2>附:本手冊沒有截圖的操作</h2>
+<p>以下流程步驟寫在文中,但本版沒有對應截圖:Log 明細查詢、熱力圖 / Insight、AD 各頁的標記入口;事件清單的篩選畫面;版本衝突提示;季報;列印預覽;R7 點擊開單。畫面與本手冊的標記對話框、報告頁相同或相近,若與實際有出入請回報。</p>
+
+</div>
+</body>
+</html>

@@ -2,6 +2,14 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-07 IR / RP 測試區驗收第 5 輪修正(B11 / N6):R7 甘特圖點擊開單與季報 14 週 x 軸完整標籤
+- 工作項目:IR / RP 驗收修正(B11、N6,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md` §5–§7)
+- 內容:
+  - B11:`frontend/src/components/incident/timelineOption.ts` 抽出共用的 `pickTimelineIncidentId` 並新增 `clickable` 選項(無事件頁讀取權限時隱藏「點擊開啟事件單詳情」提示),`IncidentTimelineView.vue` 與 `Reports.vue` 共用同一取值函式;`Reports.vue` 的 R7 甘特圖綁定 `@pick`,具 `netops.incident-page.read` + `netops.incident.read` 時導向 `/ops/incidents?id=<單號>`,無權限不導頁;`Incidents.vue` 支援網址 `?id=` 自動開啟詳情抽屜(viewer 唯讀可看)、關閉抽屜時以 `router.replace` 移除 `id`、單號格式錯誤或 404/403 時於抽屜內顯示明確錯誤提示且不影響清單。
+  - N6:`frontend/src/components/report/reportCharts.ts` 的 `buildR2TrendOption` 於 `granularity === 'week'`(季報)設定 `xAxis.axisLabel = { interval: 0, fontSize: 11, rotate: 30 }` 與 `grid.bottom: 38`,確保 14 週標籤完整顯示(含第 14 週);日粒度維持自動間隔。
+- 檔案:`frontend/src/components/incident/{timelineOption.ts,IncidentTimelineView.vue}`、`frontend/src/components/report/reportCharts.ts`、`frontend/src/pages/ops/{Reports.vue,Incidents.vue}`、`frontend/test/{report.test.ts,report.mount.test.ts,incident.mount.test.ts,incidentTimeline.mount.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-4.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(58 檔 / 460 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-4.md`
+
 ## 2026-12-07 IR / RP 測試區驗收剩餘修正(N3 / N4 / N5):暗色主題列印文字色保護、安全事件頁網址期間參數與併入既有事件單測試
 - 工作項目:IR / RP 驗收修正(N3–N5,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
 - 內容:

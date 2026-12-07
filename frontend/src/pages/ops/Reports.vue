@@ -12,7 +12,16 @@ import { useRouter } from 'vue-router';
 import { can } from '@/api/gateway';
 import { formatTaipeiTime } from '@/api/incident';
 import { API, NETOPS } from '@/api/perms';
-import { isDraftOverdue, kpiDeltaTone, REPORT_TYPE_LABELS, reportMissingNotice, type ReportType } from '@/api/report';
+import {
+  buildRegenPeriodOptions,
+  formatMetaPeriod,
+  formatPeriodOptionLabel,
+  isDraftOverdue,
+  kpiDeltaTone,
+  REPORT_TYPE_LABELS,
+  reportMissingNotice,
+  type ReportType,
+} from '@/api/report';
 import { buildTimelineOption, pickTimelineIncidentId, type ChartThemeTokens } from '@/components/incident/timelineOption';
 import {
   buildR2TrendOption,
@@ -43,8 +52,20 @@ const typeOptions = [
 const periodOptions = computed(() =>
   rp.items.value.map((i) => ({
     value: i.periodKey,
-    label: `${i.periodKey}${i.status === 'draft' ? '（草稿）' : ''}`,
+    label: formatPeriodOptionLabel(i.type, i.periodKey, i.status),
   })),
+);
+
+/** P1:產生/重新產生草稿的週期下拉選項(含既有報告與最近已結束期間,不含未結束期間) */
+const regenPeriodOptions = computed(() => buildRegenPeriodOptions(rp.reportType.value, rp.items.value));
+watch(
+  regenPeriodOptions,
+  (opts) => {
+    if (!opts.some((o) => o.value === regenPeriodInput.value)) {
+      regenPeriodInput.value = opts[0]?.value ?? '';
+    }
+  },
+  { immediate: true },
 );
 
 const themeTick = ref(0);
@@ -156,7 +177,12 @@ function printReport() {
           @update:model-value="rp.loadDetail($event)"
         />
         <template v-if="rp.canManage.value">
-          <GInput v-model="regenPeriodInput" placeholder="指定期間(如 2026-W48)" style="width: 170px" />
+          <GSelect
+            v-model="regenPeriodInput"
+            :options="regenPeriodOptions"
+            aria-label="選擇產生草稿的週期"
+            style="min-width: 220px"
+          />
           <GButton
             size="sm"
             variant="secondary"
@@ -191,8 +217,8 @@ function printReport() {
             NetOps 資安管理{{ REPORT_TYPE_LABELS[rp.detail.value.type] }} · {{ rp.detail.value.periodKey }}
           </h2>
           <p class="rp-sub">
-            統計期間：{{ rp.detail.value.content.meta.fromDay }} ~ {{ rp.detail.value.content.meta.toDay }}
-            （對照前期：{{ rp.detail.value.content.meta.prevPeriodKey }}）
+            統計期間：{{ formatMetaPeriod(rp.detail.value.content.meta.periodKey, rp.detail.value.content.meta.fromDay, rp.detail.value.content.meta.toDay) }}
+            · 對照前期：{{ formatMetaPeriod(rp.detail.value.content.meta.prevPeriodKey, rp.detail.value.content.meta.prevFromDay, rp.detail.value.content.meta.prevToDay) }}
             <span v-if="rp.detail.value.publishedAt">
               · 發布於 {{ formatTaipeiTime(rp.detail.value.publishedAt) }}
               <template v-if="rp.detail.value.publishedBy">（{{ rp.detail.value.publishedBy.name || rp.detail.value.publishedBy.emp }}）</template>
@@ -373,7 +399,16 @@ function printReport() {
           <p>
             <strong>涵蓋期間：</strong>
             {{ rp.rollupStatus.value.coverage.from ?? '無資料' }} ~ {{ rp.rollupStatus.value.coverage.to ?? '無資料' }}
-            （已完成 {{ rp.rollupStatus.value.okCount }} 筆）
+          </p>
+          <div class="rollup-badges">
+            <GBadge tone="success">已完成 {{ rp.rollupStatus.value.okCount }} 筆</GBadge>
+            <GBadge tone="neutral">無資料 {{ rp.rollupStatus.value.nodataCount ?? 0 }} 筆</GBadge>
+            <GBadge :tone="(rp.rollupStatus.value.failedCount ?? rp.rollupStatus.value.failedDays.length) > 0 ? 'danger' : 'neutral'">
+              失敗 {{ rp.rollupStatus.value.failedCount ?? rp.rollupStatus.value.failedDays.length }} 筆
+            </GBadge>
+          </div>
+          <p v-if="(rp.rollupStatus.value.nodataCount ?? 0) > 0" class="muted">
+            無資料代表該日期超過原始資料保留期或早於來源最早資料，屬正常現象（不計為錯誤、不會自動重試，報告中仍標示資料不足）。
           </p>
           <p v-if="rp.rollupStatus.value.missingDays.length">
             <strong>缺漏日期（{{ rp.rollupStatus.value.missingDays.length }}）：</strong>
@@ -531,6 +566,11 @@ function printReport() {
 }
 .rollup-box p {
   margin: 0;
+}
+.rollup-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* 企劃 §4.8、§7:A4 橫式列印、強制淺色、隱藏選單與按鈕、圖表不被切半 */

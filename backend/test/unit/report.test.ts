@@ -275,6 +275,29 @@ describe('B6 報告缺資料依來源判定(週 / 月 / 季一致)', () => {
       assert.ok(!prompt.includes('防火牆 PA 缺'));
     });
 
+    it(`${type}:每天都有列但部分指標缺值 → 不以 0 補(R3 整組不足、嚴重+高危不足、R6 指標全缺時不足)`, () => {
+      const bounds = parsePeriod(type, key);
+      const cur = dayList(bounds.fromDay, bounds.toDay);
+      const c = composeReportContent({
+        bounds,
+        // PA 少了 sev_low;AD 每天只有 repeat_lockout_accounts
+        curMetrics: [
+          ...paRows(cur).filter((r) => r.metric !== 'sev_low' && r.metric !== 'sev_high'),
+          ...cur.map((day) => ({ day, source: 'ad', metric: 'repeat_lockout_accounts', value: 0 })),
+        ],
+        prevMetrics: [],
+        curTops: [],
+        prevTops: [],
+        curIncStats: zeroInc,
+        prevIncStats: zeroInc,
+        timelineItems: [],
+      });
+      assert.equal(c.r3Severity.current, null);
+      assert.equal(kpi(c, 'paCriticalHigh').value, null);
+      assert.equal(kpi(c, 'paThreatTotal').value !== null, true);
+      assert.equal(c.r6AdSecurity.insufficient, true);
+    });
+
     it(`${type}:PA 與 AD 缺不同天 → 兩類都資料不足,missingDays 為聯集`, () => {
       const c = compose(type, key, [gap[0]], [gap[1]]);
       for (const k of [...PA_KEYS, ...AD_KEYS]) assert.equal(kpi(c, k).insufficient, true, k);

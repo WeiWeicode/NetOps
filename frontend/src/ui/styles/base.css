@@ -357,12 +357,14 @@ input[type='datetime-local']::-webkit-calendar-picker-indicator:hover {
   *::after {
     box-shadow: none !important;
     text-shadow: none !important;
-    border-radius: 0 !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
+  /* 圓角只去掉卡片 / 玻璃面板;徽章、圓點、頭像保留原形狀 */
+  .g-card,
   .glass,
   .glass-edge {
+    border-radius: 0 !important;
     background: #ffffff !important;
   }
   .rp-sec {

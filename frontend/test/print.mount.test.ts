@@ -34,4 +34,15 @@ describe('列印模式(B10)', () => {
     enterPrint();
     expect(fit).toHaveBeenCalledTimes(2);
   });
+
+  it('原本沒有設定 data-theme / data-style 時,列印後移除而不是留在 light / flat', () => {
+    const d = document.documentElement;
+    delete d.dataset.theme;
+    delete d.dataset.style;
+    enterPrint();
+    expect(d.dataset.theme).toBe('light');
+    leavePrint();
+    expect(d.dataset.theme).toBeUndefined();
+    expect(d.dataset.style).toBeUndefined();
+  });
 });

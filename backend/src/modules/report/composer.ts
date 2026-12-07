@@ -198,13 +198,13 @@ export function composeReportContent(input: {
   const paHigh = sumComplete(curPa, curDays, PA_METRICS.sevHigh);
   const paMed = sumComplete(curPa, curDays, PA_METRICS.sevMedium);
   const paLow = sumComplete(curPa, curDays, PA_METRICS.sevLow);
-  const paCritHigh = paCrit !== null || paHigh !== null ? (paCrit ?? 0) + (paHigh ?? 0) : null;
+  const paCritHigh = paCrit !== null && paHigh !== null ? paCrit + paHigh : null;
 
   const prevCrit = sumComplete(prevPa, prevDays, PA_METRICS.sevCritical);
   const prevHigh = sumComplete(prevPa, prevDays, PA_METRICS.sevHigh);
   const prevMed = sumComplete(prevPa, prevDays, PA_METRICS.sevMedium);
   const prevLow = sumComplete(prevPa, prevDays, PA_METRICS.sevLow);
-  const prevCritHigh = prevCrit !== null || prevHigh !== null ? (prevCrit ?? 0) + (prevHigh ?? 0) : null;
+  const prevCritHigh = prevCrit !== null && prevHigh !== null ? prevCrit + prevHigh : null;
 
   const paDeny = sumComplete(curPa, curDays, PA_METRICS.actionDeny);
   const paAllow = sumComplete(curPa, curDays, PA_METRICS.actionAllow);
@@ -262,12 +262,14 @@ export function composeReportContent(input: {
 
   // R5 Top 5 外部來源國家
   const curCountryMap = paInsufficient ? new Map<string, { value: number; extra: string | null }>() : aggregateTop(curTops, TOP_DIMENSIONS.srcCountry);
-  const prevCountryMap = prevPaMissing.length === 0 ? aggregateTop(prevTops, TOP_DIMENSIONS.srcCountry) : new Map<string, { value: number; extra: string | null }>();
+  const prevCountryMap = aggregateTop(prevTops, TOP_DIMENSIONS.srcCountry);
+  // 前期 PA 有缺漏時不和前期比較(同 R4)
+  const hasPrevCountry = prevPaMissing.length === 0;
   const r5TopCountries = [...curCountryMap.entries()]
     .sort((a, b) => b[1].value - a[1].value)
     .slice(0, 5)
     .map(([country, info]) => {
-      const prev = prevCountryMap.get(country)?.value ?? null;
+      const prev = hasPrevCountry ? (prevCountryMap.get(country)?.value ?? null) : null;
       return { country, count: info.value, prevCount: prev, deltaPct: pctDelta(info.value, prev) };
     });
 
@@ -306,8 +308,10 @@ export function composeReportContent(input: {
     r1Kpis,
     r2Trend: buildTrend(bounds.type, curDays, prevDays, curPa, prevPa),
     r3Severity: {
-      current: paThreat !== null ? { critical: paCrit ?? 0, high: paHigh ?? 0, medium: paMed ?? 0, low: paLow ?? 0 } : null,
-      previous: prevPaThreat !== null ? { critical: prevCrit ?? 0, high: prevHigh ?? 0, medium: prevMed ?? 0, low: prevLow ?? 0 } : null,
+      // 任一嚴重度缺值 → 整組資料不足,不以 0 補
+      current: paCrit !== null && paHigh !== null && paMed !== null && paLow !== null ? { critical: paCrit, high: paHigh, medium: paMed, low: paLow } : null,
+      previous:
+        prevCrit !== null && prevHigh !== null && prevMed !== null && prevLow !== null ? { critical: prevCrit, high: prevHigh, medium: prevMed, low: prevLow } : null,
     },
     r45Insufficient: paInsufficient,
     r4TopThreats,
@@ -320,7 +324,8 @@ export function composeReportContent(input: {
       })),
       repeatLockoutAccounts: adRepeat,
       prevRepeatLockoutAccounts: prevAdRepeat,
-      insufficient: adMissing.length > 0,
+      // 有缺漏日,或每天都有列但指標全缺 → 資料不足
+      insufficient: adMissing.length > 0 || (adFail === null && adLock === null && adPriv === null),
     },
     r7Incidents: {
       opened: curIncStats.opened,

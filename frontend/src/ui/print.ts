@@ -8,7 +8,8 @@ type Listener = () => void;
 
 const listeners = new Set<Listener>();
 let printing = false;
-let saved: { theme?: string; style?: string } | null = null;
+/** 列印前的 data-theme / data-style;undefined = 原本沒有設定,列印後要移除而不是留著 light / flat */
+let saved: { theme: string | undefined; style: string | undefined } | null = null;
 
 /** 目前是否在列印流程中(beforeprint ~ afterprint) */
 export function isPrinting(): boolean {
@@ -40,8 +41,12 @@ export function leavePrint(): void {
   if (!printing) return;
   printing = false;
   const d = document.documentElement;
-  if (saved?.theme) d.dataset.theme = saved.theme;
-  if (saved?.style) d.dataset.style = saved.style;
+  if (saved) {
+    if (saved.theme === undefined) delete d.dataset.theme;
+    else d.dataset.theme = saved.theme;
+    if (saved.style === undefined) delete d.dataset.style;
+    else d.dataset.style = saved.style;
+  }
   delete d.dataset.printing;
   saved = null;
   notify();

@@ -12,7 +12,12 @@ import type { ReportRecord } from '@/api/report';
 import Reports from '@/pages/ops/Reports.vue';
 import { useReports } from '@/composables/useReports';
 
-const perms = vi.hoisted(() => ({ manage: true }));
+const perms = vi.hoisted(() => ({ manage: true, incidentRead: true }));
+const mockRouter = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+
+vi.mock('vue-router', () => ({
+  useRouter: () => mockRouter,
+}));
 
 vi.mock('@/api/gateway', async (orig) => {
   const real = await orig<typeof import('@/api/gateway')>();
@@ -20,6 +25,7 @@ vi.mock('@/api/gateway', async (orig) => {
     ...real,
     can: (code: string) => {
       if (code === 'netops.report-page.manage' || code === 'netops.report.write') return perms.manage;
+      if (code === 'netops.incident-page.read' || code === 'netops.incident.read') return perms.incidentRead;
       return true;
     },
   };
@@ -57,6 +63,7 @@ vi.mock('@/api/report', async (orig) => {
 const GEChartStub = {
   name: 'GEChart',
   props: ['chart', 'option', 'height', 'loading', 'ariaLabel'],
+  emits: ['pick'],
   template: '<div class="gechart-stub" :data-chart="chart" />',
 };
 
@@ -92,7 +99,27 @@ const SAMPLE_DRAFT: ReportRecord = {
     r4TopThreats: [{ name: 'SQLi', count: 80, prevCount: 0, deltaPct: null, isNew: true, severity: 'high' }],
     r5TopCountries: [{ country: 'US', count: 100, prevCount: 90, deltaPct: 11.1 }],
     r6AdSecurity: { trend: [], repeatLockoutAccounts: null, prevRepeatLockoutAccounts: null, insufficient: true },
-    r7Incidents: { opened: 2, resolved: 1, unresolved: 1, avgResolveMinutes: 60, resolveRatePct: 50, byCategory: { threat: 2 }, gantt: [] },
+    r7Incidents: {
+      opened: 2,
+      resolved: 1,
+      unresolved: 1,
+      avgResolveMinutes: 60,
+      resolveRatePct: 50,
+      byCategory: { threat: 2 },
+      gantt: [
+        {
+          id: 'INC-2026-0003',
+          title: '高危威脅事件',
+          severity: 'high',
+          category: 'threat',
+          status: 'open',
+          sources: ['pa'],
+          occurredFrom: '2026-11-24T01:00:00.000Z',
+          openedAt: '2026-11-24T02:00:00.000Z',
+          resolvedAt: null,
+        },
+      ],
+    },
   },
 };
 
@@ -100,6 +127,7 @@ describe('RP-3 管理報告頁(Reports.vue)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     perms.manage = true;
+    perms.incidentRead = true;
     const { summary: _s, content: _c, ...meta } = SAMPLE_DRAFT;
     apiMocks.list.mockResolvedValue({ items: [{ ...meta, status: 'published' }] });
     apiMocks.listDrafts.mockResolvedValue({ items: [meta] });
@@ -148,6 +176,44 @@ describe('RP-3 管理報告頁(Reports.vue)', () => {
     expect(w.text()).not.toContain('AI 擬稿');
     expect(w.text()).not.toContain('發布報告');
     expect(w.text()).not.toContain('每日統計狀態');
+  });
+
+  it('B11:具備事件頁權限時點擊 R7 甘特圖導向 /ops/incidents?id=... 且提示含「點擊開啟事件單詳情」', async () => {
+    perms.manage = false;
+    perms.incidentRead = true;
+    const w = mount(Reports, { global: { plugins: [ui], stubs: { GEChart: GEChartStub } } });
+    await flushPromises();
+
+    const gantt = w.findAllComponents(GEChartStub).find((c) => c.props('chart') === 'rp-r7-gantt')!;
+    expect(gantt).toBeTruthy();
+    const opt = gantt.props('option') as { tooltip: { formatter: (raw: unknown) => string } };
+    const tip = opt.tooltip.formatter({
+      data: { item: SAMPLE_DRAFT.content.r7Incidents.gantt[0] },
+    });
+    expect(tip).toContain('點擊開啟事件單詳情');
+
+    gantt.vm.$emit('pick', { chart: 'rp-r7-gantt', data: { incidentId: 'INC-2026-0003' } });
+    await flushPromises();
+    expect(mockRouter.push).toHaveBeenCalledWith({ path: '/ops/incidents', query: { id: 'INC-2026-0003' } });
+  });
+
+  it('B11:沒有事件頁讀取權限時點擊 R7 甘特圖不導頁且提示不含「點擊開啟」', async () => {
+    perms.manage = false;
+    perms.incidentRead = false;
+    const w = mount(Reports, { global: { plugins: [ui], stubs: { GEChart: GEChartStub } } });
+    await flushPromises();
+
+    const gantt = w.findAllComponents(GEChartStub).find((c) => c.props('chart') === 'rp-r7-gantt')!;
+    expect(gantt).toBeTruthy();
+    const opt = gantt.props('option') as { tooltip: { formatter: (raw: unknown) => string } };
+    const tip = opt.tooltip.formatter({
+      data: { item: SAMPLE_DRAFT.content.r7Incidents.gantt[0] },
+    });
+    expect(tip).not.toContain('點擊開啟');
+
+    gantt.vm.$emit('pick', { chart: 'rp-r7-gantt', data: { incidentId: 'INC-2026-0003' } });
+    await flushPromises();
+    expect(mockRouter.push).not.toHaveBeenCalled();
   });
 });
 

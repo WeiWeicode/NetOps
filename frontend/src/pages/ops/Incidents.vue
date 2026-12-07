@@ -6,6 +6,7 @@
  *   - 篩選列 + 事件清單表格 + 右側詳情抽屜(含迷你時間線、證據快照、不可變處理時間軸)
  */
 import { onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import {
   CATEGORY_LABELS,
   formatElapsed,
@@ -23,9 +24,33 @@ import IncidentDetailDrawer from '@/components/incident/IncidentDetailDrawer.vue
 import IncidentTimelineView from '@/components/incident/IncidentTimelineView.vue';
 import { useIncidents } from '@/composables/useIncidents';
 
+const route = useRoute();
+const router = useRouter();
 const inc = useIncidents();
 const viewMode = ref<'list' | 'timeline' | 'calendar'>('list');
 const createOpen = ref(false);
+
+/** B11:支援 /ops/incidents?id=<事件單號或 id> 自動開啟抽屜;關閉時移除 id 參數 */
+const VALID_INCIDENT_ID_RE = /^(INC-\d{4}-\d+|\d+)$/i;
+
+function queryIncidentId(): string {
+  const raw = route.query?.id;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function openFromQueryId(id: string) {
+  if (!id) return;
+  if (!VALID_INCIDENT_ID_RE.test(id)) {
+    inc.selectedId.value = null;
+    inc.detail.value = null;
+    inc.versionConflict.value = false;
+    inc.detailLoading.value = false;
+    inc.detailError.value = `事件單編號格式不正確（${id}），請確認連結是否完整。`;
+    inc.drawerOpen.value = true;
+    return;
+  }
+  void inc.openDetail(id);
+}
 
 const viewOptions = [
   { value: 'list', label: '清單' },
@@ -98,8 +123,31 @@ watch(viewMode, (mode) => {
   else if (mode === 'calendar') void inc.refreshCalendar();
 });
 
+watch(
+  () => route.query?.id,
+  () => {
+    const id = queryIncidentId();
+    if (id && (!inc.drawerOpen.value || inc.selectedId.value !== id)) {
+      openFromQueryId(id);
+    }
+  },
+);
+
+watch(
+  () => inc.drawerOpen.value,
+  (open) => {
+    if (!open && route.query?.id !== undefined) {
+      const nextQuery = { ...route.query };
+      delete nextQuery.id;
+      void router.replace({ query: nextQuery });
+    }
+  },
+);
+
 onMounted(() => {
   void inc.refreshList();
+  const id = queryIncidentId();
+  if (id) openFromQueryId(id);
 });
 </script>
 

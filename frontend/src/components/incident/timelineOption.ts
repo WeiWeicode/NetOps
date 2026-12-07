@@ -332,6 +332,24 @@ export function buildTimelineOption(params: {
 
 /** 月曆每格高度(px);寬度由 calendar 依容器寬度自動計算 */
 const CALENDAR_CELL_HEIGHT = 78;
+/** 月曆上方星期列與下方留白(px) */
+const CALENDAR_TOP = 32;
+const CALENDAR_BOTTOM = 8;
+
+/** 某月(YYYY-MM)以週一為一週開頭時橫跨幾週(4–6;含上月 / 下月補位的第一週與最後一週) */
+export function calendarWeekCount(month: string): number {
+  const [y, m] = month.split('-').map(Number);
+  if (!y || !m) return 6;
+  const first = new Date(Date.UTC(y, m - 1, 1));
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const offset = (first.getUTCDay() + 6) % 7; // 週一 = 0
+  return Math.ceil((offset + daysInMonth) / 7);
+}
+
+/** 月曆圖表需要的高度(px):依週數計算,第一週與最後一週都不被切掉(B7) */
+export function calendarChartHeight(month: string): number {
+  return CALENDAR_TOP + calendarWeekCount(month) * CALENDAR_CELL_HEIGHT + CALENDAR_BOTTOM;
+}
 
 /** 組裝月曆(ECharts calendar 座標 + heatmap 底色 + custom 格內文字) option */
 export function buildCalendarOption(params: {
@@ -391,13 +409,14 @@ export function buildCalendarOption(params: {
             },
           }
         : undefined,
+    // B7:一般月曆版面——星期一~日在上方一排(orient vertical + dayLabel position start),每週一列
     calendar: {
-      top: 40,
-      left: 16,
-      right: 16,
-      bottom: 16,
+      top: CALENDAR_TOP,
+      left: 8,
+      right: 8,
+      bottom: CALENDAR_BOTTOM,
       range: month,
-      orient: 'horizontal',
+      orient: 'vertical',
       cellSize: ['auto', CALENDAR_CELL_HEIGHT],
       splitLine: { show: true, lineStyle: { color: tokens.line, width: 1 } },
       itemStyle: { color: 'transparent', borderColor: tokens.line, borderWidth: 1 },
@@ -406,9 +425,10 @@ export function buildCalendarOption(params: {
       dayLabel: {
         firstDay: 1,
         nameMap: ['日', '一', '二', '三', '四', '五', '六'],
+        position: 'start',
         color: tokens.text2,
         fontSize: 12,
-        margin: 10,
+        margin: 8,
       },
     },
     series: [

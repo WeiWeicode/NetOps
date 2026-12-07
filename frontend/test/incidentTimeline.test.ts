@@ -10,6 +10,8 @@ import {
 } from '@/api/incident';
 import {
   buildCalendarOption,
+  calendarChartHeight,
+  calendarWeekCount,
   buildTimelineOption,
   buildTimelineRows,
   type ChartThemeTokens,
@@ -226,5 +228,27 @@ describe('時間線與日曆工具函式(IR-3)', () => {
     // 無資料日:仍畫出日期與「無資料」
     const g2 = render({ ...params, dataIndex: 1 });
     expect(g2.children.filter((c) => c.type === 'text').map((c) => c.style?.text)).toEqual(['2', '無資料']);
+  });
+
+  it('buildCalendarOption:星期在上方一排、每週一列(orient vertical、dayLabel 在上方)(B7)', () => {
+    const opt = buildCalendarOption({ month: '2026-11', days: [], tokens: TOKENS });
+    const cal = opt.calendar as { orient: string; dayLabel: { position: string; firstDay: number }; cellSize: [string, number] };
+    expect(cal.orient).toBe('vertical');
+    expect(cal.dayLabel.position).toBe('start');
+    expect(cal.dayLabel.firstDay).toBe(1);
+    expect(cal.cellSize[0]).toBe('auto');
+  });
+
+  it('calendarWeekCount / calendarChartHeight:依週數給高度,第一週與最後一週不被切掉(B7)', () => {
+    // 2026-11-01 是週日:週一開頭時要 6 週
+    expect(calendarWeekCount('2026-11')).toBe(6);
+    // 2026-12-01 是週二:5 週
+    expect(calendarWeekCount('2026-12')).toBe(5);
+    // 2027-02-01 是週一,28 天剛好 4 週
+    expect(calendarWeekCount('2027-02')).toBe(4);
+    const opt = buildCalendarOption({ month: '2026-11', days: [], tokens: TOKENS });
+    const cal = opt.calendar as { top: number; bottom: number; cellSize: [string, number] };
+    expect(calendarChartHeight('2026-11')).toBe(cal.top + 6 * cal.cellSize[1] + cal.bottom);
+    expect(calendarChartHeight('2026-11')).toBeGreaterThan(calendarChartHeight('2026-12'));
   });
 });

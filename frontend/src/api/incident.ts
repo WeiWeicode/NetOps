@@ -275,6 +275,43 @@ export function isEvidenceLinkExpired(
   return nowMs - refMs > days * 86_400_000;
 }
 
+/** 證據快照摘要(B4:抽屜先顯示來源、時間範圍、查詢條件,原始 JSON 收起來) */
+export interface EvidenceDigest {
+  source: string;
+  timeRange: string;
+  conditions: { key: string; value: string }[];
+}
+
+function digestValue(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—';
+  if (Array.isArray(v)) return v.map((x) => digestValue(x)).join(', ');
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+
+export function evidenceDigest(
+  ev: Pick<IncidentEvidenceRecord, 'source' | 'kind' | 'eventFrom' | 'eventTo' | 'data'>,
+): EvidenceDigest {
+  const sourceLabel = SOURCE_LABELS[ev.source] ?? ev.source.toUpperCase();
+  const source = ev.kind ? `${sourceLabel} · ${ev.kind}` : sourceLabel;
+
+  const data = (ev.data ?? {}) as Record<string, unknown>;
+  const fmtEnd = (iso: string | null, raw: unknown) =>
+    iso ? formatTaipeiTime(iso) : typeof raw === 'string' && raw ? raw : null;
+  const from = fmtEnd(ev.eventFrom, data.from);
+  const to = fmtEnd(ev.eventTo, data.to);
+  const timeRange = from && to ? (from === to ? from : `${from} ~ ${to}`) : (from ?? to ?? '—');
+
+  const query = data.query;
+  const conditions =
+    query && typeof query === 'object' && !Array.isArray(query)
+      ? Object.entries(query as Record<string, unknown>)
+          .filter(([, v]) => v !== null && v !== undefined && v !== '')
+          .map(([key, v]) => ({ key, value: digestValue(v) }))
+      : [];
+  return { source, timeRange, conditions };
+}
+
 const TAIPEI_OFFSET_MS = 8 * 3_600_000;
 
 /** 依 Asia/Taipei 計算時間線縮放區間(週 = 週一~週日、月 = 1日~月底、季 = Q1~Q4) */

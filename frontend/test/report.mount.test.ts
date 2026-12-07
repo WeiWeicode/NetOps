@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ui from '@/ui';
 import type { ReportRecord } from '@/api/report';
 import Reports from '@/pages/ops/Reports.vue';
+import { useReports } from '@/composables/useReports';
 
 const perms = vi.hoisted(() => ({ manage: true }));
 
@@ -32,6 +33,7 @@ const apiMocks = vi.hoisted(() => ({
   aiDraft: vi.fn(),
   getJob: vi.fn(),
   publish: vi.fn(),
+  rollupBackfill: vi.fn(),
 }));
 
 vi.mock('@/api/report', async (orig) => {
@@ -47,6 +49,7 @@ vi.mock('@/api/report', async (orig) => {
       aiDraft: apiMocks.aiDraft,
       getJob: apiMocks.getJob,
       publish: apiMocks.publish,
+      rollupBackfill: apiMocks.rollupBackfill,
     },
   };
 });
@@ -145,5 +148,19 @@ describe('RP-3 管理報告頁(Reports.vue)', () => {
     expect(w.text()).not.toContain('AI 擬稿');
     expect(w.text()).not.toContain('發布報告');
     expect(w.text()).not.toContain('每日統計狀態');
+  });
+});
+
+describe('回補訊息(B8)', () => {
+  it('範圍被資料保留期縮短時註明「已依資料保留期縮短」;沒縮短時不註明', async () => {
+    const rp = useReports();
+    apiMocks.rollupBackfill.mockResolvedValueOnce({ jobId: 'j1', from: '2026-11-23', to: '2026-12-06', totalDays: 14 });
+    await rp.startBackfill(30);
+    expect(apiMocks.rollupBackfill).toHaveBeenLastCalledWith({ days: 30 });
+    expect(rp.backfillMsg.value).toContain('2026-11-23 ~ 2026-12-06，共 14 天，已依資料保留期縮短（要求 30 天）');
+
+    apiMocks.rollupBackfill.mockResolvedValueOnce({ jobId: 'j2', from: '2026-11-07', to: '2026-12-06', totalDays: 30 });
+    await rp.startBackfill(30);
+    expect(rp.backfillMsg.value).not.toContain('已依資料保留期縮短');
   });
 });

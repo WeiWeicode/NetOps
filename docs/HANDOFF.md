@@ -4,7 +4,21 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-12-04:IR / RP 全系列（DB-0 ~ RP-4）實作完成，待 Claude 統一審查
+## 2026-12-07:IR/RP 測試區驗收完成,準備上正式區
+
+- **已完成**:
+  - 測試區四輪瀏覽器驗收(含需求方 2026-12-07 自行驗收),紀錄 `docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`;修正報告 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix{,-2,-3,-4}.md`。
+  - NetOps !234(B1–B5)、!235(B6、B7、B8、B10)、!236(N2–N5)、!237(B11、N6)已合併 `develop`。
+  - Gateway !41(放寬 `gw-super-admin` 的防提權檢查)已合併 Gateway `develop`;解決 `netops.report-page.manage` 無法補綁 `netops.report.write` 的死結(B5)。
+  - 正式區上架清單 `docs/PROD-RELEASE-IR-RP.md` 已改成 Gateway 先上的順序;`INCIDENT-REPORT-PLAN.md`、`API.md` §16、`PROJECT-MAP.md`、DevelopmentProcess 紀錄已補。
+- **下一步**:照 `docs/PROD-RELEASE-IR-RP.md` §3(由需求方 / Maintainer 執行):Gateway !42(`develop` → `main`)合併並手動 `deploy-prod` → 開發機 baseline migration → 檢查主機 3 `netops.env` → NetOps `develop` → `main` + `build-prod` / `deploy-prod` → 發佈路由草稿 + `rbac-prod` → `gw-super-admin` 補綁 `netops.report.write` → 回補近 89 天 → 上線後驗證。
+- **測試區留下的資料**:事件單 INC-2026-0007;週報 W49、月報 2026-11、季報 2026-Q3 草稿(W49 的 R8 為 AI 擬稿文字,尚未儲存);每日統計 AD 11-23 ~ 12-06 的 `failed` 紀錄。
+- **未決事項**:
+  - 測試區 AD 沒有資料(`ad/insight` 12-03、12-06 皆 0 筆),原因待查;正式區上線後要確認 AD 每日統計是 `ok`(`PROD-RELEASE-IR-RP.md` §0 第 7 項)。
+  - Gateway 原本就有 3 個防提權缺口(非 !41 引入):指派規則可以授予 `gw-super-admin`、公司預設角色可以授予 `gw-super-admin`、整批替換角色權限時沒有檢查。待需求方決定要不要補。
+  - 列印的暗色主題實際 PDF 需求方只確認了亮色版「看起來沒問題」;暗色版上線後順手看一次。
+
+## 2026-12-04(紀錄):IR / RP 全系列(DB-0 ~ RP-4)實作完成,當時待 Claude 統一審查(已審查完成,留作紀錄)
 
 - **已完成(RP-4)**：撰寫正式區上架清單 `docs/PROD-RELEASE-IR-RP.md`（依 `PROD-RELEASE-AV.md` 慣例，含開發機 `netops_prod_migrate` baseline migration、主機 3 `netops_prod_app` 核對、Gateway 路由發佈與 `rbac-prod`、近 89 天每日統計回補、驗證與回滾步驟）。
 - **待審查堆疊 MR 清單（依序審查合併至 `develop`）**：

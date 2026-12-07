@@ -15,8 +15,8 @@ export function buildR2TrendOption(content: ReportContent, tokens: ChartThemeTok
     xAxis: { type: 'category', data: content.r2Trend.labels },
     yAxis: { type: 'value' },
     series: [
-      { name: '本期', type: 'line', smooth: true, data: content.r2Trend.current, itemStyle: { color: tokens.primary }, lineStyle: { width: 2.5 } },
-      { name: '上一期', type: 'line', smooth: true, data: content.r2Trend.previous, itemStyle: { color: tokens.text3 }, lineStyle: { type: 'dashed', width: 1.5 } },
+      { name: '本期', type: 'line', smooth: true, connectNulls: false, data: content.r2Trend.current, itemStyle: { color: tokens.primary }, lineStyle: { width: 2.5 } },
+      { name: '上一期', type: 'line', smooth: true, connectNulls: false, data: content.r2Trend.previous, itemStyle: { color: tokens.text3 }, lineStyle: { type: 'dashed', width: 1.5 } },
     ],
   };
 }

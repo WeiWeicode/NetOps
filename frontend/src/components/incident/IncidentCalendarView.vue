@@ -10,7 +10,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { CalendarDay } from '@/api/incident';
 import GEChart from '@/ui/charts/GEChart.vue';
 import type { ChartPick } from '@/ui/charts/viz-types';
-import { buildCalendarOption, type ChartThemeTokens } from './timelineOption';
+import { buildCalendarOption, calendarChartHeight, type ChartThemeTokens } from './timelineOption';
 
 const props = defineProps<{
   month: string;
@@ -68,6 +68,9 @@ const option = computed(() =>
   }),
 );
 
+/** B7:依當月週數決定高度,第一週與最後一週不被切掉 */
+const chartHeight = computed(() => `${calendarChartHeight(props.month)}px`);
+
 const missingThreatCount = computed(() => props.days.filter((d) => d.threatCount === null).length);
 
 function onPick(p: ChartPick) {
@@ -97,7 +100,7 @@ function onPick(p: ChartPick) {
 
     <GAlert v-if="error" tone="danger" class="cal-alert">{{ error }}</GAlert>
     <p v-if="!loading && days.length && missingThreatCount === days.length" class="cal-note">
-      本月尚無每日統計威脅量資料（待 RP-1 每日統計寫入），各日格底色不上色並標示「無資料」。點擊任一日期可切換回清單查看該日事件單。
+      本月尚無每日統計資料，各日格底色不上色並標示「無資料」。點擊任一日期可切換回清單查看該日事件單。
     </p>
 
     <div v-if="loading && !days.length" class="cal-state">載入月曆中…</div>
@@ -106,7 +109,7 @@ function onPick(p: ChartPick) {
       v-else
       chart="incident-calendar"
       :option="option"
-      height="510px"
+      :height="chartHeight"
       :loading="loading"
       ariaLabel="事件月曆與每日威脅量圖表"
       @pick="onPick"

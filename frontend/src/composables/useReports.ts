@@ -180,7 +180,9 @@ export function useReports() {
     backfillMsg.value = null;
     try {
       const res = await reportApi.rollupBackfill({ days });
-      backfillMsg.value = `已啟動回補工作 ${res.jobId}（${res.from} ~ ${res.to}，共 ${res.totalDays} 天）`;
+      // B8:後端依資料保留期縮短範圍時,說明實際區間比要求的短
+      const shortened = res.totalDays < days ? `，已依資料保留期縮短（要求 ${days} 天）` : '';
+      backfillMsg.value = `已啟動回補工作 ${res.jobId}（${res.from} ~ ${res.to}，共 ${res.totalDays} 天${shortened}）`;
     } catch (e) {
       error.value = describeError(e);
     } finally {

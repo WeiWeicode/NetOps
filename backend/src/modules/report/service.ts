@@ -63,7 +63,7 @@ export function createReportService(deps: {
       throw new AppError(400, 'NETOPS_REPORT_PERIOD_INVALID', `期間 ${periodKey}(至 ${bounds.toDay})尚未結束,不可產生報告`);
     }
 
-    const [curMetrics, prevMetrics, yoyMetrics, curTops, prevTops, curIncStats, prevIncStats, tl] = await Promise.all([
+    const [curMetricsAll, prevMetricsAll, yoyMetricsAll, curTopsAll, prevTopsAll, curIncStats, prevIncStats, tl, statusRows] = await Promise.all([
       dailyStore.readMetrics(bounds.fromDay, bounds.toDay),
       dailyStore.readMetrics(bounds.prevFromDay, bounds.prevToDay),
       bounds.yoyFromDay && bounds.yoyToDay ? dailyStore.readMetrics(bounds.yoyFromDay, bounds.yoyToDay) : Promise.resolve([]),
@@ -72,7 +72,18 @@ export function createReportService(deps: {
       incidentStore.stats(new Date(bounds.fromIso), new Date(bounds.toIso)),
       incidentStore.stats(new Date(bounds.prevFromIso), new Date(bounds.prevToIso)),
       incidentStore.timeline({ from: new Date(bounds.fromIso), to: new Date(bounds.toIso) }),
+      dailyStore.readStatus(bounds.yoyFromDay ?? bounds.prevFromDay, bounds.toDay),
     ]);
+
+    // B6:只採用狀態為 ok 的日子與來源。之前算成 ok、後來重算失敗(例如超過保留期)的日子,
+    // 舊的每日統計列仍留在資料表,不可當成完整資料
+    const okKeys = new Set(statusRows.filter((r) => r.status === 'ok').map((r) => `${r.day}|${r.source}`));
+    const onlyOk = <T extends { day: string; source: string }>(rows: T[]) => rows.filter((r) => okKeys.has(`${r.day}|${r.source}`));
+    const curMetrics = onlyOk(curMetricsAll);
+    const prevMetrics = onlyOk(prevMetricsAll);
+    const yoyMetrics = onlyOk(yoyMetricsAll);
+    const curTops = onlyOk(curTopsAll);
+    const prevTops = onlyOk(prevTopsAll);
 
     const content = composeReportContent({
       bounds,

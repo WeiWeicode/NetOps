@@ -86,6 +86,10 @@ describe('RP-1 每日統計計算與續跑回補', () => {
     } as unknown as HeatReader;
 
     const fakeAd = {
+      // ad_heat_1d 最早的格子(UTC 毫秒):2026-11-20,早於受測日期
+      async heatEarliest() {
+        return Date.parse('2026-11-20T00:00:00Z');
+      },
       async heatRows() {
         return [{ t: 0, total: 500, issue: 80, fail: 65, lockout: 6, priv: 2, accountChanges: 4, topFailSrc: [], topFailAccount: [] }];
       },
@@ -110,6 +114,15 @@ describe('RP-1 每日統計計算與續跑回補', () => {
     assert.equal(ad.metrics[AD_METRICS.privilegeChange], 2);
     assert.equal(ad.metrics[AD_METRICS.repeatLockoutAccounts], 1);
     assert.equal(JSON.stringify(ad).includes('ALICE'), false);
+
+    // B6:這天開始前的 AD 每日彙總已被 TTL 刪掉(或從未有資料)→ 丟錯(由 runDay 記 failed),不回傳 0
+    const purged = { ...fakeAd, heatEarliest: async () => Date.parse('2026-12-04T00:00:00Z') } as unknown as AdChartReader;
+    await assert.rejects(createAdReportSource(purged).rollupDay('2026-12-03'), /超過資料保留期.*最早 2026-12-04.*不寫 0/);
+    const empty = { ...fakeAd, heatEarliest: async () => null } as unknown as AdChartReader;
+    await assert.rejects(createAdReportSource(empty).rollupDay('2026-12-03'), /尚無資料/);
+    // 台灣日期 12-03 從 UTC 12-02 16:00 開始;最早格子為 UTC 12-02 00:00 時仍完整
+    const utcBucket = { ...fakeAd, heatEarliest: async () => Date.parse('2026-12-02T00:00:00Z') } as unknown as AdChartReader;
+    assert.equal((await createAdReportSource(utcBucket).rollupDay('2026-12-03')).metrics[AD_METRICS.authFail], 65);
   });
 
   it('runDay 冪等重算、預設跳過已 ok(續跑),失敗標記 failed 並列出缺日', async () => {

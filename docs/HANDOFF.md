@@ -4,7 +4,27 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-12-07:IR/RP 測試區驗收完成,準備上正式區
+## 2026-12-07 收工:IR/RP 已上正式區
+
+- **已完成**:
+  - NetOps !234–!241:驗收修正 B1–B11、N2–N6(!234–!237)、驗收收尾文件(!238)、IR/RP 上正式區(!239)、上線後改善 P1–P5(!240)、改善上正式區(!241)。
+  - Gateway !41(放寬 `gw-super-admin` 防提權檢查)與 !42(`develop` → `main`),已部署正式區。
+  - 上線紀錄在 `docs/PROD-RELEASE-IR-RP.md` §3.1(main #1533、#1538);唯讀驗證結果 `docs/test-reports/2026-12-07-ir-rp-prod-verify.md`。
+- **正式區待需求方操作**:
+  1. 強制回補近 89 天:`POST /api/netops/reports/rollups/backfill` body `{"days":89,"force":true}`(帶 `X-CSRF-Token`);做完確認 AD 11-07 ~ 11-23 變成 `nodata`。
+  2. 重新產生 W49 草稿,確認 R5 沒有私有網段(IP 範圍)。
+  3. 建一張測試事件單,驗證 R7 點擊開抽屜。
+  4. 產生 11 月月報、Q3 季報草稿。
+  5. 用 Chrome 另存 PDF 檢查列印(亮色與暗色)。
+  6. 用 viewer 帳號驗證權限(只看已發布、無標記 / 編輯按鈕)。
+  7. 確認隔日 03:30 每日統計與週一 04:00 週報草稿排程有跑。
+- **未決事項**:
+  - 測試區 AD 沒有資料,原因待查。
+  - Gateway 有 3 個既有的防提權缺口(指派規則可授予 `gw-super-admin`、公司預設角色可授予 `gw-super-admin`、整批替換角色權限時沒有檢查),待需求方決定。
+  - AD 收集若全面中斷,所有日子都會記成 `nodata`(不重試、不進 `lastError`),不會有失敗訊號;建議另加監控告警。
+- **測試區留下的資料**:事件單 INC-2026-0007;報告草稿 W47 / W48 / W49、2026-11、2026-Q3。
+
+## 2026-12-07(紀錄):IR/RP 測試區驗收完成,當時準備上正式區(已上線,留作紀錄)
 
 - **已完成**:
   - 測試區四輪瀏覽器驗收(含需求方 2026-12-07 自行驗收),紀錄 `docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`;修正報告 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix{,-2,-3,-4}.md`。

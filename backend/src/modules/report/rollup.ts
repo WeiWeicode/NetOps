@@ -7,7 +7,7 @@
 import { AppError } from '../../errors.js';
 import type { DailyMetricStore, DailyRollupStatusRow } from '../../infra/db/daily-metrics.js';
 import type { JobRunner } from '../../infra/jobs/index.js';
-import { ROLLUP_VERSION, type ReportSource } from './sources.js';
+import { ROLLUP_VERSION, RollupNoDataError, type ReportSource } from './sources.js';
 
 const TAIPEI_OFFSET_MS = 8 * 3_600_000;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -32,15 +32,29 @@ export interface RollupStatusSummary {
   sources: string[];
   coverage: { from: string | null; to: string | null };
   okCount: number;
+  failedCount: number;
+  nodataCount: number;
   failedDays: { day: string; source: string; error: string | null; computedAt: string }[];
+  nodataDays: { day: string; source: string; reason: string | null; computedAt: string }[];
   missingDays: string[];
   lastError: { day: string; source: string; error: string | null; computedAt: string } | null;
 }
 
 export interface DailyRollupService {
-  runDay(day: string, opts?: { sources?: string[]; force?: boolean; signal?: AbortSignal }): Promise<{ day: string; ok: string[]; skipped: string[]; failed: { source: string; error: string }[] }>;
+  runDay(
+    day: string,
+    opts?: { sources?: string[]; force?: boolean; signal?: AbortSignal },
+  ): Promise<{
+    day: string;
+    ok: string[];
+    skipped: string[];
+    nodata: { source: string; reason: string }[];
+    failed: { source: string; error: string }[];
+  }>;
   startBackfill(owner: string, body: { from?: string; to?: string; days?: number; force?: boolean; sources?: string[] }): { jobId: string; from: string; to: string; totalDays: number };
   getStatus(): Promise<RollupStatusSummary>;
+  /** 立即執行一次失敗日期重試(僅重試 failed,略過 nodata;供排程與單元測試共用) */
+  retryFailedOnce(): Promise<{ day: string; source: string }[]>;
   start(): void;
   stop(): void;
 }
@@ -74,6 +88,7 @@ export function createDailyRollupService(deps: {
 
     const ok: string[] = [];
     const skipped: string[] = [];
+    const nodata: { source: string; reason: string }[] = [];
     const failed: { source: string; error: string }[] = [];
 
     const now = nowFn();
@@ -83,16 +98,16 @@ export function createDailyRollupService(deps: {
         skipped.push(src.code);
         continue;
       }
-      // !230 M1:依各來源原始資料保留期限制可計算最早日期(TTL - 1 天),超過保留期不寫 0、直接記 failed
+      // !230 M1 / P3:依各來源原始資料保留期限制可計算最早日期(TTL - 1 天),超過保留期不寫 0、記為 nodata(不列 failed)
       if (src.retentionDays !== undefined && src.retentionDays > 0) {
         const earliest = taipeiDateString(now.getTime() - Math.max(0, src.retentionDays - 1) * 86_400_000);
         if (day < earliest) {
           const msg = `超過原始資料保留期(僅保留近 ${src.retentionDays} 天,最早可計算 ${earliest})`;
-          failed.push({ source: src.code, error: msg });
+          nodata.push({ source: src.code, reason: msg });
           try {
-            await store.recordFailure(day, src.code, ROLLUP_VERSION, msg, now);
+            await store.recordNoData(day, src.code, ROLLUP_VERSION, msg, now);
           } catch {
-            // 資料庫本身失敗時不覆蓋原錯誤
+            // 資料庫本身失敗時不覆蓋原訊息
           }
           continue;
         }
@@ -103,6 +118,15 @@ export function createDailyRollupService(deps: {
         ok.push(src.code);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (err instanceof RollupNoDataError) {
+          nodata.push({ source: src.code, reason: msg });
+          try {
+            await store.recordNoData(day, src.code, ROLLUP_VERSION, msg, nowFn());
+          } catch {
+            // 資料庫本身失敗時不覆蓋原訊息
+          }
+          continue;
+        }
         failed.push({ source: src.code, error: msg });
         try {
           await store.recordFailure(day, src.code, ROLLUP_VERSION, msg, nowFn());
@@ -112,7 +136,7 @@ export function createDailyRollupService(deps: {
         deps.log?.warn({ day, source: src.code, err: msg }, '每日統計計算失敗');
       }
     }
-    return { day, ok, skipped, failed };
+    return { day, ok, skipped, nodata, failed };
   }
 
   function startBackfill(owner: string, body: { from?: string; to?: string; days?: number; force?: boolean; sources?: string[] }) {
@@ -149,6 +173,7 @@ export function createDailyRollupService(deps: {
         let doneDays = 0;
         let okCount = 0;
         let skippedCount = 0;
+        let nodataCount = 0;
         let failedCount = 0;
         ctx.progress({ done: 0, total: days.length, message: `準備回補 ${fromDay} ~ ${toDay}` });
         for (const day of days) {
@@ -157,10 +182,11 @@ export function createDailyRollupService(deps: {
           doneDays++;
           okCount += r.ok.length;
           skippedCount += r.skipped.length;
+          nodataCount += r.nodata.length;
           failedCount += r.failed.length;
           ctx.progress({ done: doneDays, total: days.length, message: `完成 ${day}` });
         }
-        return { from: fromDay, to: toDay, totalDays: days.length, doneDays, okCount, skippedCount, failedCount };
+        return { from: fromDay, to: toDay, totalDays: days.length, doneDays, okCount, skippedCount, nodataCount, failedCount };
       },
       { timeoutMs: 30 * 60_000 },
     );
@@ -174,6 +200,7 @@ export function createDailyRollupService(deps: {
     const sourceCodes = deps.sources.map((s) => s.code);
     const okRows = rows.filter((r) => r.status === 'ok');
     const failedRows = rows.filter((r) => r.status === 'failed');
+    const nodataRows = rows.filter((r) => r.status === 'nodata');
 
     let minDay: string | null = null;
     let maxDay: string | null = null;
@@ -204,10 +231,18 @@ export function createDailyRollupService(deps: {
       sources: sourceCodes,
       coverage: { from: minDay, to: maxDay },
       okCount: okRows.length,
+      failedCount: failedRows.length,
+      nodataCount: nodataRows.length,
       failedDays: failedRows.slice(0, 50).map((r) => ({
         day: r.day,
         source: r.source,
         error: r.error,
+        computedAt: r.computedAt,
+      })),
+      nodataDays: nodataRows.slice(0, 50).map((r) => ({
+        day: r.day,
+        source: r.source,
+        reason: r.error,
         computedAt: r.computedAt,
       })),
       missingDays: missingDays.slice(-90),
@@ -215,6 +250,30 @@ export function createDailyRollupService(deps: {
         ? { day: lastFailed.day, source: lastFailed.source, error: lastFailed.error, computedAt: lastFailed.computedAt }
         : null,
     };
+  }
+
+  async function retryFailedOnce(): Promise<{ day: string; source: string }[]> {
+    if (!deps.store || !deps.sources.length) return [];
+    const now = nowFn();
+    const cutoff = taipeiDateString(now.getTime() - maxDays * 86_400_000);
+    const rows = await deps.store.readStatus(cutoff);
+    const srcMap = new Map(deps.sources.map((s) => [s.code, s]));
+    const failed = rows.filter((r) => {
+      if (r.status !== 'failed') return false;
+      const s = srcMap.get(r.source);
+      if (!s) return false;
+      if (s.retentionDays !== undefined && s.retentionDays > 0) {
+        const earliest = taipeiDateString(now.getTime() - Math.max(0, s.retentionDays - 1) * 86_400_000);
+        if (r.day < earliest) return false;
+      }
+      return true;
+    });
+    const retried: { day: string; source: string }[] = [];
+    for (const f of failed.slice(0, 5)) {
+      retried.push({ day: f.day, source: f.source });
+      await runDay(f.day, { sources: [f.source], force: true }).catch(() => undefined);
+    }
+    return retried;
   }
 
   async function tick() {
@@ -232,27 +291,12 @@ export function createDailyRollupService(deps: {
       await runDay(yesterday).catch(() => undefined);
     }
 
-    // 失敗的日期每小時重試
+    // 失敗的日期每小時重試(P3:nodata 不重試)
     const hourKey = `${today}T${String(hour).padStart(2, '0')}`;
     if (lastRetryHour !== hourKey) {
       lastRetryHour = hourKey;
       try {
-        const cutoff = taipeiDateString(now.getTime() - maxDays * 86_400_000);
-        const rows = await deps.store.readStatus(cutoff);
-        const srcMap = new Map(deps.sources.map((s) => [s.code, s]));
-        const failed = rows.filter((r) => {
-          if (r.status !== 'failed') return false;
-          const s = srcMap.get(r.source);
-          if (!s) return false;
-          if (s.retentionDays !== undefined && s.retentionDays > 0) {
-            const earliest = taipeiDateString(now.getTime() - Math.max(0, s.retentionDays - 1) * 86_400_000);
-            if (r.day < earliest) return false;
-          }
-          return true;
-        });
-        for (const f of failed.slice(0, 5)) {
-          await runDay(f.day, { sources: [f.source], force: true }).catch(() => undefined);
-        }
+        await retryFailedOnce();
       } catch {
         // 資料庫暫時斷線時略過,下一小時再試
       }
@@ -263,6 +307,7 @@ export function createDailyRollupService(deps: {
     runDay,
     startBackfill,
     getStatus,
+    retryFailedOnce,
     start() {
       if (deps.scheduleEnabled === false || timer) return;
       timer = setInterval(() => void tick(), 60_000);

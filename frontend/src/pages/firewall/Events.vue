@@ -22,6 +22,8 @@ import { askLink } from '@/composables/aiChat';
 import type { ExplainEventType, ExplainInput, ExplainMeta } from '@/api/ai';
 import AiExplainPanel from '@/components/AiExplainPanel.vue';
 import SignatureDrawer from '@/components/signatures/SignatureDrawer.vue';
+import MarkButton from '@/components/incident/MarkButton.vue';
+import type { MarkEvidenceDraft } from '@/components/incident/MarkDialog.vue';
 import { EVENT_TYPE_LABELS } from '@/composables/useAiExplain';
 import { usePaSignatureDrawer } from '@/composables/usePaSignatureDrawer';
 import { toast } from '@/ui';
@@ -44,7 +46,7 @@ async function loadTypes() {
     types.value = (await paEvents.types()).types;
     typesError.value = null;
     if (!current.value && types.value.length) type.value = types.value[0]!.type;
-    else resetRange(false);
+    else resetRange(false, !rangeInitialized);
   } catch (e) {
     typesError.value = e as Error;
   } finally {
@@ -53,26 +55,75 @@ async function loadTypes() {
 }
 
 // ---------- 期間 ----------
-const range = reactive({ from: '', to: '' });
-/** 換類型:預設該類型最新一天(force = false 時已選的期間保留,重新整理用) */
-function resetRange(force = true) {
-  const days = current.value?.days ?? [];
-  if (!force && range.from && days.length) return;
-  const d = days[0] ?? '';
-  Object.assign(range, { from: d, to: d });
-  if (!d) data.value = null;
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+function isValidYmd(v: unknown): v is string {
+  if (typeof v !== 'string' || !YMD_RE.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
+/** 從網址讀取合法且落在可查範圍(current.days)內的期間;不合法回 null(N4) */
+function rangeFromQuery(days: string[]): { from: string; to: string } | null {
+  if (!days.length) return null;
+  const qFrom = route.query.from;
+  const qTo = route.query.to;
+  if (!isValidYmd(qFrom)) return null;
+  const to = qTo === undefined || qTo === '' ? qFrom : qTo;
+  if (!isValidYmd(to)) return null;
+  if (!checkDayRange(qFrom, to, true, MAX_DAYS).ok) return null;
+  let minDay = days[0]!;
+  let maxDay = days[0]!;
+  for (const d of days) {
+    if (d < minDay) minDay = d;
+    if (d > maxDay) maxDay = d;
+  }
+  if (qFrom < minDay || to > maxDay) return null;
+  return { from: qFrom, to };
+}
+
+const range = reactive({ from: '', to: '' });
+let rangeInitialized = false;
 const rangeCheck = computed(() => checkDayRange(range.from, range.to, !!current.value?.days.length, MAX_DAYS));
 const rangeError = computed(() => rangeCheck.value.error);
-watch(type, (t) => {
-  if (route.query.type !== t) void router.replace({ query: { ...route.query, type: t } });
+
+function syncQuery() {
+  const next: Record<string, unknown> = { ...route.query };
+  if (type.value) next.type = type.value;
+  if (rangeCheck.value.ok && range.from && range.to) {
+    next.from = range.from;
+    next.to = range.to;
+  }
+  if (route.query.type !== next.type || route.query.from !== next.from || route.query.to !== next.to) {
+    void router.replace({ query: next as Record<string, string> });
+  }
+}
+
+/** 換類型:預設該類型最新一天(useQuery = true 時優先採網址合法期間;force = false 時保留已選期間) */
+function resetRange(force = true, useQuery = false) {
+  const days = current.value?.days ?? [];
+  if (!force && range.from && days.length) return;
+  rangeInitialized = true;
+  const fromUrl = useQuery ? rangeFromQuery(days) : null;
+  if (fromUrl) {
+    Object.assign(range, fromUrl);
+  } else {
+    const d = days[0] ?? '';
+    Object.assign(range, { from: d, to: d });
+    if (!d) data.value = null;
+  }
+  syncQuery();
+}
+watch(type, () => {
   // 換類型:丟掉舊類型的資料與進行中的請求,避免標題已換、內容還是舊類型
   seq++;
   data.value = null;
   loadError.value = null;
   loading.value = false;
-  resetRange();
+  resetRange(true, !rangeInitialized);
 });
+watch(
+  () => [range.from, range.to],
+  () => syncQuery(),
+);
 
 // ---------- 摘要 ----------
 const data = shallowRef<PaEventOverview | null>(null);
@@ -152,6 +203,38 @@ const IP = /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1
 const canAsk = computed(() => can(UI.paAskUse));
 const hasIp = (key: string) => canAsk.value && IP.test(key);
 /** TS-4:威脅類型排行點威脅名稱開啟特徵碼說明抽屜(安全事件 › 威脅 name / highName) */
+const eventMarkDraft = computed<MarkEvidenceDraft | null>(() => {
+  if (!data.value) return null;
+  const topThreat = tops.value.find((t) => isThreatNameList(t.key))?.items[0];
+  const label = data.value.label || type.value || '安全事件';
+  const summary = topThreat
+    ? `PA ${label}：${topThreat.key}（${fmtNum(topThreat.n)} 次，共 ${fmtNum(data.value.rows)} 筆）`
+    : `PA ${label}（${range.from} ~ ${range.to}，共 ${fmtNum(data.value.rows)} 筆）`;
+  return {
+    source: 'pa',
+    kind: type.value === 'threat' ? 'threat' : 'stat',
+    summary,
+    defaultTitle: summary.slice(0, 100),
+    defaultSeverity: type.value === 'threat' ? 'high' : 'medium',
+    defaultCategory: 'threat',
+    eventFrom: data.value.timeMin || null,
+    eventTo: data.value.timeMax || null,
+    link: `/firewall/events?type=${encodeURIComponent(type.value || 'threat')}${range.from && range.to ? `&from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` : ''}`,
+    lookupKey: topThreat ? { type: 'threat', value: topThreat.key } : null,
+    data: {
+      type: type.value,
+      from: range.from,
+      to: range.to,
+      threat: topThreat?.key,
+      count: topThreat?.n,
+      stats: {
+        rows: data.value.rows,
+        topCount: topThreat?.n ?? null,
+      },
+    },
+  };
+});
+
 const sigDrawer = usePaSignatureDrawer();
 const isThreatNameList = (listKey: string) => type.value === 'threat' && (listKey === 'name' || listKey === 'highName');
 const pickableFor = (listKey: string) => (key: string) => (isThreatNameList(listKey) && sigDrawer.linkable(key)) || hasIp(key);
@@ -208,6 +291,7 @@ const typeAria = (t: ExplainEventType) =>
 <template>
   <div class="stack" style="--gap: 16px">
     <Teleport to="#page-actions" defer>
+      <MarkButton v-if="eventMarkDraft" :draft="eventMarkDraft" label="標記為事件" variant="secondary" />
       <GButton icon="refresh" :loading="loading || typesLoading" @click="() => void refresh()">重新整理</GButton>
       <GButton v-if="canAi && types.length" variant="primary" icon="sparkles" :disabled="!aiInput" @click="aiOpen = true">AI 摘要安全事件</GButton>
     </Teleport>

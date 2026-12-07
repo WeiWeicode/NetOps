@@ -40,6 +40,7 @@ declare module 'vue-router' {
 export const MENU_GROUPS: readonly MenuGroupDef[] = [
   { key: 'firewall', code: 'netops.group.firewall', title: '防火牆 PA-560', icon: 'shield' },
   { key: 'ad', code: 'netops.group.ad', title: 'AD 網域', icon: 'gateway' },
+  { key: 'ops', code: 'netops.group.ops', title: '事件與報告', icon: 'ticket' },
   { key: 'knowledge', code: 'netops.group.knowledge', title: '網通設定', icon: 'book-open' },
   // 只放一般連結,不在 BFF 登記(沒有可授予的節點;有應用權限即可看到)
   { key: 'other', code: 'netops.group.other', title: '其他系統', icon: 'external' },
@@ -257,6 +258,32 @@ const PAGES: PageDef[] = [
       description: '問 AD 網域控制站的事件:帳號、登入、鎖定、特權異動、DNS、Kerberos、事件 ID(IMPL-PLAN A1)',
     },
     view: page(() => import('./pages/ai/AdAsk.vue')),
+  },
+  // 事件與報告群組(INCIDENT-REPORT-PLAN §3.10、§5):事件處理(IR-2)、管理報告(RP-3)
+  {
+    path: 'ops/incidents',
+    meta: {
+      permission: NETOPS.incidentPage,
+      requires: [API.incidentRead],
+      title: '事件處理',
+      subtitle: 'Incident Response',
+      icon: 'ticket',
+      group: 'ops',
+      description: 'PA-560 與 AD 異常事件單管理、證據快照與不可變處理時間軸',
+    },
+    view: page(() => import('./pages/ops/Incidents.vue')),
+  },
+  {
+    path: 'ops/reports',
+    meta: {
+      permission: NETOPS.reportPage,
+      requires: [API.reportRead],
+      title: '管理報告',
+      subtitle: 'Management Reports',
+      icon: 'file-text',
+      group: 'ops',
+    },
+    view: page(() => import('./pages/ops/Reports.vue')),
   },
   // 網通設定群組(SEGMENT-SETTINGS-PLAN §6 Q5):網段設定 → IP 對照表 → 知識庫;BFF 有 sort 時以 BFF 為準
   {

@@ -81,6 +81,17 @@ import { createIpNameService, type IpNameService } from './modules/ip-names/serv
 import smartItRoutes from './modules/ip-names/smartit-routes.js';
 import { createSmartItSync } from './modules/ip-names/smartit-sync.js';
 import { createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
+import { createNetOpsDbClient, type NetOpsDbClient } from './infra/db/client.js';
+import { createIncidentDbStore, type IncidentStore } from './infra/db/incidents.js';
+import { createDailyMetricDbStore, type DailyMetricStore } from './infra/db/daily-metrics.js';
+import { createReportDbStore, type ReportStore } from './infra/db/reports.js';
+import incidentRoutes from './modules/incident/routes.js';
+import { createIncidentService } from './modules/incident/service.js';
+import { createDailyRollupService } from './modules/report/rollup.js';
+import reportRoutes from './modules/report/routes.js';
+import { createReportService } from './modules/report/service.js';
+import { createLlm } from './infra/llm/index.js';
+import { createAdReportSource, createPaReportSource, type ReportSource } from './modules/report/sources.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -95,6 +106,8 @@ declare module 'fastify' {
     aiDaily: DailySummaryScheduler;
     /** AV-3 AD AI 每日摘要排程 */
     adAiDaily: DailySummaryScheduler;
+    /** NetOps 自有 SQL Server(DB-1,D51;未設定時為 null) */
+    db: NetOpsDbClient | null;
   }
   interface FastifyRequest {
     identity: GatewayIdentity | null;
@@ -117,6 +130,15 @@ export async function buildApp(
     liveStream?: LiveStreamOptions;
     /** 戰情室 GeoIP(測試注入;預設依 GEOIP_DB) */
     geoIp?: GeoIp;
+    /** NetOps 自有 SQL Server(DB-1;測試注入,預設依 config.db) */
+    db?: NetOpsDbClient | null;
+    /** 事件單儲存(IR-1;單元測試可注入假 store,正式執行由 db 建立) */
+    incidentStore?: IncidentStore | null;
+    /** 每日統計與管理報告儲存(RP-1 / RP-2;單元測試可注入假 store) */
+    dailyMetricStore?: DailyMetricStore | null;
+    reportStore?: ReportStore | null;
+    reportSources?: ReportSource[];
+    reportSchedule?: boolean;
     /** 戰情室的「現在」(測試用) */
     warroomNow?: () => number;
     /** 測試區手動開關可否使用(預設依 GW_ENV:正式區 false) */
@@ -162,6 +184,9 @@ export async function buildApp(
   });
   app.decorate('config', config);
   app.decorate('store', createStore(config.dataDir));
+  const dbClient = deps.db !== undefined ? deps.db : config.db ? createNetOpsDbClient(config.db, { guard: config.gateway.gwEnv === 'dev', log: app.log }) : null;
+  app.decorate('db', dbClient);
+  if (dbClient) app.addHook('onClose', async () => dbClient.close());
   app.decorate('jobs', new JobRunner({}, (kind, err) => app.log.error({ err, kind }, '工作執行發生非預期錯誤')));
   app.addHook('onClose', async () => app.jobs.close());
   const verify = createTokenVerifier({ jwksUrl: config.gateway.jwksUrl!, audience: config.gateway.serviceCode });
@@ -508,6 +533,54 @@ export async function buildApp(
     logDir: config.ftp?.logDir ?? '',
     root: config.ftp?.root ?? '',
     pattern: config.ftp?.pattern.source ?? '',
+  });
+  // IR-1:事件處理紀錄 API(SQL Server schema netops;無 DB 設定時回 424 NETOPS_DB_UNAVAILABLE)
+  const incidentStore = deps.incidentStore !== undefined ? deps.incidentStore : dbClient ? createIncidentDbStore(dbClient) : null;
+  await app.register(incidentRoutes, {
+    svc: createIncidentService({
+      store: incidentStore,
+      retentionDays: {
+        paTraffic: config.paTtlDays.traffic,
+        paThreat: config.paTtlDays.threat,
+        ad: config.ad.ttlDays,
+      },
+    }),
+  });
+  // RP-1 / RP-2:每日統計與管理報告 API(SQL Server netops.daily_* / netops.report*)
+  const dailyMetricStore =
+    deps.dailyMetricStore !== undefined ? deps.dailyMetricStore : dbClient ? createDailyMetricDbStore(dbClient) : null;
+  const reportStore = deps.reportStore !== undefined ? deps.reportStore : dbClient ? createReportDbStore(dbClient) : null;
+  const reportSources: ReportSource[] =
+    deps.reportSources ??
+    [
+      ...(heatReader ? [createPaReportSource(heatReader, config.paTtlDays.threat)] : []),
+      ...(adCharts ? [createAdReportSource(adCharts, config.ad.ttlDays)] : []),
+    ];
+  const rollupSvc = createDailyRollupService({
+    store: dailyMetricStore,
+    sources: reportSources,
+    jobs: app.jobs,
+    log: app.log,
+    maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays),
+    scheduleEnabled: deps.reportSchedule ?? Boolean(dailyMetricStore && reportSources.length),
+  });
+  const reportLlm = config.ai.llm.url ? createLlm(config.ai.llm, deps.ai?.fetch ?? fetch) : null;
+  const reportSvc = createReportService({
+    reportStore,
+    dailyStore: dailyMetricStore,
+    incidentStore,
+    llm: reportLlm,
+    jobs: app.jobs,
+    scheduleEnabled: deps.reportSchedule ?? Boolean(reportStore && dailyMetricStore && incidentStore),
+  });
+  await app.register(reportRoutes, { rollup: rollupSvc, report: reportSvc });
+  app.addHook('onReady', async () => {
+    rollupSvc.start();
+    reportSvc.start();
+  });
+  app.addHook('onClose', async () => {
+    rollupSvc.stop();
+    reportSvc.stop();
   });
   return app;
 }

@@ -128,9 +128,17 @@ services:
       SMARTIT_DB_TRUST_SERVER_CERT: ${SMARTIT_DB_TRUST_SERVER_CERT:-1}
       SMARTIT_DB_CONNECT_TIMEOUT_MS: ${SMARTIT_DB_CONNECT_TIMEOUT_MS:-15000}
       SMARTIT_DB_REQUEST_TIMEOUT_MS: ${SMARTIT_DB_REQUEST_TIMEOUT_MS:-30000}
+      # NetOps 自有 SQL Server(DB-1,ARCHITECTURE D51;docs/DATABASE.md):事件單、每日統計、報告。
+      #   密碼檔 netops_db_password 由 deploy/host2-set-netops-db-secrets.sh 寫入(主機 2 = netops_app、主機 3 = netops_prod_app);
+      #   migrate 帳號不放任何主機,migration 由開發機手動執行
+      NETOPS_DB_HOST: ${NETOPS_DB_HOST:-}
+      NETOPS_DB_PORT: ${NETOPS_DB_PORT:-1433}
+      NETOPS_DB_NAME: ${NETOPS_DB_NAME:-}
+      NETOPS_DB_USER: ${NETOPS_DB_USER:-}
+      NETOPS_DB_PASSWORD_FILE: /run/secrets/netops_db_password
     volumes:
       - ${NETOPS_DATA_HOST_DIR:?NETOPS_DATA_HOST_DIR 必須設定}:/data
-    secrets: [gw_api_key, monitor_api_key, ftp_password, qdrant_api_key, ch_reader_password, ch_cold_password, smartit_db_password]
+    secrets: [gw_api_key, monitor_api_key, ftp_password, qdrant_api_key, ch_reader_password, ch_cold_password, smartit_db_password, netops_db_password]
     networks:
       gateway:
         aliases: [netops-api]
@@ -500,6 +508,9 @@ secrets:
   #   或在指令前加 SMARTIT_DB_PASSWORD_HOST_FILE=/dev/null
   smartit_db_password:
     file: ${SMARTIT_DB_PASSWORD_HOST_FILE:-${NETOPS_SECRETS_DIR}/smartit_db_password}
+  # NetOps 自有 SQL Server app 帳號密碼(DB-1,D51;deploy/host2-set-netops-db-secrets.sh 產生,主機 2、3 皆已寫入)
+  netops_db_password:
+    file: ${NETOPS_SECRETS_DIR}/netops_db_password
   # 建置用:GitLab npm Registry 讀取 Token(環境變數 GITLAB_NPM_TOKEN;CI 由主機機密檔讀入)
   npm_token:
     environment: GITLAB_NPM_TOKEN

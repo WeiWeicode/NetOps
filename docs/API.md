@@ -916,6 +916,8 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 404 | `NETOPS_PA_QUERY_NOT_FOUND` | PA 精準查詢工作不存在、不是本人的或超過 10 分鐘(§3.3) |
 | 404 / 409 / 429 / 503 | `NETOPS_PA_POLICY_*` | PA 安全規則(§13.3):`NOT_FOUND`、`UNAVAILABLE`(無快照)、`VERSION_NOT_FOUND`、`DISABLED`、`REFRESH_COOLDOWN` |
 | 400 / 404 / 409 / 424 / 429 | `NETOPS_PA_SIGNATURE_*` | PA 威脅特徵碼(§14.6):`QUERY_INVALID`、`VERSION_NOT_FOUND`、`LOOKUP_NOT_FOUND`、`DISABLED`、`COOLDOWN`、`UNAVAILABLE`、`CH_UNAVAILABLE` |
+| 400 / 403 / 404 / 409 / 413 | `NETOPS_INCIDENT_*` | 事件處理紀錄(§15):`SOURCE_UNKNOWN`(400)、`AUTHOR_UNKNOWN`(403)、`NOT_FOUND`(404)、`VERSION_CONFLICT`(409)、`INVALID_TRANSITION`(409)、`TOO_LARGE`(413) |
+| 424 | `NETOPS_DB_UNAVAILABLE` | NetOps SQL Server(`netops` schema)連不上、逾時或未設定(§15);不用 5xx,避免觸發 BFF 斷路器,PA / AD 其他頁面不受影響 |
 | 424 | `NETOPS_REDIS_UNAVAILABLE` | 即時監控讀不到 `netops-redis`(§3.2;`snapshot` 例外,回 200 `state: unavailable`)。不用 5xx:避免累積 BFF 斷路器失敗。原始錯誤只寫服務日誌 |
 | 424 | `NETOPS_PA_LIVE_DISABLED` | 未設定 `REDIS_URL`(只會在 dev) |
 | 403 | `NETOPS_STREAM_OWNER_UNKNOWN` | 身分沒有工號也沒有 sub,不能建立即時串流(正常經 Gateway 不會發生) |
@@ -1367,3 +1369,50 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | `PA_SIGNATURE_HTTP_TIMEOUT_SECONDS` | `30` | 單次 HTTP 逾時,範圍 5–120 秒;回應上限 64 MB |
 
 收集器心跳(`netops:pa:heartbeat`)多 `signatureEnabled`、`signatureState`(`ok` / `rejected` / `paused` / `failed`)、`signatureStateAt`、`signatureNote`:`rejected`(CPU 保護退讓)與 `paused`(測試區輪詢暫停)是正常運作,**不算故障**。空清單、解析失敗、超上限一律 `failed` 且保留上一份快照。
+
+---
+
+## 15. 事件處理紀錄 — IR-1(INCIDENT-REPORT-PLAN §3.8,ARCHITECTURE D51)
+
+資料存於 SQL Server 2012 `netops` schema(`docs/DATABASE.md` §1);只經 `backend/src/infra/db/incidents.ts` 存取。所有寫入由 `X-Internal-Token` 取 `emp` + `name`,不信任前端傳入的身分;稽核要求不提供刪除 API,且 `netops_app` 對 `incident_entry` / `incident_evidence` 被資料庫 `DENY UPDATE, DELETE`。
+
+| 方法 | 路徑(對外 `/api/netops/*`) | `operationId` | 權限 | 說明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/netops/incidents` | `netops.incident.list` | `netops.incident.read` | 清單分頁(`page` / `pageSize` ≤ 100);篩選 `status`、`severity`、`category`、`source`、`assignee`、`q`(標題 / 單號 / key)、`from` / `to` |
+| GET | `/api/netops/incidents/open-by-key` | `netops.incident.open-by-key` | `netops.incident.read` | 依 `type`(`ip`/`account`/`threat`/`host`)+ `value` 查 `open` / `investigating` 事件單 |
+| GET | `/api/netops/incidents/timeline` | `netops.incident.timeline` | `netops.incident.read` | 甘特圖時間線:`from`、`to`(最長 366 天)+ 清單篩選;最多 500 張(`truncated`),紀錄節點只回前 50 字 |
+| GET | `/api/netops/incidents/calendar` | `netops.incident.calendar` | `netops.incident.read` | 日曆月資料:`month=YYYY-MM`(台灣時間);每天新增 / 結案 / 進行中、最高嚴重度、`threatCount`(無 `daily_metric` 資料時為 `null`,不當 0) |
+| GET | `/api/netops/incidents/stats` | `netops.incident.stats` | `netops.incident.read` | 期間統計(`from`、`to`):新增、結案、未結、平均處理時間、依類別 / 嚴重度 / 來源 |
+| GET | `/api/netops/incidents/{id}` | `netops.incident.get` | `netops.incident.read` | 單張事件單詳情(含 `keys`、`evidence`、`entries` 與後端實際保留天數 `retentionDays: { paTraffic, paThreat, ad }` 供前端判斷證據連結是否過期) |
+| POST | `/api/netops/incidents` | `netops.incident.create` | `netops.incident.write` | 建立事件單(201,`UPDLOCK + HOLDLOCK` 並行取號 `INC-YYYY-NNNN`,可帶初始證據與說明;`x-audit-level: meta`) |
+| PATCH | `/api/netops/incidents/{id}` | `netops.incident.update` | `netops.incident.write` | 更新欄位與狀態(`version` 樂觀鎖比對 `ROWVERSION`;不合法狀態轉換回 409;`x-audit-level: meta`) |
+| POST | `/api/netops/incidents/{id}/entries` | `netops.incident.add-entry` | `netops.incident.write` | 新增處理紀錄(201,`type: note | action`,`text` ≤ 2000 字;`open` 新增 `action` 自動轉 `investigating`;`x-audit-level: meta`) |
+| POST | `/api/netops/incidents/{id}/evidence` | `netops.incident.add-evidence` | `netops.incident.write` | 附加證據快照(201,來源白名單清理、AD 不存 `message` 全文、log 上限 200 筆、單筆上限 256 KB 超過回 413;`x-audit-level: meta`) |
+
+- **狀態轉換**(§3.5):`open` → `investigating` / `false-positive`;`investigating` → `resolved`(必填 `resolution` 與 `rootCause`)/ `false-positive`(必填 `resolution`);`resolved` / `false-positive` → `investigating`(重開,必填 `reopenReason`)。
+- **錯誤代碼**:400 `NETOPS_INCIDENT_SOURCE_UNKNOWN`、`VALIDATION_FAILED`;403 `NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_INCIDENT_NOT_FOUND`;409 `NETOPS_INCIDENT_VERSION_CONFLICT`、`NETOPS_INCIDENT_INVALID_TRANSITION`;413 `NETOPS_INCIDENT_TOO_LARGE`;424 `NETOPS_DB_UNAVAILABLE`。
+
+---
+
+## 16. 每日統計與管理報告 — RP-1 / RP-2(INCIDENT-REPORT-PLAN §4.4–§4.6,ARCHITECTURE D51)
+
+每日統計由 `netops-api` 每天台灣時間 03:30 彙整前一天 ClickHouse PA / AD 指標寫入 SQL Server `netops.daily_metric`、`netops.daily_top`、`netops.daily_rollup_status`(只經 `backend/src/infra/db/daily-metrics.ts`);失敗日期每小時自動重試。
+
+| 方法 | 路徑(對外 `/api/netops/*`) | `operationId` | 權限 | 說明 |
+| --- | --- | --- | --- | --- |
+| POST | `/api/netops/reports/rollups/backfill` | `netops.report.rollups-backfill` | `netops.report.write` | 啟動每日統計回補工作(202 `{ jobId, from, to, totalDays }`,預設跳過已 `ok` 日期可中斷續跑;`x-audit-level: meta`) |
+| GET | `/api/netops/reports/rollups/status` | `netops.report.rollups-status` | `netops.report.write` | 每日統計涵蓋範圍、缺漏日期、失敗清單與最後錯誤 |
+| GET | `/api/netops/reports` | `netops.report.list` | `netops.report.read` | 已發布報告清單(`?type=weekly\|monthly\|quarterly`,僅回 `published`) |
+| GET | `/api/netops/reports/drafts` | `netops.report.list-drafts` | `netops.report.write` | 全部報告清單含草稿(`?type=weekly\|monthly\|quarterly`,網管專用) |
+| GET | `/api/netops/reports/{type}/{periodKey}` | `netops.report.get` | `netops.report.read` | 單份已發布報告(`2026-W49`、`2026-12`、`2026-Q4`),草稿一律回 404 |
+| GET | `/api/netops/reports/{type}/{periodKey}/draft` | `netops.report.get-draft` | `netops.report.write` | 單份報告含草稿(網管編輯與預覽用) |
+| POST | `/api/netops/reports/{type}/{periodKey}/regenerate` | `netops.report.regenerate` | `netops.report.write` | 產生或重新產生草稿(期間未結束回 400、已發布回 409;`x-audit-level: meta`) |
+| PATCH | `/api/netops/reports/{type}/{periodKey}` | `netops.report.update` | `netops.report.write` | 更新 R8 重點摘要(需帶 `version`,不一致回 409;`x-audit-level: meta`) |
+| POST | `/api/netops/reports/{type}/{periodKey}/publish` | `netops.report.publish` | `netops.report.write` | 發布報告(`x-audit-level: meta`) |
+| POST | `/api/netops/reports/{type}/{periodKey}/unpublish` | `netops.report.unpublish` | `netops.report.write` | 撤回發布(舊版歸檔至 `netops.report_history` 保留最近 5 版;`x-audit-level: meta`) |
+| POST | `/api/netops/reports/{type}/{periodKey}/ai-draft` | `netops.report.ai-draft` | `netops.report.write` | 啟動 AI 擬定 R8 摘要背景工作(202 `{ jobId }`,經 `infra/llm` 僅送統計數字,完成後於 `/reports/jobs/{id}` 取 `{ draft }`;`x-audit-level: meta`) |
+| GET | `/api/netops/reports/jobs/{id}` | `netops.report.job-get` | `netops.report.write` | 查詢每日統計回補或 AI 擬稿工作狀態與結果(僅建立者本人可查,D6) |
+
+- **回補參數**:`POST .../rollups/backfill` body 為 `{ from?, to?, days?, force?, sources? }`。`from` / `to` 為 `YYYY-MM-DD`(`to` 最晚為昨天);沒給時用 `days`(預設 30,最多 90)。`force: true` 連已 `ok` 的日子一併重算(預設跳過);`sources` 為 `["pa"]`、`["ad"]` 或兩者(預設全部)。範圍會依各來源資料保留期縮短,不寫 0。要帶 `X-CSRF-Token`。
+- **報告缺漏欄位**:報告 `content.meta` 的 `missingDays` / `prevMissingDays` 為 PA 或 AD 任一缺每日統計(狀態非 `ok`)的日子;`missingBySource` / `prevMissingBySource` 為 `{ pa: string[], ad: string[] }`,各來源缺漏的日子(舊版已發布報告沒有這兩個欄位)。缺漏日不計為 0。
+- **錯誤代碼**:400 `NETOPS_REPORT_PERIOD_INVALID`、`VALIDATION_FAILED`;403 `NETOPS_JOB_OWNER_UNKNOWN`、`NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_REPORT_NOT_FOUND`;409 `NETOPS_REPORT_PUBLISHED`、`NETOPS_REPORT_VERSION_CONFLICT`、`NETOPS_AI_DISABLED`;424 `NETOPS_DB_UNAVAILABLE`。

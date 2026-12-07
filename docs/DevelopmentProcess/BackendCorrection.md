@@ -2,6 +2,67 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+
+## 2026-12-07 IR / RP 測試區驗收第二輪修正(B6、B8 後端部分):報告缺漏依來源判定、AD 彙總超過保留期記 failed
+- 工作項目:IR / RP 驗收修正(B6,NetOps !235,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:`backend/src/modules/report/composer.ts` PA / AD 各自判定缺漏,缺漏只讓對應來源的 KPI 與區塊顯示資料不足;`meta.missingDays` 為兩來源聯集,新增 `meta.missingBySource` / `prevMissingBySource`;缺值不以 0 補;AI 擬稿提示詞依來源列出缺漏日期。`service.ts` 只採用每日統計狀態為 `ok` 的日子。`sources.ts` AD 來源在 `ad_heat_1d` 最早格子晚於當天開始時丟錯,由排程記 `failed`(不寫 0)。
+- 檔案:`backend/src/modules/report/{composer,service,sources}.ts`、`backend/test/unit/{report,rollup}.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(752 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+
+## 2026-12-07 IR / RP 測試區驗收修正(B3):日曆未結案事件單的處理中只算到今天(台灣時間)
+- 工作項目:IR / RP 驗收修正(B3,NetOps !234,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:`backend/src/infra/db/incidents.ts` 日曆彙總中,未結案事件單的「處理中」天數截止於今天(台灣時間),今天以後的日子不再算處理中;新增 `backend/test/unit/incident-calendar.test.ts`。B5(`netops.report-page.manage` 綁定 `netops.report.write`)沒有程式修改,屬 Gateway 權限綁定,處理方式見 `docs/PROD-RELEASE-IR-RP.md` §3 步驟 6。
+- 檔案:`backend/src/infra/db/incidents.ts`、`backend/test/unit/incident-calendar.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(739 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+
+## 2026-12-07 IR / RP 測試區驗收剩餘修正(N2):月報與季報趨勢圖 x 軸以本期長度為準
+- 工作項目:IR / RP 驗收修正(N2,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:`backend/src/modules/report/composer.ts` 的 `buildTrend` 改以本期天數(`curDays.length`)與本期週數(`c.length`)為 x 軸長度,上期依序對齊、超出本期長度的點捨去,修正 30 天月份(如 2026-11)對比 31 天上月時多出 `Day 31` 格的問題;於 `backend/test/unit/report.test.ts` 補上本期 30 天對上期 31 天、本期 31 天對上期 30 天與季報 13 週對 14 週的單元測試。
+- 檔案:`backend/src/modules/report/composer.ts`、`backend/test/unit/report.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
+- 驗證:`backend/` `npm run typecheck`、`npm test`(753 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
+
+## 2026-12-04 管理報告 RP-2:週 / 月 / 季報告組合、CRUD / 發布 / 撤回歷史、R8 AI 擬稿與 04:00 排程
+- 工作項目:RP-2(`docs/INCIDENT-REPORT-PLAN.md` §4.2、§4.3、§4.5、§4.6、§6)
+- 內容:新增 `backend/src/infra/db/reports.ts`(SQL Server 2012 `netops.report` / `report_history` 存取、`ROWVERSION` 樂觀鎖、撤回歸檔保留最近 5 版)、`backend/src/modules/report/{period,composer,service}.ts`(跨年週 / 閏年 / 季邊界、R1–R7 組合與缺資料 `insufficient` 標記、R7 精簡甘特圖最多 10 筆、R8 AI 擬稿只送統計數字、viewer 看不到草稿、04:00 自動產出草稿排程),並於 `routes.ts` 補齊 7 支 `/v1/reports*` API;新增 `test/unit/report.test.ts`。
+- 檔案:`backend/src/infra/db/{reports,index}.ts`、`backend/src/modules/report/{period,composer,service,routes}.ts`、`backend/src/app.ts`、`backend/test/unit/report.test.ts`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-rp-2-report-api.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`report.test.ts` + `rollup.test.ts` + `openapi.test.ts`、`npm run build`,詳見 `docs/test-reports/2026-12-04-rp-2-report-api.md`
+
+## 2026-12-04 管理報告 RP-1:每日統計排程、PA / AD 來源與回補工作 API
+- 工作項目:RP-1(`docs/INCIDENT-REPORT-PLAN.md` §4.4、§4.6、§4.7、§6)
+- 內容:新增 `backend/src/infra/db/daily-metrics.ts`(SQL Server 2012 同交易冪等取代 `daily_metric` / `daily_top` 與更新 `daily_rollup_status`)、`backend/src/modules/report/{sources,rollup,routes}.ts`(`ReportSource` 擴充介面,PA / AD 重用 `HeatReader` / `AdChartReader` 確保與儀表板一致、AD 只計 `repeat_lockout_accounts` 數量不存帳號、03:30 每日排程與每小時失敗重試、`POST /v1/reports/rollups/backfill` 202 續跑工作、`GET /v1/reports/rollups/status`);`openapi.ts` 新增 `netops.report.read/write`;新增 `test/unit/rollup.test.ts`。
+- 檔案:`backend/src/infra/db/{daily-metrics,index}.ts`、`backend/src/modules/report/{sources,rollup,routes}.ts`、`backend/src/{openapi,app}.ts`、`backend/test/unit/rollup.test.ts`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-rp-1-daily-metrics.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`rollup.test.ts` + `openapi.test.ts`、`npm run build`,詳見 `docs/test-reports/2026-12-04-rp-1-daily-metrics.md`
+
+## 2026-12-04 事件處理紀錄與管理報告 IR-5:權限節點與角色登記(`deploy/gateway-rbac.yaml`)
+- 工作項目:IR-5(`docs/INCIDENT-REPORT-PLAN.md` §5、§6,K3;敏感變更:RBAC)
+- 內容:`deploy/gateway-rbac.yaml` 新增 `netops.group.ops`(事件與報告,`icon: ticket`)、`netops.incident-page.read`、`netops.incident-page.write`、`netops.report-page.read`、`netops.report-page.manage`;`netops-admin` 納入全部 4 個節點,`netops-viewer` 僅納入兩個 `.read` 節點(主管直接指派 `netops-viewer`,不另開角色,且不指派成員)。
+- 檔案:`deploy/gateway-rbac.yaml`、`docs/{HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-5-rbac.md`
+- 驗證:靜態 YAML 與權限代碼一致性檢查,詳見 `docs/test-reports/2026-12-04-ir-5-rbac.md`
+
+## 2026-12-04 事件處理紀錄 IR-3(MR !226 建議 1):事件單詳情附帶後端實際保留天數 retentionDays
+- 工作項目:IR-3(MR !226 建議 1)
+- 內容:`backend/src/modules/incident/service.ts` 與 `backend/src/app.ts` 將 `config.paTtlDays` 與 `config.ad.ttlDays` 注入 `createIncidentService`,於事件單詳情回應(`GET / POST / PATCH / entries / evidence`)附加 `retentionDays: { paTraffic, paThreat, ad }`,讓前端依各環境實際保留天數(如測試區 3/3/14 天、正式區 30/90/90 天)判斷「回原頁查詢」連結是否過期,不再寫死 30/90 天;補 `backend/test/unit/incident.test.ts` 斷言並更新 `docs/API.md` §15。
+- 檔案:`backend/src/modules/incident/service.ts`、`backend/src/app.ts`、`backend/test/unit/incident.test.ts`、`docs/API.md`
+- 驗證:`backend/` `npm run typecheck`、`npm test`(728 通過 / 0 失敗 / 0 略過)、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-3-timeline-calendar.md`
+
+## 2026-12-04 事件處理紀錄與管理報告 IR-1:事件單後端 API、來源擴充介面與 SQL Server 儲存層(含 MR !225 審查修正)
+- 工作項目:IR-1(`docs/INCIDENT-REPORT-PLAN.md` §3.3–§3.8、§6;`docs/API.md` §15;審查紀錄 `docs/reviews/2026-12-04-ir-1-incident-api.md`)
+- 內容:新增 `backend/src/infra/db/incidents.ts`(事件單全部 SQL / 交易封裝於 `infra/db/`,含 `UPDLOCK + HOLDLOCK` 年度取號、`ROWVERSION` 樂觀鎖、`addEvidence` 交易內 `WITH (UPDLOCK)` 鎖列合併 `sources` / 發生期間 S1、`q` 搜尋跳脫 LIKE 萬用字元、日曆 `daily_metric` 缺資料回 `null`)、`backend/src/modules/incident/{sources,service,routes}.ts`(PA / AD `IncidentSource` 擴充介面、M2 遞迴清理 `query`/`stats` 與列基本型別防 AD `message` 巢狀繞過、M1 證據 `link` 僅限站內單一 `/` 路徑、S2 `eventFrom/eventTo` / `assignee` / `actor` / `source` 篩選驗證與移除前端 `entries.meta`、PA `keysOf` 排除內網 `dstIp`、log 上限 200 筆、單筆上限 256 KB 回 413、狀態機轉換與 10 支 `/v1/incidents*` API);`openapi.ts` 宣告 `netops.incident.read` / `netops.incident.write`;新增單元測試 `test/unit/incident.test.ts` 與整合測試 `test/integration/incident.int.test.ts`(只允許 `giganexus_gw_poc_test`)。另配合開啟 Gateway MR !40(已審過)。
+- 檔案:`backend/src/infra/db/{incidents,index}.ts`、`backend/src/modules/incident/{sources,service,routes}.ts`、`backend/src/{openapi,app}.ts`、`backend/package.json`、`backend/test/{unit/incident.test.ts,integration/incident.int.test.ts}`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-1-incident-api.md`
+- 驗證:`npm run typecheck`、`npm run db:check-2012`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-1-incident-api.md`
+
+## 2026-12-04 事件處理紀錄與管理報告 DB-1:Drizzle 資料庫存取層、baseline migration 與 Compose 接線(含 MR !224 審查修正)
+- 工作項目:DB-1(`docs/INCIDENT-REPORT-PLAN.md` §3.6、§6;ARCHITECTURE D51;`docs/DATABASE.md`;審查紀錄 `docs/reviews/2026-12-04-db-1-drizzle-layer.md`)
+- 內容:引入 `drizzle-orm@1.0.0-rc.4`、`drizzle-kit@1.0.0-rc.4` 並將 `mssql` / `@types/mssql` 對齊 Gateway(`11.0.2` / `9.1.11`,SmartIT 比對改跑 `tedious` 18.6.2,合併上測試區後須驗「立即比對」通過前不可合併至 `main`);新增 `backend/src/infra/db/`(`schema.ts` 對齊 `deploy/db/02-netops-tables.sql` 10 張表、`client.ts` 連線逾時 ≤ 5s 且斷線前 `log.warn` 記錯誤代碼後轉 424 `NETOPS_DB_UNAVAILABLE`、`sql2012-guard.ts` 含 2012 語法與 schema 越界檢查、`migrate.ts` 開發機手動執行且紀錄表在 `netops.__netops_migrations`,不接 CI);產生並強化冪等 baseline migration(`20261204023759_init`,含 `DATABASE_PRINCIPAL_ID(N'netops_app_role')` 檢查與 `DENY UPDATE, DELETE`);`config.ts`(`test` / `prod` 設主機缺密碼或必填欄啟動失敗)/ `app.ts` / `deploy/docker-compose.yml` 接上 `NETOPS_DB_*` 與 `netops_db_password`;`.gitlab-ci.yml` `check:backend` 加入 `npm run db:check-2012`,部署階段補 `unset NETOPS_DB_*` 與正式區密碼檔保護;新增單元與整合測試(`test/unit/db.test.ts`、`test/integration/db.int.test.ts` 白名單只允許 `giganexus_gw_poc_test`)與 `docs/DATABASE.md`(註明業務表 10 張)。
+- 檔案:`backend/package.json`、`backend/package-lock.json`、`backend/drizzle.config.ts`、`backend/src/infra/db/*`、`backend/db/migrations/20261204023759_init/*`、`backend/scripts/check-sql2012.ts`、`backend/src/{config,app}.ts`、`backend/test/{unit/db.test.ts,integration/db.int.test.ts}`、`deploy/docker-compose.yml`、`.gitlab-ci.yml`、`docs/DATABASE.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`docs/IMPL-PLAN.md`、`docs/test-reports/2026-12-04-db-1-drizzle-layer.md`
+- 驗證:`npm run typecheck`、`npm run db:check-2012`、`npm run db:generate`(無差異)、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-db-1-drizzle-layer.md`
+
+## 2026-12-04 事件處理紀錄與管理報告 DB-0:SQL Server schema 與帳號初始化腳本(含 MR !222 審查修正)
+- 工作項目:DB-0(`docs/INCIDENT-REPORT-PLAN.md` §3.6、§6;ARCHITECTURE D51;審查紀錄 `docs/reviews/2026-12-04-db-0-netops-schema.md`)
+- 內容:新增 `deploy/db/01-netops-schema.sql`(建立 schema `netops`、強制隔離測試庫 `netops_app` / `netops_migrate` 與正式庫 `netops_prod_app` / `netops_prod_migrate`、跨庫 SID 隔離檢查 M1、既有 USER SID 核對 S1、`CHECK_EXPIRATION = OFF`、`ALTER ROLE ... ADD MEMBER`、只授權 `netops` schema;對 `incident_entry` / `incident_evidence` 採 schema 層級授權 + 條件式 `DENY UPDATE, DELETE` + DB-1 migration 補下 `DENY`;支援 `giganexus_gw` / `giganexus_gw_test` / `giganexus_gw_poc_test`、`sqlcmd` 變數不寫密碼、可重複執行、僅用 SQL Server 2012 語法)與 `deploy/db/README.md`(需求方分區執行步驟、`msdb.dbo.backupset` 備份查詢、負向權限驗證清單與 `netops_prod_migrate` 保管規則),並同步更新企劃 §3.6 帳號欄。
+- 檔案:`deploy/db/01-netops-schema.sql`、`deploy/db/README.md`、`docs/INCIDENT-REPORT-PLAN.md`、`docs/reviews/2026-12-04-db-0-netops-schema.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`docs/IMPL-PLAN.md`、`docs/test-reports/2026-12-04-db-0-netops-schema.md`
+- 驗證:SQL Server 2012 靜態語法檢查(`sql2012-guard` 0 違規,M1/S1 修正後重跑通過)與 `backend` `npm test`,詳見 `docs/test-reports/2026-12-04-db-0-netops-schema.md`
+
 ## 2026-12-02 AV 驗收後端修正(AC-01 / 02 / 03 / 06 / 08 / 09 / 11、CR-07)
 - 工作項目:AD-VIZ-PLAN AV 驗收(`docs/reviews/2026-12-02-av-acceptance.md`、`docs/reviews/2026-12-02-av-4-code-review.md` CR-07)
 - 內容:

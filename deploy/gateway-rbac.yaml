@@ -20,6 +20,8 @@ permissions:
   # 選單目錄(kind group:側欄大項,只分組命名、不可授予;名稱 / 排序 / 圖示可在「選單管理」修改;圖示須是 frontend/src/ui/icons.ts 登記的名稱)
   - { code: netops.group.firewall, name: 防火牆 PA-560, kind: group, parent: netops.app.access, sort: 10, icon: shield }
   - { code: netops.group.ad, name: AD 網域, kind: group, parent: netops.app.access, sort: 20, icon: gateway }
+  # IR-5(INCIDENT-REPORT-PLAN §5):事件與報告群組
+  - { code: netops.group.ops, name: 事件與報告, kind: group, parent: netops.app.access, sort: 25, icon: ticket }
   # SG-1:群組改名「網通設定」(權限代碼不改,既有角色授權不失效;SEGMENT-SETTINGS-PLAN §6 Q2)。
   #   本檔只負責首次登記、不覆寫既有名稱與排序:已存在的環境要在 GigaItApp「選單管理」手動改名與調整排序
   - { code: netops.group.knowledge, name: 網通設定, kind: group, parent: netops.app.access, sort: 30, icon: book-open }
@@ -105,6 +107,13 @@ permissions:
   # AC6(IMPL-PLAN「AC」AC6):安全事件頁「AI 摘要安全事件」新增 netops.pa-events.ai:資料是四類安全事件的總覽統計 + 知識庫筆記,綁 netops.pa.read、netops.kb.read
   - { code: netops.pa-events.ai, name: AI 摘要安全事件, kind: button, parent: netops.pa-events.read, sort: 10, includes: [netops.ai.use, netops.pa.read, netops.kb.read] }
 
+  # 事件與報告(IR-5;INCIDENT-REPORT-PLAN §5,K3 主管不另開角色,直接指派 netops-viewer)
+  # 各 PA / AD 頁的「標記」按鈕不另登記按鈕節點,一律看 netops.incident-page.write
+  - { code: netops.incident-page.read, name: 事件處理, kind: menu, parent: netops.group.ops, sort: 10, includes: [netops.incident.read] }
+  - { code: netops.incident-page.write, name: 標記 / 新增 / 處理 / 結案事件單, kind: button, parent: netops.incident-page.read, sort: 10, includes: [netops.incident.write] }
+  - { code: netops.report-page.read, name: 管理報告, kind: menu, parent: netops.group.ops, sort: 20, includes: [netops.report.read] }
+  - { code: netops.report-page.manage, name: 編輯摘要 / AI 擬稿 / 發布 / 重新產生 / 回補, kind: button, parent: netops.report-page.read, sort: 10, includes: [netops.report.write, netops.ai.use] }
+
 roles:
   - code: netops-admin
     name: 資訊網通管理系統管理員
@@ -160,6 +169,11 @@ roles:
       - netops.pa-events.ai
       # WR-3
       - netops.pa-live.ai
+      # IR-5:事件處理與管理報告(全部)
+      - netops.incident-page.read
+      - netops.incident-page.write
+      - netops.report-page.read
+      - netops.report-page.manage
   - code: netops-viewer
     name: 資訊網通管理系統檢視者
     description: 資訊網通管理系統全部畫面唯讀(不含 FTP 同步 / 分析與知識庫編輯;含 AI 分析與問答)
@@ -197,3 +211,6 @@ roles:
       - netops.pa-events.ai
       # WR-3
       - netops.pa-live.ai
+      # IR-5:事件處理與管理報告(唯讀;K3 主管指派 netops-viewer,不能標記 / 寫紀錄 / 看報告草稿)
+      - netops.incident-page.read
+      - netops.report-page.read

@@ -2,6 +2,64 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+
+## 2026-12-07 IR / RP 測試區驗收第二輪修正(B6、B7、B8、B10 前端部分):依來源缺資料提示、日曆版面、回補訊息、全域列印樣式
+- 工作項目:IR / RP 驗收修正(B6、B7、B8、B10,NetOps !235,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:
+  - B6:`api/report.ts` 新增依來源的缺漏提示(PA 缺幾天、AD 缺幾天),`Reports.vue` 頂端提示改用;`reportCharts.ts` 缺漏日為斷點。
+  - B7:`components/incident/timelineOption.ts` 日曆改 `calendar.orient: 'vertical'`(星期在上方、每週一列、格高依週數決定),`IncidentCalendarView.vue` 依週數設定高度;無統計時的說明文字移除內部代號。
+  - B8:`composables/useReports.ts` 回補範圍被資料保留期縮短時,訊息註明「已依資料保留期縮短(要求 N 天)」。
+  - B10:新增 `ui/print.ts`(`beforeprint` 切淺色主題、`afterprint` 還原並讓 `GEChart` 重新量尺寸)、`ui/charts/GEChart.vue` 配合,`ui/styles/base.css` 新增全域 `@media print`(`@page` A4 橫式邊界 10mm、隱藏側邊欄與頂端列、外殼去 padding、卡片去陰影與圓角、`break-inside: avoid`);審查後修正「列印後還原未設定的主題」「圓角只去卡片」。
+- 檔案:`frontend/src/{api/report.ts,composables/useReports.ts,pages/ops/Reports.vue,components/report/reportCharts.ts,components/incident/{timelineOption.ts,IncidentCalendarView.vue},ui/{print.ts,index.ts,charts/GEChart.vue},ui/styles/base.css}`、`frontend/test/{print.mount.test.ts,report.test.ts,report.mount.test.ts,incidentTimeline.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(57 檔 / 448 通過 / 0 失敗 / 0 略過)、`npm run build` 通過;列印預覽與日曆畫面未在本機瀏覽器實測,由測試區驗收確認,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+
+## 2026-12-07 IR / RP 測試區驗收修正(B1、B2、B4):日曆格內文字、戰情室標記按鈕、證據快照摘要
+- 工作項目:IR / RP 驗收修正(B1、B2、B4,NetOps !234,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:B1 `timelineOption.ts` 日曆格內文字改用 calendar `coordSys` 的格寬 / 格高,不再呼叫不存在的 `api.size`;B2 `pages/firewall/Live.vue` 「標記事件」按鈕改用頂列深色樣式;B4 `api/incident.ts`、`IncidentDetailDrawer.vue` 證據快照先顯示來源、時間範圍、查詢條件摘要,原始 JSON 收合。
+- 檔案:`frontend/src/{components/incident/{timelineOption.ts,IncidentDetailDrawer.vue},api/incident.ts,pages/firewall/Live.vue}`、`frontend/test/{incidentTimeline.test.ts,incident.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(56 檔 / 439 通過 / 0 失敗 / 0 略過)、`npm run build` 通過;畫面需在測試區重驗,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+
+## 2026-12-07 IR / RP 測試區驗收第 5 輪修正(B11 / N6):R7 甘特圖點擊開單與季報 14 週 x 軸完整標籤
+- 工作項目:IR / RP 驗收修正(B11、N6,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md` §5–§7)
+- 內容:
+  - B11:`frontend/src/components/incident/timelineOption.ts` 抽出共用的 `pickTimelineIncidentId` 並新增 `clickable` 選項(無事件頁讀取權限時隱藏「點擊開啟事件單詳情」提示),`IncidentTimelineView.vue` 與 `Reports.vue` 共用同一取值函式;`Reports.vue` 的 R7 甘特圖綁定 `@pick`,具 `netops.incident-page.read` + `netops.incident.read` 時導向 `/ops/incidents?id=<單號>`,無權限不導頁;`Incidents.vue` 支援網址 `?id=` 自動開啟詳情抽屜(viewer 唯讀可看)、關閉抽屜時以 `router.replace` 移除 `id`、單號格式錯誤或 404/403 時於抽屜內顯示明確錯誤提示且不影響清單。
+  - N6:`frontend/src/components/report/reportCharts.ts` 的 `buildR2TrendOption` 於 `granularity === 'week'`(季報)設定 `xAxis.axisLabel = { interval: 0, fontSize: 11, rotate: 30 }` 與 `grid.bottom: 38`,確保 14 週標籤完整顯示(含第 14 週);日粒度維持自動間隔。
+- 檔案:`frontend/src/components/incident/{timelineOption.ts,IncidentTimelineView.vue}`、`frontend/src/components/report/reportCharts.ts`、`frontend/src/pages/ops/{Reports.vue,Incidents.vue}`、`frontend/test/{report.test.ts,report.mount.test.ts,incident.mount.test.ts,incidentTimeline.mount.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-4.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(58 檔 / 460 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-4.md`
+
+## 2026-12-07 IR / RP 測試區驗收剩餘修正(N3 / N4 / N5):暗色主題列印文字色保護、安全事件頁網址期間參數與併入既有事件單測試
+- 工作項目:IR / RP 驗收修正(N3–N5,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:
+  - N3:`frontend/src/ui/styles/base.css` 於 `@media print` 針對 `:root` / `:root[data-theme='dark']` / `:root[data-theme='dark'][data-style='flat']` 強制覆寫 `--text`、`--text-2`、`--text-3`、語意色與面板邊框 token 為淺色主題深色字,避免任何未觸發 `beforeprint` 的列印路徑出現白底淺色字;`frontend/src/ui/print.ts` 在 `matchMedia('print')` 離開時亦呼叫 `leavePrint()` 還原主題;於 `frontend/test/print.mount.test.ts` 補上 `beforeprint` / `afterprint` 與 `@media print` token 斷言。
+  - N4:`frontend/src/pages/firewall/Events.vue` 載入時讀取 `route.query.from` / `to`,驗證為合法日期且落在 `current.days` 範圍內即套用(不合法則退回預設最新一天),使用者切換期間時以 `router.replace` 同步寫回網址,並於「標記為事件」證據連結一併帶上 `from` / `to`。
+  - N5:新增 `frontend/test/paEventsRangeAndMark.mount.test.ts`,涵蓋 N4 合法 / 非法網址期間與期間同步,以及從安全事件頁點「標記為事件」後 mock `open-by-key` 回傳 `INC-2026-0004`、`MarkDialog` 列出「併入既有事件單」清單並送出 `addEvidence` 的完整元件測試。
+- 檔案:`frontend/src/ui/styles/base.css`、`frontend/src/ui/print.ts`、`frontend/src/pages/firewall/Events.vue`、`frontend/test/print.mount.test.ts`、`frontend/test/paEventsRangeAndMark.mount.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(58 檔 / 454 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
+
+## 2026-12-04 管理報告 RP-3:管理報告頁(R1–R8、精簡甘特圖、AI 擬稿、每日統計回補與 A4 橫式列印)
+- 工作項目:RP-3(`docs/INCIDENT-REPORT-PLAN.md` §4.3、§4.5、§4.8、§6)
+- 內容:`api/perms.ts`、`router.ts` 新增 `/ops/reports`(`netops.report-page.read` / `netops.report-page.manage`);新增 `api/report.ts`、`composables/useReports.ts`、`mock/report.ts`、`components/report/reportCharts.ts`、`pages/ops/Reports.vue`(週 / 月 / 季報切換、R8 重點摘要與 AI 擬稿、R1 語意色指標卡與「資料不足」、R2–R7 ECharts 圖表與 R7 精簡甘特圖、草稿逾 3 工作天提醒、每日統計狀態 / 回補對話框、`@media print` A4 橫式淺色列印樣式);新增 `test/{report.test.ts,report.mount.test.ts}`。
+- 檔案:`frontend/src/{api/perms.ts,api/report.ts,router.ts,composables/useReports.ts,pages/ops/Reports.vue,components/report/reportCharts.ts}`、`frontend/mock/{gateway.ts,report.ts}`、`frontend/test/{report.test.ts,report.mount.test.ts}`、`docs/{PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-rp-3-report-ui.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-rp-3-report-ui.md`
+
+## 2026-12-04 事件處理紀錄 IR-4:各頁標記入口(MarkButton / MarkDialog)
+- 工作項目:IR-4(`docs/INCIDENT-REPORT-PLAN.md` §3.2、§3.6、§6)
+- 內容:新增共用標記元件 `components/incident/{MarkButton,MarkDialog}.vue`(依 `netops.incident-page.write` 決定顯示、查 `open-by-key` 支援併入既有單或建新單、424 斷線保留使用者輸入、AD 防禦性移除 `message`),掛載至 `pages/firewall/{Live,Search,Events}.vue`、`components/SliceDrawer.vue`(Heatmap / Insight 共用)、`pages/ad/{Search,Insight}.vue`;新增 `test/incidentMark.mount.test.ts`。
+- 檔案:`frontend/src/components/incident/{MarkButton,MarkDialog}.vue`、`frontend/src/components/SliceDrawer.vue`、`frontend/src/pages/firewall/{Live,Search,Events}.vue`、`frontend/src/pages/ad/{Search,Insight}.vue`、`frontend/test/incidentMark.mount.test.ts`、`docs/{PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-4-mark-entry.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-4-mark-entry.md`
+
+## 2026-12-04 事件處理紀錄 IR-3:時間線(甘特圖)、日曆檢視與後端保留天數套用
+- 工作項目:IR-3(`docs/INCIDENT-REPORT-PLAN.md` §3.9、§6;併處理 MR !226 建議 1)
+- 內容:`ui/charts/echarts.ts` 按需註冊既有 ECharts 的 `CustomChart`、`HeatmapChart`、`CalendarComponent`、`MarkLineComponent`(不加新套件,維持 `GEChart` 動態載入);`api/incident.ts`、`composables/useIncidents.ts`、`mock/incident.ts` 補齊 `timeline` / `calendar` API、台灣時間週 / 月 / 季範圍與日期篩選工具,並讓 `isEvidenceLinkExpired` 與 `IncidentDetailDrawer.vue` 優先採用後端回傳的 `retentionDays`;新增 `components/incident/{timelineOption.ts,IncidentTimelineView.vue,IncidentCalendarView.vue}` 接進 `pages/ops/Incidents.vue`(時間線支援週 / 月 / 季、依來源 / 類別分組、`dataZoom`、今天垂直線、兩段條與未結案斜線延伸、處理紀錄節點 tooltip 全經 `escapeHtml` 跳脫、500 筆 truncated 警告、點條開抽屜;日曆以 ECharts `calendar` + `heatmap` 呈現每日新增 / 結案、最高嚴重度色點與 PA 威脅量底色,缺資料 `null` 不上色並標「無資料」,點日期切回清單並帶入當日篩選)。
+- 檔案:`frontend/src/ui/charts/echarts.ts`、`frontend/src/{api/incident.ts,composables/useIncidents.ts,pages/ops/Incidents.vue}`、`frontend/src/components/incident/{IncidentDetailDrawer.vue,timelineOption.ts,IncidentTimelineView.vue,IncidentCalendarView.vue}`、`frontend/mock/incident.ts`、`frontend/test/{incidentTimeline.test.ts,incidentTimeline.mount.test.ts}`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-3-timeline-calendar.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(53 檔 / 428 通過 / 0 失敗 / 0 略過)、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-3-timeline-calendar.md`
+
+## 2026-12-04 事件處理紀錄 IR-2:事件處理頁(清單、單張詳情抽屜、迷你時間線)
+- 工作項目:IR-2(`docs/INCIDENT-REPORT-PLAN.md` §3.5、§3.9、§3.10、§6)
+- 內容:新增選單群組 `netops.group.ops`(事件與報告)與路由 `/ops/incidents`(`netops.incident-page.read` / `netops.incident-page.write`);新增 `api/incident.ts`、`composables/useIncidents.ts`、`mock/incident.ts`(支援 `MOCK=admin|viewer`)、`pages/ops/Incidents.vue`(4 張 KPI 指標卡、篩選列、分頁清單、檢視切換預留 IR-3)、`components/incident/{IncidentMiniTimeline,IncidentCreateModal,IncidentDetailDrawer}.vue`(建單、編輯、狀態轉換、結案 / 誤報 / 重開、409 版本衝突重載、過期證據連結灰掉、不可變處理時間軸);新增單元與掛載測試 `test/incident.test.ts`、`test/incident.mount.test.ts`。
+- 檔案:`frontend/src/{api/perms.ts,api/incident.ts,router.ts,composables/useIncidents.ts,pages/ops/Incidents.vue,components/incident/*}`、`frontend/mock/{gateway.ts,incident.ts}`、`frontend/test/{incident.test.ts,incident.mount.test.ts}`、`docs/{PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-2-incident-page.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-2-incident-page.md`
+
 ## 2026-11-24 AD 測試區驗收修正(防火牆 FTP 頁移除 AD 列、ftp 來源隱藏 AD 徽章)
 - 工作項目:AD 測試區驗收修正(`docs/archive/test-reports/2026-11-24-ad-acceptance.md` §3、§5;Gemini 修正,待 Claude 審查)
 - 內容:

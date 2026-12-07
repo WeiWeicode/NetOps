@@ -8,6 +8,7 @@
  *   - click 正規化成 ChartPick:{ chart, series, name, value, data }
  */
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { isPrinting, onPrintChange } from '../print';
 import { useReducedMotion } from '@/composables/useReducedMotion';
 import type { ChartPick, GEChartProps } from './viz-types';
 
@@ -24,6 +25,7 @@ const { reduced } = useReducedMotion();
 let lib: Lib | null = null;
 let ro: ResizeObserver | null = null;
 let mo: MutationObserver | null = null;
+let offPrint: (() => void) | null = null;
 let key = '';
 /** 動態載入完成前就卸載:不建立圖表與觀察器(程式碼審查 V-b1 #2) */
 let dead = false;
@@ -33,6 +35,15 @@ function render() {
   chart.value.setOption({ ...props.option, animation: reduced.value ? false : props.option.animation !== false, aria: { enabled: true, label: { description: props.ariaLabel } } }, { notMerge: true });
   if (props.loading) chart.value.showLoading('default', { text: '' });
   else chart.value.hideLoading();
+  // 列印中:不等下一個動畫格,立即重繪(B10)
+  if (isPrinting()) chart.value.getZr().refreshImmediately();
+}
+
+/** 列印前後:依列印版面重新量尺寸並立即重繪,避免圖表被切半或空白(B10) */
+function fitForPrint() {
+  if (!chart.value) return;
+  chart.value.resize();
+  chart.value.getZr().refreshImmediately();
 }
 
 function create() {
@@ -70,6 +81,7 @@ onMounted(async () => {
     if (lib && lib.themeKey() !== key) create();
   });
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style'] });
+  offPrint = onPrintChange(fitForPrint);
 });
 
 watch(() => [props.option, props.loading, reduced.value], render, { deep: false });
@@ -78,6 +90,7 @@ onBeforeUnmount(() => {
   dead = true;
   ro?.disconnect();
   mo?.disconnect();
+  offPrint?.();
   chart.value?.dispose();
   chart.value = null;
 });

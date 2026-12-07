@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { isDraftOverdue, kpiDeltaTone, reportMissingNotice, type ReportContent } from '@/api/report';
+import type { ChartThemeTokens } from '@/components/incident/timelineOption';
+import { buildR2TrendOption, buildR4TopThreatsOption } from '@/components/report/reportCharts';
+
+const TOKENS: ChartThemeTokens = {
+  critical: '#e0483e',
+  high: '#e0901a',
+  medium: '#2f7de1',
+  low: '#0891b2',
+  primary: '#0284c7',
+  text: '#0b2233',
+  text2: '#475d6e',
+  text3: '#6b7f8e',
+  line: '#ccc',
+  surface: '#fff',
+  heatLow: '#e0f2fe',
+  heatHigh: '#ef4444',
+};
+
+describe('RP-3 管理報告工具函式', () => {
+  it('isDraftOverdue 判斷草稿超過 3 個工作天未發布(排除週末)', () => {
+    // 2026-12-01(週二)建立 → 2026-12-04(週五)剛好 3 個工作天(未逾期);2026-12-07(週一)第 4 個工作天(逾期)
+    expect(isDraftOverdue('2026-12-01T00:00:00.000Z', Date.parse('2026-12-04T00:00:00.000Z'))).toBe(false);
+    expect(isDraftOverdue('2026-12-01T00:00:00.000Z', Date.parse('2026-12-07T00:00:00.000Z'))).toBe(true);
+  });
+
+  it('kpiDeltaTone 依指標語意決定紅綠方向(威脅上升 danger、阻擋率上升 success)', () => {
+    expect(kpiDeltaTone(15, true)).toBe('danger');
+    expect(kpiDeltaTone(-10, true)).toBe('success');
+    expect(kpiDeltaTone(5, false)).toBe('success');
+    expect(kpiDeltaTone(-5, false)).toBe('danger');
+    expect(kpiDeltaTone(0, true)).toBe('neutral');
+    expect(kpiDeltaTone(null, true)).toBe('neutral');
+  });
+
+  it('buildR4TopThreatsOption tooltip 跳脫 HTML 防 XSS 且新出現標記 [新]', () => {
+    const content = {
+      r4TopThreats: [{ name: '<img src=x onerror=alert(1)>', count: 99, prevCount: 0, deltaPct: null, isNew: true, severity: 'high' }],
+    } as unknown as ReportContent;
+    const opt = buildR4TopThreatsOption(content, TOKENS);
+    const yData = (opt.yAxis as { data: string[] }).data;
+    expect(yData[0]).toContain('[新]');
+    const fmt = (opt.tooltip as { formatter: (raw: unknown) => string }).formatter;
+    const html = fmt({ dataIndex: 0 });
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;img');
+  });
+
+  it('N6:buildR2TrendOption 週粒度(季報 14 週)強制 axisLabel.interval === 0,日粒度維持自動間隔', () => {
+    const labels14 = Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 週`);
+    const weekOpt = buildR2TrendOption(
+      {
+        r2Trend: {
+          granularity: 'week',
+          labels: labels14,
+          current: Array(14).fill(100),
+          previous: Array(14).fill(80),
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    const weekX = weekOpt.xAxis as { data: string[]; axisLabel?: { interval?: number } };
+    expect(weekX.data).toHaveLength(14);
+    expect(weekX.data[13]).toBe('第 14 週');
+    expect(weekX.axisLabel?.interval).toBe(0);
+
+    const dayOpt = buildR2TrendOption(
+      {
+        r2Trend: {
+          granularity: 'day',
+          labels: ['11-01', '11-02'],
+          current: [10, 20],
+          previous: [5, 15],
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    const dayX = dayOpt.xAxis as { axisLabel?: { interval?: number } };
+    expect(dayX.axisLabel?.interval).toBeUndefined();
+  });
+});
+
+describe('reportMissingNotice:依來源說明缺資料(B6)', () => {
+  const baseMeta: Omit<ReportContent['meta'], 'missingDays'> = {
+    type: 'weekly',
+    periodKey: '2026-W49',
+    fromDay: '2026-11-30',
+    toDay: '2026-12-06',
+    prevPeriodKey: '2026-W48',
+    prevFromDay: '2026-11-23',
+    prevToDay: '2026-11-29',
+    prevMissingDays: [],
+    topApproximate: true,
+  };
+
+  it('沒有缺漏回 null', () => {
+    expect(reportMissingNotice({ ...baseMeta, missingDays: [], missingBySource: { pa: [], ad: [] } })).toBeNull();
+  });
+
+  it('只有 PA 缺:寫出 PA 缺幾天與日期,不提 AD', () => {
+    const t = reportMissingNotice({
+      ...baseMeta,
+      missingDays: ['2026-11-30', '2026-12-01', '2026-12-02'],
+      missingBySource: { pa: ['2026-11-30', '2026-12-01', '2026-12-02'], ad: [] },
+    })!;
+    expect(t).toContain('防火牆 PA缺 3 天（2026-11-30、2026-12-01、2026-12-02）');
+    expect(t).not.toContain('AD 缺');
+    expect(t).toContain('不計為 0');
+  });
+
+  it('只有 AD 缺 / 兩者都缺:分別列出來源', () => {
+    const ad = reportMissingNotice({ ...baseMeta, missingDays: ['2026-12-01'], missingBySource: { pa: [], ad: ['2026-12-01'] } })!;
+    expect(ad).toContain('AD 缺 1 天（2026-12-01）');
+    expect(ad).not.toContain('防火牆 PA缺');
+    const both = reportMissingNotice({
+      ...baseMeta,
+      missingDays: ['2026-12-01', '2026-12-02'],
+      missingBySource: { pa: ['2026-12-01'], ad: ['2026-12-02'] },
+    })!;
+    expect(both).toContain('防火牆 PA缺 1 天（2026-12-01）');
+    expect(both).toContain('AD 缺 1 天（2026-12-02）');
+  });
+
+  it('舊版報告(沒有 missingBySource)只寫總天數;超過 5 天只列前 5 天', () => {
+    const days = ['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06', '2026-11-07'];
+    const old = reportMissingNotice({ ...baseMeta, missingDays: days })!;
+    expect(old).toContain('本期共有 7 天缺少每日統計資料');
+    const many = reportMissingNotice({ ...baseMeta, missingDays: days, missingBySource: { pa: [], ad: days } })!;
+    expect(many).toContain('2026-11-05 等 7 天');
+    expect(many).not.toContain('2026-11-06');
+  });
+});

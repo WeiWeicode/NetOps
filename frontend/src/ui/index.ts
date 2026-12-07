@@ -7,6 +7,7 @@ import { watchEffect } from 'vue';
 import { useAuth } from '@/api/gateway';
 import './styles/tokens.css';
 import './styles/base.css';
+import { installPrintMode } from './print';
 
 const components = import.meta.glob<{ default: Component }>(['./components/G*.vue', './charts/G*.vue'], { eager: true });
 
@@ -34,6 +35,7 @@ const vCan: Directive<HTMLElement, string> = {
 
 export default {
   install(app: App) {
+    installPrintMode();
     for (const [path, mod] of Object.entries(components)) {
       const name = path
         .split('/')

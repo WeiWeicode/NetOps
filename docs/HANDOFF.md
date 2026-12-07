@@ -4,6 +4,129 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-07:IR/RP 測試區驗收完成,準備上正式區
+
+- **已完成**:
+  - 測試區四輪瀏覽器驗收(含需求方 2026-12-07 自行驗收),紀錄 `docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`;修正報告 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix{,-2,-3,-4}.md`。
+  - NetOps !234(B1–B5)、!235(B6、B7、B8、B10)、!236(N2–N5)、!237(B11、N6)已合併 `develop`。
+  - Gateway !41(放寬 `gw-super-admin` 的防提權檢查)已合併 Gateway `develop`;解決 `netops.report-page.manage` 無法補綁 `netops.report.write` 的死結(B5)。
+  - 正式區上架清單 `docs/PROD-RELEASE-IR-RP.md` 已改成 Gateway 先上的順序;`INCIDENT-REPORT-PLAN.md`、`API.md` §16、`PROJECT-MAP.md`、DevelopmentProcess 紀錄已補。
+- **下一步**:照 `docs/PROD-RELEASE-IR-RP.md` §3(由需求方 / Maintainer 執行):Gateway !42(`develop` → `main`)合併並手動 `deploy-prod` → 開發機 baseline migration → 檢查主機 3 `netops.env` → NetOps `develop` → `main` + `build-prod` / `deploy-prod` → 發佈路由草稿 + `rbac-prod` → `gw-super-admin` 補綁 `netops.report.write` → 回補近 89 天 → 上線後驗證。
+- **測試區留下的資料**:事件單 INC-2026-0007;週報 W49、月報 2026-11、季報 2026-Q3 草稿(W49 的 R8 為 AI 擬稿文字,尚未儲存);每日統計 AD 11-23 ~ 12-06 的 `failed` 紀錄。
+- **未決事項**:
+  - 測試區 AD 沒有資料(`ad/insight` 12-03、12-06 皆 0 筆),原因待查;正式區上線後要確認 AD 每日統計是 `ok`(`PROD-RELEASE-IR-RP.md` §0 第 7 項)。
+  - Gateway 原本就有 3 個防提權缺口(非 !41 引入):指派規則可以授予 `gw-super-admin`、公司預設角色可以授予 `gw-super-admin`、整批替換角色權限時沒有檢查。待需求方決定要不要補。
+  - 列印的暗色主題實際 PDF 需求方只確認了亮色版「看起來沒問題」;暗色版上線後順手看一次。
+
+## 2026-12-04(紀錄):IR / RP 全系列(DB-0 ~ RP-4)實作完成,當時待 Claude 統一審查(已審查完成,留作紀錄)
+
+- **已完成(RP-4)**：撰寫正式區上架清單 `docs/PROD-RELEASE-IR-RP.md`（依 `PROD-RELEASE-AV.md` 慣例，含開發機 `netops_prod_migrate` baseline migration、主機 3 `netops_prod_app` 核對、Gateway 路由發佈與 `rbac-prod`、近 89 天每日統計回補、驗證與回滾步驟）。
+- **待審查堆疊 MR 清單（依序審查合併至 `develop`）**：
+  1. `!227` `feature/ir-3-timeline-calendar` → `develop`（IR-3 時間線 / 日曆 + 後端 `retentionDays`）
+  2. `!228` `feature/ir-4-mark-entry` → `feature/ir-3-timeline-calendar`（IR-4 各頁標記入口）
+  3. `!229` `feature/ir-5-rbac` → `feature/ir-4-mark-entry`（IR-5 權限 `gateway-rbac.yaml`，**敏感變更：RBAC**）
+  4. `!230` `feature/rp-1-daily-metrics` → `feature/ir-5-rbac`（RP-1 每日統計排程與回補 API）
+  5. `!231` `feature/rp-2-report-api` → `feature/rp-1-daily-metrics`（RP-2 週/月/季報告組合、API、AI 擬稿與 04:00 排程）
+  6. `!232` `feature/rp-3-report-ui` → `feature/rp-2-report-api`（RP-3 管理報告前端與 A4 橫式列印）
+  7. RP-4 `feature/rp-4-prod-release` → `feature/rp-3-report-ui`（RP-4 正式區上架清單與收尾文件）
+
+## 2026-12-04:IR / RP RP-3(管理報告前端與 A4 橫式列印)完成待統一審查
+
+- **已完成(RP-3)**:
+  - 權限與路由:`frontend/src/api/perms.ts`、`router.ts` 新增 `/ops/reports`(`netops.report-page.read` / `netops.report-page.manage`)。
+  - API、狀態與假資料:`api/report.ts`(含草稿逾期 3 工作天判斷與語意升降色)、`composables/useReports.ts`、`mock/report.ts`(支援 `MOCK=admin|viewer`)。
+  - 頁面與圖表:`pages/ops/Reports.vue` + `components/report/reportCharts.ts`(R8 摘要編輯與 AI 擬稿、R1 語意色 KPI 卡與「資料不足」顯示、R2–R7 ECharts 圖表含 R7 精簡甘特圖、每日統計狀態與回補對話框、`@media print` A4 橫式列印樣式)。
+  - 測試:`frontend/test/{report.test.ts,report.mount.test.ts}`。
+
+## 2026-12-04:IR / RP RP-2(管理報告組合、API、AI 擬稿與 04:00 排程)完成待統一審查
+
+- **已完成(RP-2)**:
+  - `backend/src/modules/report/period.ts`:支援週報(週一起算、跨年 `2026-W53` / `2027-W01`)、月報(閏年 `2028-02` 與去年同月 YoY)、季報(`Q1–Q4`)與期間未結束檢查。
+  - `backend/src/infra/db/reports.ts`:`netops.report` / `netops.report_history` SQL Server 2012 存取層(樂觀鎖 `ROWVERSION`、撤回歸檔保留最近 5 版)。
+  - `backend/src/modules/report/{composer,service,routes}.ts`:R1–R7 組合(缺資料標 `insufficient: true` / `null` 絕不顯示 0、Top 5 近似與新出現標記 `isNew`、R7 精簡甘特圖最多 10 筆)、R8 AI 擬稿(只送統計數字)、viewer 草稿隔離、7 支 `/v1/reports*` API 與 04:00 自動產出草稿排程。
+  - 測試:`backend/test/unit/report.test.ts` + `openapi.test.ts`。
+
+## 2026-12-04:IR / RP RP-1(每日統計排程與回補 API)完成待統一審查
+
+- **已完成(RP-1)**:
+  - `backend/src/infra/db/daily-metrics.ts`:SQL Server 2012 同交易刪除再寫入(冪等)與狀態讀寫。
+  - `backend/src/modules/report/{sources,rollup,routes}.ts`:`ReportSource` 擴充介面(PA 重用 `HeatReader`、AD 重用 `AdChartReader`,確保與儀表板數字一致且 AD 不存帳號名)、台灣時間 03:30 每日排程與每小時失敗重試、可中斷續跑回補工作(`POST /v1/reports/rollups/backfill` 202、`GET /v1/reports/rollups/status`);`openapi.ts` 登記 `netops.report.read` / `netops.report.write`。
+  - 測試:`backend/test/unit/rollup.test.ts` + `openapi.test.ts`。
+
+## 2026-12-04:IR / RP IR-5(權限 `deploy/gateway-rbac.yaml`)完成待統一審查
+
+- **已完成(IR-5,敏感變更:RBAC)**:`deploy/gateway-rbac.yaml` 依企劃 §5 與 K3 新增群組 `netops.group.ops`(事件與報告)與四個權限節點(`netops.incident-page.read/write`、`netops.report-page.read/manage`),`netops-admin` 賦予全部,`netops-viewer` 僅賦予 `netops.incident-page.read` 與 `netops.report-page.read`(唯讀,主管不另開角色)。
+
+## 2026-12-04:IR / RP IR-4(各頁標記入口)完成待統一審查
+
+- **已完成(IR-4)**:
+  - 共用元件:`frontend/src/components/incident/{MarkButton,MarkDialog}.vue`,依 `netops.incident-page.write` / `netops.incident.write` 控管顯示(無權限不顯示);開啟時依 `lookupKey` 查 `open-by-key` 提示併入既有未結案事件單或另開新單;424 斷線或驗證失敗保留使用者輸入內容;AD 證據防禦性移除 `message`。
+  - 掛載至 PA / AD 各頁(§3.2):`pages/firewall/{Live,Search,Events}.vue`、`components/SliceDrawer.vue`(涵蓋 `firewall/Heatmap.vue` 與 `firewall/Insight.vue`)、`pages/ad/{Search,Insight}.vue`。
+  - 測試:`frontend/test/incidentMark.mount.test.ts`。
+
+## 2026-12-04:IR / RP IR-3(時間線甘特圖 / 日曆 + 後端 retentionDays)待審查;IR-2(!226)已合併
+
+- **IR-2 合併(2026-12-04)**:MR !226 經 Claude 審查通過(#1549)並合併至 `develop`(`17f3a80`)。
+- **已完成(IR-3)**:
+  - **後端(MR !226 建議 1)**:`backend/src/modules/incident/service.ts` 與 `app.ts` 將 `config.paTtlDays` / `config.ad.ttlDays` 注入事件單詳情回應 `retentionDays: { paTraffic, paThreat, ad }`;前端 `IncidentDetailDrawer.vue` 與 `isEvidenceLinkExpired` 改優先使用後端設定(測試區 3/3/14 天與正式區 30/90/90 天一致)。
+  - **ECharts 擴充**:`frontend/src/ui/charts/echarts.ts` 按需註冊既有套件的 `CustomChart`、`HeatmapChart`、`CalendarComponent`、`MarkLineComponent`(不加新套件,維持 `<GEChart>` 動態載入)。
+  - **時間線(甘特圖)與日曆檢視**:`components/incident/{timelineOption.ts,IncidentTimelineView.vue,IncidentCalendarView.vue}` 接進 `pages/ops/Incidents.vue` 與 `composables/useIncidents.ts`,共用同一組篩選條件。
+    - 時間線:週 / 月 / 季縮放、上一期 / 下一期 / 回到今天、依來源 / 類別分組、`dataZoom` 拖曳平移、今天垂直 `markLine`、發生到發現(淺色)+ 處理中(嚴重度色,未結案斜線紋樣延伸到今天)、處理紀錄節點滑過顯示時間 / 人 / 類型 / 前 50 字(全經 `escapeHtml` 跳脫)、超過 500 張顯示警告、點條開詳情抽屜。
+    - 日曆:ECharts `calendar` 座標 + `heatmap` 底色(PA 威脅量,缺資料 `threatCount === null` 不上色且標「無資料」,不當 0)+ 每天顯示「新增 N / 結案 M」與最高嚴重度色點;點日期切回清單並帶入當日篩選條件。
+  - **測試**:前端 `test/{incidentTimeline.test.ts,incidentTimeline.mount.test.ts}`(53 檔 / 428 通過);後端 `test/unit/incident.test.ts` 補 `retentionDays` 斷言(728/728 通過)。
+- **下一步**:
+  1. 請 Claude 審查 IR-3 MR。
+  2. IR-3 合併後,繼續 **IR-4**(各頁標記入口),並可平行進行 **RP-1**(每日統計後端)。
+
+## 2026-12-04:IR / RP IR-2(事件處理頁)待審查;IR-1 實機驗收 4/4 通過並合併
+
+- **IR-1 驗收與合併(2026-12-04)**:MR !225 複審(#1544)通過;需求方開發機執行 `npm run test:db-int` 對 `giganexus_gw_poc_test` **4/4 通過**,已合併至 `develop`(`0f95361`),結果已補記於 `docs/test-reports/2026-12-04-ir-1-incident-api.md`。
+- **已完成(IR-2)**:
+  - 權限與路由:`frontend/src/api/perms.ts`、`router.ts` 新增群組 `netops.group.ops`(事件與報告)與頁面 `/ops/incidents`(`netops.incident-page.read` / `netops.incident-page.write`)。
+  - API 與狀態:`frontend/src/api/incident.ts`、`composables/useIncidents.ts`、`mock/incident.ts`(支援 `MOCK=admin|viewer`)。
+  - 畫面與元件:`pages/ops/Incidents.vue`(4 張 KPI 卡、篩選列、分頁清單、檢視切換預留 IR-3)、`components/incident/{IncidentMiniTimeline,IncidentCreateModal,IncidentDetailDrawer}.vue`(建單、編輯、狀態轉換、結案 / 誤報 / 重開、409 版本衝突重載、過期證據連結灰掉、不可變處理時間軸)。
+  - 測試:`frontend/test/{incident.test.ts,incident.mount.test.ts}`。
+- **下一步**:
+  1. 請 Claude 審查 IR-2 MR。
+  2. IR-2 合併後,依序進行 **IR-3**(時間線甘特圖 / 日曆)或 **IR-4**(各頁標記入口),並可平行進行 **RP-1**(每日統計後端)。
+
+## 2026-12-04:IR / RP IR-1(事件單後端 API)待審查;DB-1 驗收通過
+
+- **企劃與規格**:`docs/INCIDENT-REPORT-PLAN.md`(§3.3–§3.8、§6 IR-1)、`docs/DATABASE.md`、`docs/API.md` §15。Gemini 實作、Claude 審查。
+- **DB-0 / DB-1 驗收紀錄(2026-12-04,需求方開發機)**:
+  - `npm run test:db-int` 對 `giganexus_gw_poc_test` **2/2 通過**(從零建表、baseline 冪等、`gw.*` 被拒、`incident_entry` / `incident_evidence` UPDATE / DELETE 被拒)。
+  - `npm run db:migrate` 對 `giganexus_gw_test` baseline 完成(只寫 `netops.__netops_migrations` 紀錄);正式庫 `giganexus_gw` 的 baseline 等 `develop` → `main` 前再以 `netops_prod_migrate` 執行。
+  - **M1 驗收通過**:測試區 IP 對照表頁「立即比對」正常(`mssql` 11.0.2 / `tedious` 18.6.2 連 SmartIT SQL Server 2019 TLS 正常)。
+  - **DB-0 實機修補紀錄**:DB-0 執行時正式庫 `giganexus_gw` 曾誤用測試帳號,已由需求方改為 `netops_prod_app` / `netops_prod_migrate` 並移除測試帳號;`giganexus_gw_poc_test` 當時漏建 schema 與使用者,已補上。
+  - **跨 repo 登記**:Gateway MR **!40**(`giga-api-gateway-bff` `docs/netops-schema-note` → `develop`)已開啟,於 `giga-api-gateway-bff/docs/DATABASE.md` 註明 schema `netops` 屬 NetOps。
+- **已完成(IR-1)**:
+  - `backend/src/infra/db/incidents.ts`(SQL Server 2012 具名查詢與交易、`UPDLOCK + HOLDLOCK` 並行取號、樂觀鎖 `ROWVERSION`、日曆無統計回 `null`)。
+  - `backend/src/modules/incident/{sources,service,routes}.ts`(PA / AD `IncidentSource` 白名單、AD 絕不存 `message` 全文、256 KB 上限 413、狀態機與 10 支 `/v1/incidents*` API,完整 `operationId`/`x-permission`/`x-gherkin`)。
+  - `backend/src/openapi.ts` 新增 `netops.incident.read` / `netops.incident.write`;`docs/API.md` §8、§15 更新;單元與整合測試(`incident.test.ts`、`incident.int.test.ts`)。
+- **下一步**:
+  1. 請 Claude 審查 IR-1 MR(與 Gateway MR !40)。
+  2. IR-1 合併後,可於開發機跑 `npm run test:db-int` 驗證 10 筆並行取號與實機 API 儲存層,並開始 **IR-2(事件處理頁)**(或與 **RP-1 每日統計** 平行)。
+
+## 2026-12-04:IR / RP DB-1(Drizzle 資料庫存取層與 baseline migration)待審查
+
+- **企劃與架構**:`docs/INCIDENT-REPORT-PLAN.md`(§3.6、§6 DB-1)、`docs/DATABASE.md`、`docs/ARCHITECTURE.md` D51。Gemini 實作、Claude 審查。
+- **已完成**:
+  - DB-0 已合併(!222),需求方已於三個資料庫執行 `01-netops-schema.sql`、`02-netops-tables.sql`,並於主機 2、3 寫入 `netops_db_password`。
+  - DB-1:新增 `backend/src/infra/db/`(Drizzle ORM `1.0.0-rc.4`、`schema.ts` 對齊 `02-netops-tables.sql`、`client.ts` 連線逾時 ≤ 5s / 斷線轉 424 `NETOPS_DB_UNAVAILABLE`、`sql2012-guard.ts`、`migrate.ts` 開發機手動執行不接 CI)、冪等 baseline migration(`20261204023759_init`,含 `netops_app_role` 存在檢查與 `DENY UPDATE, DELETE`)、`db:check-2012` 接進 CI `check:backend`、`docker-compose.yml` 接 `NETOPS_DB_*` 與 `netops_db_password`、單元與整合測試(`db.test.ts`、`db.int.test.ts`)與 `docs/DATABASE.md`。
+- **下一步**:
+  1. 請 Claude 審查 DB-1 MR(敏感變更:DB、部署、CI)。
+  2. MR 合併後,由需求方在開發機依 `docs/DATABASE.md` §0.3 對三個庫執行一次 `npm run db:migrate` 寫入 baseline 紀錄,並可對 `giganexus_gw_poc_test` 跑一次 `npm run test:db-int`。
+  3. 開始 IR-1(事件單後端 API)。
+
+## 2026-12-04:IR / RP DB-0(SQL Server schema 與帳號腳本)待審查與執行
+
+- **企劃與架構**:`docs/INCIDENT-REPORT-PLAN.md`(§3.6、§6 DB-0)、`docs/ARCHITECTURE.md` D51。Gemini 實作、Claude 審查。
+- **已完成(DB-0)**:新增 `deploy/db/01-netops-schema.sql`(SQL Server 2012 RTM 語法、冪等、sqlcmd 變數不寫密碼、測試庫 `netops_app` / `netops_migrate` 與正式庫 `netops_prod_app` / `netops_prod_migrate` 強制以 SID 隔離、既有 USER SID 核對、最小權限與對 `incident_entry` / `incident_evidence` 的條件式 `DENY UPDATE, DELETE`)與 `deploy/db/README.md`(需求方分區執行、備份查詢與負向驗證說明);已依 Claude 審查(`docs/reviews/2026-12-04-db-0-netops-schema.md`)完成 M1、S1 與建議 1–5 修正。
+- **下一步**:
+  1. 請 Claude 審查 DB-0 MR(敏感變更:資料庫與部署)。
+  2. MR 合併後,由需求方本人依 `deploy/db/README.md` 以 `sa` 在 `10.10.130.220` 對 `giganexus_gw_test`、`giganexus_gw_poc_test`、`giganexus_gw` 執行腳本,確認每日備份並回報完成。
+  3. 需求方回報完成後,開始 DB-1(Drizzle ORM、`infra/db/`、初始 migration 補下 `DENY UPDATE, DELETE`、CI 與 `test:int`)。
+
 ## 2026-12-03:AV 測試區驗收完成、準備上正式區
 
 **接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-12-03」接手」。上架清單 `docs/PROD-RELEASE-AV.md`;複驗紀錄 `docs/reviews/2026-12-03-av-reacceptance.md`。下面的舊段落是歷史紀錄,其中「下一步」已被本段取代。

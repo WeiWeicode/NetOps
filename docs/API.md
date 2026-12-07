@@ -1413,4 +1413,6 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | POST | `/api/netops/reports/{type}/{periodKey}/ai-draft` | `netops.report.ai-draft` | `netops.report.write` | 啟動 AI 擬定 R8 摘要背景工作(202 `{ jobId }`,經 `infra/llm` 僅送統計數字,完成後於 `/reports/jobs/{id}` 取 `{ draft }`;`x-audit-level: meta`) |
 | GET | `/api/netops/reports/jobs/{id}` | `netops.report.job-get` | `netops.report.write` | 查詢每日統計回補或 AI 擬稿工作狀態與結果(僅建立者本人可查,D6) |
 
+- **回補參數**:`POST .../rollups/backfill` body 為 `{ from?, to?, days?, force?, sources? }`。`from` / `to` 為 `YYYY-MM-DD`(`to` 最晚為昨天);沒給時用 `days`(預設 30,最多 90)。`force: true` 連已 `ok` 的日子一併重算(預設跳過);`sources` 為 `["pa"]`、`["ad"]` 或兩者(預設全部)。範圍會依各來源資料保留期縮短,不寫 0。要帶 `X-CSRF-Token`。
+- **報告缺漏欄位**:報告 `content.meta` 的 `missingDays` / `prevMissingDays` 為 PA 或 AD 任一缺每日統計(狀態非 `ok`)的日子;`missingBySource` / `prevMissingBySource` 為 `{ pa: string[], ad: string[] }`,各來源缺漏的日子(舊版已發布報告沒有這兩個欄位)。缺漏日不計為 0。
 - **錯誤代碼**:400 `NETOPS_REPORT_PERIOD_INVALID`、`VALIDATION_FAILED`;403 `NETOPS_JOB_OWNER_UNKNOWN`、`NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_REPORT_NOT_FOUND`;409 `NETOPS_REPORT_PUBLISHED`、`NETOPS_REPORT_VERSION_CONFLICT`、`NETOPS_AI_DISABLED`;424 `NETOPS_DB_UNAVAILABLE`。

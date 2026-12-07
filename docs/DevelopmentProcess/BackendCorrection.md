@@ -2,6 +2,19 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+
+## 2026-12-07 IR / RP 測試區驗收第二輪修正(B6、B8 後端部分):報告缺漏依來源判定、AD 彙總超過保留期記 failed
+- 工作項目:IR / RP 驗收修正(B6,NetOps !235,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:`backend/src/modules/report/composer.ts` PA / AD 各自判定缺漏,缺漏只讓對應來源的 KPI 與區塊顯示資料不足;`meta.missingDays` 為兩來源聯集,新增 `meta.missingBySource` / `prevMissingBySource`;缺值不以 0 補;AI 擬稿提示詞依來源列出缺漏日期。`service.ts` 只採用每日統計狀態為 `ok` 的日子。`sources.ts` AD 來源在 `ad_heat_1d` 最早格子晚於當天開始時丟錯,由排程記 `failed`(不寫 0)。
+- 檔案:`backend/src/modules/report/{composer,service,sources}.ts`、`backend/test/unit/{report,rollup}.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(752 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+
+## 2026-12-07 IR / RP 測試區驗收修正(B3):日曆未結案事件單的處理中只算到今天(台灣時間)
+- 工作項目:IR / RP 驗收修正(B3,NetOps !234,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:`backend/src/infra/db/incidents.ts` 日曆彙總中,未結案事件單的「處理中」天數截止於今天(台灣時間),今天以後的日子不再算處理中;新增 `backend/test/unit/incident-calendar.test.ts`。B5(`netops.report-page.manage` 綁定 `netops.report.write`)沒有程式修改,屬 Gateway 權限綁定,處理方式見 `docs/PROD-RELEASE-IR-RP.md` §3 步驟 6。
+- 檔案:`backend/src/infra/db/incidents.ts`、`backend/test/unit/incident-calendar.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(739 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+
 ## 2026-12-07 IR / RP 測試區驗收剩餘修正(N2):月報與季報趨勢圖 x 軸以本期長度為準
 - 工作項目:IR / RP 驗收修正(N2,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
 - 內容:`backend/src/modules/report/composer.ts` 的 `buildTrend` 改以本期天數(`curDays.length`)與本期週數(`c.length`)為 x 軸長度,上期依序對齊、超出本期長度的點捨去,修正 30 天月份(如 2026-11)對比 31 天上月時多出 `Day 31` 格的問題;於 `backend/test/unit/report.test.ts` 補上本期 30 天對上期 31 天、本期 31 天對上期 30 天與季報 13 週對 14 週的單元測試。

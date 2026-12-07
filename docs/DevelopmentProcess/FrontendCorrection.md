@@ -2,6 +2,23 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+
+## 2026-12-07 IR / RP 測試區驗收第二輪修正(B6、B7、B8、B10 前端部分):依來源缺資料提示、日曆版面、回補訊息、全域列印樣式
+- 工作項目:IR / RP 驗收修正(B6、B7、B8、B10,NetOps !235,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:
+  - B6:`api/report.ts` 新增依來源的缺漏提示(PA 缺幾天、AD 缺幾天),`Reports.vue` 頂端提示改用;`reportCharts.ts` 缺漏日為斷點。
+  - B7:`components/incident/timelineOption.ts` 日曆改 `calendar.orient: 'vertical'`(星期在上方、每週一列、格高依週數決定),`IncidentCalendarView.vue` 依週數設定高度;無統計時的說明文字移除內部代號。
+  - B8:`composables/useReports.ts` 回補範圍被資料保留期縮短時,訊息註明「已依資料保留期縮短(要求 N 天)」。
+  - B10:新增 `ui/print.ts`(`beforeprint` 切淺色主題、`afterprint` 還原並讓 `GEChart` 重新量尺寸)、`ui/charts/GEChart.vue` 配合,`ui/styles/base.css` 新增全域 `@media print`(`@page` A4 橫式邊界 10mm、隱藏側邊欄與頂端列、外殼去 padding、卡片去陰影與圓角、`break-inside: avoid`);審查後修正「列印後還原未設定的主題」「圓角只去卡片」。
+- 檔案:`frontend/src/{api/report.ts,composables/useReports.ts,pages/ops/Reports.vue,components/report/reportCharts.ts,components/incident/{timelineOption.ts,IncidentCalendarView.vue},ui/{print.ts,index.ts,charts/GEChart.vue},ui/styles/base.css}`、`frontend/test/{print.mount.test.ts,report.test.ts,report.mount.test.ts,incidentTimeline.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(57 檔 / 448 通過 / 0 失敗 / 0 略過)、`npm run build` 通過;列印預覽與日曆畫面未在本機瀏覽器實測,由測試區驗收確認,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+
+## 2026-12-07 IR / RP 測試區驗收修正(B1、B2、B4):日曆格內文字、戰情室標記按鈕、證據快照摘要
+- 工作項目:IR / RP 驗收修正(B1、B2、B4,NetOps !234,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:B1 `timelineOption.ts` 日曆格內文字改用 calendar `coordSys` 的格寬 / 格高,不再呼叫不存在的 `api.size`;B2 `pages/firewall/Live.vue` 「標記事件」按鈕改用頂列深色樣式;B4 `api/incident.ts`、`IncidentDetailDrawer.vue` 證據快照先顯示來源、時間範圍、查詢條件摘要,原始 JSON 收合。
+- 檔案:`frontend/src/{components/incident/{timelineOption.ts,IncidentDetailDrawer.vue},api/incident.ts,pages/firewall/Live.vue}`、`frontend/test/{incidentTimeline.test.ts,incident.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(56 檔 / 439 通過 / 0 失敗 / 0 略過)、`npm run build` 通過;畫面需在測試區重驗,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+
 ## 2026-12-07 IR / RP 測試區驗收第 5 輪修正(B11 / N6):R7 甘特圖點擊開單與季報 14 週 x 軸完整標籤
 - 工作項目:IR / RP 驗收修正(B11、N6,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md` §5–§7)
 - 內容:

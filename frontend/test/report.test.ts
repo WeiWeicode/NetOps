@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isDraftOverdue, kpiDeltaTone, reportMissingNotice, type ReportContent } from '@/api/report';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
-import { buildR4TopThreatsOption } from '@/components/report/reportCharts';
+import { buildR2TrendOption, buildR4TopThreatsOption } from '@/components/report/reportCharts';
 
 const TOKENS: ChartThemeTokens = {
   critical: '#e0483e',
@@ -45,6 +45,39 @@ describe('RP-3 管理報告工具函式', () => {
     const html = fmt({ dataIndex: 0 });
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;img');
+  });
+
+  it('N6:buildR2TrendOption 週粒度(季報 14 週)強制 axisLabel.interval === 0,日粒度維持自動間隔', () => {
+    const labels14 = Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 週`);
+    const weekOpt = buildR2TrendOption(
+      {
+        r2Trend: {
+          granularity: 'week',
+          labels: labels14,
+          current: Array(14).fill(100),
+          previous: Array(14).fill(80),
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    const weekX = weekOpt.xAxis as { data: string[]; axisLabel?: { interval?: number } };
+    expect(weekX.data).toHaveLength(14);
+    expect(weekX.data[13]).toBe('第 14 週');
+    expect(weekX.axisLabel?.interval).toBe(0);
+
+    const dayOpt = buildR2TrendOption(
+      {
+        r2Trend: {
+          granularity: 'day',
+          labels: ['11-01', '11-02'],
+          current: [10, 20],
+          previous: [5, 15],
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    const dayX = dayOpt.xAxis as { axisLabel?: { interval?: number } };
+    expect(dayX.axisLabel?.interval).toBeUndefined();
   });
 });
 

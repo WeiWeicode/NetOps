@@ -6,13 +6,18 @@ import { CATEGORY_LABELS, type IncidentCategory } from '@/api/incident';
 import type { ReportContent } from '@/api/report';
 import { escapeHtml, type ChartThemeTokens } from '@/components/incident/timelineOption';
 
-/** R2:威脅趨勢(本期 vs 上一期雙折線) */
+/** R2:威脅趨勢(本期 vs 上一期雙折線;N6:季報週粒度每週皆顯示標籤,避免末週漏標) */
 export function buildR2TrendOption(content: ReportContent, tokens: ChartThemeTokens): Record<string, unknown> {
+  const isWeek = content.r2Trend.granularity === 'week';
   return {
     tooltip: { trigger: 'axis' },
     legend: { top: 4, data: ['本期', '上一期'] },
-    grid: { top: 36, right: 16, bottom: 28, left: 48 },
-    xAxis: { type: 'category', data: content.r2Trend.labels },
+    grid: { top: 36, right: 16, bottom: isWeek ? 38 : 28, left: 48 },
+    xAxis: {
+      type: 'category',
+      data: content.r2Trend.labels,
+      ...(isWeek ? { axisLabel: { interval: 0, fontSize: 11, rotate: 30 } } : {}),
+    },
     yAxis: { type: 'value' },
     series: [
       { name: '本期', type: 'line', smooth: true, connectNulls: false, data: content.r2Trend.current, itemStyle: { color: tokens.primary }, lineStyle: { width: 2.5 } },

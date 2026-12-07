@@ -63,7 +63,11 @@ export function installPrintMode(): void {
   // Chrome 在套用列印版面時才觸發 print media 變化;此時重新量尺寸才會拿到 A4 的寬度
   const mq = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
   mq?.addEventListener?.('change', (e) => {
-    if (e.matches) enterPrint();
-    notify();
+    if (e.matches) {
+      enterPrint();
+      notify();
+    } else {
+      leavePrint();
+    }
   });
 }

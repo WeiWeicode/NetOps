@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { enterPrint, isPrinting, leavePrint, onPrintChange } from '@/ui/print';
+import { enterPrint, installPrintMode, isPrinting, leavePrint, onPrintChange } from '@/ui/print';
 
 describe('列印模式(B10)', () => {
   afterEach(() => leavePrint());
@@ -44,5 +44,38 @@ describe('列印模式(B10)', () => {
     leavePrint();
     expect(d.dataset.theme).toBeUndefined();
     expect(d.dataset.style).toBeUndefined();
+  });
+
+  it('N3:暗色主題下觸發瀏覽器 beforeprint / afterprint(例如 Ctrl+P)也會切換並還原', () => {
+    installPrintMode();
+    const d = document.documentElement;
+    d.dataset.theme = 'dark';
+    d.dataset.style = 'glass';
+
+    window.dispatchEvent(new Event('beforeprint'));
+    expect(isPrinting()).toBe(true);
+    expect(d.dataset.theme).toBe('light');
+    expect(d.dataset.style).toBe('flat');
+
+    window.dispatchEvent(new Event('afterprint'));
+    expect(isPrinting()).toBe(false);
+    expect(d.dataset.theme).toBe('dark');
+    expect(d.dataset.style).toBe('glass');
+  });
+
+  it('N3:base.css 的 @media print 在暗色屬性下仍強制覆寫文字與面板 token 為深色字/白底', async () => {
+    const fsMod = 'node:fs/promises';
+    const { readFile } = (await import(/* @vite-ignore */ fsMod)) as {
+      readFile: (p: string, enc: string) => Promise<string>;
+    };
+    const baseCss = await readFile('src/ui/styles/base.css', 'utf8');
+    const printIdx = baseCss.indexOf('@media print');
+    expect(printIdx).toBeGreaterThan(-1);
+    const printBlock = baseCss.slice(printIdx);
+    expect(printBlock).toContain(":root[data-theme='dark']");
+    expect(printBlock).toContain('--text: #0b2233');
+    expect(printBlock).toContain('--text-2: #475d6e');
+    expect(printBlock).toContain('--text-3: #566b7c');
+    expect(printBlock).toContain('--glass: #ffffff');
   });
 });

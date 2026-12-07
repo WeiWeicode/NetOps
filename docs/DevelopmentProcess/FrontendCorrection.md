@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-07 IR / RP 測試區驗收剩餘修正(N3 / N4 / N5):暗色主題列印文字色保護、安全事件頁網址期間參數與併入既有事件單測試
+- 工作項目:IR / RP 驗收修正(N3–N5,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:
+  - N3:`frontend/src/ui/styles/base.css` 於 `@media print` 針對 `:root` / `:root[data-theme='dark']` / `:root[data-theme='dark'][data-style='flat']` 強制覆寫 `--text`、`--text-2`、`--text-3`、語意色與面板邊框 token 為淺色主題深色字,避免任何未觸發 `beforeprint` 的列印路徑出現白底淺色字;`frontend/src/ui/print.ts` 在 `matchMedia('print')` 離開時亦呼叫 `leavePrint()` 還原主題;於 `frontend/test/print.mount.test.ts` 補上 `beforeprint` / `afterprint` 與 `@media print` token 斷言。
+  - N4:`frontend/src/pages/firewall/Events.vue` 載入時讀取 `route.query.from` / `to`,驗證為合法日期且落在 `current.days` 範圍內即套用(不合法則退回預設最新一天),使用者切換期間時以 `router.replace` 同步寫回網址,並於「標記為事件」證據連結一併帶上 `from` / `to`。
+  - N5:新增 `frontend/test/paEventsRangeAndMark.mount.test.ts`,涵蓋 N4 合法 / 非法網址期間與期間同步,以及從安全事件頁點「標記為事件」後 mock `open-by-key` 回傳 `INC-2026-0004`、`MarkDialog` 列出「併入既有事件單」清單並送出 `addEvidence` 的完整元件測試。
+- 檔案:`frontend/src/ui/styles/base.css`、`frontend/src/ui/print.ts`、`frontend/src/pages/firewall/Events.vue`、`frontend/test/print.mount.test.ts`、`frontend/test/paEventsRangeAndMark.mount.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(58 檔 / 454 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
+
 ## 2026-12-04 管理報告 RP-3:管理報告頁(R1–R8、精簡甘特圖、AI 擬稿、每日統計回補與 A4 橫式列印)
 - 工作項目:RP-3(`docs/INCIDENT-REPORT-PLAN.md` §4.3、§4.5、§4.8、§6)
 - 內容:`api/perms.ts`、`router.ts` 新增 `/ops/reports`(`netops.report-page.read` / `netops.report-page.manage`);新增 `api/report.ts`、`composables/useReports.ts`、`mock/report.ts`、`components/report/reportCharts.ts`、`pages/ops/Reports.vue`(週 / 月 / 季報切換、R8 重點摘要與 AI 擬稿、R1 語意色指標卡與「資料不足」、R2–R7 ECharts 圖表與 R7 精簡甘特圖、草稿逾 3 工作天提醒、每日統計狀態 / 回補對話框、`@media print` A4 橫式淺色列印樣式);新增 `test/{report.test.ts,report.mount.test.ts}`。

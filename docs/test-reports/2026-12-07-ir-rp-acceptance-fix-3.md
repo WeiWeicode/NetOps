@@ -2,7 +2,7 @@
 
 ## 1. 環境
 
-- 分支：`fix/ir-rp-acceptance-3`（基底：`origin/develop` `3ebd3a1`）
+- 分支：`fix/ir-rp-acceptance-3`（基底：`origin/develop` `3ebd3a1`；程式碼 commit：`b848c99`、`6b0da0d`、`7550a3a`）
 - 部署區：本機開發環境（未寫入測試區）
 - 執行指令：
   - 後端（`backend/`）：`npm run typecheck`、`npm test`、`npm run build`

@@ -88,7 +88,10 @@ export interface RollupStatusSummary {
   sources: string[];
   coverage: { from: string | null; to: string | null };
   okCount: number;
+  failedCount?: number;
+  nodataCount?: number;
   failedDays: { day: string; source: string; error: string | null; computedAt: string }[];
+  nodataDays?: { day: string; source: string; reason: string | null; computedAt: string }[];
   missingDays: string[];
   lastError: { day: string; source: string; error: string | null; computedAt: string } | null;
 }
@@ -165,4 +168,170 @@ export function reportMissingNotice(meta: ReportContent['meta']): string | null 
   if (by.pa.length) parts.push(`${SOURCE_NOTICE_LABEL.pa}缺 ${by.pa.length} 天（${fmt(by.pa)}），PA 類指標、威脅趨勢、嚴重度與 Top 5 標示「資料不足」`);
   if (by.ad.length) parts.push(`${SOURCE_NOTICE_LABEL.ad} 缺 ${by.ad.length} 天（${fmt(by.ad)}），AD 類指標與 AD 安全區塊標示「資料不足」`);
   return `本期缺少每日統計資料：${parts.join('；')}。缺漏不計為 0。`;
+}
+
+// ---------- P1 / P2:管理報告期間工具(與 backend/src/modules/report/period.ts 規則一致) ----------
+const TAIPEI_OFFSET_MS = 8 * 3_600_000;
+
+function fmtUtcYmd(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** ISO 週序(週一起算):回傳該 ISO 週的週一 UTC 日期 */
+export function isoWeekMonday(isoYear: number, isoWeek: number): Date {
+  const jan4 = new Date(Date.UTC(isoYear, 0, 4));
+  const jan4Dow = (jan4.getUTCDay() + 6) % 7; // 0 = 週一
+  const week1MondayMs = jan4.getTime() - jan4Dow * 86_400_000;
+  return new Date(week1MondayMs + (isoWeek - 1) * 7 * 86_400_000);
+}
+
+/** 將 UTC 日期轉成 ISO 週鍵 YYYY-Www */
+export function dateToIsoWeekKey(d: Date): string {
+  const dt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dow = (dt.getUTCDay() + 6) % 7;
+  dt.setUTCDate(dt.getUTCDate() - dow + 3); // 該週週四決定 ISO 年份
+  const isoYear = dt.getUTCFullYear();
+  const jan4 = new Date(Date.UTC(isoYear, 0, 4));
+  const jan4Dow = (jan4.getUTCDay() + 6) % 7;
+  const week1Thu = jan4.getTime() - jan4Dow * 86_400_000 + 3 * 86_400_000;
+  const weekNo = 1 + Math.round((dt.getTime() - week1Thu) / (7 * 86_400_000));
+  return `${isoYear}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function isoWeeksInYear(isoYear: number): number {
+  const dec28 = new Date(Date.UTC(isoYear, 11, 28));
+  return Number(dateToIsoWeekKey(dec28).slice(6));
+}
+
+/** 計算 periodKey 的起迄日期 YYYY-MM-DD(格式不合法回 null) */
+export function periodDateRange(type: ReportType, periodKey: string): { fromDay: string; toDay: string } | null {
+  if (type === 'weekly') {
+    const m = /^(\d{4})-W(0[1-9]|[1-4]\d|5[0-3])$/.exec(periodKey);
+    if (!m) return null;
+    const year = Number(m[1]);
+    const week = Number(m[2]);
+    if (week > isoWeeksInYear(year)) return null;
+    const mon = isoWeekMonday(year, week);
+    const sun = new Date(mon.getTime() + 6 * 86_400_000);
+    return { fromDay: fmtUtcYmd(mon), toDay: fmtUtcYmd(sun) };
+  }
+  if (type === 'monthly') {
+    const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(periodKey);
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    return { fromDay: fmtUtcYmd(new Date(Date.UTC(y, mo - 1, 1))), toDay: fmtUtcYmd(new Date(Date.UTC(y, mo, 0))) };
+  }
+  const m = /^(\d{4})-Q([1-4])$/.exec(periodKey);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const q = Number(m[2]);
+  const startMo = (q - 1) * 3;
+  return { fromDay: fmtUtcYmd(new Date(Date.UTC(y, startMo, 1))), toDay: fmtUtcYmd(new Date(Date.UTC(y, startMo + 3, 0))) };
+}
+
+/** P2:報告抬頭期間文字(例 2026-W45（2026-11-02 ~ 2026-11-08）;舊報告無日期時僅顯示代碼) */
+export function formatMetaPeriod(periodKey: string, fromDay?: string | null, toDay?: string | null): string {
+  return fromDay && toDay ? `${periodKey}（${fromDay} ~ ${toDay}）` : periodKey;
+}
+
+/** P1:下拉選項文字(週報與季報附 MM-DD ~ MM-DD,月報顯示 YYYY-MM;已有報告時加註狀態) */
+export function formatPeriodOptionLabel(type: ReportType, periodKey: string, status?: ReportStatus): string {
+  const bounds = periodDateRange(type, periodKey);
+  const base =
+    bounds && type !== 'monthly'
+      ? `${periodKey}（${bounds.fromDay.slice(5)} ~ ${bounds.toDay.slice(5)}）`
+      : periodKey;
+  if (!status) return base;
+  return `${base} · ${status === 'draft' ? '草稿' : '已發布'}`;
+}
+
+/** P1:產生最近已結束的期間清單(週報 12 週、月報 12 月、季報 4 季,不含尚未結束期間) */
+export function recentCompletedPeriods(
+  type: ReportType,
+  now = new Date(),
+): { periodKey: string; fromDay: string; toDay: string }[] {
+  const taipei = new Date(now.getTime() + TAIPEI_OFFSET_MS);
+  const taipeiToday = fmtUtcYmd(taipei);
+  const y = taipei.getUTCFullYear();
+  const m = taipei.getUTCMonth();
+  const d = taipei.getUTCDate();
+  const out: { periodKey: string; fromDay: string; toDay: string }[] = [];
+
+  if (type === 'weekly') {
+    const todayUtc = new Date(Date.UTC(y, m, d));
+    const dow = (todayUtc.getUTCDay() + 6) % 7;
+    // 上一週週一(必已結束:上週週日 < taipeiToday)
+    const lastCompletedMonMs = todayUtc.getTime() - (dow + 7) * 86_400_000;
+    for (let i = 0; i < 12; i++) {
+      const mon = new Date(lastCompletedMonMs - i * 7 * 86_400_000);
+      const sun = new Date(mon.getTime() + 6 * 86_400_000);
+      const fromDay = fmtUtcYmd(mon);
+      const toDay = fmtUtcYmd(sun);
+      if (toDay < taipeiToday) {
+        out.push({ periodKey: dateToIsoWeekKey(mon), fromDay, toDay });
+      }
+    }
+    return out;
+  }
+
+  if (type === 'monthly') {
+    for (let i = 1; i <= 12; i++) {
+      const first = new Date(Date.UTC(y, m - i, 1));
+      const last = new Date(Date.UTC(y, m - i + 1, 0));
+      const periodKey = `${first.getUTCFullYear()}-${String(first.getUTCMonth() + 1).padStart(2, '0')}`;
+      const fromDay = fmtUtcYmd(first);
+      const toDay = fmtUtcYmd(last);
+      if (toDay < taipeiToday) out.push({ periodKey, fromDay, toDay });
+    }
+    return out;
+  }
+
+  const curQ = Math.floor(m / 3) + 1;
+  let qY = y;
+  let qN = curQ;
+  for (let i = 0; i < 4; i++) {
+    qN -= 1;
+    if (qN < 1) {
+      qN = 4;
+      qY -= 1;
+    }
+    const startMo = (qN - 1) * 3;
+    const first = new Date(Date.UTC(qY, startMo, 1));
+    const last = new Date(Date.UTC(qY, startMo + 3, 0));
+    const fromDay = fmtUtcYmd(first);
+    const toDay = fmtUtcYmd(last);
+    if (toDay < taipeiToday) out.push({ periodKey: `${qY}-Q${qN}`, fromDay, toDay });
+  }
+  return out;
+}
+
+/** P1:合併既有報告/草稿與最近已結束期間(去重、依最新在前排序,排除尚未結束期間) */
+export function buildRegenPeriodOptions(
+  type: ReportType,
+  existing: ReportSummaryItem[],
+  now = new Date(),
+): { value: string; label: string }[] {
+  const taipeiToday = fmtUtcYmd(new Date(now.getTime() + TAIPEI_OFFSET_MS));
+  const statusByKey = new Map<string, ReportStatus>();
+  for (const item of existing) {
+    if (item.type === type) statusByKey.set(item.periodKey, item.status);
+  }
+  const seen = new Map<string, string>(); // periodKey -> fromDay(排序用)
+  for (const p of recentCompletedPeriods(type, now)) {
+    seen.set(p.periodKey, p.fromDay);
+  }
+  for (const item of existing) {
+    if (item.type !== type || seen.has(item.periodKey)) continue;
+    const bounds = periodDateRange(type, item.periodKey);
+    if (bounds && bounds.toDay < taipeiToday) {
+      seen.set(item.periodKey, bounds.fromDay);
+    }
+  }
+  return [...seen.entries()]
+    .sort((a, b) => b[1].localeCompare(a[1]))
+    .map(([periodKey]) => ({
+      value: periodKey,
+      label: formatPeriodOptionLabel(type, periodKey, statusByKey.get(periodKey)),
+    }));
 }

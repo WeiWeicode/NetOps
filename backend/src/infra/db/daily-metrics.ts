@@ -22,11 +22,13 @@ export interface DailyTopRow {
   extra: string | null;
 }
 
+export type DailyRollupStatus = 'ok' | 'failed' | 'nodata';
+
 export interface DailyRollupStatusRow {
   day: string;
   source: string;
   rollupVersion: number;
-  status: 'ok' | 'failed';
+  status: DailyRollupStatus;
   error: string | null;
   computedAt: string;
 }
@@ -39,8 +41,10 @@ export interface DailyRollupPayload {
 export interface DailyMetricStore {
   /** 同一交易內先刪該天該來源再寫入(冪等)並更新 daily_rollup_status 為 ok */
   replaceDay(day: string, source: string, rollupVersion: number, payload: DailyRollupPayload, computedAt: Date): Promise<void>;
-  /** 記錄某天某來源計算失敗 */
+  /** 記錄某天某來源計算失敗(真正錯誤:查詢失敗、逾時、連線錯誤) */
   recordFailure(day: string, source: string, rollupVersion: number, error: string, computedAt: Date): Promise<void>;
+  /** 記錄某天某來源無資料(P3:超過保留期或早於來源最早資料,不列 failed、不重試) */
+  recordNoData(day: string, source: string, rollupVersion: number, reason: string, computedAt: Date): Promise<void>;
   /** 讀取期間內指標 */
   readMetrics(fromDay: string, toDay: string, source?: string): Promise<DailyMetricRow[]>;
   /** 讀取期間內排行 */
@@ -156,6 +160,25 @@ export function createDailyMetricDbStore(client: NetOpsDbClient): DailyMetricSto
       });
     },
 
+    async recordNoData(day, source, rollupVersion, reason, computedAt) {
+      await runTx(async (tx) => {
+        const up = new sql.Request(tx);
+        up.input('day', sql.Date, day);
+        up.input('source', sql.VarChar(20), source);
+        up.input('ver', sql.Int, rollupVersion);
+        up.input('err', sql.NVarChar(500), reason.slice(0, 500));
+        up.input('at', sql.DateTime2(3), computedAt);
+        await up.query(`
+          UPDATE netops.daily_rollup_status
+             SET rollup_version = @ver, status = 'nodata', error = @err, computed_at = @at
+           WHERE day = @day AND source = @source;
+          IF @@ROWCOUNT = 0
+            INSERT INTO netops.daily_rollup_status (day, source, rollup_version, status, error, computed_at)
+            VALUES (@day, @source, @ver, 'nodata', @err, @at);
+        `);
+      });
+    },
+
     async readMetrics(fromDay, toDay, source) {
       return client.withDb(async (_db, pool) => {
         const req = pool.request();
@@ -232,7 +255,7 @@ export function createDailyMetricDbStore(client: NetOpsDbClient): DailyMetricSto
           day: fmtDay(r.day),
           source: r.source,
           rollupVersion: Number(r.rollup_version),
-          status: r.status === 'ok' ? 'ok' : 'failed',
+          status: r.status === 'ok' ? 'ok' : r.status === 'nodata' ? 'nodata' : 'failed',
           error: r.error ?? null,
           computedAt: toIso(r.computed_at),
         }));

@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { isDraftOverdue, kpiDeltaTone, reportMissingNotice, type ReportContent } from '@/api/report';
+import {
+  buildRegenPeriodOptions,
+  formatMetaPeriod,
+  formatPeriodOptionLabel,
+  isDraftOverdue,
+  kpiDeltaTone,
+  periodDateRange,
+  recentCompletedPeriods,
+  reportMissingNotice,
+  type ReportContent,
+  type ReportSummaryItem,
+} from '@/api/report';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
 import { buildR2TrendOption, buildR4TopThreatsOption } from '@/components/report/reportCharts';
 
@@ -129,5 +140,55 @@ describe('reportMissingNotice:依來源說明缺資料(B6)', () => {
     const many = reportMissingNotice({ ...baseMeta, missingDays: days, missingBySource: { pa: [], ad: days } })!;
     expect(many).toContain('2026-11-05 等 7 天');
     expect(many).not.toContain('2026-11-06');
+  });
+});
+
+describe('P1 / P2 管理報告期間下拉與日期範圍格式', () => {
+  it('P1:跨年 ISO 週(2026-W53 / 2027-W01)與閏年 2 月(2028-02 / 2027-02)日期計算與後端一致', () => {
+    expect(periodDateRange('weekly', '2026-W53')).toEqual({ fromDay: '2026-12-28', toDay: '2027-01-03' });
+    expect(periodDateRange('weekly', '2027-W01')).toEqual({ fromDay: '2027-01-04', toDay: '2027-01-10' });
+    expect(periodDateRange('weekly', '2027-W53')).toBeNull();
+    expect(periodDateRange('monthly', '2028-02')).toEqual({ fromDay: '2028-02-01', toDay: '2028-02-29' });
+    expect(periodDateRange('monthly', '2027-02')).toEqual({ fromDay: '2027-02-01', toDay: '2027-02-28' });
+    expect(periodDateRange('quarterly', '2026-Q3')).toEqual({ fromDay: '2026-07-01', toDay: '2026-09-30' });
+
+    // 2027-01-03(台灣時間)當天 2026-W53 尚未結束 → 最新已結束為 2026-W52
+    const onJan3 = recentCompletedPeriods('weekly', new Date('2027-01-03T04:00:00Z'));
+    expect(onJan3).toHaveLength(12);
+    expect(onJan3[0]?.periodKey).toBe('2026-W52');
+
+    // 2027-01-04(台灣時間)2026-W53 已結束 → 最新已結束為 2026-W53
+    const onJan4 = recentCompletedPeriods('weekly', new Date('2027-01-04T04:00:00Z'));
+    expect(onJan4[0]?.periodKey).toBe('2026-W53');
+
+    // 月報 12 筆、季報 4 筆,不含未結束期間
+    const months = recentCompletedPeriods('monthly', new Date('2028-03-01T04:00:00Z'));
+    expect(months).toHaveLength(12);
+    expect(months[0]).toEqual({ periodKey: '2028-02', fromDay: '2028-02-01', toDay: '2028-02-29' });
+
+    const quarters = recentCompletedPeriods('quarterly', new Date('2026-12-07T04:00:00Z'));
+    expect(quarters).toHaveLength(4);
+    expect(quarters.map((q) => q.periodKey)).toEqual(['2026-Q3', '2026-Q2', '2026-Q1', '2025-Q4']);
+  });
+
+  it('P1:buildRegenPeriodOptions 合併既有報告並附日期範圍與狀態', () => {
+    expect(formatPeriodOptionLabel('weekly', '2026-W46')).toBe('2026-W46（11-09 ~ 11-15）');
+    expect(formatPeriodOptionLabel('monthly', '2026-11')).toBe('2026-11');
+    expect(formatPeriodOptionLabel('quarterly', '2026-Q3')).toBe('2026-Q3（07-01 ~ 09-30）');
+
+    const existing: ReportSummaryItem[] = [
+      { type: 'weekly', periodKey: '2026-W49', status: 'draft', missingDays: [], generatedAt: '2026-12-07T00:00:00Z', publishedAt: null, publishedBy: null, version: '1' },
+      { type: 'weekly', periodKey: '2026-W20', status: 'published', missingDays: [], generatedAt: '2026-05-18T00:00:00Z', publishedAt: '2026-05-18T01:00:00Z', publishedBy: null, version: '1' },
+    ];
+    const opts = buildRegenPeriodOptions('weekly', existing, new Date('2026-12-07T04:00:00Z'));
+    expect(opts).toHaveLength(13); // 12 週 + 較早的 2026-W20
+    expect(opts[0]).toEqual({ value: '2026-W49', label: '2026-W49（11-30 ~ 12-06） · 草稿' });
+    expect(opts.at(-1)?.value).toBe('2026-W20');
+    expect(opts.at(-1)?.label).toContain('已發布');
+  });
+
+  it('P2:formatMetaPeriod 顯示週期與日期範圍,舊報告無日期時僅顯示週期代碼', () => {
+    expect(formatMetaPeriod('2026-W45', '2026-11-02', '2026-11-08')).toBe('2026-W45（2026-11-02 ~ 2026-11-08）');
+    expect(formatMetaPeriod('2026-W45', undefined, undefined)).toBe('2026-W45');
   });
 });

@@ -39,6 +39,7 @@ const apiMocks = vi.hoisted(() => ({
   aiDraft: vi.fn(),
   getJob: vi.fn(),
   publish: vi.fn(),
+  rollupStatus: vi.fn(),
   rollupBackfill: vi.fn(),
 }));
 
@@ -55,6 +56,7 @@ vi.mock('@/api/report', async (orig) => {
       aiDraft: apiMocks.aiDraft,
       getJob: apiMocks.getJob,
       publish: apiMocks.publish,
+      rollupStatus: apiMocks.rollupStatus,
       rollupBackfill: apiMocks.rollupBackfill,
     },
   };
@@ -146,6 +148,8 @@ describe('RP-3 管理報告頁(Reports.vue)', () => {
     expect(apiMocks.list).not.toHaveBeenCalled();
 
     expect(w.text()).toContain('2026-W48');
+    expect(w.text()).toContain('統計期間：2026-W48（2026-11-23 ~ 2026-11-29）');
+    expect(w.text()).toContain('對照前期：2026-W47（2026-11-16 ~ 2026-11-22）');
     expect(w.text()).toContain('資料不足');
     expect(w.text()).toContain('AI 擬稿');
     expect(w.text()).toContain('發布報告');
@@ -214,6 +218,39 @@ describe('RP-3 管理報告頁(Reports.vue)', () => {
     gantt.vm.$emit('pick', { chart: 'rp-r7-gantt', data: { incidentId: 'INC-2026-0003' } });
     await flushPromises();
     expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it('P1 / P3:產生草稿改用下拉選單(無手打輸入框),每日統計狀態區分已完成 / 無資料 / 失敗且無資料不顯示錯誤警示', async () => {
+    apiMocks.rollupStatus.mockResolvedValue({
+      sources: ['pa', 'ad'],
+      coverage: { from: '2026-11-07', to: '2026-12-06' },
+      okCount: 43,
+      nodataCount: 17,
+      failedCount: 0,
+      failedDays: [],
+      nodataDays: [{ day: '2026-11-23', source: 'ad', reason: 'AD 最早 2026-11-24', computedAt: '2026-12-07T00:00:00Z' }],
+      missingDays: ['2026-11-23'],
+      lastError: null,
+    });
+
+    const w = mount(Reports, { global: { plugins: [ui], stubs: { GEChart: GEChartStub } }, attachTo: document.body });
+    await flushPromises();
+
+    // P1:頂部工具列不再有手打輸入框
+    expect(w.find('.rp-toolbar input').exists()).toBe(false);
+
+    // P3:開啟每日統計狀態對話框
+    const statusBtn = w.findAll('button').find((b) => b.text().includes('每日統計狀態'))!;
+    await statusBtn.trigger('click');
+    await flushPromises();
+
+    const bodyText = document.body.textContent ?? '';
+    expect(bodyText).toContain('已完成 43 筆');
+    expect(bodyText).toContain('無資料 17 筆');
+    expect(bodyText).toContain('失敗 0 筆');
+    expect(bodyText).not.toContain('最後錯誤');
+    w.unmount();
+    document.body.innerHTML = '';
   });
 });
 

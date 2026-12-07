@@ -114,6 +114,18 @@ function sumComplete(dayMap: Map<string, Map<string, number>>, days: string[], m
   return sumMetric(dayMap, days, metric);
 }
 
+const IPV4_RANGE_OR_CIDR_RE = /^\d{1,3}(?:\.\d{1,3}){1,3}(?:\s*-\s*\d{1,3}(?:\.\d{1,3}){0,3}|\/\d{1,2})?$/;
+const IPV6_RANGE_OR_CIDR_RE = /^[0-9a-f:]+(?:\s*-\s*[0-9a-f:]+|\/\d{1,3})?$/i;
+
+/** P4:排除 PA srcloc 對私有/保留位址填入的 IP 範圍(RFC1918、loopback、link-local、CGNAT、CIDR、IPv6) */
+export function isIpRangeCountry(label: string): boolean {
+  const s = label.trim();
+  if (!s) return true;
+  if (IPV4_RANGE_OR_CIDR_RE.test(s)) return true;
+  if (s.includes(':') && IPV6_RANGE_OR_CIDR_RE.test(s)) return true;
+  return false;
+}
+
 function aggregateTop(rows: DailyTopRow[], dimension: string): Map<string, { value: number; extra: string | null }> {
   const map = new Map<string, { value: number; extra: string | null }>();
   for (const r of rows) {
@@ -262,12 +274,13 @@ export function composeReportContent(input: {
       };
     });
 
-  // R5 Top 5 外部來源國家
+  // R5 Top 5 外部來源國家(P4:排除私有/保留網段 IP 範圍後再取 Top 5)
   const curCountryMap = paInsufficient ? new Map<string, { value: number; extra: string | null }>() : aggregateTop(curTops, TOP_DIMENSIONS.srcCountry);
   const prevCountryMap = aggregateTop(prevTops, TOP_DIMENSIONS.srcCountry);
   // 前期 PA 有缺漏時不和前期比較(同 R4)
   const hasPrevCountry = prevPaMissing.length === 0;
   const r5TopCountries = [...curCountryMap.entries()]
+    .filter(([country]) => !isIpRangeCountry(country))
     .sort((a, b) => b[1].value - a[1].value)
     .slice(0, 5)
     .map(([country, info]) => {

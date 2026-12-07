@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-07 IR / RP 正式區上線後改善(P1 / P2 / P3):管理報告週期下拉選單、對照前期日期範圍與每日統計無資料中性顯示
+- 工作項目:IR / RP 正式區上線後改善(P1–P3,`docs/test-reports/2026-12-07-ir-rp-prod-verify.md` §4、§6)
+- 內容:
+  - P1:`frontend/src/api/report.ts` 新增 ISO 週/月/季期間與已結束期間清單函式(`periodDateRange`、`recentCompletedPeriods`、`buildRegenPeriodOptions`、`formatPeriodOptionLabel`,與後端 `period.ts` 規則一致);`Reports.vue` 將產生草稿週期輸入框改為 `GSelect` 下拉選單(含既有報告/草稿與近 12 週/12 月/4 季已結束期間,不含未結束期間,週/季報附日期範圍)。
+  - P2:`frontend/src/api/report.ts` 新增 `formatMetaPeriod`,`Reports.vue` 抬頭「統計期間」與「對照前期」統一顯示 `週期代碼（YYYY-MM-DD ~ YYYY-MM-DD）`,舊報告無日期時僅顯示週期代碼不報錯。
+  - P3:`frontend/src/api/report.ts` 補上 `RollupStatusSummary` 的 `failedCount`、`nodataCount`、`nodataDays`;`Reports.vue` 每日統計狀態對話框分開顯示「已完成」「無資料(中性色)」「失敗」,無資料不以錯誤警示呈現。
+- 檔案:`frontend/src/api/report.ts`、`frontend/src/pages/ops/Reports.vue`、`frontend/test/{report.test.ts,report.mount.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-prod-polish.md`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`(58 檔 / 464 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-prod-polish.md`
+
 
 ## 2026-12-07 IR / RP 測試區驗收第二輪修正(B6、B7、B8、B10 前端部分):依來源缺資料提示、日曆版面、回補訊息、全域列印樣式
 - 工作項目:IR / RP 驗收修正(B6、B7、B8、B10,NetOps !235,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)

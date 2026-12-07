@@ -20,7 +20,7 @@ import type { HeatReader } from '../../src/infra/clickhouse/heat.js';
 import type { DailyMetricRow, DailyMetricStore, DailyRollupStatusRow, DailyTopRow } from '../../src/infra/db/daily-metrics.js';
 import { JobRunner } from '../../src/infra/jobs/index.js';
 import { createDailyRollupService } from '../../src/modules/report/rollup.js';
-import { AD_METRICS, createAdReportSource, createPaReportSource, PA_METRICS, TOP_DIMENSIONS } from '../../src/modules/report/sources.js';
+import { AD_METRICS, createAdReportSource, createPaReportSource, PA_METRICS, RollupNoDataError, TOP_DIMENSIONS } from '../../src/modules/report/sources.js';
 
 function createMemoryDailyStore(): DailyMetricStore {
   const metrics = new Map<string, DailyMetricRow>();
@@ -48,6 +48,9 @@ function createMemoryDailyStore(): DailyMetricStore {
     },
     async recordFailure(day, source, rollupVersion, error, computedAt) {
       statuses.set(`${day}|${source}`, { day, source, rollupVersion, status: 'failed', error, computedAt: computedAt.toISOString() });
+    },
+    async recordNoData(day, source, rollupVersion, reason, computedAt) {
+      statuses.set(`${day}|${source}`, { day, source, rollupVersion, status: 'nodata', error: reason, computedAt: computedAt.toISOString() });
     },
     async readMetrics(fromDay, toDay, source) {
       return [...metrics.values()].filter((r) => r.day >= fromDay && r.day <= toDay && (!source || r.source === source));
@@ -172,10 +175,11 @@ describe('RP-1 每日統計計算與續跑回補', () => {
     assert.deepEqual(st2.missingDays, []);
   });
 
-  it('!230 M1:超過各來源原始資料保留期(TTL - 1 天)不寫 0、直接記 failed', async () => {
+  it('!230 M1 / P3:超過保留期或早於來源最早資料記為 nodata(不寫 0、不列 failed、不重試),查詢錯誤才記 failed', async () => {
     const store = createMemoryDailyStore();
     let paCalls = 0;
     let adCalls = 0;
+    let errCalls = 0;
     // 今天 2026-12-04:PA 保留 3 天(最早 2026-12-02)、AD 保留 14 天(最早 2026-11-21)
     const svc = createDailyRollupService({
       store,
@@ -196,22 +200,53 @@ describe('RP-1 每日統計計算與續跑回補', () => {
           code: 'ad',
           label: 'AD',
           retentionDays: 14,
-          async rollupDay() {
+          async rollupDay(day) {
             adCalls++;
+            if (day === '2026-11-22') throw new RollupNoDataError('AD 最早 2026-11-24,尚無資料');
+            if (day === '2026-12-02') {
+              errCalls++;
+              throw new Error('ClickHouse timeout');
+            }
             return { metrics: { auth_fail: 5 }, tops: {} };
           },
         },
       ],
     });
 
-    // 2026-12-01:PA 已超過 3 天保留期(不可算、不寫 0),AD 在 14 天內(正常寫入)
-    const r = await svc.runDay('2026-12-01');
-    assert.deepEqual(r.ok, ['ad']);
-    assert.equal(r.failed.length, 1);
-    assert.equal(r.failed[0]?.source, 'pa');
-    assert.ok(r.failed[0]?.error.includes('超過原始資料保留期'));
+    // 2026-12-01:PA 超過 3 天保留期 → nodata(不寫 0、不呼叫 rollupDay),AD 正常 ok
+    const r1 = await svc.runDay('2026-12-01');
+    assert.deepEqual(r1.ok, ['ad']);
+    assert.equal(r1.failed.length, 0);
+    assert.equal(r1.nodata.length, 1);
+    assert.equal(r1.nodata[0]?.source, 'pa');
+    assert.ok(r1.nodata[0]?.reason.includes('超過原始資料保留期'));
     assert.equal(paCalls, 0);
     assert.equal(adCalls, 1);
+
+    // 2026-11-22:AD 丟 RollupNoDataError → nodata;PA 超過保留期 → nodata
+    const r2 = await svc.runDay('2026-11-22');
+    assert.equal(r2.failed.length, 0);
+    assert.equal(r2.nodata.length, 2);
+
+    // 2026-12-02:PA ok、AD 真實查詢錯誤 → failed
+    const r3 = await svc.runDay('2026-12-02');
+    assert.deepEqual(r3.ok, ['pa']);
+    assert.equal(r3.failed.length, 1);
+    assert.equal(r3.failed[0]?.source, 'ad');
+
+    const st = await svc.getStatus();
+    assert.equal(st.okCount, 2);
+    assert.equal(st.nodataCount, 3);
+    assert.equal(st.failedCount, 1);
+    assert.equal(st.lastError?.source, 'ad');
+    assert.equal(st.lastError?.day, '2026-12-02');
+    // nodata 仍算缺漏(12-01 缺 PA、12-02 缺 AD)
+    assert.deepEqual(st.missingDays, ['2026-12-01', '2026-12-02']);
+
+    // 每小時重試只重試 failed(12-02 ad),絕不重試 nodata
+    const retried = await svc.retryFailedOnce();
+    assert.deepEqual(retried, [{ day: '2026-12-02', source: 'ad' }]);
+    assert.equal(errCalls, 2);
 
     const paMetrics = await store.readMetrics('2026-12-01', '2026-12-01', 'pa');
     assert.equal(paMetrics.length, 0);

@@ -21,6 +21,7 @@ import type { IncidentStore } from '../../src/infra/db/incidents.js';
 import type { ReportRecord, ReportStore } from '../../src/infra/db/reports.js';
 import { buildAiDraftPrompt, composeReportContent } from '../../src/modules/report/composer.js';
 import { isPeriodEnded, parsePeriod } from '../../src/modules/report/period.js';
+import { createReportService } from '../../src/modules/report/service.js';
 
 function createMemoryReportStore(): { store: ReportStore; historyCount: () => number } {
   const map = new Map<string, ReportRecord>();
@@ -123,8 +124,9 @@ describe('RP-2 期間計算與報告組合純函式', () => {
     const bounds = parsePeriod('weekly', '2026-W48');
     const content = composeReportContent({
       bounds,
-      curMetrics: [{ day: '2026-11-23', source: 'pa', metric: 'threat_total', value: 120 }],
-      prevMetrics: [],
+      // PA 七天齊全(Top 5 才會列出),AD 全缺
+      curMetrics: ['23', '24', '25', '26', '27', '28', '29'].map((d) => ({ day: `2026-11-${d}`, source: 'pa', metric: 'threat_total', value: 120 })),
+      prevMetrics: ['16', '17', '18', '19', '20', '21', '22'].map((d) => ({ day: `2026-11-${d}`, source: 'pa', metric: 'threat_total', value: 100 })),
       curTops: [
         { day: '2026-11-23', source: 'pa', dimension: 'threat_name', rankNo: 1, name: 'New Exploit', value: 80, extra: 'critical' },
       ],
@@ -153,7 +155,13 @@ describe('RP-2 期間計算與報告組合純函式', () => {
     assert.equal(adFailKpi?.insufficient, true);
     assert.equal(adFailKpi?.value, null);
     assert.equal(content.r6AdSecurity.insufficient, true);
-    assert.equal(content.meta.missingDays.length, 6);
+    // B6:任一來源缺就算缺漏日(AD 七天都缺 → 7 天),並依來源列出
+    assert.equal(content.meta.missingDays.length, 7);
+    assert.deepEqual(content.meta.missingBySource?.pa, []);
+    assert.equal(content.meta.missingBySource?.ad.length, 7);
+    const paKpi = content.r1Kpis.find((k) => k.key === 'paThreatTotal');
+    assert.equal(paKpi?.value, 840);
+    assert.equal(paKpi?.insufficient, false);
 
     // Top 5 新出現標 isNew: true
     assert.equal(content.r4TopThreats[0]?.isNew, true);
@@ -165,6 +173,180 @@ describe('RP-2 期間計算與報告組合純函式', () => {
     const prompt = buildAiDraftPrompt(content);
     assert.ok(prompt.includes('資料不足'));
     assert.ok(prompt.includes('New Exploit'));
+  });
+});
+
+describe('B6 報告缺資料依來源判定(週 / 月 / 季一致)', () => {
+  const zeroInc = { opened: 0, resolved: 0, open: 0, investigating: 0, falsePositive: 0, avgResolveMinutes: null, byCategory: {}, bySeverity: {}, bySource: {} };
+  const dayList = (from: string, to: string) => {
+    const out: string[] = [];
+    for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10));
+    return out;
+  };
+  const paRows = (days: string[]) =>
+    days.flatMap((day) => [
+      { day, source: 'pa', metric: 'threat_total', value: 100 },
+      { day, source: 'pa', metric: 'sev_critical', value: 10 },
+      { day, source: 'pa', metric: 'sev_high', value: 20 },
+      { day, source: 'pa', metric: 'sev_medium', value: 30 },
+      { day, source: 'pa', metric: 'sev_low', value: 40 },
+      { day, source: 'pa', metric: 'action_deny', value: 5 },
+      { day, source: 'pa', metric: 'action_allow', value: 95 },
+    ]);
+  const adRows = (days: string[]) =>
+    days.flatMap((day) => [
+      { day, source: 'ad', metric: 'auth_fail', value: 3 },
+      { day, source: 'ad', metric: 'lockout', value: 1 },
+      { day, source: 'ad', metric: 'privilege_change', value: 0 },
+      { day, source: 'ad', metric: 'repeat_lockout_accounts', value: 0 },
+    ]);
+  const topRows = (days: string[]) =>
+    days.flatMap((day) => [
+      { day, source: 'pa', dimension: 'threat_name', rankNo: 1, name: 'Scan', value: 9, extra: 'high' },
+      { day, source: 'pa', dimension: 'src_country', rankNo: 1, name: 'US', value: 7, extra: null },
+    ]);
+
+  function compose(type: 'weekly' | 'monthly' | 'quarterly', key: string, paSkip: string[], adSkip: string[]) {
+    const bounds = parsePeriod(type, key);
+    const cur = dayList(bounds.fromDay, bounds.toDay);
+    const prev = dayList(bounds.prevFromDay, bounds.prevToDay);
+    return composeReportContent({
+      bounds,
+      curMetrics: [...paRows(cur.filter((d) => !paSkip.includes(d))), ...adRows(cur.filter((d) => !adSkip.includes(d)))],
+      prevMetrics: [...paRows(prev), ...adRows(prev)],
+      curTops: topRows(cur.filter((d) => !paSkip.includes(d))),
+      prevTops: topRows(prev),
+      curIncStats: zeroInc,
+      prevIncStats: zeroInc,
+      timelineItems: [],
+    });
+  }
+  const kpi = (c: ReturnType<typeof compose>, key: string) => c.r1Kpis.find((k) => k.key === key)!;
+  const PA_KEYS = ['paThreatTotal', 'paCriticalHigh', 'paBlockRate'];
+  const AD_KEYS = ['adAuthFail', 'adLockout', 'adPrivChange'];
+
+  for (const [type, key, gap] of [
+    ['weekly', '2026-W49', ['2026-12-01', '2026-12-02']],
+    ['monthly', '2026-11', ['2026-11-10', '2026-11-11']],
+    ['quarterly', '2026-Q3', ['2026-08-05', '2026-08-06']],
+  ] as const) {
+    it(`${type}:只有 PA 缺 → PA 類(R1 PA 項、R2–R5)資料不足,AD 類照常;趨勢缺漏日為斷點`, () => {
+      const c = compose(type, key, [...gap], []);
+      for (const k of PA_KEYS) {
+        assert.equal(kpi(c, k).insufficient, true, k);
+        assert.equal(kpi(c, k).value, null, k);
+        assert.equal(kpi(c, k).deltaPct, null, k);
+      }
+      for (const k of AD_KEYS) assert.equal(kpi(c, k).insufficient, false, k);
+      assert.equal(kpi(c, 'adPrivChange').value, 0, 'AD 齊全時 0 是真的 0');
+      assert.equal(c.r3Severity.current, null);
+      assert.deepEqual(c.r4TopThreats, []);
+      assert.deepEqual(c.r5TopCountries, []);
+      assert.equal(c.r45Insufficient, true);
+      assert.equal(c.r6AdSecurity.insufficient, false);
+      assert.deepEqual(c.meta.missingDays, [...gap]);
+      assert.deepEqual(c.meta.missingBySource, { pa: [...gap], ad: [] });
+      // 趨勢:日報表該日為 null;季報該週為 null(不是部分加總或 0);比沒有缺漏時多出斷點
+      const nulls = (x: ReturnType<typeof compose>) => x.r2Trend.current.filter((v) => v === null).length;
+      assert.ok(nulls(c) > nulls(compose(type, key, [], [])));
+      assert.ok(!c.r2Trend.current.includes(0));
+      const prompt = buildAiDraftPrompt(c);
+      assert.ok(prompt.includes(`防火牆 PA 缺 2 天:${gap[0]} ~ ${gap[1]}`), prompt);
+      assert.ok(!prompt.includes('AD 缺'));
+    });
+
+    it(`${type}:只有 AD 缺 → AD 類(R1 AD 項、R6)資料不足,PA 類照常`, () => {
+      const c = compose(type, key, [], [...gap]);
+      for (const k of AD_KEYS) {
+        assert.equal(kpi(c, k).insufficient, true, k);
+        assert.equal(kpi(c, k).value, null, k);
+      }
+      for (const k of PA_KEYS) assert.equal(kpi(c, k).insufficient, false, k);
+      assert.equal(c.r6AdSecurity.insufficient, true);
+      assert.equal(c.r6AdSecurity.repeatLockoutAccounts, null);
+      assert.equal(c.r45Insufficient, false);
+      assert.equal(c.r4TopThreats.length, 1);
+      // AD 缺不影響 PA 趨勢(斷點數與沒有缺漏時相同;月報長度依前期補齊的 null 不算)
+      assert.deepEqual(c.r2Trend.current, compose(type, key, [], []).r2Trend.current);
+      assert.deepEqual(c.meta.missingDays, [...gap]);
+      assert.deepEqual(c.meta.missingBySource, { pa: [], ad: [...gap] });
+      const prompt = buildAiDraftPrompt(c);
+      assert.ok(prompt.includes(`AD 缺 2 天:${gap[0]} ~ ${gap[1]}`), prompt);
+      assert.ok(!prompt.includes('防火牆 PA 缺'));
+    });
+
+    it(`${type}:PA 與 AD 缺不同天 → 兩類都資料不足,missingDays 為聯集`, () => {
+      const c = compose(type, key, [gap[0]], [gap[1]]);
+      for (const k of [...PA_KEYS, ...AD_KEYS]) assert.equal(kpi(c, k).insufficient, true, k);
+      assert.deepEqual(c.meta.missingDays, [...gap]);
+      assert.deepEqual(c.meta.missingBySource, { pa: [gap[0]], ad: [gap[1]] });
+      const prompt = buildAiDraftPrompt(c);
+      assert.ok(prompt.includes(`防火牆 PA 缺 1 天:${gap[0]}`) && prompt.includes(`AD 缺 1 天:${gap[1]}`), prompt);
+    });
+  }
+});
+
+describe('B6 重新產生報告只採用狀態 ok 的每日統計', () => {
+  it('先前算成 ok(AD 寫 0)、後來重算為 failed 的日子,舊的每日統計列不算數 → AD 資料不足', async () => {
+    const days = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'];
+    const metrics = days.flatMap((day) => [
+      { day, source: 'pa', metric: 'threat_total', value: 10 },
+      { day, source: 'ad', metric: 'auth_fail', value: 0 },
+    ]);
+    const daily: DailyMetricStore = {
+      async replaceDay() {},
+      async recordFailure() {},
+      async readMetrics(from, to) {
+        return metrics.filter((m) => m.day >= from && m.day <= to);
+      },
+      async readTops() {
+        return [];
+      },
+      async readStatus() {
+        // AD 11-30 ~ 12-02 重算後為 failed(超過保留期),舊的 0 仍留在 daily_metric
+        return days.flatMap((day) => [
+          { day, source: 'pa', rollupVersion: 1, status: 'ok' as const, error: null, computedAt: '2026-12-07T00:00:00.000Z' },
+          {
+            day,
+            source: 'ad',
+            rollupVersion: 1,
+            status: day <= '2026-12-02' ? ('failed' as const) : ('ok' as const),
+            error: null,
+            computedAt: '2026-12-07T00:00:00.000Z',
+          },
+        ]);
+      },
+    };
+    let saved: { missingDays: string[]; content: unknown } | null = null;
+    const reportStore = {
+      async upsertDraft(input: { missingDays: string[]; content: unknown }) {
+        saved = input;
+        return input;
+      },
+    } as unknown as ReportStore;
+    const incidentStore = {
+      async stats() {
+        return { opened: 0, resolved: 0, open: 0, investigating: 0, falsePositive: 0, avgResolveMinutes: null, byCategory: {}, bySeverity: {}, bySource: {} };
+      },
+      async timeline() {
+        return { items: [], truncated: false };
+      },
+    } as unknown as IncidentStore;
+    const svc = createReportService({
+      reportStore,
+      dailyStore: daily,
+      incidentStore,
+      jobs: { submit: () => ({ id: 'x' }) } as never,
+      now: () => new Date('2026-12-07T02:00:00Z'),
+    });
+    await svc.regenerate('weekly', '2026-W49');
+    const content = saved!.content as ReturnType<typeof composeReportContent>;
+    assert.deepEqual(saved!.missingDays, ['2026-11-30', '2026-12-01', '2026-12-02']);
+    assert.deepEqual(content.meta.missingBySource, { pa: [], ad: ['2026-11-30', '2026-12-01', '2026-12-02'] });
+    const ad = content.r1Kpis.find((k) => k.key === 'adAuthFail')!;
+    assert.equal(ad.insufficient, true);
+    assert.equal(ad.value, null);
+    assert.equal(content.r1Kpis.find((k) => k.key === 'paThreatTotal')!.value, 70);
   });
 });
 

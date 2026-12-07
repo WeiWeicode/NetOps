@@ -111,6 +111,14 @@ export function createAdReportSource(adCharts: AdChartReader, retentionDays = 90
     retentionDays,
     async rollupDay(day, signal) {
       const { fromMs, toMs } = taipeiDayBoundsMs(day);
+      // B6:AD 每日彙總(ad_heat_1d)的保留期可能比 ad_events(retentionDays = config.ad.ttlDays)短
+      //    (測試區 3 天 vs 14 天)。這天開始前的格子已被 TTL 刪除(或從未有資料)時,當天不完整,
+      //    丟錯讓排程記 failed,不寫 0
+      const earliest = await adCharts.heatEarliest('1d', signal);
+      if (earliest === null || fromMs < earliest) {
+        const since = earliest === null ? '尚無資料' : `最早 ${new Date(earliest + 8 * 3_600_000).toISOString().slice(0, 10)}`;
+        throw new Error(`AD 每日彙總已超過資料保留期或尚未收到資料(${since}),${day} 不計算、不寫 0`);
+      }
       const [rows, accounts] = await Promise.all([
         adCharts.heatRows('1d', fromMs, toMs, signal),
         adCharts.accountStats(fromMs, toMs, { includeMachine: false, limit: 500 }, signal),

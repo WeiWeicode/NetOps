@@ -2,6 +2,8 @@
  * 管理報告 R1–R7 組合器與 R8 AI 擬稿純統計提示詞(RP-2;docs/INCIDENT-REPORT-PLAN.md §4.3)。
  * 原則:
  *   - 資料缺漏標示 insufficient: true / null,絕不顯示 0(AGENT §5)
+ *   - 缺漏依來源判定(B6):PA 任一天沒有每日統計 → PA 類(R1 PA 項、R2–R5)資料不足;
+ *     AD 任一天沒有 → AD 類(R1 AD 項、R6)資料不足;週、月、季報規則相同
  *   - 不放 IP 明細、log 明細、帳號 / 姓名;Top N 最多 5 項並標記近似值
  *   - R7 精簡甘特圖只列 critical / high 與未結案事件單,最多 10 筆
  */
@@ -34,8 +36,12 @@ export interface ReportContent {
     prevFromDay: string;
     prevToDay: string;
     yoyPeriodKey?: string;
+    /** 任一來源缺每日統計的日子(B6:PA 或 AD 缺都算) */
     missingDays: string[];
     prevMissingDays: string[];
+    /** 各來源缺漏的日子(B6;舊版已發布報告沒有此欄位) */
+    missingBySource?: { pa: string[]; ad: string[] };
+    prevMissingBySource?: { pa: string[]; ad: string[] };
     topApproximate: boolean;
   };
   r1Kpis: ReportKpiItem[];
@@ -49,6 +55,8 @@ export interface ReportContent {
     current: { critical: number; high: number; medium: number; low: number } | null;
     previous: { critical: number; high: number; medium: number; low: number } | null;
   };
+  /** R4 / R5 是否因 PA 缺資料而不足(B6;舊版報告沒有此欄位) */
+  r45Insufficient?: boolean;
   r4TopThreats: { name: string; count: number; prevCount: number | null; deltaPct: number | null; isNew: boolean; severity: string | null }[];
   r5TopCountries: { country: string; count: number; prevCount: number | null; deltaPct: number | null }[];
   r6AdSecurity: {
@@ -100,6 +108,12 @@ function sumMetric(dayMap: Map<string, Map<string, number>>, days: string[], met
   return hasAny ? total : null;
 }
 
+/** 每一天都有該來源的每日統計才加總;任一天缺 → null(資料不足,不把部分天數當成完整,B6) */
+function sumComplete(dayMap: Map<string, Map<string, number>>, days: string[], metric: string): number | null {
+  if (!days.length || days.some((d) => !dayMap.has(d))) return null;
+  return sumMetric(dayMap, days, metric);
+}
+
 function aggregateTop(rows: DailyTopRow[], dimension: string): Map<string, { value: number; extra: string | null }> {
   const map = new Map<string, { value: number; extra: string | null }>();
   for (const r of rows) {
@@ -122,7 +136,8 @@ function buildTrend(
     const chunk = (days: string[], src: Map<string, Map<string, number>>) => {
       const out: (number | null)[] = [];
       for (let i = 0; i < days.length; i += 7) {
-        out.push(sumMetric(src, days.slice(i, i + 7), PA_METRICS.threatTotal));
+        // 週內任一天缺 → 該週為斷點(null),不畫成部分加總
+        out.push(sumComplete(src, days.slice(i, i + 7), PA_METRICS.threatTotal));
       }
       return out;
     };
@@ -167,41 +182,46 @@ export function composeReportContent(input: {
   const curAd = indexByDayMetric(curMetrics, 'ad');
   const prevAd = indexByDayMetric(prevMetrics, 'ad');
 
-  const missingDays = curDays.filter((d) => !curPa.has(d) && !curAd.has(d));
-  const prevMissingDays = prevDays.filter((d) => !prevPa.has(d) && !prevAd.has(d));
+  // B6:依來源判定缺漏(原本 PA 與 AD 都缺才算缺,任一來源有資料就把另一來源的缺漏當成完整)
+  const paMissing = curDays.filter((d) => !curPa.has(d));
+  const adMissing = curDays.filter((d) => !curAd.has(d));
+  const prevPaMissing = prevDays.filter((d) => !prevPa.has(d));
+  const prevAdMissing = prevDays.filter((d) => !prevAd.has(d));
+  const missingDays = curDays.filter((d) => !curPa.has(d) || !curAd.has(d));
+  const prevMissingDays = prevDays.filter((d) => !prevPa.has(d) || !prevAd.has(d));
 
-  const paThreat = sumMetric(curPa, curDays, PA_METRICS.threatTotal);
-  const prevPaThreat = sumMetric(prevPa, prevDays, PA_METRICS.threatTotal);
-  const yoyPaThreat = yoyDays.length ? sumMetric(yoyPa, yoyDays, PA_METRICS.threatTotal) : undefined;
+  const paThreat = sumComplete(curPa, curDays, PA_METRICS.threatTotal);
+  const prevPaThreat = sumComplete(prevPa, prevDays, PA_METRICS.threatTotal);
+  const yoyPaThreat = yoyDays.length ? sumComplete(yoyPa, yoyDays, PA_METRICS.threatTotal) : undefined;
 
-  const paCrit = sumMetric(curPa, curDays, PA_METRICS.sevCritical);
-  const paHigh = sumMetric(curPa, curDays, PA_METRICS.sevHigh);
-  const paMed = sumMetric(curPa, curDays, PA_METRICS.sevMedium);
-  const paLow = sumMetric(curPa, curDays, PA_METRICS.sevLow);
+  const paCrit = sumComplete(curPa, curDays, PA_METRICS.sevCritical);
+  const paHigh = sumComplete(curPa, curDays, PA_METRICS.sevHigh);
+  const paMed = sumComplete(curPa, curDays, PA_METRICS.sevMedium);
+  const paLow = sumComplete(curPa, curDays, PA_METRICS.sevLow);
   const paCritHigh = paCrit !== null || paHigh !== null ? (paCrit ?? 0) + (paHigh ?? 0) : null;
 
-  const prevCrit = sumMetric(prevPa, prevDays, PA_METRICS.sevCritical);
-  const prevHigh = sumMetric(prevPa, prevDays, PA_METRICS.sevHigh);
-  const prevMed = sumMetric(prevPa, prevDays, PA_METRICS.sevMedium);
-  const prevLow = sumMetric(prevPa, prevDays, PA_METRICS.sevLow);
+  const prevCrit = sumComplete(prevPa, prevDays, PA_METRICS.sevCritical);
+  const prevHigh = sumComplete(prevPa, prevDays, PA_METRICS.sevHigh);
+  const prevMed = sumComplete(prevPa, prevDays, PA_METRICS.sevMedium);
+  const prevLow = sumComplete(prevPa, prevDays, PA_METRICS.sevLow);
   const prevCritHigh = prevCrit !== null || prevHigh !== null ? (prevCrit ?? 0) + (prevHigh ?? 0) : null;
 
-  const paDeny = sumMetric(curPa, curDays, PA_METRICS.actionDeny);
-  const paAllow = sumMetric(curPa, curDays, PA_METRICS.actionAllow);
+  const paDeny = sumComplete(curPa, curDays, PA_METRICS.actionDeny);
+  const paAllow = sumComplete(curPa, curDays, PA_METRICS.actionAllow);
   const paBlockRate = paDeny !== null && paAllow !== null && paDeny + paAllow > 0 ? Math.round((paDeny / (paDeny + paAllow)) * 1000) / 10 : null;
 
-  const prevDeny = sumMetric(prevPa, prevDays, PA_METRICS.actionDeny);
-  const prevAllow = sumMetric(prevPa, prevDays, PA_METRICS.actionAllow);
+  const prevDeny = sumComplete(prevPa, prevDays, PA_METRICS.actionDeny);
+  const prevAllow = sumComplete(prevPa, prevDays, PA_METRICS.actionAllow);
   const prevBlockRate = prevDeny !== null && prevAllow !== null && prevDeny + prevAllow > 0 ? Math.round((prevDeny / (prevDeny + prevAllow)) * 1000) / 10 : null;
 
-  const adFail = sumMetric(curAd, curDays, AD_METRICS.authFail);
-  const prevAdFail = sumMetric(prevAd, prevDays, AD_METRICS.authFail);
-  const adLock = sumMetric(curAd, curDays, AD_METRICS.lockout);
-  const prevAdLock = sumMetric(prevAd, prevDays, AD_METRICS.lockout);
-  const adPriv = sumMetric(curAd, curDays, AD_METRICS.privilegeChange);
-  const prevAdPriv = sumMetric(prevAd, prevDays, AD_METRICS.privilegeChange);
-  const adRepeat = sumMetric(curAd, curDays, AD_METRICS.repeatLockoutAccounts);
-  const prevAdRepeat = sumMetric(prevAd, prevDays, AD_METRICS.repeatLockoutAccounts);
+  const adFail = sumComplete(curAd, curDays, AD_METRICS.authFail);
+  const prevAdFail = sumComplete(prevAd, prevDays, AD_METRICS.authFail);
+  const adLock = sumComplete(curAd, curDays, AD_METRICS.lockout);
+  const prevAdLock = sumComplete(prevAd, prevDays, AD_METRICS.lockout);
+  const adPriv = sumComplete(curAd, curDays, AD_METRICS.privilegeChange);
+  const prevAdPriv = sumComplete(prevAd, prevDays, AD_METRICS.privilegeChange);
+  const adRepeat = sumComplete(curAd, curDays, AD_METRICS.repeatLockoutAccounts);
+  const prevAdRepeat = sumComplete(prevAd, prevDays, AD_METRICS.repeatLockoutAccounts);
 
   const incUnresolved = curIncStats.open + curIncStats.investigating;
   const prevIncUnresolved = prevIncStats.open + prevIncStats.investigating;
@@ -219,14 +239,17 @@ export function composeReportContent(input: {
   ];
 
   // R4 Top 5 威脅(本期新出現標 isNew)
-  const curThreatMap = aggregateTop(curTops, TOP_DIMENSIONS.threatName);
+  // B6:PA 有缺漏時 Top 5 只是部分天數的排行,不列出,改標資料不足
+  const paInsufficient = paMissing.length > 0;
+  const curThreatMap = paInsufficient ? new Map<string, { value: number; extra: string | null }>() : aggregateTop(curTops, TOP_DIMENSIONS.threatName);
   const prevThreatMap = aggregateTop(prevTops, TOP_DIMENSIONS.threatName);
-  const hasPrevTop = prevThreatMap.size > 0;
+  // 前期 PA 有缺漏時不做「新出現」與前期次數比較
+  const hasPrevTop = prevThreatMap.size > 0 && prevPaMissing.length === 0;
   const r4TopThreats = [...curThreatMap.entries()]
     .sort((a, b) => b[1].value - a[1].value)
     .slice(0, 5)
     .map(([name, info]) => {
-      const prev = prevThreatMap.get(name)?.value ?? null;
+      const prev = hasPrevTop ? (prevThreatMap.get(name)?.value ?? null) : null;
       return {
         name,
         count: info.value,
@@ -238,8 +261,8 @@ export function composeReportContent(input: {
     });
 
   // R5 Top 5 外部來源國家
-  const curCountryMap = aggregateTop(curTops, TOP_DIMENSIONS.srcCountry);
-  const prevCountryMap = aggregateTop(prevTops, TOP_DIMENSIONS.srcCountry);
+  const curCountryMap = paInsufficient ? new Map<string, { value: number; extra: string | null }>() : aggregateTop(curTops, TOP_DIMENSIONS.srcCountry);
+  const prevCountryMap = prevPaMissing.length === 0 ? aggregateTop(prevTops, TOP_DIMENSIONS.srcCountry) : new Map<string, { value: number; extra: string | null }>();
   const r5TopCountries = [...curCountryMap.entries()]
     .sort((a, b) => b[1].value - a[1].value)
     .slice(0, 5)
@@ -276,6 +299,8 @@ export function composeReportContent(input: {
       ...(bounds.yoyPeriodKey ? { yoyPeriodKey: bounds.yoyPeriodKey } : {}),
       missingDays,
       prevMissingDays,
+      missingBySource: { pa: paMissing, ad: adMissing },
+      prevMissingBySource: { pa: prevPaMissing, ad: prevAdMissing },
       topApproximate: true,
     },
     r1Kpis,
@@ -284,6 +309,7 @@ export function composeReportContent(input: {
       current: paThreat !== null ? { critical: paCrit ?? 0, high: paHigh ?? 0, medium: paMed ?? 0, low: paLow ?? 0 } : null,
       previous: prevPaThreat !== null ? { critical: prevCrit ?? 0, high: prevHigh ?? 0, medium: prevMed ?? 0, low: prevLow ?? 0 } : null,
     },
+    r45Insufficient: paInsufficient,
     r4TopThreats,
     r5TopCountries,
     r6AdSecurity: {
@@ -294,7 +320,7 @@ export function composeReportContent(input: {
       })),
       repeatLockoutAccounts: adRepeat,
       prevRepeatLockoutAccounts: prevAdRepeat,
-      insufficient: adFail === null && adLock === null && adPriv === null,
+      insufficient: adMissing.length > 0,
     },
     r7Incidents: {
       opened: curIncStats.opened,
@@ -306,6 +332,37 @@ export function composeReportContent(input: {
       gantt,
     },
   };
+}
+
+/** 將日期清單壓成區間(2026-11-30 ~ 2026-12-02、2026-12-05) */
+function dayRanges(days: string[]): string {
+  const out: string[] = [];
+  let start: string | null = null;
+  let prev: string | null = null;
+  const flush = () => {
+    if (start && prev) out.push(start === prev ? start : `${start} ~ ${prev}`);
+  };
+  for (const d of [...days].sort()) {
+    if (prev && Date.parse(`${d}T00:00:00Z`) - Date.parse(`${prev}T00:00:00Z`) === 86_400_000) {
+      prev = d;
+      continue;
+    }
+    flush();
+    start = d;
+    prev = d;
+  }
+  flush();
+  return out.join('、');
+}
+
+/** AI 擬稿的缺資料說明:依來源列出缺漏日期(B6);舊版內容沒有 missingBySource 時只列總天數 */
+function missingPromptLines(content: ReportContent): string[] {
+  const by = content.meta.missingBySource;
+  if (!by) return content.meta.missingDays.length ? [`【缺資料日期】共缺 ${content.meta.missingDays.length} 天`] : [];
+  const lines: string[] = [];
+  if (by.pa.length) lines.push(`【缺資料日期】防火牆 PA 缺 ${by.pa.length} 天:${dayRanges(by.pa)}(PA 類指標、趨勢、Top 5 為資料不足)`);
+  if (by.ad.length) lines.push(`【缺資料日期】AD 缺 ${by.ad.length} 天:${dayRanges(by.ad)}(AD 類指標為資料不足)`);
+  return lines;
 }
 
 /** R8 AI 擬稿提示詞:只送 R1–R7 統計數字,絕不含 IP / 帳號 / 姓名 / log 明細(§4.1、§4.3、Q8) */
@@ -327,7 +384,7 @@ export function buildAiDraftPrompt(content: ReportContent): string {
     `【Top 5 來源國家】${topCountries}`,
     `【AD 反覆鎖定帳號數】${content.r6AdSecurity.repeatLockoutAccounts ?? '資料不足'}`,
     `【事件處理】新增 ${content.r7Incidents.opened} 張、結案 ${content.r7Incidents.resolved} 張、未結案 ${content.r7Incidents.unresolved} 張`,
-    content.meta.missingDays.length ? `【缺資料日期】共缺 ${content.meta.missingDays.length} 天` : '',
+    ...missingPromptLines(content),
   ]
     .filter(Boolean)
     .join('\n');

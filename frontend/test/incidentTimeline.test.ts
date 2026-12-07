@@ -199,4 +199,32 @@ describe('時間線與日曆工具函式(IR-3)', () => {
     const htmlNum = fmt({ data: { day: '2026-12-01' } });
     expect(htmlNum).toContain('PA 威脅量：520');
   });
+
+  it('buildCalendarOption:calendar 座標下 renderItem 只靠 api.coord 與 coordSys 格寬,不呼叫 api.size(B1)', () => {
+    const days: CalendarDay[] = [
+      { day: '2026-12-01', opened: 2, resolved: 1, active: 1, maxSeverity: 'high', threatCount: 520 },
+      { day: '2026-12-02', opened: 0, resolved: 0, active: 0, maxSeverity: null, threatCount: null },
+    ];
+    const opt = buildCalendarOption({ month: '2026-12', days, tokens: TOKENS });
+    const custom = (opt.series as { type: string; renderItem?: (...a: unknown[]) => unknown }[]).find(
+      (s) => s.type === 'custom',
+    )!;
+    // 模擬 ECharts calendar prepareCustom:api 只有 coord / layout,沒有 size
+    const api = { coord: () => [200, 100], layout: () => ({ rect: {} }) };
+    const params = { dataIndex: 0, coordSys: { type: 'calendar', cellWidth: 120, cellHeight: 78 } };
+
+    type Group = { type: string; children: { type: string; shape?: Record<string, number>; style?: { text?: string } }[] };
+    const render = (p: typeof params) => custom.renderItem!(p, api) as Group;
+    expect(() => render(params)).not.toThrow();
+    const group = render(params);
+    expect(group.type).toBe('group');
+    const rect = group.children.find((c) => c.type === 'rect')!;
+    expect(rect.shape).toEqual({ x: 140, y: 61, width: 120, height: 78 });
+    const texts = group.children.filter((c) => c.type === 'text').map((c) => c.style?.text);
+    expect(texts).toEqual(['1', '新增 2 / 結案 1', '威脅 520']);
+
+    // 無資料日:仍畫出日期與「無資料」
+    const g2 = render({ ...params, dataIndex: 1 });
+    expect(g2.children.filter((c) => c.type === 'text').map((c) => c.style?.text)).toEqual(['2', '無資料']);
+  });
 });

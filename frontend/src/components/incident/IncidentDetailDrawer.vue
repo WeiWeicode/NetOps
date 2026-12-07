@@ -8,6 +8,7 @@ import { useRouter } from 'vue-router';
 import {
   CATEGORY_LABELS,
   ENTRY_TYPE_META,
+  evidenceDigest,
   formatTaipeiTime,
   isEvidenceLinkExpired,
   ROOT_CAUSE_LABELS,
@@ -97,6 +98,9 @@ const entryTypeOptions = [
   { value: 'note', label: '說明 (note)' },
   { value: 'action', label: '處置動作 (action)' },
 ];
+
+/** 證據快照摘要(B4),依證據 id 對應 */
+const evDigests = computed(() => new Map((props.incident?.evidence ?? []).map((ev) => [ev.id, evidenceDigest(ev)])));
 
 const drawerTitle = computed(() => (props.incident ? `${props.incident.id} — ${props.incident.title}` : '事件單詳情'));
 
@@ -306,7 +310,24 @@ function jumpLink(link: string | null) {
                 <span v-else class="expired-link" title="原始 log 已超過保留期限,僅保留此快照">回原頁查詢(已超過保留期限)</span>
               </template>
             </div>
-            <pre class="ev-json">{{ JSON.stringify(ev.data, null, 2) }}</pre>
+            <!-- B4:先顯示摘要欄位,原始 JSON 收在可展開區塊 -->
+            <dl v-if="evDigests.get(ev.id)" class="ev-digest">
+              <dt>來源</dt>
+              <dd>{{ evDigests.get(ev.id)!.source }}</dd>
+              <dt>時間範圍</dt>
+              <dd>{{ evDigests.get(ev.id)!.timeRange }}</dd>
+              <dt>查詢條件</dt>
+              <dd>
+                <template v-if="evDigests.get(ev.id)!.conditions.length">
+                  <span v-for="c in evDigests.get(ev.id)!.conditions" :key="c.key" class="ev-cond">{{ c.key }}={{ c.value }}</span>
+                </template>
+                <template v-else>—</template>
+              </dd>
+            </dl>
+            <details class="ev-raw">
+              <summary>原始資料(JSON)</summary>
+              <pre class="ev-json">{{ JSON.stringify(ev.data, null, 2) }}</pre>
+            </details>
           </article>
         </div>
         <p v-else class="muted-sm">尚無附加證據</p>
@@ -477,6 +498,35 @@ function jumpLink(link: string | null) {
   color: var(--fg-muted);
   opacity: 0.7;
   cursor: not-allowed;
+}
+.ev-digest {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+.ev-digest dt {
+  color: var(--fg-muted);
+}
+.ev-digest dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  word-break: break-all;
+}
+.ev-cond {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+}
+.ev-raw summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.ev-raw .ev-json {
+  margin-top: 6px;
 }
 .ev-json {
   margin: 0;

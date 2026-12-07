@@ -330,6 +330,9 @@ export function buildTimelineOption(params: {
   return { option, rowCount: rows.length };
 }
 
+/** 月曆每格高度(px);寬度由 calendar 依容器寬度自動計算 */
+const CALENDAR_CELL_HEIGHT = 78;
+
 /** 組裝月曆(ECharts calendar 座標 + heatmap 底色 + custom 格內文字) option */
 export function buildCalendarOption(params: {
   month: string;
@@ -395,7 +398,7 @@ export function buildCalendarOption(params: {
       bottom: 16,
       range: month,
       orient: 'horizontal',
-      cellSize: ['auto', 78],
+      cellSize: ['auto', CALENDAR_CELL_HEIGHT],
       splitLine: { show: true, lineStyle: { color: tokens.line, width: 1 } },
       itemStyle: { color: 'transparent', borderColor: tokens.line, borderWidth: 1 },
       yearLabel: { show: false },
@@ -421,19 +424,23 @@ export function buildCalendarOption(params: {
         coordinateSystem: 'calendar',
         z: 5,
         renderItem: (
-          paramsArg: { dataIndex: number },
-          api: {
-            coord: (val: [string]) => [number, number];
-            size: (val: [number, number]) => [number, number];
+          paramsArg: {
+            dataIndex: number;
+            coordSys?: { cellWidth?: number; cellHeight?: number };
           },
+          // calendar 座標系的 custom series 只提供 api.coord / api.layout,沒有 api.size;
+          // 格子寬高要從 params.coordSys(cellWidth / cellHeight)取(B1)
+          api: { coord: (val: [string]) => [number, number] },
         ) => {
           const item = cellData[paramsArg.dataIndex];
           if (!item) return null;
           const info = item.meta;
           const center = api.coord([info.day]);
-          const cell = api.size([1, 1]);
-          const w = Math.max(40, cell[0]);
-          const h = Math.max(48, cell[1]);
+          if (!center || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) return null;
+          const cellW = paramsArg.coordSys?.cellWidth;
+          const cellH = paramsArg.coordSys?.cellHeight;
+          const w = Math.max(40, Number.isFinite(cellW) ? (cellW as number) : 0);
+          const h = Math.max(48, Number.isFinite(cellH) ? (cellH as number) : CALENDAR_CELL_HEIGHT);
           const left = center[0] - w / 2;
           const top = center[1] - h / 2;
           const dayNum = String(Number(info.day.slice(8, 10)));

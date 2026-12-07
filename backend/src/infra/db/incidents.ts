@@ -396,6 +396,63 @@ async function runInTransaction<T>(pool: sql.ConnectionPool, fn: (tx: sql.Transa
   }
 }
 
+/**
+ * 依事件單開立 / 結案時間組出某月(台灣時間)每天的統計(純函式,便於測試)。
+ * 未結案事件單的「處理中」只算到今天(台灣時間);今天以後的日子 active 為 0、不帶最高嚴重度(B3)。
+ */
+export function buildCalendarDays(
+  month: string,
+  incidents: readonly { severity: IncidentSeverity; opened_at: Date | string; resolved_at: Date | string | null }[],
+  threatByDay: ReadonlyMap<string, number>,
+  nowMs: number,
+): CalendarDay[] {
+  const [yStr, mStr] = month.split('-');
+  const daysInMonth = new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
+  // 今天(台灣時間)結束的時間點;起點在這之後的日子都是未來
+  const todayEnd = taipeiDayStartMs(nowMs) + 86_400_000;
+  const days: CalendarDay[] = [];
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dayStr = `${month}-${String(d).padStart(2, '0')}`;
+    const dStart = new Date(`${dayStr}T00:00:00+08:00`).getTime();
+    const dEnd = dStart + 86_400_000;
+    const isFuture = dStart >= todayEnd;
+    let opened = 0;
+    let resolved = 0;
+    let active = 0;
+    let maxSeverity: IncidentSeverity | null = null;
+    for (const row of incidents) {
+      const op = new Date(row.opened_at).getTime();
+      const rs = row.resolved_at ? new Date(row.resolved_at).getTime() : null;
+      const isOpened = op >= dStart && op < dEnd;
+      const isResolved = rs !== null && rs >= dStart && rs < dEnd;
+      const isActive = !isFuture && op < dEnd && (rs === null || rs >= dStart);
+      if (isOpened) opened++;
+      if (isResolved) resolved++;
+      if (isActive) {
+        active++;
+        if (!maxSeverity || SEVERITY_RANK[row.severity] > SEVERITY_RANK[maxSeverity]) {
+          maxSeverity = row.severity;
+        }
+      }
+    }
+    days.push({
+      day: dayStr,
+      opened,
+      resolved,
+      active,
+      maxSeverity,
+      threatCount: threatByDay.has(dayStr) ? threatByDay.get(dayStr)! : null,
+    });
+  }
+  return days;
+}
+
+/** 某時間點所在的台灣時間(UTC+8)日期 00:00 對應的 epoch 毫秒 */
+function taipeiDayStartMs(ms: number): number {
+  const offset = 8 * 3_600_000;
+  return Math.floor((ms + offset) / 86_400_000) * 86_400_000 - offset;
+}
+
 export function createIncidentDbStore(dbClient: NetOpsDbClient): IncidentStore {
   return {
     async create(input) {
@@ -901,40 +958,7 @@ export function createIncidentDbStore(dbClient: NetOpsDbClient): IncidentStore {
           threatByDay.set(d, Number(r.value));
         }
 
-        const days: CalendarDay[] = [];
-        for (let d = 1; d <= daysInMonth; d++) {
-          const dayStr = `${month}-${String(d).padStart(2, '0')}`;
-          const dStart = new Date(`${dayStr}T00:00:00+08:00`).getTime();
-          const dEnd = dStart + 86_400_000;
-          let opened = 0;
-          let resolved = 0;
-          let active = 0;
-          let maxSeverity: IncidentSeverity | null = null;
-          for (const row of incRes.recordset) {
-            const op = new Date(row.opened_at).getTime();
-            const rs = row.resolved_at ? new Date(row.resolved_at).getTime() : null;
-            const isOpened = op >= dStart && op < dEnd;
-            const isResolved = rs !== null && rs >= dStart && rs < dEnd;
-            const isActive = op < dEnd && (rs === null || rs >= dStart);
-            if (isOpened) opened++;
-            if (isResolved) resolved++;
-            if (isActive) {
-              active++;
-              if (!maxSeverity || SEVERITY_RANK[row.severity] > SEVERITY_RANK[maxSeverity]) {
-                maxSeverity = row.severity;
-              }
-            }
-          }
-          days.push({
-            day: dayStr,
-            opened,
-            resolved,
-            active,
-            maxSeverity,
-            threatCount: threatByDay.has(dayStr) ? threatByDay.get(dayStr)! : null,
-          });
-        }
-        return { month, days };
+        return { month, days: buildCalendarDays(month, incRes.recordset, threatByDay, Date.now()) };
       });
     },
 

@@ -2,6 +2,14 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-07 IR / RP 正式區上線後改善(P3 / P4):每日統計新增 nodata 狀態、R5 排除私有網段 IP 範圍
+- 工作項目:IR / RP 正式區上線後改善(P3、P4,`docs/test-reports/2026-12-07-ir-rp-prod-verify.md` §3–§4)
+- 內容:
+  - P3:`deploy/db/02-netops-tables.sql` 確認 `netops.daily_rollup_status.status` 為 `VARCHAR(10)` 且無 CHECK 約束,僅更新註解為 `ok / failed / nodata`(不新增 migration);`daily-metrics.ts` 新增 `recordNoData` 與 `nodata` 狀態讀取;`sources.ts` 新增 `RollupNoDataError` 供 AD 超過保留期或早於最早資料時拋出;`rollup.ts` 將保留期外與 `RollupNoDataError` 改記 `nodata`(不計入 `failedCount`、不寫進 `lastError`、每小時重試略過,但報告缺漏仍只認 `ok`),狀態 API 回應新增 `failedCount`、`nodataCount`、`nodataDays`;補齊 `rollup.test.ts` 與 `report.test.ts` 測試。
+  - P4:`composer.ts` 新增 `isIpRangeCountry`,於組合 R5 Top 5 外部來源國家時先排除 RFC1918、loopback、link-local、CGNAT、CIDR、IPv6 等 IP 範圍字串後再取 Top 5(AI 擬稿輸入同步受惠),不需改動資料庫既有每日統計;補齊 `report.test.ts` 單元測試。
+- 檔案:`deploy/db/02-netops-tables.sql`、`backend/src/infra/db/daily-metrics.ts`、`backend/src/modules/report/{sources.ts,rollup.ts,composer.ts}`、`backend/test/unit/{rollup.test.ts,report.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-prod-polish.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(754 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-prod-polish.md`
+
 
 ## 2026-12-07 IR / RP 測試區驗收第二輪修正(B6、B8 後端部分):報告缺漏依來源判定、AD 彙總超過保留期記 failed
 - 工作項目:IR / RP 驗收修正(B6,NetOps !235,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)

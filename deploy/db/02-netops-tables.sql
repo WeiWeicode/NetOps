@@ -112,7 +112,7 @@ CREATE TABLE netops.daily_rollup_status (
     [day]          DATE          NOT NULL,
     source         VARCHAR(20)   NOT NULL,
     rollup_version INT           NOT NULL,
-    status         VARCHAR(10)   NOT NULL,   -- ok / failed
+    status         VARCHAR(10)   NOT NULL,   -- ok / failed / nodata
     error          NVARCHAR(500) NULL,
     computed_at    DATETIME2(3)  NOT NULL,
     CONSTRAINT pk_daily_rollup_status PRIMARY KEY ([day], source)

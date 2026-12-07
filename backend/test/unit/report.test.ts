@@ -19,7 +19,7 @@ import { AppError } from '../../src/errors.js';
 import type { DailyMetricStore } from '../../src/infra/db/daily-metrics.js';
 import type { IncidentStore } from '../../src/infra/db/incidents.js';
 import type { ReportRecord, ReportStore } from '../../src/infra/db/reports.js';
-import { buildAiDraftPrompt, composeReportContent } from '../../src/modules/report/composer.js';
+import { buildAiDraftPrompt, composeReportContent, isIpRangeCountry } from '../../src/modules/report/composer.js';
 import { isPeriodEnded, parsePeriod } from '../../src/modules/report/period.js';
 import { createReportService } from '../../src/modules/report/service.js';
 
@@ -250,6 +250,50 @@ describe('RP-2 期間計算與報告組合純函式', () => {
     assert.equal(q1Report.r2Trend.current.length, 13);
     assert.equal(q1Report.r2Trend.previous.length, 13);
   });
+
+  it('P4:R5 外部來源國家排除私有/保留網段 IP 範圍,排除後仍取滿 5 筆真正國家並同步套用於 AI 擬稿', () => {
+    assert.equal(isIpRangeCountry('10.0.0.0-10.255.255.255'), true);
+    assert.equal(isIpRangeCountry('172.16.0.0-172.31.255.255'), true);
+    assert.equal(isIpRangeCountry('192.168.0.0-192.168.255.255'), true);
+    assert.equal(isIpRangeCountry('127.0.0.0-127.255.255.255'), true);
+    assert.equal(isIpRangeCountry('169.254.0.0-169.254.255.255'), true);
+    assert.equal(isIpRangeCountry('100.64.0.0-100.127.255.255'), true);
+    assert.equal(isIpRangeCountry('Timor-Leste'), false);
+    assert.equal(isIpRangeCountry('United States'), false);
+
+    const bounds = parsePeriod('weekly', '2026-W48');
+    const days = ['23', '24', '25', '26', '27', '28', '29'].map((d) => `2026-11-${d}`);
+    const zeroInc = { opened: 0, resolved: 0, open: 0, investigating: 0, falsePositive: 0, avgResolveMinutes: null, byCategory: {}, bySeverity: {}, bySource: {} };
+    const content = composeReportContent({
+      bounds,
+      curMetrics: days.map((day) => ({ day, source: 'pa', metric: 'threat_total', value: 10 })),
+      prevMetrics: [],
+      curTops: [
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 1, name: '172.16.0.0-172.31.255.255', value: 900, extra: null },
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 2, name: '10.0.0.0-10.255.255.255', value: 800, extra: null },
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 3, name: '192.168.0.0-192.168.255.255', value: 700, extra: null },
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 4, name: 'United States', value: 500, extra: null },
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 5, name: 'Netherlands', value: 400, extra: null },
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 6, name: 'Germany', value: 300, extra: null },
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 7, name: 'Japan', value: 200, extra: null },
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 8, name: 'Timor-Leste', value: 100, extra: null },
+        { day: '2026-11-23', source: 'pa', dimension: 'src_country', rankNo: 9, name: 'France', value: 50, extra: null },
+      ],
+      prevTops: [],
+      curIncStats: zeroInc,
+      prevIncStats: zeroInc,
+      timelineItems: [],
+    });
+
+    assert.deepEqual(
+      content.r5TopCountries.map((c) => c.country),
+      ['United States', 'Netherlands', 'Germany', 'Japan', 'Timor-Leste'],
+    );
+    const prompt = buildAiDraftPrompt(content);
+    assert.ok(!prompt.includes('172.16.0.0'));
+    assert.ok(!prompt.includes('10.0.0.0'));
+    assert.ok(prompt.includes('Timor-Leste'));
+  });
 });
 
 describe('B6 報告缺資料依來源判定(週 / 月 / 季一致)', () => {
@@ -395,6 +439,7 @@ describe('B6 重新產生報告只採用狀態 ok 的每日統計', () => {
     const daily: DailyMetricStore = {
       async replaceDay() {},
       async recordFailure() {},
+      async recordNoData() {},
       async readMetrics(from, to) {
         return metrics.filter((m) => m.day >= from && m.day <= to);
       },
@@ -409,7 +454,7 @@ describe('B6 重新產生報告只採用狀態 ok 的每日統計', () => {
             day,
             source: 'ad',
             rollupVersion: 1,
-            status: day <= '2026-12-02' ? ('failed' as const) : ('ok' as const),
+            status: day <= '2026-12-02' ? ('nodata' as const) : ('ok' as const),
             error: null,
             computedAt: '2026-12-07T00:00:00.000Z',
           },
@@ -480,6 +525,7 @@ describe('RP-2 管理報告 API 流程(草稿 / 發布 / 撤回 / viewer 隔離 
     const emptyDaily: DailyMetricStore = {
       async replaceDay() {},
       async recordFailure() {},
+      async recordNoData() {},
       async readMetrics() { return []; },
       async readTops() { return []; },
       async readStatus() { return []; },

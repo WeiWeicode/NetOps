@@ -316,3 +316,58 @@ input[type='datetime-local']::-webkit-calendar-picker-indicator:hover {
     animation-duration: 0ms !important;
   }
 }
+
+/*
+ * 列印 / 另存 PDF(B10;企劃 §4.8、§7):A4 橫式、白底深色字、無選單、無陰影與圓角。
+ * 必須放在全域(非 scoped):@page 與應用外殼(AppLayout 的 .shell / .sidebar / .topbar)都不在頁面元件內。
+ * 列印時切淺色主題、圖表重新量尺寸見 ui/print.ts;頁面內的區塊加 break-inside: avoid(管理報告 .rp-sec)。
+ */
+@page {
+  size: A4 landscape;
+  margin: 10mm;
+}
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+    scrollbar-gutter: auto;
+  }
+  body::before,
+  body::after {
+    display: none !important;
+  }
+  .no-print,
+  .shell > .sidebar,
+  .shell > .scrim,
+  .shell .topbar {
+    display: none !important;
+  }
+  .shell,
+  .shell .main-col,
+  .shell .content {
+    display: block !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 0 !important;
+  }
+  *,
+  *::before,
+  *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    border-radius: 0 !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .glass,
+  .glass-edge {
+    background: #ffffff !important;
+  }
+  .rp-sec {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+

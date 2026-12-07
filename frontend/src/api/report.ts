@@ -42,8 +42,13 @@ export interface ReportContent {
     yoyPeriodKey?: string;
     missingDays: string[];
     prevMissingDays: string[];
+    /** 各來源缺漏的日子(B6;舊版已發布報告沒有此欄位) */
+    missingBySource?: { pa: string[]; ad: string[] };
+    prevMissingBySource?: { pa: string[]; ad: string[] };
     topApproximate: boolean;
   };
+  /** R4 / R5 是否因 PA 缺資料而不足(B6;舊版報告沒有此欄位) */
+  r45Insufficient?: boolean;
   r1Kpis: ReportKpiItem[];
   r2Trend: {
     granularity: 'day' | 'week';
@@ -144,3 +149,20 @@ export const reportApi = {
   rollupBackfill: (body: { from?: string; to?: string; days?: number; force?: boolean }) =>
     http.post<{ jobId: string; from: string; to: string; totalDays: number }>('/api/netops/reports/rollups/backfill', body),
 };
+
+const SOURCE_NOTICE_LABEL = { pa: '防火牆 PA', ad: 'AD' } as const;
+
+/**
+ * 報告頂端的缺資料提示(B6):依來源說明缺幾天、哪幾天、影響哪些區塊;
+ * 舊版報告沒有 missingBySource 時只說總天數。沒有缺漏回 null。
+ */
+export function reportMissingNotice(meta: ReportContent['meta']): string | null {
+  if (!meta.missingDays.length) return null;
+  const by = meta.missingBySource;
+  const fmt = (days: string[]) => days.slice(0, 5).join('、') + (days.length > 5 ? ` 等 ${days.length} 天` : '');
+  if (!by) return `本期共有 ${meta.missingDays.length} 天缺少每日統計資料（${fmt(meta.missingDays)}），缺漏項目已標示「資料不足」且不計為 0。`;
+  const parts: string[] = [];
+  if (by.pa.length) parts.push(`${SOURCE_NOTICE_LABEL.pa}缺 ${by.pa.length} 天（${fmt(by.pa)}），PA 類指標、威脅趨勢、嚴重度與 Top 5 標示「資料不足」`);
+  if (by.ad.length) parts.push(`${SOURCE_NOTICE_LABEL.ad} 缺 ${by.ad.length} 天（${fmt(by.ad)}），AD 類指標與 AD 安全區塊標示「資料不足」`);
+  return `本期缺少每日統計資料：${parts.join('；')}。缺漏不計為 0。`;
+}

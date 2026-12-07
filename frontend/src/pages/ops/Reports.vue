@@ -9,7 +9,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { formatTaipeiTime } from '@/api/incident';
-import { isDraftOverdue, kpiDeltaTone, REPORT_TYPE_LABELS, type ReportType } from '@/api/report';
+import { isDraftOverdue, kpiDeltaTone, REPORT_TYPE_LABELS, reportMissingNotice, type ReportType } from '@/api/report';
 import { buildTimelineOption, type ChartThemeTokens } from '@/components/incident/timelineOption';
 import {
   buildR2TrendOption,
@@ -85,6 +85,8 @@ const overdueDraft = computed(() => {
   return rec && rec.status === 'draft' && isDraftOverdue(rec.generatedAt);
 });
 
+/** B6:依來源說明缺資料 */
+const missingNotice = computed(() => (rp.detail.value ? reportMissingNotice(rp.detail.value.content.meta) : null));
 const r2Opt = computed(() => (rp.detail.value ? buildR2TrendOption(rp.detail.value.content, tokens.value) : {}));
 const r3Opt = computed(() => (rp.detail.value ? buildR3SeverityOption(rp.detail.value.content, tokens.value) : {}));
 const r4Opt = computed(() => (rp.detail.value ? buildR4TopThreatsOption(rp.detail.value.content, tokens.value) : {}));
@@ -221,8 +223,8 @@ function printReport() {
       <GAlert v-if="overdueDraft" tone="warning" class="no-print">
         此草稿建立已超過 3 個工作天尚未發布，請確認摘要後儘速發布。
       </GAlert>
-      <GAlert v-if="rp.detail.value.content.meta.missingDays.length" tone="warning">
-        本期共有 {{ rp.detail.value.content.meta.missingDays.length }} 天缺少每日統計資料（{{ rp.detail.value.content.meta.missingDays.slice(0, 5).join('、') }}），缺漏項目已標示「資料不足」且不計為 0。
+      <GAlert v-if="missingNotice" tone="warning">
+        {{ missingNotice }}
       </GAlert>
 
       <!-- R8 重點摘要(置頂,§4.3) -->
@@ -516,11 +518,8 @@ function printReport() {
 }
 
 /* 企劃 §4.8、§7:A4 橫式列印、強制淺色、隱藏選單與按鈕、圖表不被切半 */
+/* @page、應用外殼與淺色主題見全域 ui/styles/base.css(B10:scoped 樣式管不到外殼) */
 @media print {
-  @page {
-    size: A4 landscape;
-    margin: 10mm;
-  }
   .no-print {
     display: none !important;
   }

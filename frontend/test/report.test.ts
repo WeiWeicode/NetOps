@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDraftOverdue, kpiDeltaTone, type ReportContent } from '@/api/report';
+import { isDraftOverdue, kpiDeltaTone, reportMissingNotice, type ReportContent } from '@/api/report';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
 import { buildR4TopThreatsOption } from '@/components/report/reportCharts';
 
@@ -45,5 +45,56 @@ describe('RP-3 管理報告工具函式', () => {
     const html = fmt({ dataIndex: 0 });
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;img');
+  });
+});
+
+describe('reportMissingNotice:依來源說明缺資料(B6)', () => {
+  const baseMeta: Omit<ReportContent['meta'], 'missingDays'> = {
+    type: 'weekly',
+    periodKey: '2026-W49',
+    fromDay: '2026-11-30',
+    toDay: '2026-12-06',
+    prevPeriodKey: '2026-W48',
+    prevFromDay: '2026-11-23',
+    prevToDay: '2026-11-29',
+    prevMissingDays: [],
+    topApproximate: true,
+  };
+
+  it('沒有缺漏回 null', () => {
+    expect(reportMissingNotice({ ...baseMeta, missingDays: [], missingBySource: { pa: [], ad: [] } })).toBeNull();
+  });
+
+  it('只有 PA 缺:寫出 PA 缺幾天與日期,不提 AD', () => {
+    const t = reportMissingNotice({
+      ...baseMeta,
+      missingDays: ['2026-11-30', '2026-12-01', '2026-12-02'],
+      missingBySource: { pa: ['2026-11-30', '2026-12-01', '2026-12-02'], ad: [] },
+    })!;
+    expect(t).toContain('防火牆 PA缺 3 天（2026-11-30、2026-12-01、2026-12-02）');
+    expect(t).not.toContain('AD 缺');
+    expect(t).toContain('不計為 0');
+  });
+
+  it('只有 AD 缺 / 兩者都缺:分別列出來源', () => {
+    const ad = reportMissingNotice({ ...baseMeta, missingDays: ['2026-12-01'], missingBySource: { pa: [], ad: ['2026-12-01'] } })!;
+    expect(ad).toContain('AD 缺 1 天（2026-12-01）');
+    expect(ad).not.toContain('防火牆 PA缺');
+    const both = reportMissingNotice({
+      ...baseMeta,
+      missingDays: ['2026-12-01', '2026-12-02'],
+      missingBySource: { pa: ['2026-12-01'], ad: ['2026-12-02'] },
+    })!;
+    expect(both).toContain('防火牆 PA缺 1 天（2026-12-01）');
+    expect(both).toContain('AD 缺 1 天（2026-12-02）');
+  });
+
+  it('舊版報告(沒有 missingBySource)只寫總天數;超過 5 天只列前 5 天', () => {
+    const days = ['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06', '2026-11-07'];
+    const old = reportMissingNotice({ ...baseMeta, missingDays: days })!;
+    expect(old).toContain('本期共有 7 天缺少每日統計資料');
+    const many = reportMissingNotice({ ...baseMeta, missingDays: days, missingBySource: { pa: [], ad: days } })!;
+    expect(many).toContain('2026-11-05 等 7 天');
+    expect(many).not.toContain('2026-11-06');
   });
 });

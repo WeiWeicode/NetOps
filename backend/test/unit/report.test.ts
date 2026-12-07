@@ -174,6 +174,82 @@ describe('RP-2 期間計算與報告組合純函式', () => {
     assert.ok(prompt.includes('資料不足'));
     assert.ok(prompt.includes('New Exploit'));
   });
+
+  it('N2 趨勢圖 x 軸以本期天數 / 週數為準,不出現 Day 31', () => {
+    const zeroInc = { opened: 0, resolved: 0, open: 0, investigating: 0, falsePositive: 0, avgResolveMinutes: null, byCategory: {}, bySeverity: {}, bySource: {} };
+    const dayList = (from: string, to: string) => {
+      const out: string[] = [];
+      for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10));
+      return out;
+    };
+    const makePa = (days: string[], base: number) => days.map((day, idx) => ({ day, source: 'pa', metric: 'threat_total', value: base + idx }));
+
+    // 案例 1:本期 30 天(2026-11)、上期 31 天(2026-10)→ 長度 30、不出現 Day 、上期第 31 天捨去
+    const nov = parsePeriod('monthly', '2026-11');
+    const novDays = dayList(nov.fromDay, nov.toDay);
+    const octDays = dayList(nov.prevFromDay, nov.prevToDay);
+    assert.equal(novDays.length, 30);
+    assert.equal(octDays.length, 31);
+    const novReport = composeReportContent({
+      bounds: nov,
+      curMetrics: makePa(novDays, 100),
+      prevMetrics: makePa(octDays, 200),
+      curTops: [],
+      prevTops: [],
+      curIncStats: zeroInc,
+      prevIncStats: zeroInc,
+      timelineItems: [],
+    });
+    assert.equal(novReport.r2Trend.labels.length, 30);
+    assert.equal(novReport.r2Trend.current.length, 30);
+    assert.equal(novReport.r2Trend.previous.length, 30);
+    assert.equal(novReport.r2Trend.labels.some((l) => l.includes('Day ')), false);
+    assert.equal(novReport.r2Trend.labels[29], '11-30');
+    assert.equal(novReport.r2Trend.previous[29], 229);
+
+    // 案例 2:本期 31 天(2026-10)、上期 30 天(2026-09)→ 長度 31、不出現 Day 、上期最後一天補 null
+    const oct = parsePeriod('monthly', '2026-10');
+    const octCurDays = dayList(oct.fromDay, oct.toDay);
+    const sepDays = dayList(oct.prevFromDay, oct.prevToDay);
+    assert.equal(octCurDays.length, 31);
+    assert.equal(sepDays.length, 30);
+    const octReport = composeReportContent({
+      bounds: oct,
+      curMetrics: makePa(octCurDays, 300),
+      prevMetrics: makePa(sepDays, 400),
+      curTops: [],
+      prevTops: [],
+      curIncStats: zeroInc,
+      prevIncStats: zeroInc,
+      timelineItems: [],
+    });
+    assert.equal(octReport.r2Trend.labels.length, 31);
+    assert.equal(octReport.r2Trend.current.length, 31);
+    assert.equal(octReport.r2Trend.previous.length, 31);
+    assert.equal(octReport.r2Trend.labels.some((l) => l.includes('Day ')), false);
+    assert.equal(octReport.r2Trend.labels[30], '10-31');
+    assert.equal(octReport.r2Trend.current[30], 330);
+    assert.equal(octReport.r2Trend.previous[30], null);
+
+    // 案例 3:季報(2026-Q1 90 天 = 13 週、上期 2025-Q4 92 天 = 14 週)→ 以本期 13 週為準
+    const q1 = parsePeriod('quarterly', '2026-Q1');
+    const q1Days = dayList(q1.fromDay, q1.toDay);
+    const q4Days = dayList(q1.prevFromDay, q1.prevToDay);
+    const q1Report = composeReportContent({
+      bounds: q1,
+      curMetrics: makePa(q1Days, 10),
+      prevMetrics: makePa(q4Days, 20),
+      curTops: [],
+      prevTops: [],
+      curIncStats: zeroInc,
+      prevIncStats: zeroInc,
+      timelineItems: [],
+    });
+    assert.equal(q1Report.r2Trend.granularity, 'week');
+    assert.equal(q1Report.r2Trend.labels.length, 13);
+    assert.equal(q1Report.r2Trend.current.length, 13);
+    assert.equal(q1Report.r2Trend.previous.length, 13);
+  });
 });
 
 describe('B6 報告缺資料依來源判定(週 / 月 / 季一致)', () => {

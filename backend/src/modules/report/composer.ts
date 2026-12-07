@@ -143,19 +143,21 @@ function buildTrend(
     };
     const c = chunk(curDays, curPa);
     const p = chunk(prevDays, prevPa);
-    const len = Math.max(c.length, p.length);
+    // N2:x 軸以本期為準,上期依序對齊,超出本期長度的點捨去
+    const len = c.length;
     return {
       granularity: 'week',
       labels: Array.from({ length: len }, (_, i) => `第 ${i + 1} 週`),
-      current: Array.from({ length: len }, (_, i) => c[i] ?? null),
+      current: c,
       previous: Array.from({ length: len }, (_, i) => p[i] ?? null),
     };
   }
-  const len = Math.max(curDays.length, prevDays.length);
+  // N2:x 軸以本期天數為準,上期依序對齊(不出現多餘的 Day 31)
+  const len = curDays.length;
   return {
     granularity: 'day',
-    labels: Array.from({ length: len }, (_, i) => (curDays[i] ? curDays[i]!.slice(5) : `Day ${i + 1}`)),
-    current: Array.from({ length: len }, (_, i) => (curDays[i] ? (curPa.get(curDays[i]!)?.get(PA_METRICS.threatTotal) ?? null) : null)),
+    labels: curDays.map((d) => d.slice(5)),
+    current: curDays.map((d) => curPa.get(d)?.get(PA_METRICS.threatTotal) ?? null),
     previous: Array.from({ length: len }, (_, i) => (prevDays[i] ? (prevPa.get(prevDays[i]!)?.get(PA_METRICS.threatTotal) ?? null) : null)),
   };
 }

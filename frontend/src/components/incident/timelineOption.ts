@@ -79,6 +79,12 @@ function severityColor(sev: IncidentSeverity, tokens: ChartThemeTokens): string 
   return tokens[sev] ?? tokens.medium;
 }
 
+/** 從時間線 / 報告 R7 甘特圖的 @pick 事件抽出事件單編號(B11,與 IncidentTimelineView 共用) */
+export function pickTimelineIncidentId(p: { data?: unknown } | null | undefined): string | null {
+  const data = p?.data as { incidentId?: unknown } | undefined;
+  return typeof data?.incidentId === 'string' && data.incidentId.trim() ? data.incidentId.trim() : null;
+}
+
 /** 組裝甘特圖(ECharts custom + scatter + markLine) option */
 export function buildTimelineOption(params: {
   items: TimelineItem[];
@@ -87,8 +93,10 @@ export function buildTimelineOption(params: {
   toMs: number;
   nowMs: number;
   tokens: ChartThemeTokens;
+  /** 是否允許點擊開啟事件單詳情(預設 true;無事件頁權限時設 false,不顯示點擊提示) */
+  clickable?: boolean;
 }): { option: Record<string, unknown>; rowCount: number } {
-  const { items, groupBy, fromMs, toMs, nowMs, tokens } = params;
+  const { items, groupBy, fromMs, toMs, nowMs, tokens, clickable = true } = params;
   const rows = buildTimelineRows(items, groupBy);
   const categories = rows.map((r) => r.label);
 
@@ -167,7 +175,7 @@ export function buildTimelineOption(params: {
             it.occurredFrom ? `<div>事件發生：${escapeHtml(formatTaipeiTime(it.occurredFrom))}</div>` : '',
             `<div>建單時間：${escapeHtml(formatTaipeiTime(it.openedAt))}</div>`,
             `<div>${it.resolvedAt ? `結案時間：${escapeHtml(formatTaipeiTime(it.resolvedAt))}` : '尚未結案(延伸至今天)'}</div>`,
-            `<div style="margin-top:4px;opacity:0.75;font-size:11px">點擊開啟事件單詳情</div>`,
+            clickable ? `<div style="margin-top:4px;opacity:0.75;font-size:11px">點擊開啟事件單詳情</div>` : '',
           ].join('');
         }
         return '';

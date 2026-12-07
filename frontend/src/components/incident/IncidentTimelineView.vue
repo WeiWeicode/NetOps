@@ -10,7 +10,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { TimelineGroupBy, TimelineItem, TimelineZoom } from '@/api/incident';
 import GEChart from '@/ui/charts/GEChart.vue';
 import type { ChartPick } from '@/ui/charts/viz-types';
-import { buildTimelineOption, type ChartThemeTokens } from './timelineOption';
+import { buildTimelineOption, pickTimelineIncidentId, type ChartThemeTokens } from './timelineOption';
 
 const props = defineProps<{
   items: TimelineItem[];
@@ -93,8 +93,8 @@ const built = computed(() =>
 const chartHeight = computed(() => `${Math.max(260, Math.min(760, built.value.rowCount * 36 + 96))}px`);
 
 function onPick(p: ChartPick) {
-  const data = p.data as { incidentId?: string } | undefined;
-  if (data?.incidentId) emit('select', data.incidentId);
+  const id = pickTimelineIncidentId(p);
+  if (id) emit('select', id);
 }
 </script>
 

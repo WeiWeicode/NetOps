@@ -8,9 +8,12 @@
  *   - 網管可開每日統計狀態與回補對話框
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import { can } from '@/api/gateway';
 import { formatTaipeiTime } from '@/api/incident';
+import { API, NETOPS } from '@/api/perms';
 import { isDraftOverdue, kpiDeltaTone, REPORT_TYPE_LABELS, reportMissingNotice, type ReportType } from '@/api/report';
-import { buildTimelineOption, type ChartThemeTokens } from '@/components/incident/timelineOption';
+import { buildTimelineOption, pickTimelineIncidentId, type ChartThemeTokens } from '@/components/incident/timelineOption';
 import {
   buildR2TrendOption,
   buildR3SeverityOption,
@@ -21,8 +24,12 @@ import {
 } from '@/components/report/reportCharts';
 import { useReports } from '@/composables/useReports';
 import GEChart from '@/ui/charts/GEChart.vue';
+import type { ChartPick } from '@/ui/charts/viz-types';
 
+const router = useRouter();
 const rp = useReports();
+/** B11:具備事件處理頁讀取權限時,R7 甘特圖才可點擊導向 /ops/incidents?id=... */
+const canOpenIncident = computed(() => can(NETOPS.incidentPage) && can(API.incidentRead));
 const summaryDraft = ref('');
 const rollupModalOpen = ref(false);
 const regenPeriodInput = ref('');
@@ -105,8 +112,16 @@ const r7Gantt = computed(() => {
     toMs,
     nowMs: Date.now(),
     tokens: tokens.value,
+    clickable: canOpenIncident.value,
   });
 });
+
+function onPickR7Gantt(p: ChartPick) {
+  if (!canOpenIncident.value) return;
+  const id = pickTimelineIncidentId(p);
+  if (!id) return;
+  void router.push({ path: '/ops/incidents', query: { id } });
+}
 
 function onTypeChange(t: string) {
   rp.reportType.value = t as ReportType;
@@ -344,6 +359,7 @@ function printReport() {
           :option="r7Gantt.option"
           :height="`${Math.max(200, r7Gantt.rowCount * 34 + 80)}px`"
           ariaLabel="本期重大與未結案事件精簡甘特圖"
+          @pick="onPickR7Gantt"
         />
       </GCard>
     </template>

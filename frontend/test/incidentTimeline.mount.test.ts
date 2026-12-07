@@ -14,7 +14,8 @@ import IncidentTimelineView from '@/components/incident/IncidentTimelineView.vue
 import Incidents from '@/pages/ops/Incidents.vue';
 
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRoute: () => ({ query: {} }),
 }));
 
 vi.mock('@/api/gateway', async (orig) => {

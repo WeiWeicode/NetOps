@@ -6,16 +6,19 @@
  */
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
 import ui from '@/ui';
 import { ApiError } from '@/api/gateway';
 import type { IncidentDetail, IncidentListResponse, IncidentStats } from '@/api/incident';
 import Incidents from '@/pages/ops/Incidents.vue';
 
 const perms = vi.hoisted(() => ({ write: true }));
-const mockRouter = vi.hoisted(() => ({ push: vi.fn() }));
+const mockRouter = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+const mockRoute = reactive<{ query: Record<string, string | undefined> }>({ query: {} });
 
 vi.mock('vue-router', () => ({
   useRouter: () => mockRouter,
+  useRoute: () => mockRoute,
 }));
 
 vi.mock('@/api/gateway', async (orig) => {
@@ -108,6 +111,7 @@ const SAMPLE_STATS: IncidentStats = {
 describe('Incidents.vue(IR-2)', () => {
   beforeEach(() => {
     perms.write = true;
+    mockRoute.query = {};
     vi.clearAllMocks();
     apiMocks.list.mockResolvedValue(SAMPLE_LIST);
     apiMocks.stats.mockResolvedValue(SAMPLE_STATS);
@@ -164,6 +168,49 @@ describe('Incidents.vue(IR-2)', () => {
     expect(bodyText).not.toContain('開始處理');
     expect(bodyText).not.toContain('新增紀錄');
 
+    w.unmount();
+  });
+
+  it('B11:網址帶 ?id=INC-2026-0001 自動開抽屜(viewer 唯讀可看),關閉抽屜移除網址參數', async () => {
+    perms.write = false;
+    mockRoute.query = { id: 'INC-2026-0001' };
+    const w = mount(Incidents, { global: { plugins: [ui] }, attachTo: document.body });
+    await flushPromises();
+
+    expect(apiMocks.get).toHaveBeenCalledWith('INC-2026-0001');
+    const bodyText = document.body.textContent ?? '';
+    expect(bodyText).toContain('INC-2026-0001');
+    expect(bodyText).toContain('處理歷程時間線');
+    expect(bodyText).not.toContain('開始處理');
+
+    // 關閉抽屜 → router.replace 移除 id
+    const closeBtn = document.body.querySelector('button.g-drawer__close') as HTMLButtonElement | null;
+    expect(closeBtn).toBeTruthy();
+    closeBtn!.click();
+    await flushPromises();
+    expect(mockRouter.replace).toHaveBeenCalledWith({ query: {} });
+
+    w.unmount();
+  });
+
+  it('B11:網址帶非法 id 格式時顯示明確錯誤提示且不呼叫 API,不影響清單', async () => {
+    mockRoute.query = { id: 'bad-id!!' };
+    const w = mount(Incidents, { global: { plugins: [ui] }, attachTo: document.body });
+    await flushPromises();
+    expect(apiMocks.get).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('事件單編號格式不正確');
+    expect(w.text()).toContain('INC-2026-0001');
+    w.unmount();
+  });
+
+  it('B11:網址帶不存在的單號(404)時顯示後端錯誤提示,清單維持正常', async () => {
+    mockRoute.query = { id: 'INC-2026-9999' };
+    apiMocks.get.mockRejectedValueOnce(new ApiError(404, 'NETOPS_INCIDENT_NOT_FOUND', '找不到事件單 INC-2026-9999', 'req-404'));
+    const w = mount(Incidents, { global: { plugins: [ui] }, attachTo: document.body });
+    await flushPromises();
+    expect(apiMocks.get).toHaveBeenCalledWith('INC-2026-9999');
+    expect(document.body.textContent).toContain('找不到事件單 INC-2026-9999');
+    expect(w.text()).toContain('INC-2026-0001');
     w.unmount();
   });
 });

@@ -9,6 +9,37 @@ export type WinUpdateStatus = 'eol' | 'expiring' | 'behind' | 'ok' | 'unknown';
 export type OsFamily = 'win11' | 'win10' | 'win10-ltsc' | 'server' | 'legacy' | 'unknown';
 export type MarkKind = 'exception' | 'tracking' | 'notified' | 'replace' | 'done';
 export type UpdateCategory = 'os-feature' | 'os-quality' | 'dotnet' | 'office' | 'defender' | 'msrt' | 'store' | 'other';
+export type AntivirusStatus = 'ok' | 'nonstandard' | 'none';
+
+export interface AntivirusProduct {
+  name: string;
+  version: string | null;
+  sort: number | null;
+  standard: boolean;
+  defender: boolean;
+}
+
+export interface AntivirusEval {
+  status: AntivirusStatus;
+  hasDefender: boolean;
+  items: AntivirusProduct[];
+}
+
+export interface HardwareHealthEval {
+  diskLow: boolean;
+  sysDiskFreePct: number | null;
+  sysDiskDrive: string | null;
+  memoryLow: boolean;
+  ssdLow: boolean;
+  minSsdHealth: number | null;
+}
+
+export interface EndpointHealthRules {
+  diskLowPct: number;
+  memoryLowMb: number;
+  ssdLowHealth: number;
+  antivirusStandardSorts: number[];
+}
 
 export interface EndpointMark {
   id: string;
@@ -29,7 +60,8 @@ export interface EndpointItem {
   ip: string | null;
   mac: string | null;
   domain: string | null;
-  user: { account: string | null; employeeId: string | null; name: string | null; department: string | null };
+  user: { account: string | null; employeeId: string | null; name: string | null; deptCode?: string | null; department: string | null };
+  inZone?: boolean;
   os: { family: OsFamily; product: string; version: string | null; build: number | null; revision: number | null; supportEnd: string | null; estimated: boolean; esuEnd: string | null; buildText: string | null };
   status: WinUpdateStatus;
   lastOsUpdate: string | null;
@@ -38,7 +70,18 @@ export interface EndpointItem {
   osFailed: number;
   failedTitles: string[];
   esuLikely: boolean;
-  agent: { online: boolean | null; lastCheckAt: string | null; stale: boolean; version: string | null; policy: string | null };
+  antivirus?: AntivirusEval;
+  health?: HardwareHealthEval;
+  agent: {
+    online: boolean | null;
+    lastCheckAt: string | null;
+    stale: boolean;
+    version: string | null;
+    outdated?: boolean | null;
+    policy: string | null;
+    policyApplySwitch?: string | null;
+    noPolicy?: boolean;
+  };
   inventory: { auditAt: string | null; stale: boolean; firstSeenAt: string | null };
   hardware: { cpu: string | null; cores: number | null; memoryMb: number | null; diskMb: number | null; diskFreeMb: number | null; manufacturer: string | null; model: string | null; serialNumber: string | null };
   lastBootAt: string | null;
@@ -104,6 +147,17 @@ export interface WinUpdateSummary {
   unmarkedAttention: number;
   osRows: OsRow[];
   topFailed: { title: string; category: UpdateCategory; pcs: number }[];
+  zone?: { configured: boolean; total: number; needsAttention: number; deptCodes: string[]; namePatterns: string[] };
+  healthRules?: EndpointHealthRules;
+  antivirus?: { ok: number; nonstandard: number; none: number; defender: number };
+  hardwareHealth?: { diskLow: number; memoryLow: number; ssdLow: number };
+  agentHealth?: {
+    latestVersion: string | null;
+    outdated: number;
+    unknownVersion: number;
+    noPolicy: number;
+    versions: { version: string; count: number; outdated: boolean | null }[];
+  };
 }
 
 export interface EndpointQuery {
@@ -113,6 +167,16 @@ export interface EndpointQuery {
   product?: string;
   /** 作業系統版本(OS 版本分布點選帶入,__none__ 表示無版本號;F3) */
   version?: string;
+  /** P3: 專區篩選(it = 網通 / IT 專區) */
+  zone?: '' | 'it';
+  /** P4: 防毒狀態 */
+  av?: '' | AntivirusStatus;
+  /** P5: 硬體健康 */
+  hw?: '' | 'disk-low' | 'memory-low' | 'ssd-low';
+  /** P6: Agent 健康 */
+  agentHealth?: '' | 'outdated' | 'no-policy';
+  /** P6: Agent 版本分布點選篩選 */
+  agentVersion?: string;
   q?: string;
   mark?: string;
   flag?: '' | 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention';
@@ -146,6 +210,12 @@ export const MARK_META: Record<MarkKind, { label: string; tone: string }> = {
   notified: { label: '已通知使用者', tone: 'primary' },
   replace: { label: '待汰換', tone: 'warning' },
   done: { label: '已處理', tone: 'success' },
+};
+
+export const AV_META: Record<AntivirusStatus, { label: string; tone: string }> = {
+  ok: { label: '標準防毒', tone: 'success' },
+  nonstandard: { label: '非標準防毒', tone: 'warning' },
+  none: { label: '沒有防毒', tone: 'danger' },
 };
 
 export const FAMILY_LABEL: Record<OsFamily, string> = {

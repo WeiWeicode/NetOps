@@ -21,6 +21,11 @@ const LIST_QUERY = {
     family: { type: 'string', enum: ['', 'win11', 'win10', 'win10-ltsc', 'server', 'legacy', 'unknown'] },
     product: { type: 'string', maxLength: 100 },
     version: { type: 'string', maxLength: 50 },
+    zone: { type: 'string', enum: ['', 'it'] },
+    av: { type: 'string', enum: ['', 'none', 'nonstandard', 'ok'] },
+    hw: { type: 'string', enum: ['', 'disk-low', 'memory-low', 'ssd-low'] },
+    agentHealth: { type: 'string', enum: ['', 'outdated', 'no-policy'] },
+    agentVersion: { type: 'string', maxLength: 80 },
     q: { type: 'string', maxLength: 100 },
     mark: { type: 'string', enum: ['', 'marked', 'unmarked', ...MARK_KINDS] },
     flag: { type: 'string', enum: ['', 'failed', 'agent-stale', 'inventory-stale', 'esu', 'attention'] },
@@ -34,7 +39,11 @@ const { page: _p, pageSize: _ps, ...EXPORT_PROPS } = LIST_QUERY.properties;
 
 const STATUS_LABEL: Record<EndpointItem['status'], string> = { eol: '停止支援', expiring: '即將停止支援', behind: '更新落後', ok: '正常', unknown: '無法判斷' };
 const MARK_LABEL: Record<MarkKind, string> = { exception: '例外(不需更新)', tracking: '追蹤處理中', notified: '已通知使用者', replace: '待汰換', done: '已處理' };
-const EXPORT_COLUMNS = ['電腦名稱', 'IP', '使用者帳號', '工號', '姓名', '部門', '作業系統', '版本', '組建', '支援期限', '狀態', '最後 OS 更新', '距今天數', '近期 OS 更新失敗', 'Agent 最後回報', '完整盤點時間', '標記', '標記備註', '標記人', '標記時間'];
+const AV_LABEL: Record<EndpointItem['antivirus']['status'], string> = { ok: '標準', nonstandard: '非標準', none: '沒有防毒' };
+const EXPORT_COLUMNS = [
+  '電腦名稱', 'IP', '使用者帳號', '工號', '姓名', '部門', '作業系統', '版本', '組建', '支援期限', '狀態', '最後 OS 更新', '距今天數', '近期 OS 更新失敗', 'Agent 最後回報', '完整盤點時間', '標記', '標記備註', '標記人', '標記時間',
+  '專區', '防毒狀態', '防毒產品', '系統碟剩餘%', '記憶體(GB)', '最低SSD健康度', 'Agent版本', '政策名稱',
+];
 
 const toRow = (i: EndpointItem) => [
   i.computerName,
@@ -57,6 +66,14 @@ const toRow = (i: EndpointItem) => [
   i.mark?.note ?? '',
   i.mark?.by ?? '',
   toTaipeiIso(i.mark?.at) ?? '',
+  i.inZone ? '網通/IT' : '',
+  AV_LABEL[i.antivirus.status],
+  i.antivirus.items.map((a) => (a.version ? `${a.name} ${a.version}` : a.name)).join(' / '),
+  i.health.sysDiskFreePct !== null ? `${i.health.sysDiskFreePct}%` : '',
+  i.hardware.memoryMb !== null ? (i.hardware.memoryMb / 1024).toFixed(1) : '',
+  i.health.minSsdHealth !== null ? i.health.minSsdHealth : '',
+  i.agent.version ?? '',
+  i.agent.policy ?? '',
 ];
 
 const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app, { svc }) => {

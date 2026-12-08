@@ -1,0 +1,228 @@
+/**
+ * SmartIT 端點健康與專區判斷(P3 網通專區、P4 防毒、P5 硬體 / SSD、P6 Agent 版本與政策;docs/GEMINI-PROMPT-SMARTIT-HEALTH.md):
+ *   - 全部為純函式與可設定門檻常數,不依賴 Fastify、store 與資料庫
+ *   - 不影響既有 Windows 更新狀態(eol / expiring / behind / ok / unknown)與「需處理未標記」定義
+ */
+
+export interface EndpointZoneConfig {
+  /** 網通 / IT 專區的 NaNa 部門代碼清單(大小寫不敏感,預設空陣列 = 未設定) */
+  deptCodes: readonly string[];
+  /** 網通 / IT 專區的電腦名稱規則(萬用字元 * 或 /regex/,大小寫不敏感,預設空陣列 = 未設定) */
+  namePatterns: readonly string[];
+}
+
+export interface EndpointHealthRules {
+  /** 系統磁碟剩餘比例低於此值(%)算硬碟快滿(預設 10) */
+  diskLowPct: number;
+  /** 實體記憶體低於此值(MB)算記憶體不足(預設 4096 = 4 GB) */
+  memoryLowMb: number;
+  /** SSD 健康度低於此值(0–100)算 SSD 健康度低(預設 80) */
+  ssdLowHealth: number;
+  /** 公司標準防毒 antivirus_sort 清單(預設 19 / 20 / 22 = 趨勢科技;30 = Windows Defender 預設非標準) */
+  antivirusStandardSorts: readonly number[];
+}
+
+export const DEFAULT_ZONE_CONFIG: EndpointZoneConfig = {
+  deptCodes: [],
+  namePatterns: [],
+};
+
+export const DEFAULT_HEALTH_RULES: EndpointHealthRules = {
+  diskLowPct: 10,
+  memoryLowMb: 4096,
+  ssdLowHealth: 80,
+  antivirusStandardSorts: [19, 20, 22],
+};
+
+/** Windows Defender 的 SmartIT antivirus_sort 代碼 */
+export const DEFENDER_ANTIVIRUS_SORT = 30;
+/** SmartIT 未套用政策的預設字串(SCHEMA-POLICY.md §2) */
+export const UNASSIGNED_POLICY_NAME = '_policy_unassigned';
+/** SmartIT logical_disk 網路磁碟容量上限值(4 TB,SCHEMA-ASSETS.md §7),不可當真實系統磁碟容量 */
+export const REMOTE_DISK_CAP_MB = 4_194_303;
+
+export type AntivirusStatus = 'ok' | 'nonstandard' | 'none';
+
+export interface AntivirusProduct {
+  name: string;
+  version: string | null;
+  sort: number | null;
+  standard: boolean;
+  defender: boolean;
+}
+
+export interface AntivirusEval {
+  status: AntivirusStatus;
+  hasDefender: boolean;
+  items: AntivirusProduct[];
+}
+
+export interface HardwareHealthEval {
+  diskLow: boolean;
+  sysDiskFreePct: number | null;
+  sysDiskDrive: string | null;
+  memoryLow: boolean;
+  ssdLow: boolean;
+  minSsdHealth: number | null;
+}
+
+export interface ParsedAgentVersion {
+  nums: number[];
+  date: number | null;
+}
+
+/** 判斷專區是否已設定(部門代碼或電腦名稱規則至少設一項) */
+export function isZoneConfigured(zone: EndpointZoneConfig): boolean {
+  return zone.deptCodes.length > 0 || zone.namePatterns.length > 0;
+}
+
+/** 編譯電腦名稱規則:支援 /regex/ 或含 * 萬用字元的規則(無 * 時當作前綴 / 子字串比對),大小寫不敏感 */
+function matchNamePattern(computerName: string, rawPattern: string): boolean {
+  const p = rawPattern.trim();
+  if (!p) return false;
+  if (p.startsWith('/') && p.endsWith('/') && p.length >= 3) {
+    try {
+      return new RegExp(p.slice(1, -1), 'i').test(computerName);
+    } catch {
+      return false;
+    }
+  }
+  const escaped = p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  const re = p.includes('*') ? new RegExp(`^${escaped}$`, 'i') : new RegExp(escaped, 'i');
+  return re.test(computerName);
+}
+
+/** P3: 判斷電腦是否屬於網通 / IT 專區(未設定一律回 false) */
+export function isInZone(deptCode: string | null | undefined, computerName: string | null | undefined, zone: EndpointZoneConfig): boolean {
+  if (!isZoneConfigured(zone)) return false;
+  const dc = String(deptCode ?? '').trim().toUpperCase();
+  if (dc && zone.deptCodes.some((c) => c.trim().toUpperCase() === dc)) return true;
+  const name = String(computerName ?? '').trim();
+  if (name && zone.namePatterns.some((pat) => matchNamePattern(name, pat))) return true;
+  return false;
+}
+
+/** P4: 依 SmartIT software(is_antivirus='Y')評估單台電腦防毒狀態(多個防毒有任一標準即算 ok) */
+export function evaluateAntivirus(
+  rows: readonly { software: string | null; version: string | null; sort: number | null }[],
+  standardSorts: readonly number[] = DEFAULT_HEALTH_RULES.antivirusStandardSorts,
+): AntivirusEval {
+  const standardSet = new Set(standardSorts);
+  const seen = new Set<string>();
+  const items: AntivirusProduct[] = [];
+  for (const r of rows) {
+    const name = String(r.software ?? '').trim();
+    if (!name) continue;
+    const version = r.version?.trim() || null;
+    const key = `${name.toLowerCase()}|${version ?? ''}|${r.sort ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const defender = r.sort === DEFENDER_ANTIVIRUS_SORT || /defender/i.test(name);
+    const standard = r.sort !== null && standardSet.has(r.sort);
+    items.push({ name, version, sort: r.sort, standard, defender });
+  }
+  if (!items.length) return { status: 'none', hasDefender: false, items: [] };
+  const hasStandard = items.some((x) => x.standard);
+  const hasDefender = items.some((x) => x.defender);
+  return { status: hasStandard ? 'ok' : 'nonstandard', hasDefender, items };
+}
+
+/** P5: 評估單台電腦硬體健康(系統磁碟剩餘 %、記憶體 MB、多顆 SSD 取最低健康度) */
+export function evaluateHardwareHealth(
+  computer: { memoryMb: number | null; diskMb: number | null; diskFreeMb: number | null },
+  sysDisks: readonly { drive: string; type: string | null; totalMb: number | null; freeMb: number | null }[],
+  physicalDisks: readonly { isSsd: string | null; ssdHealth: number | null }[],
+  rules: Pick<EndpointHealthRules, 'diskLowPct' | 'memoryLowMb' | 'ssdLowHealth'> = DEFAULT_HEALTH_RULES,
+): HardwareHealthEval {
+  // 系統磁碟:排除 Remote 或 4194303 MB 網路磁碟上限值(SCHEMA-ASSETS.md §7),多顆系統碟取剩餘比例最低者
+  const validSys = sysDisks.filter(
+    (d) =>
+      d.totalMb !== null &&
+      d.totalMb > 0 &&
+      d.totalMb < REMOTE_DISK_CAP_MB &&
+      d.freeMb !== null &&
+      d.freeMb >= 0 &&
+      String(d.type ?? '').toLowerCase() !== 'remote',
+  );
+  let sysDiskFreePct: number | null = null;
+  let sysDiskDrive: string | null = null;
+  if (validSys.length > 0) {
+    for (const d of validSys) {
+      const pct = Math.round(((d.freeMb! / d.totalMb!) * 1000)) / 10;
+      if (sysDiskFreePct === null || pct < sysDiskFreePct) {
+        sysDiskFreePct = pct;
+        sysDiskDrive = d.drive || null;
+      }
+    }
+  } else if (computer.diskMb !== null && computer.diskMb > 0 && computer.diskMb < REMOTE_DISK_CAP_MB && computer.diskFreeMb !== null && computer.diskFreeMb >= 0) {
+    sysDiskFreePct = Math.round(((computer.diskFreeMb / computer.diskMb) * 1000)) / 10;
+  }
+
+  const diskLow = sysDiskFreePct !== null && sysDiskFreePct < rules.diskLowPct;
+  const memoryLow = computer.memoryMb !== null && computer.memoryMb > 0 && computer.memoryMb < rules.memoryLowMb;
+
+  // 多顆磁碟取最低 ssdhealth(有效範圍 0–100)
+  let minSsdHealth: number | null = null;
+  for (const p of physicalDisks) {
+    if (p.ssdHealth === null || !Number.isFinite(p.ssdHealth) || p.ssdHealth < 0 || p.ssdHealth > 100) continue;
+    // 只採計標示為 SSD 或明確有 ssdHealth 數值的磁碟
+    if (p.isSsd && p.isSsd.toUpperCase() === 'N') continue;
+    if (minSsdHealth === null || p.ssdHealth < minSsdHealth) minSsdHealth = p.ssdHealth;
+  }
+  const ssdLow = minSsdHealth !== null && minSsdHealth < rules.ssdLowHealth;
+
+  return { diskLow, sysDiskFreePct, sysDiskDrive, memoryLow, ssdLow, minSsdHealth };
+}
+
+/**
+ * P6: 解析 SmartIT Agent 版本字串(例 `10.1(10.1.26.0508_20260720)`、`10.1(10.1.24.1016)`、`10.1.26.0508`)。
+ * 無法解析回 null(視為「無法判斷」,不當成舊版)。
+ */
+export function parseAgentVersion(raw: string | null | undefined): ParsedAgentVersion | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  // 優先取括號內的完整組建版號與日期(如 10.1.26.0508_20260720)
+  const inner = /\(\s*(\d+(?:\.\d+)+)(?:_(\d{8}))?\s*\)/.exec(s);
+  const direct = !inner ? /^v?(\d+(?:\.\d+)+)(?:_(\d{8}))?$/.exec(s) : null;
+  const m = inner ?? direct;
+  if (!m) return null;
+  const nums = m[1]!.split('.').map((part) => Number(part));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null;
+  const date = m[2] ? Number(m[2]) : null;
+  return { nums, date: date !== null && Number.isInteger(date) ? date : null };
+}
+
+/** 比較兩個已解析的 Agent 版本:<0 表示 a 較舊、0 相同、>0 表示 a 較新 */
+export function compareAgentVersion(a: ParsedAgentVersion, b: ParsedAgentVersion): number {
+  const len = Math.max(a.nums.length, b.nums.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (a.nums[i] ?? 0) - (b.nums[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  if (a.date !== null && b.date !== null && a.date !== b.date) return a.date - b.date;
+  return 0;
+}
+
+/** 從多台有效電腦找出公司內最新可解析的 Agent 版本字串 */
+export function findLatestAgentVersion(versions: readonly (string | null | undefined)[]): { version: string; parsed: ParsedAgentVersion } | null {
+  let best: { version: string; parsed: ParsedAgentVersion } | null = null;
+  for (const raw of versions) {
+    const parsed = parseAgentVersion(raw);
+    if (!parsed) continue;
+    const version = String(raw).trim();
+    if (!best || compareAgentVersion(parsed, best.parsed) > 0) best = { version, parsed };
+  }
+  return best;
+}
+
+/**
+ * P6: 判斷電腦是否「沒套政策」:
+ *   - client_policy_name 為空或 `_policy_unassigned`(SCHEMA-POLICY.md §2)
+ *   - 或 policy_apply_switch 明確為 'N'
+ */
+export function isPolicyUnassigned(policyName: string | null | undefined, policyApplySwitch?: string | null): boolean {
+  const name = String(policyName ?? '').trim();
+  if (!name || name === UNASSIGNED_POLICY_NAME) return true;
+  if (String(policyApplySwitch ?? '').trim().toUpperCase() === 'N') return true;
+  return false;
+}

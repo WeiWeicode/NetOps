@@ -5,6 +5,16 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { SmartItDbError } from '../../src/infra/mssql/smartit.js';
 import type { SmartItComputerRow, SmartItEndpointSource, SmartItEndpointSnapshot } from '../../src/infra/mssql/smartit-endpoints.js';
+import {
+  compareAgentVersion,
+  evaluateAntivirus,
+  evaluateHardwareHealth,
+  findLatestAgentVersion,
+  isInZone,
+  isPolicyUnassigned,
+  isZoneConfigured,
+  parseAgentVersion,
+} from '../../src/modules/endpoints/health.js';
 import { classifyOs, parseBuild } from '../../src/modules/endpoints/lifecycle.js';
 import { categorize, evaluate, normalizeFailedTitle, toDay, toTaipeiIso } from '../../src/modules/endpoints/winupdate.js';
 import { createTestApp, type TestApp } from '../helpers.js';
@@ -407,10 +417,17 @@ describe('SI-1 / SI-3 端點 API', () => {
       // 關鍵字 q 可查事件單編號
       assert.deepEqual((await t4.call({ url: '/v1/endpoints?q=INC-2026-0012' })).json().items.map((x: { id: string }) => x.id), ['s-1']);
 
-      // F6: CSV 標記時間為 +08:00 格式
+      // F6: CSV 標記時間為 +08:00 格式(並確認 P3–P6 新增欄位存在)
       const csv = (await t4.call({ url: '/v1/endpoints/export?mark=marked' })).body.replace(/^\uFEFF/, '').trim().split('\r\n');
       assert.equal(csv.length, 2);
-      assert.ok(csv[1]!.endsWith(',2026-12-08T09:14:37+08:00'), `CSV 最後一欄應為 +08:00:${csv[1]}`);
+      const headers = csv[0]!.split(',');
+      const row = csv[1]!.split(',');
+      const markAtIdx = headers.indexOf('標記時間');
+      assert.ok(markAtIdx >= 0, `CSV 應有「標記時間」欄位:${csv[0]}`);
+      assert.equal(row[markAtIdx], '2026-12-08T09:14:37+08:00', `標記時間欄應為 +08:00:${csv[1]}`);
+      for (const col of ['專區', '防毒狀態', '防毒產品', '系統碟剩餘%', '記憶體(GB)', '最低SSD健康度', 'Agent版本', '政策名稱']) {
+        assert.ok(headers.includes(col), `CSV 應含欄位 ${col}`);
+      }
 
       // F5: 取消標記時,異動紀錄保留被取消的標記種類、備註、有效日期與事件單編號
       assert.equal((await t4.call({ method: 'DELETE', url: '/v1/endpoint-marks/s-1' })).statusCode, 204);
@@ -432,6 +449,242 @@ describe('SI-1 / SI-3 端點 API', () => {
       assert.equal(legacy.items[0].mark.incidentId, null);
     } finally {
       await t4.close();
+    }
+  });
+});
+
+describe('P3 ~ P6 端點健康、專區、防毒、硬體與 Agent 純函式', () => {
+  it('P3 專區判斷:未設定一律 false;支援部門代碼、萬用字元 * 與 /regex/', () => {
+    assert.equal(isZoneConfigured({ deptCodes: [], namePatterns: [] }), false);
+    assert.equal(isInZone('D1', 'IT-PC01', { deptCodes: [], namePatterns: [] }), false);
+    const cfg = { deptCodes: ['IT01', 'NET'], namePatterns: ['IT-*', '/^NW\\d+$/'] };
+    assert.equal(isZoneConfigured(cfg), true);
+    assert.equal(isInZone('it01', 'OTHER-PC', cfg), true);
+    assert.equal(isInZone('SALES', 'it-laptop01', cfg), true);
+    assert.equal(isInZone('SALES', 'NW002', cfg), true);
+    assert.equal(isInZone('SALES', 'NW002-X', cfg), false);
+    assert.equal(isInZone('SALES', 'OFFICE-01', cfg), false);
+    // 無效正則不應拋錯
+    assert.equal(isInZone('SALES', 'OFFICE-01', { deptCodes: [], namePatterns: ['/[invalid/'] }), false);
+  });
+
+  it('P4 防毒判斷:沒有防毒 / 只有 Defender / 趨勢科技標準 / 多防毒有任一標準 / 自訂標準', () => {
+    assert.deepEqual(evaluateAntivirus([]), { status: 'none', hasDefender: false, items: [] });
+    const defOnly = evaluateAntivirus([{ software: 'Windows Defender', version: '4.18', sort: 30 }]);
+    assert.equal(defOnly.status, 'nonstandard');
+    assert.equal(defOnly.hasDefender, true);
+    assert.equal(defOnly.items[0]?.defender, true);
+    // 自訂把 Defender (30) 列為標準
+    assert.equal(evaluateAntivirus([{ software: 'Windows Defender', version: '4.18', sort: 30 }], [19, 20, 22, 30]).status, 'ok');
+    // 多套防毒只要有一套屬標準即為 ok
+    const mixed = evaluateAntivirus([
+      { software: 'Windows Defender', version: '4.18', sort: 30 },
+      { software: 'Trend Micro Apex One', version: '14.0', sort: 22 },
+    ]);
+    assert.equal(mixed.status, 'ok');
+    assert.equal(mixed.hasDefender, true);
+    assert.equal(mixed.items.length, 2);
+  });
+
+  it('P5 硬體健康:系統碟排除 Remote 與 4194303 上限值、記憶體門檻、多顆 SSD 取最低健康度', () => {
+    // 排除 Remote / 4194303 後改 fallback 到 smartit 欄位
+    const fallback = evaluateHardwareHealth(
+      { memoryMb: 8192, diskMb: 200000, diskFreeMb: 10000 },
+      [
+        { drive: 'Z:\\', type: 'Remote', totalMb: 500000, freeMb: 1000 },
+        { drive: 'C:\\', type: 'Fixed', totalMb: 4_194_303, freeMb: 100 },
+      ],
+      [],
+    );
+    assert.equal(fallback.sysDiskFreePct, 5);
+    assert.equal(fallback.diskLow, true);
+    assert.equal(fallback.memoryLow, false);
+    assert.equal(fallback.minSsdHealth, null);
+    assert.equal(fallback.ssdLow, false);
+
+    // 多顆磁碟取最低 SSD 健康度,非 SSD 不計入
+    const lowAll = evaluateHardwareHealth(
+      { memoryMb: 3072, diskMb: 500000, diskFreeMb: 250000 },
+      [{ drive: 'C:\\', type: 'Fixed', totalMb: 100000, freeMb: 9000 }],
+      [
+        { isSsd: 'Y', ssdHealth: 95 },
+        { isSsd: 'Y', ssdHealth: 72 },
+        { isSsd: 'N', ssdHealth: 10 },
+      ],
+    );
+    assert.equal(lowAll.sysDiskDrive, 'C:\\');
+    assert.equal(lowAll.sysDiskFreePct, 9);
+    assert.equal(lowAll.diskLow, true);
+    assert.equal(lowAll.memoryLow, true);
+    assert.equal(lowAll.minSsdHealth, 72);
+    assert.equal(lowAll.ssdLow, true);
+  });
+
+  it('P6 Agent 版本解析比較與政策判斷(無法解析回 null 不算舊版)', () => {
+    const vNew = parseAgentVersion('10.1(10.1.26.0508_20260720)');
+    const vOld = parseAgentVersion('10.1(10.1.24.1016_20241016)');
+    const vSameNumOlderDate = parseAgentVersion('10.1(10.1.26.0508_20260501)');
+    assert.ok(vNew && vOld && vSameNumOlderDate);
+    assert.ok(compareAgentVersion(vOld, vNew) < 0);
+    assert.ok(compareAgentVersion(vSameNumOlderDate, vNew) < 0);
+    assert.equal(parseAgentVersion('bad-version'), null);
+    assert.equal(parseAgentVersion(''), null);
+    assert.equal(
+      findLatestAgentVersion(['bad', '10.1(10.1.24.1016_20241016)', '10.1(10.1.26.0508_20260720)'])?.version,
+      '10.1(10.1.26.0508_20260720)',
+    );
+    assert.equal(isPolicyUnassigned('_policy_unassigned', 'Y'), true);
+    assert.equal(isPolicyUnassigned('', 'Y'), true);
+    assert.equal(isPolicyUnassigned('default', 'N'), true);
+    assert.equal(isPolicyUnassigned('default', 'Y'), false);
+  });
+});
+
+describe('P3 ~ P6 端點健康 API 整合與篩選', () => {
+  it('專區未設定時 configured=false;有設定時回傳專區統計、防毒、硬體、Agent 版本分布與篩選,且不影響既有更新狀態', async () => {
+    const snap: SmartItEndpointSnapshot = {
+      computers: [
+        // p1: IT 專區(部門 D-IT)、更新落後、有趨勢防毒、硬體正常、Agent 最新、有政策;且 userid=SYSTEM 改抓 lastUserId
+        computer({
+          serial: 'p1',
+          computerName: 'NET-01',
+          userId: 'SYSTEM',
+          lastUserId: 'S112009',
+          memoryMb: 16384,
+          agentVersion: '10.1(10.1.26.0508_20260720)',
+          policyName: 'IT-Policy',
+          policyApplySwitch: 'Y',
+        }),
+        // p2: 非專區、無防毒、系統碟快滿(8%)、記憶體不足(3GB)、SSD 健康度低(65)、Agent 舊版、沒套政策(_policy_unassigned)
+        computer({
+          serial: 'p2',
+          computerName: 'ACC-01',
+          userId: 'S200001',
+          lastUserId: 'S200001',
+          memoryMb: 3072,
+          agentVersion: '10.1(10.1.24.1016_20241016)',
+          policyName: '_policy_unassigned',
+          policyApplySwitch: 'Y',
+        }),
+        // p3: IT 專區(名稱 IT-*)、只有 Defender、Agent 無法解析(不應算舊版)、policyApplySwitch=N(算沒套政策)
+        computer({
+          serial: 'p3',
+          computerName: 'IT-NB01',
+          userId: 'S200001',
+          lastUserId: 'S200001',
+          memoryMb: 8192,
+          agentVersion: 'unknown-ver',
+          policyName: 'Default',
+          policyApplySwitch: 'N',
+        }),
+      ],
+      lastHotfix: new Map([
+        ['p1', '20260801'], // behind
+        ['p2', '20261125'], // ok
+        ['p3', '20261125'], // ok
+      ]),
+      logs: [],
+      people: [
+        { employeeId: 'S112009', name: '王網管', deptCode: 'D-IT', deptName: '資訊部' },
+        { employeeId: 'S200001', name: '李會計', deptCode: 'D-ACC', deptName: '會計部' },
+      ],
+      antivirus: [
+        { serial: 'p1', software: 'Trend Micro Apex One', version: '14.0', sort: 22 },
+        { serial: 'p3', software: 'Microsoft Defender', version: '4.18', sort: 30 },
+      ],
+      systemDisks: [
+        { serial: 'p1', drive: 'C:\\', type: 'Fixed', totalMb: 500000, freeMb: 200000 },
+        { serial: 'p2', drive: 'C:\\', type: 'Fixed', totalMb: 200000, freeMb: 16000 },
+        { serial: 'p3', drive: 'C:\\', type: 'Fixed', totalMb: 4_194_303, freeMb: 100 }, // Remote 上限值應被忽略
+      ],
+      physicalDisks: [
+        { serial: 'p1', model: 'NVMe1', isSsd: 'Y', ssdHealth: 98, usageHours: 1200, capacityMb: 512000 },
+        { serial: 'p2', model: 'NVMe2', isSsd: 'Y', ssdHealth: 90, usageHours: 4000, capacityMb: 256000 },
+        { serial: 'p2', model: 'NVMe3', isSsd: 'Y', ssdHealth: 65, usageHours: 9000, capacityMb: 256000 },
+      ],
+    };
+    const src: SmartItEndpointSource = {
+      async snapshot() {
+        return snap;
+      },
+      async detail() {
+        return { disks: [], hotfixes: [], logs: [] };
+      },
+    };
+
+    // 先驗證「專區未設定」
+    const tUnconf = await createTestApp({ endpoints: { source: src, now: () => NOW, cooldownMs: 0 } });
+    try {
+      const s0 = (await tUnconf.call({ url: '/v1/endpoint-winupdate-summary' })).json();
+      assert.equal(s0.zone.configured, false);
+      assert.equal(s0.zone.total, 0);
+      assert.equal(s0.zone.needsAttention, 0);
+      const list0 = (await tUnconf.call({ url: '/v1/endpoints?zone=it' })).json();
+      assert.equal(list0.total, 0);
+    } finally {
+      await tUnconf.close();
+    }
+
+    // 再驗證「專區已設定」+ 全部 P3–P6 統計與篩選
+    const tHealth = await createTestApp({
+      endpoints: {
+        source: src,
+        now: () => NOW,
+        cooldownMs: 0,
+        zone: { deptCodes: ['D-IT'], namePatterns: ['IT-*'] },
+      },
+    });
+    try {
+      const s = (await tHealth.call({ url: '/v1/endpoint-winupdate-summary' })).json();
+      // 既有更新狀態與 unmarkedAttention 不受健康規則影響
+      assert.deepEqual(s.byStatus, { eol: 0, expiring: 0, behind: 1, ok: 2, unknown: 0 });
+      assert.equal(s.unmarkedAttention, 1);
+
+      // P3 專區
+      assert.equal(s.zone.configured, true);
+      assert.equal(s.zone.total, 2);
+      assert.equal(s.zone.needsAttention, 1);
+
+      // P4 防毒
+      assert.deepEqual(s.antivirus, { ok: 1, nonstandard: 1, none: 1, defender: 1 });
+
+      // P5 硬體健康
+      assert.deepEqual(s.hardwareHealth, { diskLow: 1, memoryLow: 1, ssdLow: 1 });
+
+      // P6 Agent 健康與版本分布
+      assert.equal(s.agentHealth.latestVersion, '10.1(10.1.26.0508_20260720)');
+      assert.equal(s.agentHealth.outdated, 1); // p3 無法解析不算舊版
+      assert.equal(s.agentHealth.noPolicy, 2); // p2(_policy_unassigned) + p3(policyApplySwitch=N)
+      assert.equal(s.agentHealth.versions.length, 3);
+
+      // 清單篩選 + SYSTEM 改抓 lastUserId
+      const zoneItems = (await tHealth.call({ url: '/v1/endpoints?zone=it' })).json().items;
+      assert.deepEqual(zoneItems.map((x: { id: string }) => x.id).sort(), ['p1', 'p3']);
+      const p1 = zoneItems.find((x: { id: string }) => x.id === 'p1');
+      assert.equal(p1.user.name, '王網管');
+      assert.equal(p1.user.deptCode, 'D-IT');
+      assert.equal(p1.inZone, true);
+
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?av=none' })).json().items.map((x: { id: string }) => x.id), ['p2']);
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?av=nonstandard' })).json().items.map((x: { id: string }) => x.id), ['p3']);
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=disk-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=memory-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=ssd-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?agentHealth=outdated' })).json().items.map((x: { id: string }) => x.id), ['p2']);
+      assert.deepEqual(
+        (await tHealth.call({ url: '/v1/endpoints?agentHealth=no-policy' })).json().items.map((x: { id: string }) => x.id).sort(),
+        ['p2', 'p3'],
+      );
+      assert.deepEqual(
+        (await tHealth.call({ url: `/v1/endpoints?agentVersion=${encodeURIComponent('10.1(10.1.24.1016_20241016)')}` })).json().items.map((x: { id: string }) => x.id),
+        ['p2'],
+      );
+      // 非法 enum 回 400
+      assert.equal((await tHealth.call({ url: '/v1/endpoints?av=invalid' })).statusCode, 400);
+      assert.equal((await tHealth.call({ url: '/v1/endpoints?hw=invalid' })).statusCode, 400);
+      assert.equal((await tHealth.call({ url: '/v1/endpoints?zone=invalid' })).statusCode, 400);
+    } finally {
+      await tHealth.close();
     }
   });
 });

@@ -56,6 +56,7 @@ const kpis = computed<Kpi[]>(() => {
   const x = s.value;
   const v = (n: number | undefined) => (x ? (n ?? 0) : '—');
   const r = x?.rules;
+  const z = x?.zone;
   return [
     { key: 'total', label: '電腦總數', value: v(x?.total), hint: 'SmartIT 在用的電腦', tone: 'primary', icon: 'monitor', filter: {} },
     { key: 'eol', label: '停止支援', value: v(x?.byStatus.eol), hint: `OS 已過支援期限${x?.esuLikely ? `(其中 ${x.esuLikely} 台仍在裝更新,可能已購 ESU)` : ''}`, tone: 'danger', icon: 'shield-alert', filter: { status: 'eol' } },
@@ -65,6 +66,15 @@ const kpis = computed<Kpi[]>(() => {
     { key: 'failed', label: `近 ${r?.failedDays ?? 30} 天 OS 更新失敗`, value: v(x?.osFailedPcs), hint: '累積 / 安全性 / 功能更新失敗且尚未補裝', tone: 'danger', icon: 'x', filter: { flag: 'failed' } },
     { key: 'agent', label: `Agent 逾 ${r?.staleDays ?? 30} 天未回報`, value: v(x?.agentStale), hint: '可能長期關機、報廢或 Agent 故障', tone: 'neutral', icon: 'server-off', filter: { flag: 'agent-stale' } },
     { key: 'unmarked', label: '需處理未標記', value: v(x?.unmarkedAttention), hint: '停止支援 / 即將到期 / 落後,且沒有有效標記', tone: 'info', icon: 'check-square', filter: { flag: 'attention' } },
+    {
+      key: 'zone',
+      label: '專區未更新',
+      value: z ? (z.configured ? z.needsAttention : '未設定') : '—',
+      hint: z?.configured ? `網通 / IT 專區共 ${z.total} 台(停止支援 / 即將到期 / 落後)` : '尚未設定部門代碼',
+      tone: z?.configured && z.needsAttention > 0 ? 'warning' : 'neutral',
+      icon: 'gateway',
+      filter: { zone: 'it' },
+    },
   ];
 });
 const activeKpi = ref('total');
@@ -74,6 +84,10 @@ function pickKpi(k: Kpi) {
 }
 
 const statusOptions = [{ value: '', label: '全部狀態' }, ...(Object.keys(STATUS_META) as WinUpdateStatus[]).map((k) => ({ value: k, label: STATUS_META[k].label }))];
+const zoneOptions = [
+  { value: '', label: '全部專區' },
+  { value: 'it', label: '網通 / IT 專區' },
+];
 const familyOptions = [{ value: '', label: '全部 OS' }, ...(Object.keys(FAMILY_LABEL) as OsFamily[]).map((k) => ({ value: k, label: FAMILY_LABEL[k] }))];
 const markOptions = [{ value: '', label: '全部標記' }, { value: 'unmarked', label: '未標記' }, { value: 'marked', label: '已標記' }, ...(Object.keys(MARK_META) as MarkKind[]).map((k) => ({ value: k, label: MARK_META[k].label }))];
 const flagOptions = [
@@ -206,8 +220,13 @@ onMounted(() => {
       </GCard>
     </div>
 
+    <GAlert v-if="s?.zone && !s.zone.configured && ep.filters.zone === 'it'" tone="info" icon="info">
+      尚未設定部門代碼(NETOPS_ENDPOINT_ZONE_DEPT_CODES)或電腦名稱規則(NETOPS_ENDPOINT_ZONE_NAME_PATTERNS)，目前網通 / IT 專區沒有符合電腦。
+    </GAlert>
+
     <GCard padding="sm">
       <div class="filters">
+        <GSelect v-model="ep.filters.zone" :options="zoneOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.status" :options="statusOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.family" :options="familyOptions" @update:model-value="onFamilyChange()" />
         <GSelect v-model="ep.filters.mark" :options="markOptions" @update:model-value="ep.applyFilter()" />
@@ -332,14 +351,19 @@ onMounted(() => {
 }
 .kpis {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(9, minmax(0, 1fr));
   grid-auto-rows: 1fr;
   align-items: stretch;
   gap: 10px;
 }
-@media (max-width: 1400px) {
+@media (max-width: 1560px) {
   .kpis {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1000px) {
+  .kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 @media (max-width: 640px) {

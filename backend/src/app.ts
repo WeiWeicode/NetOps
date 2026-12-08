@@ -84,6 +84,7 @@ import { createSmartItSource, type SmartItSource } from './infra/mssql/smartit.j
 import { createSmartItEndpointSource, type SmartItEndpointSource } from './infra/mssql/smartit-endpoints.js';
 import endpointRoutes from './modules/endpoints/routes.js';
 import { createEndpointService } from './modules/endpoints/service.js';
+import type { EndpointHealthRules, EndpointZoneConfig } from './modules/endpoints/health.js';
 import { createNetOpsDbClient, type NetOpsDbClient } from './infra/db/client.js';
 import { createIncidentDbStore, type IncidentStore } from './infra/db/incidents.js';
 import { createDailyMetricDbStore, type DailyMetricStore } from './infra/db/daily-metrics.js';
@@ -176,8 +177,16 @@ export async function buildApp(
     paSignature?: { redis?: PaSignatureRedis | null; now?: () => number; syncMs?: number; syncWaitMs?: number };
     /** SmartIT 比對(AV-1);測試注入假資料來源(null = 未啟用)與排程時間(-1 = 不自動) */
     smartit?: { source?: SmartItSource | null; syncHour?: number; now?: () => number; cooldownMs?: number };
-    /** 端點電腦 / Windows 更新(SI-1);測試注入假資料來源(null = 未啟用) */
-    endpoints?: { source?: SmartItEndpointSource | null; now?: () => number; cooldownMs?: number; cacheMs?: number; warm?: boolean };
+    /** 端點電腦 / Windows 更新(SI-1 / P3–P6);測試注入假資料來源(null = 未啟用) */
+    endpoints?: {
+      source?: SmartItEndpointSource | null;
+      now?: () => number;
+      cooldownMs?: number;
+      cacheMs?: number;
+      warm?: boolean;
+      zone?: EndpointZoneConfig;
+      healthRules?: EndpointHealthRules;
+    };
     /** 服務日誌的輸出(測試檢查日誌內容用;預設 stdout) */
     logStream?: { write(msg: string): void };
   } = {},
@@ -452,6 +461,8 @@ export async function buildApp(
   const endpointSvc = createEndpointService({
     source: deps.endpoints?.source !== undefined ? deps.endpoints.source : config.smartit ? createSmartItEndpointSource(config.smartit.db) : null,
     marks: app.store.endpoints,
+    zone: deps.endpoints?.zone ?? config.endpoints.zone,
+    healthRules: deps.endpoints?.healthRules ?? config.endpoints.health,
     now: deps.endpoints?.now,
     cooldownMs: deps.endpoints?.cooldownMs,
     cacheMs: deps.endpoints?.cacheMs,

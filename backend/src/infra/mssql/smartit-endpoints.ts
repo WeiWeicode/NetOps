@@ -37,9 +37,35 @@ export interface SmartItComputerRow {
   firstSeen: string | null;
   agentVersion: string | null;
   policyName: string | null;
+  /** Y / N(SCHEMA-ASSETS.md §4.6;P6 政策套用開關) */
+  policyApplySwitch?: string | null;
   /** Agent:Y 線上、L 離線(其他值原樣) */
   agentOnline: string | null;
   agentLastCheck: string | null;
+}
+
+export interface SmartItAntivirusRow {
+  serial: string;
+  software: string | null;
+  version: string | null;
+  sort: number | null;
+}
+
+export interface SmartItSystemDiskRow {
+  serial: string;
+  drive: string;
+  type: string | null;
+  totalMb: number | null;
+  freeMb: number | null;
+}
+
+export interface SmartItPhysicalDiskRow {
+  serial: string;
+  isSsd: string | null;
+  ssdHealth: number | null;
+  model: string | null;
+  usageHours: number | null;
+  capacityMb: number | null;
 }
 
 export interface SmartItUpdateLog {
@@ -57,6 +83,12 @@ export interface SmartItEndpointSnapshot {
   /** 近 logDays 天的 Windows Update 安裝紀錄 */
   logs: SmartItUpdateLog[];
   people: NanaPerson[];
+  /** P4: software(is_antivirus = 'Y') */
+  antivirus?: SmartItAntivirusRow[];
+  /** P5: logical_disk(issysdisk = 'Y') */
+  systemDisks?: SmartItSystemDiskRow[];
+  /** P5: physical_disk(SSD 健康度) */
+  physicalDisks?: SmartItPhysicalDiskRow[];
 }
 
 export interface SmartItLogicalDisk {
@@ -95,7 +127,8 @@ export const MAX_LOGS = 200_000;
 const COMPUTERS_SQL = `SELECT TOP (${MAX_COMPUTERS + 1})
   CAST(s.serial AS NVARCHAR(100)) AS serial, s.computername, s.userid, s.last_userid, CAST(s.ip AS NVARCHAR(200)) AS ip, s.mac,
   s.nt_domain, s.os, s.os_display_version, s.os_build, s.cpu_processor, s.cpu_corecount, s.memory_physical_total, s.hdd, s.hdd_free,
-  s.smbios_manufacturer, s.smbios_model, s.smbios_serialnumber, s.systemlastboottime, s.audit_date, s.first_write_date, s.version, s.client_policy_name,
+  s.smbios_manufacturer, s.smbios_model, s.smbios_serialnumber, s.systemlastboottime, s.audit_date, s.first_write_date, s.version,
+  s.client_policy_name, s.policy_apply_switch,
   a.is_online, a.last_check_time
 FROM dbo.smartit s
 OUTER APPLY (SELECT TOP 1 x.is_online, x.last_check_time FROM dbo.agent_status x WHERE x.smartit_serial = s.serial ORDER BY x.last_check_time DESC) a
@@ -103,6 +136,23 @@ WHERE s.isdelete = 0`;
 
 const LAST_HOTFIX_SQL = `SELECT CAST(smartit_serial AS NVARCHAR(100)) AS serial, MAX(installon) AS last_day
 FROM dbo.hotfix WHERE product = N'Microsoft Windows' GROUP BY smartit_serial`;
+
+/** P4: 防毒軟體清單(antiviruses 表全空,改查 software.is_antivirus = 'Y') */
+const ANTIVIRUS_SQL = `SELECT CAST(sw.smartit_serial AS NVARCHAR(100)) AS serial, sw.software, sw.version, sw.antivirus_sort
+FROM dbo.software sw
+JOIN dbo.smartit s ON s.serial = sw.smartit_serial AND s.isdelete = 0
+WHERE sw.is_antivirus = 'Y'`;
+
+/** P5: 系統磁碟(logical_disk.issysdisk = 'Y',供計算系統碟剩餘比例) */
+const SYS_DISK_SQL = `SELECT CAST(d.smartit_serial AS NVARCHAR(100)) AS serial, d.mapping_drive, d.disk_type, d.total_space, d.free_space
+FROM dbo.logical_disk d
+JOIN dbo.smartit s ON s.serial = d.smartit_serial AND s.isdelete = 0
+WHERE UPPER(d.issysdisk) = 'Y'`;
+
+/** P5: 實體磁碟 SSD 健康度(physical_disk) */
+const PHYSICAL_DISK_SQL = `SELECT CAST(p.smartit_serial AS NVARCHAR(100)) AS serial, p.isssd, p.ssdhealth, p.modelnumber, p.usagehours, p.capacity
+FROM dbo.physical_disk p
+JOIN dbo.smartit s ON s.serial = p.smartit_serial AND s.isdelete = 0`;
 
 /** installdate 是 'YYYY/MM/DD HH:mm:ss' 字串,以字串比較取近期 */
 const LOGS_SQL = `SELECT TOP (${MAX_LOGS + 1}) CAST(h.smartit_serial AS NVARCHAR(100)) AS serial, h.type, h.result, LEFT(h.title, 300) AS title, h.installdate
@@ -173,23 +223,51 @@ export function createSmartItEndpointSource(cfg: SmartItDbConfig): SmartItEndpoi
         firstSeen: text(x.first_write_date),
         agentVersion: text(x.version),
         policyName: text(x.client_policy_name),
+        policyApplySwitch: text(x.policy_apply_switch),
         agentOnline: text(x.is_online),
         agentLastCheck: text(x.last_check_time),
       }));
 
-      const hf = await query<Record<string, unknown>>(db, (r) => r.query(LAST_HOTFIX_SQL));
+      const from = slashDay(new Date(now.getTime() - logDays * 86_400_000));
+      // 並行查詢更新紀錄、防毒、系統碟、SSD 與 NaNa 人員(降低冷快取耗時;userid=SYSTEM 改用 last_userid,SCHEMA-ASSETS §7)
+      const effectiveUsers = computers.map((c) => (c.userId && c.userId.trim().toUpperCase() !== 'SYSTEM' ? c.userId : c.lastUserId));
+      const [hf, lg, avRaw, sdRaw, pdRaw, people] = await Promise.all([
+        query<Record<string, unknown>>(db, (r) => r.query(LAST_HOTFIX_SQL)),
+        query<Record<string, unknown>>(db, (r) => {
+          r.input('from', sql.VarChar(20), from);
+          return r.query(LOGS_SQL);
+        }),
+        query<Record<string, unknown>>(db, (r) => r.query(ANTIVIRUS_SQL)),
+        query<Record<string, unknown>>(db, (r) => r.query(SYS_DISK_SQL)),
+        query<Record<string, unknown>>(db, (r) => r.query(PHYSICAL_DISK_SQL)),
+        fetchNanaPeople(query, cfg.nanaDb, effectiveUsers),
+      ]);
       const lastHotfix = new Map<string, string>();
       for (const x of hf) if (x.serial && x.last_day) lastHotfix.set(String(x.serial), String(x.last_day));
-
-      const from = slashDay(new Date(now.getTime() - logDays * 86_400_000));
-      const lg = await query<Record<string, unknown>>(db, (r) => {
-        r.input('from', sql.VarChar(20), from);
-        return r.query(LOGS_SQL);
-      });
       if (lg.length > MAX_LOGS) throw new SmartItDbError('query', `SmartIT 安裝紀錄超過 ${MAX_LOGS} 筆,不顯示`);
 
-      const people = await fetchNanaPeople(query, cfg.nanaDb, computers.map((c) => c.userId));
-      return { computers, lastHotfix, logs: lg.map(toLog), people };
+      const antivirus: SmartItAntivirusRow[] = avRaw.map((x) => ({
+        serial: String(x.serial ?? ''),
+        software: text(x.software),
+        version: text(x.version),
+        sort: num(x.antivirus_sort),
+      }));
+      const systemDisks: SmartItSystemDiskRow[] = sdRaw.map((x) => ({
+        serial: String(x.serial ?? ''),
+        drive: String(x.mapping_drive ?? ''),
+        type: text(x.disk_type),
+        totalMb: num(x.total_space),
+        freeMb: num(x.free_space),
+      }));
+      const physicalDisks: SmartItPhysicalDiskRow[] = pdRaw.map((x) => ({
+        serial: String(x.serial ?? ''),
+        isSsd: text(x.isssd),
+        ssdHealth: num(x.ssdhealth),
+        model: text(x.modelnumber),
+        usageHours: num(x.usagehours),
+        capacityMb: num(x.capacity),
+      }));
+      return { computers, lastHotfix, logs: lg.map(toLog), people, antivirus, systemDisks, physicalDisks };
     },
 
     async detail(serial) {

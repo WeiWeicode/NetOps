@@ -1,19 +1,33 @@
 <script setup lang="ts">
 /**
- * SmartIT 端點資訊 › 端點電腦(SI-4;docs/SMARTIT-PLAN.md §8):SmartIT 在用電腦的基本資訊清單(使用者、部門、IP、OS、硬體、磁碟、Agent 與盤點時間、標記),
- * 點一列開明細抽屜(與 Windows 更新合規頁共用)。
+ * SmartIT 端點資訊 › 端點電腦(SI-4 / P3–P6;docs/SMARTIT-PLAN.md §8、§9):
+ *   SmartIT 在用電腦的基本資訊、網通 / IT 專區、防毒狀態、硬體與 SSD 健康、Agent 版本與政策、標記與事件單關聯。
  */
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { describeError } from '@/api/gateway';
-import { buildEndpointIncidentDraft, FAMILY_LABEL, fmtMb, fmtTime, MARK_META, STATUS_META, type EndpointItem, type MarkKind, type OsFamily } from '@/api/endpoints';
+import {
+  AV_META,
+  buildEndpointIncidentDraft,
+  FAMILY_LABEL,
+  fmtMb,
+  fmtTime,
+  MARK_META,
+  STATUS_META,
+  type AntivirusStatus,
+  type EndpointItem,
+  type EndpointQuery,
+  type MarkKind,
+  type OsFamily,
+} from '@/api/endpoints';
 import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
 import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
 import MarkButton from '@/components/incident/MarkButton.vue';
 import { useEndpoints } from '@/composables/useEndpoints';
 
 const route = useRoute();
-const ep = useEndpoints({ defaults: { sort: 'name' } });
+const ep = useEndpoints({ withSummary: true, defaults: { sort: 'name' } });
+const s = computed(() => ep.summary.value);
 
 const markOpen = ref(false);
 const markTarget = ref<EndpointItem | null>(null);
@@ -40,6 +54,132 @@ async function onClear(id: string) {
   }
 }
 
+interface HealthKpi {
+  key: string;
+  label: string;
+  value: number | string;
+  hint: string;
+  tone: string;
+  icon: string;
+  filter: EndpointQuery;
+}
+const healthKpis = computed<HealthKpi[]>(() => {
+  const x = s.value;
+  const v = (n: number | undefined) => (x ? (n ?? 0) : '—');
+  const hr = x?.healthRules;
+  const z = x?.zone;
+  const av = x?.antivirus;
+  const hw = x?.hardwareHealth;
+  const ag = x?.agentHealth;
+  return [
+    {
+      key: 'zone',
+      label: '網通 / IT 專區',
+      value: z ? (z.configured ? z.total : '未設定') : '—',
+      hint: z?.configured ? `其中未更新 ${z.needsAttention} 台` : '尚未設定部門代碼',
+      tone: z?.configured ? 'primary' : 'neutral',
+      icon: 'gateway',
+      filter: { zone: 'it' },
+    },
+    {
+      key: 'av-none',
+      label: '沒有防毒',
+      value: v(av?.none),
+      hint: 'software 無 is_antivirus=Y',
+      tone: (av?.none ?? 0) > 0 ? 'danger' : 'success',
+      icon: 'shield-alert',
+      filter: { av: 'none' },
+    },
+    {
+      key: 'av-nonstd',
+      label: '非標準防毒',
+      value: v(av?.nonstandard),
+      hint: av?.defender ? `含 Windows Defender ${av.defender} 台` : '非公司標準防毒',
+      tone: (av?.nonstandard ?? 0) > 0 ? 'warning' : 'success',
+      icon: 'shield',
+      filter: { av: 'nonstandard' },
+    },
+    {
+      key: 'hw-disk',
+      label: '硬碟快滿',
+      value: v(hw?.diskLow),
+      hint: `系統碟剩餘 < ${hr?.diskLowPct ?? 10}%`,
+      tone: (hw?.diskLow ?? 0) > 0 ? 'danger' : 'success',
+      icon: 'database',
+      filter: { hw: 'disk-low' },
+    },
+    {
+      key: 'hw-mem',
+      label: '記憶體不足',
+      value: v(hw?.memoryLow),
+      hint: `實體記憶體 < ${((hr?.memoryLowMb ?? 4096) / 1024).toFixed(0)} GB`,
+      tone: (hw?.memoryLow ?? 0) > 0 ? 'warning' : 'success',
+      icon: 'cpu',
+      filter: { hw: 'memory-low' },
+    },
+    {
+      key: 'hw-ssd',
+      label: 'SSD 健康度低',
+      value: v(hw?.ssdLow),
+      hint: `最低 ssdhealth < ${hr?.ssdLowHealth ?? 80}`,
+      tone: (hw?.ssdLow ?? 0) > 0 ? 'warning' : 'success',
+      icon: 'alert-triangle',
+      filter: { hw: 'ssd-low' },
+    },
+    {
+      key: 'ag-outdated',
+      label: 'Agent 舊版',
+      value: v(ag?.outdated),
+      hint: ag?.latestVersion ? `最新 ${ag.latestVersion}` : '尚無版本基準',
+      tone: (ag?.outdated ?? 0) > 0 ? 'warning' : 'success',
+      icon: 'clock',
+      filter: { agentHealth: 'outdated' },
+    },
+    {
+      key: 'ag-nopolicy',
+      label: '沒套政策',
+      value: v(ag?.noPolicy),
+      hint: '_policy_unassigned 或停用',
+      tone: (ag?.noPolicy ?? 0) > 0 ? 'warning' : 'success',
+      icon: 'settings',
+      filter: { agentHealth: 'no-policy' },
+    },
+  ];
+});
+const activeKpi = ref('');
+function pickKpi(k: HealthKpi) {
+  if (activeKpi.value === k.key) {
+    activeKpi.value = '';
+    ep.resetFilter();
+    return;
+  }
+  activeKpi.value = k.key;
+  ep.quickFilter(k.filter);
+}
+function pickAgentVersion(ver: string) {
+  activeKpi.value = '';
+  ep.quickFilter({ agentVersion: ver === '(未知)' ? '__none__' : ver });
+}
+
+const zoneOptions = [
+  { value: '', label: '全部專區' },
+  { value: 'it', label: '網通 / IT 專區' },
+];
+const avOptions = [
+  { value: '', label: '全部防毒' },
+  ...(['none', 'nonstandard', 'ok'] as AntivirusStatus[]).map((k) => ({ value: k, label: AV_META[k].label })),
+];
+const hwOptions = [
+  { value: '', label: '全部硬體健康' },
+  { value: 'disk-low', label: '硬碟快滿' },
+  { value: 'memory-low', label: '記憶體不足' },
+  { value: 'ssd-low', label: 'SSD 健康度低' },
+];
+const agentHealthOptions = [
+  { value: '', label: '全部 Agent / 政策' },
+  { value: 'outdated', label: 'Agent 舊版' },
+  { value: 'no-policy', label: '沒套政策' },
+];
 const familyOptions = [{ value: '', label: '全部 OS' }, ...(Object.keys(FAMILY_LABEL) as OsFamily[]).map((k) => ({ value: k, label: FAMILY_LABEL[k] }))];
 const flagOptions = [
   { value: '', label: '全部電腦' },
@@ -52,7 +192,12 @@ const sortOptions = [
   { value: 'agent', label: '依 Agent 回報(舊到新)' },
   { value: 'status', label: '依更新狀態' },
 ];
-const diskFreePct = (i: EndpointItem) => (i.hardware.diskMb && i.hardware.diskFreeMb !== null ? Math.round((i.hardware.diskFreeMb / i.hardware.diskMb) * 100) : null);
+const diskFreePct = (i: EndpointItem) =>
+  i.health?.sysDiskFreePct !== undefined && i.health.sysDiskFreePct !== null
+    ? Math.round(i.health.sysDiskFreePct)
+    : i.hardware.diskMb && i.hardware.diskFreeMb !== null
+      ? Math.round((i.hardware.diskFreeMb / i.hardware.diskMb) * 100)
+      : null;
 
 onMounted(() => {
   const q = typeof route.query?.q === 'string' ? route.query.q.trim() : '';
@@ -74,15 +219,54 @@ onMounted(() => {
     <GAlert v-if="ep.error.value" tone="danger">{{ describeError(ep.error.value) }}</GAlert>
     <GAlert v-if="ep.lastError.value" tone="warning" title="SmartIT 暫時讀不到,顯示的是上一次的資料">{{ ep.lastError.value.message }}(失敗時間 {{ fmtTime(ep.lastError.value.at) }})</GAlert>
 
+    <div class="kpis">
+      <button v-for="k in healthKpis" :key="k.key" type="button" class="kpi" :class="{ active: activeKpi === k.key }" :title="k.hint" @click="pickKpi(k)">
+        <GStatCard :label="k.label" :value="k.value" :tone="k.tone" :icon="k.icon" :hint="k.hint" />
+      </button>
+    </div>
+
+    <GAlert v-if="s?.zone && !s.zone.configured" tone="info" icon="info">
+      網通 / IT 專區尚未設定部門代碼(NETOPS_ENDPOINT_ZONE_DEPT_CODES)或電腦名稱規則(NETOPS_ENDPOINT_ZONE_NAME_PATTERNS)，設定後即可篩選專區電腦。
+    </GAlert>
+
+    <GCard v-if="s?.agentHealth?.versions.length" title="Agent 版本分布" :subtitle="s.agentHealth.latestVersion ? `公司內最新:${s.agentHealth.latestVersion}(點列套用篩選)` : '點列套用篩選'" icon="layers" padding="none">
+      <div class="tw">
+        <table class="tbl compact">
+          <thead>
+            <tr><th>Agent 版本</th><th class="r">台數</th><th>狀態</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="v in s.agentHealth.versions" :key="v.version" class="click" @click="pickAgentVersion(v.version)">
+              <td class="mono">{{ v.version }}</td>
+              <td class="r">{{ v.count }}</td>
+              <td>
+                <GBadge v-if="v.outdated === true" tone="warning">舊版</GBadge>
+                <GBadge v-else-if="v.outdated === false" tone="success">最新</GBadge>
+                <GBadge v-else tone="neutral">無法判斷</GBadge>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </GCard>
+
     <GCard padding="sm">
       <div class="filters">
+        <GSelect v-model="ep.filters.zone" :options="zoneOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.av" :options="avOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.hw" :options="hwOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.agentHealth" :options="agentHealthOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.family" :options="familyOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.flag" :options="flagOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.mark" :options="markOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.sort" :options="sortOptions" @update:model-value="ep.applyFilter()" />
         <GInput v-model="ep.filters.q" icon="search" placeholder="電腦名稱 / IP / 使用者 / 部門 / OS" clearable @keyup.enter="ep.applyFilter()" />
         <GButton size="sm" variant="primary" @click="ep.applyFilter()">查詢</GButton>
-        <GButton size="sm" variant="ghost" @click="ep.resetFilter()">重設</GButton>
+        <GButton size="sm" variant="ghost" @click="(activeKpi = ''), ep.resetFilter()">重設</GButton>
+        <span v-if="ep.filters.agentVersion" class="chip">
+          Agent 版本:{{ ep.filters.agentVersion === '__none__' ? '(未知)' : ep.filters.agentVersion }}
+          <GButton size="sm" variant="ghost" icon="x" @click="ep.quickFilter({})">清除</GButton>
+        </span>
       </div>
     </GCard>
 
@@ -91,13 +275,16 @@ onMounted(() => {
         <table class="tbl">
           <thead>
             <tr>
-              <th>電腦名稱 / IP</th><th>使用者 / 部門</th><th>作業系統</th><th>CPU / 記憶體</th><th>系統碟剩餘</th><th>機型</th><th>Agent 回報</th><th>完整盤點</th><th>更新</th><th>標記</th><th />
+              <th>電腦名稱 / IP</th><th>使用者 / 部門</th><th>作業系統</th><th>防毒</th><th>CPU / 記憶體</th><th>系統碟 / SSD</th><th>Agent / 政策</th><th>完整盤點</th><th>更新</th><th>標記</th><th />
             </tr>
           </thead>
           <tbody>
             <tr v-for="i in ep.items.value" :key="i.id" class="click" @click="ep.openDetail(i.id)">
               <td>
-                <div class="name">{{ i.computerName }}</div>
+                <div class="name">
+                  {{ i.computerName }}
+                  <GBadge v-if="i.inZone" tone="primary" class="ml">專區</GBadge>
+                </div>
                 <div class="mono faint xs">{{ i.ip ?? '—' }}</div>
               </td>
               <td>
@@ -109,17 +296,35 @@ onMounted(() => {
                 <div class="mono faint xs">{{ i.os.buildText ?? '' }}</div>
               </td>
               <td>
-                <div class="cpu" :title="i.hardware.cpu ?? ''">{{ i.hardware.cpu ?? '—' }}</div>
-                <div class="faint xs" :class="{ warn: (i.hardware.memoryMb ?? 99999) < 4096 }">{{ fmtMb(i.hardware.memoryMb) }}</div>
-              </td>
-              <td class="nowrap" :class="{ warn: (diskFreePct(i) ?? 100) < 10 }">
-                {{ fmtMb(i.hardware.diskFreeMb) }}<div class="faint xs">{{ diskFreePct(i) === null ? '' : `${diskFreePct(i)}% / ${fmtMb(i.hardware.diskMb)}` }}</div>
+                <template v-if="i.antivirus">
+                  <GBadge :tone="AV_META[i.antivirus.status].tone">
+                    {{ i.antivirus.status === 'nonstandard' && i.antivirus.hasDefender ? 'Windows Defender' : AV_META[i.antivirus.status].label }}
+                  </GBadge>
+                  <div v-if="i.antivirus.items.length" class="faint xs av-name" :title="i.antivirus.items.map((a) => `${a.name}${a.version ? ` ${a.version}` : ''}`).join(' / ')">
+                    {{ i.antivirus.items[0]!.name }}{{ i.antivirus.items[0]!.version ? ` ${i.antivirus.items[0]!.version}` : '' }}
+                  </div>
+                </template>
+                <span v-else class="faint">—</span>
               </td>
               <td>
-                <div>{{ i.hardware.manufacturer ?? '—' }}</div>
-                <div class="faint xs">{{ i.hardware.model ?? '' }}</div>
+                <div class="cpu" :title="i.hardware.cpu ?? ''">{{ i.hardware.cpu ?? '—' }}</div>
+                <div class="faint xs" :class="{ warn: i.health?.memoryLow ?? ((i.hardware.memoryMb ?? 99999) < 4096) }">{{ fmtMb(i.hardware.memoryMb) }}</div>
               </td>
-              <td class="nowrap" :class="{ warn: i.agent.stale }">{{ fmtTime(i.agent.lastCheckAt) }}</td>
+              <td class="nowrap">
+                <div :class="{ warn: i.health?.diskLow ?? ((diskFreePct(i) ?? 100) < 10) }">
+                  {{ diskFreePct(i) === null ? fmtMb(i.hardware.diskFreeMb) : `${diskFreePct(i)}% 剩餘` }}
+                </div>
+                <div v-if="i.health?.minSsdHealth !== null && i.health?.minSsdHealth !== undefined" class="xs" :class="i.health.ssdLow ? 'warn' : 'faint'">
+                  SSD {{ i.health.minSsdHealth }}%
+                </div>
+              </td>
+              <td class="nowrap">
+                <div :class="{ warn: i.agent.stale }">{{ fmtTime(i.agent.lastCheckAt) }}</div>
+                <div class="xs">
+                  <GBadge v-if="i.agent.outdated === true" tone="warning" class="mr">舊版</GBadge>
+                  <GBadge v-if="i.agent.noPolicy" tone="warning">沒套政策</GBadge>
+                </div>
+              </td>
               <td class="nowrap" :class="{ warn: i.inventory.stale }">{{ fmtTime(i.inventory.auditAt) }}</td>
               <td><GBadge :tone="STATUS_META[i.status].tone">{{ STATUS_META[i.status].label }}</GBadge></td>
               <td>
@@ -191,11 +396,68 @@ onMounted(() => {
   flex-direction: column;
   gap: 14px;
 }
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  align-items: stretch;
+  gap: 10px;
+}
+@media (max-width: 1400px) {
+  .kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.kpi {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 14px;
+  outline: 2px solid transparent;
+  transition: outline-color 0.15s;
+}
+.kpi :deep(.g-stat) {
+  flex: 1;
+  height: 100%;
+  min-height: 148px;
+  box-sizing: border-box;
+}
+.kpi :deep(.g-stat .body) {
+  display: flex;
+  flex-direction: column;
+}
+.kpi :deep(.g-stat .bottom) {
+  align-items: flex-start;
+}
+.kpi.active,
+.kpi:focus-visible {
+  outline-color: var(--c-primary);
+}
 .filters {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
   align-items: center;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--bg-hover, rgba(128, 128, 128, 0.1));
 }
 .tw {
   overflow-x: auto;
@@ -204,6 +466,10 @@ onMounted(() => {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+}
+.tbl.compact th,
+.tbl.compact td {
+  padding: 6px 10px;
 }
 .tbl th,
 .tbl td {
@@ -217,6 +483,9 @@ onMounted(() => {
   font-weight: 500;
   white-space: nowrap;
 }
+.r {
+  text-align: right !important;
+}
 .click {
   cursor: pointer;
 }
@@ -229,11 +498,18 @@ onMounted(() => {
 .name {
   font-weight: 600;
 }
-.cpu {
-  max-width: 220px;
+.cpu,
+.av-name {
+  max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ml {
+  margin-left: 4px;
+}
+.mr {
+  margin-right: 4px;
 }
 .warn {
   color: var(--c-warning);

@@ -12,7 +12,25 @@ import { toast } from '@/ui/feedback';
 export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQuery } = {}) {
   const canMark = computed(() => can(UI.winUpdateMark) && can(API.endpointMarkWrite));
 
-  const defaults: EndpointQuery = { status: '', family: '', product: '', version: '', q: '', mark: '', flag: '', failed: '', sort: 'status', page: 1, pageSize: 50, ...opts.defaults };
+  const defaults: EndpointQuery = {
+    status: '',
+    family: '',
+    product: '',
+    version: '',
+    zone: '',
+    av: '',
+    hw: '',
+    agentHealth: '',
+    agentVersion: '',
+    q: '',
+    mark: '',
+    flag: '',
+    failed: '',
+    sort: 'status',
+    page: 1,
+    pageSize: 50,
+    ...opts.defaults,
+  };
   const filters = reactive<EndpointQuery>({ ...defaults });
 
   const items = ref<EndpointItem[]>([]);
@@ -92,7 +110,12 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
 
   /** 從摘要卡片 / 表格快速套用篩選 */
   function quickFilter(patch: EndpointQuery) {
-    Object.assign(filters, { status: '', family: '', product: '', version: '', mark: '', flag: '', failed: '', q: '', sort: defaults.sort }, patch, { page: 1 });
+    Object.assign(
+      filters,
+      { status: '', family: '', product: '', version: '', zone: '', av: '', hw: '', agentHealth: '', agentVersion: '', mark: '', flag: '', failed: '', q: '', sort: defaults.sort },
+      patch,
+      { page: 1 },
+    );
     void loadList();
   }
 

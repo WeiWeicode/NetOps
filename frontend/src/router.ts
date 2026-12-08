@@ -238,6 +238,20 @@ const PAGES: PageDef[] = [
     view: page(() => import('./pages/smartit/Endpoints.vue')),
   },
   {
+    // P7–P9:端點稽核(K1 獨立頁面與權限,只給網管)
+    path: 'smartit/audit',
+    meta: {
+      permission: NETOPS.endpointAuditPage,
+      requires: [API.endpointAuditRead],
+      title: '端點稽核',
+      subtitle: 'Endpoint Audit',
+      icon: 'shield-alert',
+      group: 'smartit',
+      description: 'SmartIT USB / 周邊異動、軟體安裝與移除、外傳檔案統計排行(不含內容)、軟體授權盤點',
+    },
+    view: page(() => import('./pages/smartit/Audit.vue')),
+  },
+  {
     path: 'ad/events',
     meta: {
       permission: NETOPS.adEvents,

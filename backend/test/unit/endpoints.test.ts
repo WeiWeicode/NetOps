@@ -174,14 +174,19 @@ describe('SI-1 / SI-3 端點 API', () => {
   });
   after(async () => t.close());
 
-  it('OpenAPI:讀取 netops.endpoint.read、標記 netops.endpoint-mark.write,都有 x-gherkin', async () => {
+  it('OpenAPI:讀取 netops.endpoint.read、標記 netops.endpoint-mark.write、稽核 netops.endpoint-audit.read,都有 x-gherkin', async () => {
     const doc = (await t.app.inject('/openapi.json')).json();
     const ops = Object.entries(doc.paths as Record<string, Record<string, Record<string, unknown>>>)
       .filter(([p]) => p.startsWith('/v1/endpoint'))
       .flatMap(([p, m]) => Object.entries(m).map(([verb, op]) => ({ p, verb, op })));
-    assert.equal(ops.length, 9);
+    assert.equal(ops.length, 17);
     for (const { p, verb, op } of ops) {
-      assert.equal(op['x-permission'], p.startsWith('/v1/endpoint-marks') ? 'netops.endpoint-mark.write' : 'netops.endpoint.read', `${verb} ${p}`);
+      const expected = p.startsWith('/v1/endpoint-marks')
+        ? 'netops.endpoint-mark.write'
+        : p.startsWith('/v1/endpoint-audit')
+          ? 'netops.endpoint-audit.read'
+          : 'netops.endpoint.read';
+      assert.equal(op['x-permission'], expected, `${verb} ${p}`);
       assert.ok(op['x-gherkin'], `${verb} ${p}`);
     }
   });
@@ -425,7 +430,7 @@ describe('SI-1 / SI-3 端點 API', () => {
       const markAtIdx = headers.indexOf('標記時間');
       assert.ok(markAtIdx >= 0, `CSV 應有「標記時間」欄位:${csv[0]}`);
       assert.equal(row[markAtIdx], '2026-12-08T09:14:37+08:00', `標記時間欄應為 +08:00:${csv[1]}`);
-      for (const col of ['專區', '防毒狀態', '防毒產品', '系統碟剩餘%', '記憶體(GB)', '最低SSD健康度', 'Agent版本', '政策名稱']) {
+      for (const col of ['專區', '防毒狀態', '防毒產品', '系統碟剩餘%', '記憶體(GB)', '最低SSD健康度', 'Agent版本', '政策名稱', '上次開機天數', '久未重開機', 'BIOS日期', '推估機齡(年)', '汰換評估']) {
         assert.ok(headers.includes(col), `CSV 應含欄位 ${col}`);
       }
 
@@ -562,6 +567,8 @@ describe('P3 ~ P6 端點健康 API 整合與篩選', () => {
           userId: 'S200001',
           lastUserId: 'S200001',
           memoryMb: 3072,
+          lastBoot: '20261015080000000',
+          biosDate: '01/15/2020',
           agentVersion: '10.1(10.1.24.1016_20241016)',
           policyName: '_policy_unassigned',
           policyApplySwitch: 'Y',
@@ -648,8 +655,9 @@ describe('P3 ~ P6 端點健康 API 整合與篩選', () => {
       // P4 防毒
       assert.deepEqual(s.antivirus, { ok: 1, nonstandard: 1, none: 1, defender: 1 });
 
-      // P5 硬體健康
+      // P5 硬體健康 + P10 久未重開機與機齡
       assert.deepEqual(s.hardwareHealth, { diskLow: 1, memoryLow: 1, ssdLow: 1 });
+      assert.deepEqual(s.lifecycle, { longUptime: 1, replaceAge: 1 });
 
       // P6 Agent 健康與版本分布
       assert.equal(s.agentHealth.latestVersion, '10.1(10.1.26.0508_20260720)');
@@ -670,6 +678,8 @@ describe('P3 ~ P6 端點健康 API 整合與篩選', () => {
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=disk-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=memory-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=ssd-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?lifecycle=long-uptime' })).json().items.map((x: { id: string }) => x.id), ['p2']);
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?lifecycle=replace-age' })).json().items.map((x: { id: string }) => x.id), ['p2']);
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?agentHealth=outdated' })).json().items.map((x: { id: string }) => x.id), ['p2']);
       assert.deepEqual(
         (await tHealth.call({ url: '/v1/endpoints?agentHealth=no-policy' })).json().items.map((x: { id: string }) => x.id).sort(),

@@ -162,6 +162,7 @@ function sampleSummary(over: Partial<WinUpdateSummary> = {}): WinUpdateSummary {
     zone: { configured: true, total: 5, needsAttention: 2, deptCodes: ['D-IT'], namePatterns: ['IT-*'] },
     antivirus: { ok: 60, nonstandard: 4, none: 2, defender: 3 },
     hardwareHealth: { diskLow: 3, memoryLow: 2, ssdLow: 1 },
+    lifecycle: { longUptime: 2, replaceAge: 4 },
     agentHealth: {
       latestVersion: '10.1(10.1.26.0508_20260720)',
       outdated: 4,
@@ -627,6 +628,8 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     expect(wEp.text()).toContain('SSD 健康度低');
     expect(wEp.text()).toContain('Agent 舊版');
     expect(wEp.text()).toContain('沒套政策');
+    expect(wEp.text()).toContain('久未重開機');
+    expect(wEp.text()).toContain('機齡汰換評估');
     expect(wEp.text()).toContain('SSD 68%');
 
     const oldVerRow = wEp.findAll('tbody tr.click').find((tr) => tr.text().includes('10.1(10.1.24.1016_20241016)'));

@@ -26,6 +26,7 @@ import {
   DEFAULT_ZONE_CONFIG,
   evaluateAntivirus,
   evaluateHardwareHealth,
+  evaluateLifecycle,
   findLatestAgentVersion,
   isInZone,
   isPolicyUnassigned,
@@ -36,6 +37,7 @@ import {
   type EndpointHealthRules,
   type EndpointZoneConfig,
   type HardwareHealthEval,
+  type LifecycleEval,
 } from './health.js';
 import type { KnownIssuesProvider } from '../../infra/ms-release-health.js';
 import {
@@ -110,6 +112,8 @@ export interface EndpointItem {
   antivirus: AntivirusEval;
   /** P5: 硬碟 / 記憶體 / SSD 健康 */
   health: HardwareHealthEval;
+  /** P10: 久未重開機與以 BIOS 日期推估的機齡 */
+  lifecycle: LifecycleEval;
   agent: {
     online: boolean | null;
     lastCheckAt: string | null;
@@ -209,6 +213,8 @@ export interface WinUpdateSummary {
   antivirus: { ok: number; nonstandard: number; none: number; defender: number };
   /** P5: 硬體健康統計 */
   hardwareHealth: { diskLow: number; memoryLow: number; ssdLow: number };
+  /** P10: 久未重開機與機齡汰換評估統計 */
+  lifecycle: { longUptime: number; replaceAge: number };
   /** P6: Agent 版本與政策統計 */
   agentHealth: {
     latestVersion: string | null;
@@ -234,6 +240,8 @@ export interface ListQuery {
   av?: '' | AntivirusStatus;
   /** P5: 硬體健康篩選 */
   hw?: '' | 'disk-low' | 'memory-low' | 'ssd-low';
+  /** P10: 久未重開機 / 機齡汰換評估篩選 */
+  lifecycle?: '' | 'long-uptime' | 'replace-age';
   /** P6: Agent 健康篩選 */
   agentHealth?: '' | 'outdated' | 'no-policy';
   /** P6: 依 Agent 版本分布點選篩選(完整版本字串,__none__ 表無版本) */
@@ -415,6 +423,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       const computerName = r.computerName ?? '(沒有名稱)';
       const parsedAgent = parseAgentVersion(r.agentVersion);
       const agentOutdated = parsedAgent && latestAgent ? compareAgentVersion(parsedAgent, latestAgent.parsed) < 0 : null;
+      const agentStale = stale(lastCheckAt);
       return {
         id: r.serial,
         computerName,
@@ -444,10 +453,15 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
           physDiskBySerial.get(r.serial) ?? [],
           healthRules,
         ),
+        lifecycle: evaluateLifecycle(
+          { lastBoot: r.lastBoot, agentStale, biosDate: r.biosDate },
+          today,
+          healthRules,
+        ),
         agent: {
           online: r.agentOnline === null ? null : r.agentOnline.toUpperCase() === 'Y',
           lastCheckAt,
-          stale: stale(lastCheckAt),
+          stale: agentStale,
           version: r.agentVersion,
           outdated: agentOutdated,
           policy: r.policyName,
@@ -617,6 +631,8 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (q.hw === 'disk-low' && !i.health.diskLow) return false;
       if (q.hw === 'memory-low' && !i.health.memoryLow) return false;
       if (q.hw === 'ssd-low' && !i.health.ssdLow) return false;
+      if (q.lifecycle === 'long-uptime' && !i.lifecycle.longUptime) return false;
+      if (q.lifecycle === 'replace-age' && !i.lifecycle.replaceAge) return false;
       if (q.agentHealth === 'outdated' && i.agent.outdated !== true) return false;
       if (q.agentHealth === 'no-policy' && !i.agent.noPolicy) return false;
       if (q.agentVersion) {
@@ -672,6 +688,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     let zoneNeedsAttention = 0;
     const antivirus = { ok: 0, nonstandard: 0, none: 0, defender: 0 };
     const hardwareHealth = { diskLow: 0, memoryLow: 0, ssdLow: 0 };
+    const lifecycle = { longUptime: 0, replaceAge: 0 };
     let agentOutdated = 0;
     let agentUnknownVersion = 0;
     let agentNoPolicy = 0;
@@ -693,6 +710,8 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (i.health.diskLow) hardwareHealth.diskLow++;
       if (i.health.memoryLow) hardwareHealth.memoryLow++;
       if (i.health.ssdLow) hardwareHealth.ssdLow++;
+      if (i.lifecycle.longUptime) lifecycle.longUptime++;
+      if (i.lifecycle.replaceAge) lifecycle.replaceAge++;
       if (i.agent.outdated === true) agentOutdated++;
       else if (i.agent.outdated === null) agentUnknownVersion++;
       if (i.agent.noPolicy) agentNoPolicy++;
@@ -780,6 +799,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       healthRules,
       antivirus,
       hardwareHealth,
+      lifecycle,
       agentHealth: {
         latestVersion: latestAgent?.version ?? null,
         outdated: agentOutdated,

@@ -32,6 +32,8 @@ export interface SmartItComputerRow {
   serialNumber: string | null;
   /** yyyyMMddHHmmss(fff) 台灣時間 */
   lastBoot: string | null;
+  /** P10: BIOS 日期(MM/dd/yyyy) */
+  biosDate?: string | null;
   /** 完整盤點時間 yyyyMMddHHmmss */
   auditDate: string | null;
   firstSeen: string | null;
@@ -129,7 +131,7 @@ export const MAX_LOGS = 200_000;
 const COMPUTERS_SQL = `SELECT TOP (${MAX_COMPUTERS + 1})
   CAST(s.serial AS NVARCHAR(100)) AS serial, s.computername, s.userid, s.last_userid, CAST(s.ip AS NVARCHAR(200)) AS ip, s.mac,
   s.nt_domain, s.os, s.os_display_version, s.os_build, s.cpu_processor, s.cpu_corecount, s.memory_physical_total, s.hdd, s.hdd_free,
-  s.smbios_manufacturer, s.smbios_model, s.smbios_serialnumber, s.systemlastboottime, s.audit_date, s.first_write_date, s.version,
+  s.smbios_manufacturer, s.smbios_model, s.smbios_serialnumber, s.systemlastboottime, s.bios_date, s.audit_date, s.first_write_date, s.version,
   s.client_policy_name, s.policy_apply_switch,
   a.is_online, a.last_check_time
 FROM dbo.smartit s
@@ -227,6 +229,7 @@ export function createSmartItEndpointSource(cfg: SmartItDbConfig): SmartItEndpoi
         model: text(x.smbios_model),
         serialNumber: text(x.smbios_serialnumber),
         lastBoot: text(x.systemlastboottime),
+        biosDate: text(x.bios_date),
         auditDate: text(x.audit_date),
         firstSeen: text(x.first_write_date),
         agentVersion: text(x.version),

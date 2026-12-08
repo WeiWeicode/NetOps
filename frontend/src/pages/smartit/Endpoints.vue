@@ -70,6 +70,7 @@ const healthKpis = computed<HealthKpi[]>(() => {
   const z = x?.zone;
   const av = x?.antivirus;
   const hw = x?.hardwareHealth;
+  const lc = x?.lifecycle;
   const ag = x?.agentHealth;
   return [
     {
@@ -144,6 +145,24 @@ const healthKpis = computed<HealthKpi[]>(() => {
       icon: 'settings',
       filter: { agentHealth: 'no-policy' },
     },
+    {
+      key: 'lc-reboot',
+      label: '久未重開機',
+      value: v(lc?.longUptime),
+      hint: `距上次開機 ≥ ${hr?.rebootDays ?? 30} 天(Agent 逾時不算)`,
+      tone: (lc?.longUptime ?? 0) > 0 ? 'warning' : 'success',
+      icon: 'clock',
+      filter: { lifecycle: 'long-uptime' },
+    },
+    {
+      key: 'lc-age',
+      label: '機齡汰換評估',
+      value: v(lc?.replaceAge),
+      hint: `≥ ${hr?.machineAgeYears ?? 5} 年(以 BIOS 日期推估)`,
+      tone: (lc?.replaceAge ?? 0) > 0 ? 'warning' : 'success',
+      icon: 'monitor',
+      filter: { lifecycle: 'replace-age' },
+    },
   ];
 });
 const activeKpi = ref('');
@@ -174,6 +193,11 @@ const hwOptions = [
   { value: 'disk-low', label: '硬碟快滿' },
   { value: 'memory-low', label: '記憶體不足' },
   { value: 'ssd-low', label: 'SSD 健康度低' },
+];
+const lifecycleOptions = [
+  { value: '', label: '全部重開機 / 機齡' },
+  { value: 'long-uptime', label: '久未重開機' },
+  { value: 'replace-age', label: '汰換評估(機齡)' },
 ];
 const agentHealthOptions = [
   { value: '', label: '全部 Agent / 政策' },
@@ -255,6 +279,7 @@ onMounted(() => {
         <GSelect v-model="ep.filters.zone" :options="zoneOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.av" :options="avOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.hw" :options="hwOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.lifecycle" :options="lifecycleOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.agentHealth" :options="agentHealthOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.family" :options="familyOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.flag" :options="flagOptions" @update:model-value="ep.applyFilter()" />
@@ -275,7 +300,7 @@ onMounted(() => {
         <table class="tbl">
           <thead>
             <tr>
-              <th>電腦名稱 / IP</th><th>使用者 / 部門</th><th>作業系統</th><th>防毒</th><th>CPU / 記憶體</th><th>系統碟 / SSD</th><th>Agent / 政策</th><th>完整盤點</th><th>更新</th><th>標記</th><th />
+              <th>電腦名稱 / IP</th><th>使用者 / 部門</th><th>作業系統</th><th>防毒</th><th>CPU / 記憶體</th><th>系統碟 / SSD</th><th>上次開機</th><th>機齡</th><th>Agent / 政策</th><th>完整盤點</th><th>更新</th><th>標記</th><th />
             </tr>
           </thead>
           <tbody>
@@ -319,6 +344,22 @@ onMounted(() => {
                 </div>
               </td>
               <td class="nowrap">
+                <template v-if="i.lifecycle && i.lifecycle.uptimeDays !== null">
+                  <div :class="{ warn: i.lifecycle.longUptime }">{{ i.lifecycle.uptimeDays }} 天前</div>
+                  <div class="faint xs">{{ fmtTime(i.lastBootAt) }}</div>
+                  <GBadge v-if="i.lifecycle.longUptime" tone="warning">久未重開機</GBadge>
+                </template>
+                <span v-else class="faint xs">無法判斷</span>
+              </td>
+              <td class="nowrap">
+                <template v-if="i.lifecycle && i.lifecycle.machineAgeYears !== null">
+                  <div :class="{ warn: i.lifecycle.replaceAge }">{{ i.lifecycle.machineAgeYears }} 年</div>
+                  <div class="faint xs" title="以 BIOS 日期推估">BIOS {{ i.lifecycle.biosDate }}</div>
+                  <GBadge v-if="i.lifecycle.replaceAge" tone="warning">汰換評估</GBadge>
+                </template>
+                <span v-else class="faint xs">無法判斷</span>
+              </td>
+              <td class="nowrap">
                 <div :class="{ warn: i.agent.stale }">{{ fmtTime(i.agent.lastCheckAt) }}</div>
                 <div class="xs">
                   <GBadge v-if="i.agent.outdated === true" tone="warning" class="mr">舊版</GBadge>
@@ -343,8 +384,8 @@ onMounted(() => {
                 </div>
               </td>
             </tr>
-            <tr v-if="!ep.loading.value && !ep.items.value.length"><td colspan="11"><GEmpty compact title="沒有符合條件的電腦" /></td></tr>
-            <tr v-if="ep.loading.value && !ep.items.value.length"><td colspan="11" class="faint">載入中…</td></tr>
+            <tr v-if="!ep.loading.value && !ep.items.value.length"><td colspan="13"><GEmpty compact title="沒有符合條件的電腦" /></td></tr>
+            <tr v-if="ep.loading.value && !ep.items.value.length"><td colspan="13" class="faint">載入中…</td></tr>
           </tbody>
         </table>
       </div>

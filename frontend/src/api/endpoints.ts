@@ -87,6 +87,33 @@ export interface LifecycleEval {
   replaceAge: boolean;
 }
 
+export type PaTrafficFlagStatus = 'none' | 'hit' | 'ip-reassigned' | 'unknown';
+
+export interface PaTrafficCrossEval {
+  status: PaTrafficFlagStatus;
+  sessions: number;
+  bytes: number;
+  lastSeenAt: string | null;
+}
+
+export interface EndpointAdviceRecord {
+  id: string;
+  at: string;
+  by: string;
+  summaryGeneratedAt: string;
+  text: string;
+}
+
+export interface EndpointAdviceStatus {
+  enabled: boolean;
+  state: 'idle' | 'running' | 'error';
+  runningBy: string | null;
+  runningStartedAt: string | null;
+  lastError: { code: string; message: string; at: string } | null;
+  latest: EndpointAdviceRecord | null;
+  history: EndpointAdviceRecord[];
+}
+
 export interface EndpointMark {
   id: string;
   computerName: string;
@@ -119,6 +146,7 @@ export interface EndpointItem {
   antivirus?: AntivirusEval;
   health?: HardwareHealthEval;
   lifecycle?: LifecycleEval;
+  paTraffic?: PaTrafficCrossEval;
   agent: {
     online: boolean | null;
     lastCheckAt: string | null;
@@ -200,6 +228,7 @@ export interface WinUpdateSummary {
   antivirus?: { ok: number; nonstandard: number; none: number; defender: number };
   hardwareHealth?: { diskLow: number; memoryLow: number; ssdLow: number };
   lifecycle?: { longUptime: number; replaceAge: number };
+  paTraffic?: { state: 'ready' | 'error' | 'disabled'; error: string | null; hitCount: number; reassignedCount: number };
   agentHealth?: {
     latestVersion: string | null;
     outdated: number;
@@ -231,7 +260,7 @@ export interface EndpointQuery {
   agentVersion?: string;
   q?: string;
   mark?: string;
-  flag?: '' | 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention';
+  flag?: '' | 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention' | 'offline-with-traffic';
   /** 近期失敗過這個更新(完整標題或 Defender 合併標題) */
   failed?: string;
   /** P1: 命中指定微軟已知問題識別碼 */
@@ -328,6 +357,8 @@ const toQuery = (q: EndpointQuery): Query => Object.fromEntries(Object.entries(q
 export const endpointApi = {
   summary: () => http.get<WinUpdateSummary>('/api/netops/endpoint-winupdate-summary'),
   knownIssues: () => http.get<KnownIssuesSummaryBlock>('/api/netops/endpoint-known-issues'),
+  advice: () => http.get<EndpointAdviceStatus>('/api/netops/endpoint-advice'),
+  generateAdvice: () => http.post<{ accepted: boolean; alreadyRunning: boolean; status: EndpointAdviceStatus }>('/api/netops/endpoint-advice', {}),
   list: (q: EndpointQuery) => http.get<EndpointList>('/api/netops/endpoints', { query: toQuery(q) }),
   get: (id: string) => http.get<EndpointDetail>(`/api/netops/endpoints/${encodeURIComponent(id)}`),
   refresh: () => http.post<{ generatedAt: string; total: number }>('/api/netops/endpoint-refreshes', {}),
@@ -354,6 +385,21 @@ export function fmtTime(iso: string | null | undefined): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return '—';
   return new Date(t + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
+}
+
+function fmtLocalInput(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** M5: 組出 /firewall/search 網址條件(src + 近 24 小時 from/to，格式同 pages/firewall/Search.vue 的 toLocalInput) */
+export function paLast24hQuery(ip: string, nowMs = Date.now()): { src: string; from: string; to: string } {
+  return {
+    src: ip,
+    from: fmtLocalInput(nowMs - 24 * 3600_000),
+    to: fmtLocalInput(nowMs),
+  };
 }
 
 /** 端點電腦「建立 / 加到事件單」的證據草稿(SI-5 方案 B:lookupKey 用 SmartIT serial) */

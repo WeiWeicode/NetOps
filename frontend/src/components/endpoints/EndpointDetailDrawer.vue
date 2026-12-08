@@ -4,7 +4,8 @@
  */
 import { computed, ref } from 'vue';
 import { describeError } from '@/api/gateway';
-import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, extractKbs, fmtMb, fmtTime, KNOWN_ISSUE_STATUS_META, MARK_META, safeMsUrl, STATUS_META, type EndpointDetail, type MatchedKnownIssueRef, type UpdateCategory } from '@/api/endpoints';
+import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, extractKbs, fmtMb, fmtTime, KNOWN_ISSUE_STATUS_META, MARK_META, paLast24hQuery, safeMsUrl, STATUS_META, type EndpointDetail, type MatchedKnownIssueRef, type UpdateCategory } from '@/api/endpoints';
+import { fmtBytes } from '@/api/endpointAudit';
 import MarkButton from '@/components/incident/MarkButton.vue';
 
 const open = defineModel<boolean>({ default: false });
@@ -149,6 +150,19 @@ function issuesForText(text: string | null): MatchedKnownIssueRef[] {
             <span v-if="!detail.health.diskLow && !detail.health.memoryLow && !detail.health.ssdLow" class="faint">
               正常{{ detail.health.sysDiskFreePct !== null ? ` · 系統碟剩餘 ${detail.health.sysDiskFreePct}%` : '' }}{{ detail.health.minSsdHealth !== null ? ` · SSD ${detail.health.minSsdHealth}%` : '' }}
             </span>
+          </dd>
+          <dt v-if="detail.paTraffic && detail.paTraffic.status !== 'none'">PA 近 24h 流量</dt>
+          <dd v-if="detail.paTraffic && detail.paTraffic.status !== 'none'">
+            <template v-if="detail.paTraffic.status === 'hit'">
+              <GBadge tone="danger">離線但有流量(需確認)</GBadge>
+              <span class="ml">{{ detail.paTraffic.sessions }} 次連線 · {{ fmtBytes(detail.paTraffic.bytes) }} · 最後出現（小時） {{ fmtTime(detail.paTraffic.lastSeenAt) }}</span>
+              <RouterLink v-if="detail.ip" :to="{ path: '/firewall/search', query: paLast24hQuery(detail.ip) }" class="inc-link ml" @click="open = false">查 PA 明細</RouterLink>
+            </template>
+            <template v-else-if="detail.paTraffic.status === 'ip-reassigned'">
+              <GBadge tone="neutral">IP 可能已改配</GBadge>
+              <span class="faint ml">同 IP 近 24h 已出現在另一台正常電腦，不計為離線異常</span>
+            </template>
+            <span v-else class="faint">無法判斷（PA 流量資料暫時不可用）</span>
           </dd>
           <dt>完整盤點</dt>
           <dd>{{ fmtTime(detail.inventory.auditAt) }}<span v-if="detail.inventory.stale" class="warn">(逾 30 天,組建可能比實際舊)</span> · 首次納管 {{ fmtTime(detail.inventory.firstSeenAt) }}</dd>

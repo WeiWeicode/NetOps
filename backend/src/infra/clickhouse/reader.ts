@@ -140,6 +140,13 @@ export interface ClickHouseReader {
   trafficRecords(fromMs: number, toMs: number, onRow: (r: LogRecord) => void, signal?: AbortSignal): Promise<number>;
   /** 逐列讀取期間內某類型的威脅類原始 log */
   threatRecords(type: ChEventType, fromMs: number, toMs: number, onRow: (r: LogRecord) => void, signal?: AbortSignal): Promise<number>;
+  /** P11: 批次查詢多組來源 IP 在 pa_traffic_hourly_src 期間內的連線數、流量與最後出現小時 */
+  recentSrcActivity?(
+    ips: readonly string[],
+    fromMs: number,
+    toMs: number,
+    signal?: AbortSignal,
+  ): Promise<{ ip: string; sessions: number; bytes: number; lastSeenMs: number }[]>;
   /**
    * TRAFFIC 明細查詢(C3,工作模式內執行;docs/API.md §4.3):依時間由舊到新最多 limit 筆;more = 還有更多符合的。
    * scanned 為 ClickHouse 讀過的列數(X-ClickHouse-Summary;沒有時為 0)。maxSeconds ≤ 50(帳號 constraints)
@@ -997,6 +1004,33 @@ export function createClickHouseReader(cfg: ClickHouseConfig, fetchImpl: Fetch =
       });
     },
     threatRecords: (type, fromMs, toMs, onRow, signal) => records('threat', THREAT_FIELDS, fromMs, toMs, onRow, signal, type),
+    async recentSrcActivity(ips, fromMs, toMs, signal) {
+      const clean = [...new Set(ips.map((x) => x.trim()).filter((x) => IPV4.test(x) || isIPv6Text(x)))].slice(0, 2000);
+      if (!clean.length) return [];
+      const params: Record<string, Param> = {
+        from: sec(fromMs),
+        to: Math.ceil(toMs / 1000),
+        ips: `[${clean.map((ip) => `'${ip}'`).join(',')}]`,
+      };
+      const r = await rows<{ ip: string; n: number; b: number; last_h: number }>(
+        `SELECT ${ipText('src')} AS ip, sum(sessions) AS n, sum(bytes) AS b, toUnixTimestamp(max(hour)) AS last_h
+         FROM ${READ_TABLES.hourlySrc}
+         WHERE hour >= toDateTime({from:UInt32}) AND hour < toDateTime({to:UInt32})
+           AND has(arrayMap(x -> toIPv6(x), {ips:Array(String)}), src)
+         GROUP BY src
+         HAVING n > 0`,
+        params,
+        signal,
+      );
+      return r
+        .filter((x) => x.ip)
+        .map((x) => ({
+          ip: x.ip,
+          sessions: Number(x.n) || 0,
+          bytes: Number(x.b) || 0,
+          lastSeenMs: (Number(x.last_h) || 0) * 1000,
+        }));
+    },
   };
 }
 

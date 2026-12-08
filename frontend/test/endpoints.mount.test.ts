@@ -19,6 +19,7 @@ import ui from '@/ui';
 const perms = vi.hoisted(() => ({
   endpointMark: true,
   incidentWrite: true,
+  aiUse: true,
 }));
 
 const routeState = vi.hoisted(() => ({
@@ -40,6 +41,7 @@ vi.mock('@/api/gateway', async (orig) => {
     can: (code: string) => {
       if (code === 'netops.winupdate-page.mark' || code === 'netops.endpoint-mark.write') return perms.endpointMark;
       if (code === 'netops.incident-page.write' || code === 'netops.incident.write') return perms.incidentWrite;
+      if (code === 'netops.ai.use') return perms.aiUse;
       return true;
     },
   };
@@ -62,6 +64,9 @@ vi.mock('@/ui/feedback', async (orig) => {
 
 const epMocks = vi.hoisted(() => ({
   summary: vi.fn(),
+  knownIssues: vi.fn(),
+  advice: vi.fn(),
+  generateAdvice: vi.fn(),
   list: vi.fn(),
   get: vi.fn(),
   setMark: vi.fn(),
@@ -76,6 +81,9 @@ vi.mock('@/api/endpoints', async (orig) => {
     ...real,
     endpointApi: {
       summary: epMocks.summary,
+      knownIssues: epMocks.knownIssues,
+      advice: epMocks.advice,
+      generateAdvice: epMocks.generateAdvice,
       list: epMocks.list,
       get: epMocks.get,
       setMark: epMocks.setMark,
@@ -203,9 +211,16 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     vi.clearAllMocks();
     perms.endpointMark = true;
     perms.incidentWrite = true;
+    perms.aiUse = true;
     routeState.query = {};
     confirmMock.mockResolvedValue(true);
     epMocks.summary.mockResolvedValue(sampleSummary());
+    epMocks.advice.mockResolvedValue({ enabled: true, state: 'idle', runningBy: null, runningStartedAt: null, lastError: null, latest: null, history: [] });
+    epMocks.generateAdvice.mockResolvedValue({
+      accepted: true,
+      alreadyRunning: false,
+      status: { enabled: true, state: 'running', runningBy: 'S112009 王網管', runningStartedAt: '2026-12-08T01:00:00Z', lastError: null, latest: null, history: [] },
+    });
     epMocks.list.mockResolvedValue({
       items: [
         sampleItem({
@@ -770,5 +785,103 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     await flushPromises();
     expect(wUnsafe.text()).toContain('Untrusted Link Issue');
     expect(wUnsafe.find('a[href^="javascript:"]').exists()).toBe(false);
+  });
+
+  it('P2 AI 更新建議權限控管與產生流程;P11 離線但有流量卡片、需確認標記與 PA 查詢連結', async () => {
+    // 1. P2: 有 aiUse 權限顯示「產生建議」按鈕與最近結果;無 aiUse 權限不顯示按鈕
+    epMocks.advice.mockResolvedValueOnce({
+      enabled: true,
+      state: 'idle',
+      runningBy: null,
+      runningStartedAt: null,
+      lastError: null,
+      latest: { id: 'adv-1', at: '2026-12-08T01:00:00Z', by: 'S112009 王網管', summaryGeneratedAt: '2026-12-08T01:00:00Z', text: '### 本週重點\n- 優先補齊更新落後主機' },
+      history: [],
+    });
+    const wAi = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wAi.text()).toContain('本週建議');
+    expect(wAi.text()).toContain('AI 產生，僅供參考');
+    expect(wAi.text()).toContain('優先補齊更新落後主機');
+    const genBtn = wAi.findAll('button').find((b) => b.text().trim() === '產生建議');
+    expect(genBtn).toBeTruthy();
+    await genBtn!.trigger('click');
+    await flushPromises();
+    expect(epMocks.generateAdvice).toHaveBeenCalledTimes(1);
+
+    perms.aiUse = false;
+    epMocks.advice.mockResolvedValueOnce({ enabled: true, state: 'idle', runningBy: null, runningStartedAt: null, lastError: null, latest: null, history: [] });
+    const wNoAi = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wNoAi.findAll('button').some((b) => b.text().trim() === '產生建議')).toBe(false);
+
+    // 2. P11: Endpoints 顯示「離線但有流量」卡、需確認標記與 /firewall/search?src=... 連結
+    epMocks.summary.mockResolvedValueOnce(
+      sampleSummary({ paTraffic: { state: 'ready', error: null, hitCount: 1, reassignedCount: 1 } }),
+    );
+    epMocks.list.mockResolvedValueOnce({
+      items: [
+        sampleItem({
+          ip: '10.10.112.15',
+          paTraffic: { status: 'hit', sessions: 88, bytes: 2_097_152, lastSeenAt: '2026-12-08T01:00:00Z' },
+        }),
+        sampleItem({
+          id: 'ser-002',
+          computerName: 'DHCP-PC02',
+          ip: '10.10.112.20',
+          paTraffic: { status: 'ip-reassigned', sessions: 12, bytes: 1024, lastSeenAt: '2026-12-08T01:00:00Z' },
+        }),
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 50,
+      generatedAt: '2026-12-08T01:00:00Z',
+      lastError: null,
+    });
+    const wPa = mount(Endpoints, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wPa.text()).toContain('離線但有流量');
+    expect(wPa.text()).toContain('離線有流量(需確認)');
+    expect(wPa.text()).toContain('IP 可能已改配');
+    const paLink = wPa.findAll('a.router-link-stub').find((a) => a.text().includes('查 PA 明細'));
+    expect(paLink).toBeTruthy();
+    const epTo = JSON.parse(paLink!.attributes('data-to') ?? '{}') as { path?: string; query?: { src?: string; from?: string; to?: string } };
+    expect(epTo.path).toBe('/firewall/search');
+    expect(epTo.query?.src).toBe('10.10.112.15');
+    expect(epTo.query?.from).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(epTo.query?.to).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(Date.parse(epTo.query!.to!) - Date.parse(epTo.query!.from!)).toBe(24 * 3600_000);
+
+    // M5 + L: EndpointDetailDrawer 的 PA 連結亦帶 src + 24h from/to，並標註「最後出現（小時）」
+    const paDetail: EndpointDetail = {
+      ...sampleItem({
+        ip: '10.10.112.15',
+        paTraffic: { status: 'hit', sessions: 88, bytes: 2_097_152, lastSeenAt: '2026-12-08T01:00:00Z' },
+      }),
+      disks: [],
+      hotfixes: [],
+      logs: [],
+      history: [],
+    };
+    const wPaDrawer = mount(EndpointDetailDrawer, {
+      props: { modelValue: true, detail: paDetail, loading: false, error: null, canMark: true },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wPaDrawer.text()).toContain('最後出現（小時）');
+    const drawerPaLink = wPaDrawer.findAll('a.router-link-stub').find((a) => a.text().includes('查 PA 明細'));
+    expect(drawerPaLink).toBeTruthy();
+    const drTo = JSON.parse(drawerPaLink!.attributes('data-to') ?? '{}') as { path?: string; query?: { src?: string; from?: string; to?: string } };
+    expect(drTo.path).toBe('/firewall/search');
+    expect(drTo.query?.src).toBe('10.10.112.15');
+    expect(drTo.query?.from).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(drTo.query?.to).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(Date.parse(drTo.query!.to!) - Date.parse(drTo.query!.from!)).toBe(24 * 3600_000);
   });
 });

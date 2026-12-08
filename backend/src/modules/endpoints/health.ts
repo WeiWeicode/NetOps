@@ -4,6 +4,8 @@
  *   - 不影響既有 Windows 更新狀態(eol / expiring / behind / ok / unknown)與「需處理未標記」定義
  */
 
+import { isIP } from 'node:net';
+
 export interface EndpointZoneConfig {
   /** 網通 / IT 專區的 NaNa 部門代碼清單(大小寫不敏感,預設空陣列 = 未設定) */
   deptCodes: readonly string[];
@@ -370,4 +372,73 @@ export function evaluateLifecycle(
   const replaceAge = rawAgeYears !== null && rawAgeYears >= ageYearsThreshold;
 
   return { uptimeDays, longUptime, biosDate, machineAgeYears, replaceAge };
+}
+
+export type PaTrafficFlagStatus = 'none' | 'hit' | 'ip-reassigned' | 'unknown';
+
+export interface PaTrafficCrossEval {
+  /** hit = Agent 逾時且 PA 近 24h 有流量(需確認); ip-reassigned = 同 IP 已在正常電腦上(DHCP 改配); unknown = PA 查詢失敗或未啟用 */
+  status: PaTrafficFlagStatus;
+  sessions: number;
+  bytes: number;
+  lastSeenAt: string | null;
+}
+
+export interface PaSrcActivity {
+  ip: string;
+  sessions: number;
+  bytes: number;
+  lastSeenMs: number;
+}
+
+/** P11 單次向 ClickHouse 批次查詢的來源 IP 上限;超過此上限截斷的 IP 標為 unknown(不判為沒流量) */
+export const MAX_PA_TRAFFIC_IPS = 2000;
+
+/** 驗證是否為合法 IPv4 / IPv6 位址(排除含 % zone id 的 IPv6) */
+export function isValidPaIp(raw: string | null | undefined): boolean {
+  const s = String(raw ?? '').trim();
+  return Boolean(s) && !s.includes('%') && isIP(s) !== 0;
+}
+
+/**
+ * P11: 判斷 Agent 逾時未回報的電腦在 PA 近 24 小時是否仍有流量(含 DHCP IP 改配防誤判):
+ *   - 若同一 IP 已出現在另一台 Agent 正常(未逾時)的電腦,標記 ip-reassigned,不算命中
+ *   - 若 ClickHouse 查詢失敗或未啟用(paAvailable=false),逾時電腦標記 unknown(無法判斷),不回 5xx
+ *   - M4: 電腦有填 IP 但格式無效、或因超過 2000 上限被截斷未送查(不在 queriedIps 內)時,標記 unknown(不得誤判為沒流量)
+ */
+export function evaluateOfflinePaTraffic(
+  computers: readonly { id: string; ip: string | null; agentStale: boolean }[],
+  activityByIp: ReadonlyMap<string, PaSrcActivity>,
+  paAvailable: boolean,
+  queriedIps?: ReadonlySet<string>,
+): Map<string, PaTrafficCrossEval> {
+  const activeIps = new Set<string>();
+  for (const c of computers) {
+    const ip = String(c.ip ?? '').trim();
+    if (!c.agentStale && ip) activeIps.add(ip);
+  }
+  const result = new Map<string, PaTrafficCrossEval>();
+  for (const c of computers) {
+    const ip = String(c.ip ?? '').trim();
+    if (!c.agentStale || !ip) {
+      result.set(c.id, { status: 'none', sessions: 0, bytes: 0, lastSeenAt: null });
+      continue;
+    }
+    if (!paAvailable || !isValidPaIp(ip) || (queriedIps && !queriedIps.has(ip))) {
+      result.set(c.id, { status: 'unknown', sessions: 0, bytes: 0, lastSeenAt: null });
+      continue;
+    }
+    const act = activityByIp.get(ip);
+    if (!act || act.sessions <= 0) {
+      result.set(c.id, { status: 'none', sessions: 0, bytes: 0, lastSeenAt: null });
+      continue;
+    }
+    const lastSeenAt = act.lastSeenMs > 0 ? new Date(act.lastSeenMs).toISOString() : null;
+    if (activeIps.has(ip)) {
+      result.set(c.id, { status: 'ip-reassigned', sessions: act.sessions, bytes: act.bytes, lastSeenAt });
+    } else {
+      result.set(c.id, { status: 'hit', sessions: act.sessions, bytes: act.bytes, lastSeenAt });
+    }
+  }
+  return result;
 }

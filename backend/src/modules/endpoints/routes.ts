@@ -9,6 +9,7 @@ import { AppError } from '../../errors.js';
 import { toCsv } from '../../shared/csv.js';
 import { looseObject, NO_CONTENT } from '../../shared/schemas.js';
 import { MARK_KINDS, type EndpointItem, type EndpointService, type ListQuery, type MarkKind } from './service.js';
+import type { EndpointAdviceService } from './advice.js';
 import { toTaipeiIso } from './winupdate.js';
 
 const TAG = ['端點電腦'];
@@ -29,7 +30,7 @@ const LIST_QUERY = {
     agentVersion: { type: 'string', maxLength: 80 },
     q: { type: 'string', maxLength: 100 },
     mark: { type: 'string', enum: ['', 'marked', 'unmarked', ...MARK_KINDS] },
-    flag: { type: 'string', enum: ['', 'failed', 'agent-stale', 'inventory-stale', 'esu', 'attention'] },
+    flag: { type: 'string', enum: ['', 'failed', 'agent-stale', 'inventory-stale', 'esu', 'attention', 'offline-with-traffic'] },
     failed: { type: 'string', maxLength: 300 },
     knownIssue: { type: 'string', maxLength: 80 },
     sort: { type: 'string', enum: ['name', 'status', 'lastUpdate', 'supportEnd', 'agent'], default: 'status' },
@@ -42,10 +43,17 @@ const { page: _p, pageSize: _ps, ...EXPORT_PROPS } = LIST_QUERY.properties;
 const STATUS_LABEL: Record<EndpointItem['status'], string> = { eol: '停止支援', expiring: '即將停止支援', behind: '更新落後', ok: '正常', unknown: '無法判斷' };
 const MARK_LABEL: Record<MarkKind, string> = { exception: '例外(不需更新)', tracking: '追蹤處理中', notified: '已通知使用者', replace: '待汰換', done: '已處理' };
 const AV_LABEL: Record<EndpointItem['antivirus']['status'], string> = { ok: '標準', nonstandard: '非標準', none: '沒有防毒' };
+const PA_TRAFFIC_LABEL: Record<EndpointItem['paTraffic']['status'], string> = {
+  none: '',
+  hit: '離線有流量(需確認)',
+  'ip-reassigned': 'IP可能已改配',
+  unknown: '無法判斷',
+};
 const EXPORT_COLUMNS = [
   '電腦名稱', 'IP', '使用者帳號', '工號', '姓名', '部門', '作業系統', '版本', '組建', '支援期限', '狀態', '最後 OS 更新', '距今天數', '近期 OS 更新失敗', 'Agent 最後回報', '完整盤點時間', '標記', '標記備註', '標記人', '標記時間',
   '專區', '防毒狀態', '防毒產品', '系統碟剩餘%', '記憶體(GB)', '最低SSD健康度', 'Agent版本', '政策名稱',
   '上次開機天數', '久未重開機', 'BIOS日期', '推估機齡(年)', '汰換評估',
+  '離線但有PA流量(24h)', 'PA24h連線數', 'PA24h流量(MB)',
 ];
 
 const toRow = (i: EndpointItem) => [
@@ -82,9 +90,12 @@ const toRow = (i: EndpointItem) => [
   i.lifecycle.biosDate ?? '',
   i.lifecycle.machineAgeYears !== null ? i.lifecycle.machineAgeYears : '',
   i.lifecycle.replaceAge ? '汰換評估' : '',
+  PA_TRAFFIC_LABEL[i.paTraffic.status],
+  i.paTraffic.sessions || '',
+  i.paTraffic.bytes ? (i.paTraffic.bytes / (1024 * 1024)).toFixed(2) : '',
 ];
 
-const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app, { svc }) => {
+const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService; advice?: EndpointAdviceService }> = async (app, { svc, advice }) => {
   const author = (identity: { emp?: string; name?: string } | null) => {
     const who = [identity?.emp, identity?.name].filter(Boolean).join(' ');
     if (!who) throw new AppError(403, 'NETOPS_ENDPOINT_AUTHOR_UNKNOWN', '無法識別操作者(沒有工號與姓名),不能標記');
@@ -155,6 +166,65 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
       },
     },
     async () => svc.knownIssues(),
+  );
+
+  app.get(
+    '/v1/endpoint-advice',
+    {
+      schema: {
+        operationId: 'netops.endpoint-advice.get',
+        summary: '查詢 AI 端點更新建議與產生狀態',
+        description:
+          '回傳最近一次 AI 產生的本週端點更新建議（含產生時間、操作者、最近 10 次歷史）、目前是否產生中與分類錯誤；送給 AI 的輸入僅含彙總統計，不含電腦名稱、姓名、部門、IP 或帳號。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint.read',
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 查詢最近一次 AI 端點更新建議',
+          '  假如 使用者擁有 netops.endpoint.read',
+          '  當 呼叫 GET /api/netops/endpoint-advice',
+          '  那麼 回應 200 且含 enabled、state、latest、history',
+        ].join('\n'),
+        response: { 200: looseObject('{ enabled, state, runningBy, runningStartedAt, lastError, latest, history }') },
+      },
+    },
+    async () => {
+      if (!advice) return { enabled: false, state: 'idle', runningBy: null, runningStartedAt: null, lastError: null, latest: null, history: [] };
+      return advice.status();
+    },
+  );
+
+  app.post(
+    '/v1/endpoint-advice',
+    {
+      schema: {
+        operationId: 'netops.endpoint-advice.create',
+        summary: '觸發背景產生 AI 端點更新建議',
+        description:
+          '按按鈕觸發背景產生本週端點更新建議（K3，不排程），立即回應 202 並由前端輪詢 GET /v1/endpoint-advice；同時只允許一個產生中工作；送 AI 資料僅含統計彙總。沿用 netops.ai.use 權限。LLM_URL 未設定時回 409 NETOPS_AI_DISABLED。',
+        tags: TAG,
+        'x-permission': 'netops.ai.use',
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 觸發產生 AI 端點更新建議',
+          '  假如 使用者擁有 netops.ai.use 且已設定 LLM_URL',
+          '  當 呼叫 POST /api/netops/endpoint-advice',
+          '  那麼 回應 202 且 status.state 為 running',
+          '',
+          '場景: LLM 未設定',
+          '  假如 主機未設定 LLM_URL',
+          '  當 呼叫 POST /api/netops/endpoint-advice',
+          '  那麼 回應 409 NETOPS_AI_DISABLED',
+        ].join('\n'),
+        response: { 202: looseObject('{ accepted, alreadyRunning, status }') },
+      },
+    },
+    async (req, reply) => {
+      if (!advice) throw new AppError(409, 'NETOPS_AI_DISABLED', 'AI 服務未啟用（主機尚未設定 LLM_URL）');
+      const who = [req.identity?.emp, req.identity?.name].filter(Boolean).join(' ') || '未知使用者';
+      const r = await advice.trigger(who);
+      return reply.status(202).send(r);
+    },
   );
 
   app.get<{ Querystring: ListQuery }>(

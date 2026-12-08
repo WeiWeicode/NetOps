@@ -176,18 +176,20 @@ describe('SI-1 / SI-3 端點 API', () => {
   });
   after(async () => t.close());
 
-  it('OpenAPI:讀取 netops.endpoint.read、標記 netops.endpoint-mark.write、稽核 netops.endpoint-audit.read,都有 x-gherkin', async () => {
+  it('OpenAPI:讀取 netops.endpoint.read、標記 netops.endpoint-mark.write、稽核 netops.endpoint-audit.read、AI 建議 netops.ai.use,都有 x-gherkin', async () => {
     const doc = (await t.app.inject('/openapi.json')).json();
     const ops = Object.entries(doc.paths as Record<string, Record<string, Record<string, unknown>>>)
       .filter(([p]) => p.startsWith('/v1/endpoint'))
       .flatMap(([p, m]) => Object.entries(m).map(([verb, op]) => ({ p, verb, op })));
-    assert.equal(ops.length, 17);
+    assert.equal(ops.length, 19);
     for (const { p, verb, op } of ops) {
       const expected = p.startsWith('/v1/endpoint-marks')
         ? 'netops.endpoint-mark.write'
         : p.startsWith('/v1/endpoint-audit')
           ? 'netops.endpoint-audit.read'
-          : 'netops.endpoint.read';
+          : p === '/v1/endpoint-advice' && verb === 'post'
+            ? 'netops.ai.use'
+            : 'netops.endpoint.read';
       assert.equal(op['x-permission'], expected, `${verb} ${p}`);
       assert.ok(op['x-gherkin'], `${verb} ${p}`);
     }

@@ -27,10 +27,13 @@ import {
   evaluateAntivirus,
   evaluateHardwareHealth,
   evaluateLifecycle,
+  evaluateOfflinePaTraffic,
   findLatestAgentVersion,
   isInZone,
   isPolicyUnassigned,
+  isValidPaIp,
   isZoneConfigured,
+  MAX_PA_TRAFFIC_IPS,
   parseAgentVersion,
   type AntivirusEval,
   type AntivirusStatus,
@@ -38,6 +41,8 @@ import {
   type EndpointZoneConfig,
   type HardwareHealthEval,
   type LifecycleEval,
+  type PaSrcActivity,
+  type PaTrafficCrossEval,
 } from './health.js';
 import type { KnownIssuesProvider } from '../../infra/ms-release-health.js';
 import {
@@ -114,6 +119,8 @@ export interface EndpointItem {
   health: HardwareHealthEval;
   /** P10: 久未重開機與以 BIOS 日期推估的機齡 */
   lifecycle: LifecycleEval;
+  /** P11: Agent 逾時但 PA 近 24h 流量交叉比對(含 DHCP 改配防誤判) */
+  paTraffic: PaTrafficCrossEval;
   agent: {
     online: boolean | null;
     lastCheckAt: string | null;
@@ -215,6 +222,13 @@ export interface WinUpdateSummary {
   hardwareHealth: { diskLow: number; memoryLow: number; ssdLow: number };
   /** P10: 久未重開機與機齡汰換評估統計 */
   lifecycle: { longUptime: number; replaceAge: number };
+  /** P11: Agent 離線但 PA 近 24h 仍有流量統計(ClickHouse 不可用時為 error/disabled,不回 5xx) */
+  paTraffic: {
+    state: 'ready' | 'error' | 'disabled';
+    error: string | null;
+    hitCount: number;
+    reassignedCount: number;
+  };
   /** P6: Agent 版本與政策統計 */
   agentHealth: {
     latestVersion: string | null;
@@ -249,8 +263,8 @@ export interface ListQuery {
   q?: string;
   /** marked = 有標記、unmarked = 沒有、或某個標記種類 */
   mark?: string;
-  /** attention = 停止支援 / 即將到期 / 落後,且沒有有效標記(指標卡「需處理未標記」) */
-  flag?: 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention' | '';
+  /** attention = 停止支援 / 即將到期 / 落後,且沒有有效標記(指標卡「需處理未標記」);offline-with-traffic = P11 */
+  flag?: 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention' | 'offline-with-traffic' | '';
   /** 近期失敗過這個更新(完整標題或 Defender 合併後標題,失敗排行點進來;後來成功補裝的不算) */
   failed?: string;
   /** P1: 命中指定微軟已知問題識別碼 */
@@ -291,6 +305,12 @@ export interface EndpointServiceDeps {
   zone?: EndpointZoneConfig;
   healthRules?: EndpointHealthRules;
   knownIssues?: KnownIssuesProvider | null;
+  /** P11: ClickHouse PA 流量查詢(可選;未設定或查詢失敗時降級為無法判斷,不回 5xx) */
+  paTraffic?: {
+    recentSrcActivity(ips: readonly string[], fromMs: number, toMs: number, signal?: AbortSignal): Promise<PaSrcActivity[]>;
+  } | null;
+  /** P11: ClickHouse PA 查詢逾時毫秒(預設 PA_TRAFFIC_TIMEOUT_MS = 8000) */
+  paTrafficTimeoutMs?: number;
   cacheMs?: number;
   cooldownMs?: number;
   /** 安裝紀錄讀幾天(預設 400:找最後 OS 更新與近期失敗) */
@@ -317,7 +337,13 @@ interface Snapshot {
   fails: Map<string, RecentFail[]>;
   /** 每台電腦已安裝 hotfix + 近期安裝紀錄中出現的所有 KB 編號(大寫去重,供 P1 即時比對) */
   kbsBySerial: Map<string, Set<string>>;
+  /** P11: PA 24 小時流量交叉檢查狀態 */
+  paTrafficState: 'ready' | 'error' | 'disabled';
+  paTrafficError: string | null;
 }
+
+/** P11 ClickHouse PA 24h 流量交叉查詢專用逾時(避免 ClickHouse 慢時拖累端點快照與重新整理) */
+export const PA_TRAFFIC_TIMEOUT_MS = 8_000;
 
 /** 讀取失敗後多久內不再重連(沒有舊快照時直接回 424,避免每個請求都打 SmartIT) */
 const FAIL_RETRY_MS = 15_000;
@@ -332,6 +358,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
   const cacheMs = deps.cacheMs ?? 15 * 60_000;
   const cooldownMs = deps.cooldownMs ?? 60_000;
   const logDays = deps.logDays ?? 400;
+  const paTrafficTimeoutMs = deps.paTrafficTimeoutMs ?? PA_TRAFFIC_TIMEOUT_MS;
   const now = deps.now ?? Date.now;
 
   let snap: Snapshot | null = null;
@@ -360,6 +387,10 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     avRows: SmartItAntivirusRow[],
     sysDiskRows: SmartItSystemDiskRow[],
     physDiskRows: SmartItPhysicalDiskRow[],
+    paActivityByIp: ReadonlyMap<string, PaSrcActivity>,
+    paTrafficState: 'ready' | 'error' | 'disabled',
+    paTrafficError: string | null,
+    paQueriedIps: ReadonlySet<string>,
     at: number,
   ): Snapshot {
     const today = taipeiDay(at);
@@ -465,6 +496,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
           today,
           healthRules,
         ),
+        paTraffic: { status: 'none', sessions: 0, bytes: 0, lastSeenAt: null },
         agent: {
           online: r.agentOnline === null ? null : r.agentOnline.toUpperCase() === 'Y',
           lastCheckAt,
@@ -482,7 +514,17 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         mark: null,
       };
     });
-    return { at, items, fails, kbsBySerial };
+    // P11: 依全部有效電腦判斷 DHCP IP 改配與離線但有流量狀態(被上限截斷或無效 IP 標 unknown)
+    const paMap = evaluateOfflinePaTraffic(
+      items.map((x) => ({ id: x.id, ip: x.ip, agentStale: x.agent.stale })),
+      paActivityByIp,
+      paTrafficState === 'ready',
+      paQueriedIps,
+    );
+    for (const item of items) {
+      item.paTraffic = paMap.get(item.id) ?? { status: 'none', sessions: 0, bytes: 0, lastSeenAt: null };
+    }
+    return { at, items, fails, kbsBySerial, paTrafficState, paTrafficError };
   }
 
   /** SmartIT 讀取 / 明細查詢失敗一律轉 424(不回 5xx,不觸發 BFF 斷路器;AGENT.md §7.3) */
@@ -500,6 +542,46 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       try {
         const s = await source.snapshot(logDays, new Date(at));
         const { byId } = indexPeople(s.people);
+        // P11: 一次批次查詢全部逾時 Agent 合法 IP 近 24h 的 PA 流量;超過上限截斷或無效 IP 皆標 unknown(不判沒流量)
+        const today = taipeiDay(at);
+        const allStaleIps = [
+          ...new Set(
+            s.computers
+              .filter((c) => {
+                const iso = stampToIso(c.agentLastCheck);
+                return !iso || daysBetween(iso.slice(0, 10), today) > rules.staleDays;
+              })
+              .map((c) => String(c.ip ?? '').trim())
+              .filter(Boolean),
+          ),
+        ];
+        const validStaleIps = allStaleIps.filter(isValidPaIp);
+        if (validStaleIps.length > MAX_PA_TRAFFIC_IPS) {
+          deps.log?.warn(
+            { total: validStaleIps.length, limit: MAX_PA_TRAFFIC_IPS, truncated: validStaleIps.length - MAX_PA_TRAFFIC_IPS },
+            'P11 逾時端點 IP 數超過查詢上限，超出部分標為無法判斷',
+          );
+        }
+        const ipsToQuery = validStaleIps.slice(0, MAX_PA_TRAFFIC_IPS);
+        const queriedIps = new Set(ipsToQuery);
+        let paTrafficState: 'ready' | 'error' | 'disabled' = deps.paTraffic ? 'ready' : 'disabled';
+        let paTrafficError: string | null = null;
+        const paActivityByIp = new Map<string, PaSrcActivity>();
+        if (deps.paTraffic && ipsToQuery.length > 0) {
+          try {
+            const rows = await deps.paTraffic.recentSrcActivity(
+              ipsToQuery,
+              at - 24 * 3600_000,
+              at,
+              AbortSignal.timeout(paTrafficTimeoutMs),
+            );
+            for (const r of rows) if (r.ip) paActivityByIp.set(r.ip, r);
+          } catch (paErr) {
+            paTrafficState = 'error';
+            paTrafficError = 'PA 流量資料（ClickHouse）暫時無法讀取，離線流量比對顯示無法判斷';
+            deps.log?.warn({ err: String(paErr) }, 'P11 PA 24h 流量交叉查詢失敗，端點清單照常回傳');
+          }
+        }
         snap = build(
           s.computers,
           s.lastHotfix,
@@ -509,6 +591,10 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
           s.antivirus ?? [],
           s.systemDisks ?? [],
           s.physicalDisks ?? [],
+          paActivityByIp,
+          paTrafficState,
+          paTrafficError,
+          queriedIps,
           at,
         );
         lastEnd = now();
@@ -681,6 +767,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (q.flag === 'inventory-stale' && !i.inventory.stale) return false;
       if (q.flag === 'esu' && !i.esuLikely) return false;
       if (q.flag === 'attention' && (activeMark || !(i.status === 'eol' || i.status === 'expiring' || i.status === 'behind'))) return false;
+      if (q.flag === 'offline-with-traffic' && i.paTraffic.status !== 'hit') return false;
       if (q.failed && !fails.get(i.id)?.some((f) => f.title === q.failed || normalizeFailedTitle(f.title, f.category) === q.failed)) return false;
       if (q.knownIssue && !i.knownIssues.some((k) => k.id === q.knownIssue)) return false;
       if (kw) {
@@ -718,6 +805,8 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     const antivirus = { ok: 0, nonstandard: 0, none: 0, defender: 0 };
     const hardwareHealth = { diskLow: 0, memoryLow: 0, ssdLow: 0 };
     const lifecycle = { longUptime: 0, replaceAge: 0 };
+    let paHitCount = 0;
+    let paReassignedCount = 0;
     let agentOutdated = 0;
     let agentUnknownVersion = 0;
     let agentNoPolicy = 0;
@@ -741,6 +830,8 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (i.health.ssdLow) hardwareHealth.ssdLow++;
       if (i.lifecycle.longUptime) lifecycle.longUptime++;
       if (i.lifecycle.replaceAge) lifecycle.replaceAge++;
+      if (i.paTraffic.status === 'hit') paHitCount++;
+      else if (i.paTraffic.status === 'ip-reassigned') paReassignedCount++;
       if (i.agent.outdated === true) agentOutdated++;
       else if (i.agent.outdated === null) agentUnknownVersion++;
       if (i.agent.noPolicy) agentNoPolicy++;
@@ -829,6 +920,12 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       antivirus,
       hardwareHealth,
       lifecycle,
+      paTraffic: {
+        state: s.paTrafficState,
+        error: s.paTrafficError,
+        hitCount: paHitCount,
+        reassignedCount: paReassignedCount,
+      },
       agentHealth: {
         latestVersion: latestAgent?.version ?? null,
         outdated: agentOutdated,

@@ -72,6 +72,18 @@ const ITEMS = Array.from({ length: 64 }, (_, n) => {
     inventory: { auditAt: n % 3 === 0 ? '2026-10-28T12:00:36+08:00' : '2026-12-07T12:01:23+08:00', stale: n % 3 === 0, firstSeenAt: '2024-11-18T09:29:16+08:00' },
     hardware: { cpu: 'Intel(R) Core(TM) i5-11400 @ 2.60GHz', cores: 6, memoryMb: n % 10 === 0 ? 3968 : 15986, diskMb: 487701, diskFreeMb: n % 13 === 0 ? 30000 : 227934, manufacturer: 'ASUSTeK COMPUTER INC.', model: 'EXPERTBOOK B1403', serialNumber: `SN${n}` },
     lastBootAt: '2026-12-07T08:34:38+08:00',
+    knownIssues:
+      n % 7 === 0
+        ? [
+            {
+              id: 'ms-5112msg',
+              title: 'Windows might not start on devices with old versions of the PxHlpa64.sys driver',
+              status: 'confirmed' as const,
+              kbs: ['KB5132061'],
+              sourceUrl: 'https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2#5112msgdesc',
+            },
+          ]
+        : [],
   };
 });
 const MARKS = new Map<string, Mark>();
@@ -93,6 +105,7 @@ function filtered(sp: URLSearchParams) {
   const mark = sp.get('mark') ?? '';
   const flag = sp.get('flag') ?? '';
   const failed = sp.get('failed') ?? '';
+  const knownIssue = sp.get('knownIssue') ?? '';
   const q = (sp.get('q') ?? '').trim().toLowerCase();
   const sort = sp.get('sort') ?? 'status';
   return withMark()
@@ -107,6 +120,7 @@ function filtered(sp: URLSearchParams) {
     .filter((i) => !agentVersion || i.agent.version === agentVersion)
     .filter((i) => !mark || (mark === 'marked' ? i.mark : mark === 'unmarked' ? !i.mark : i.mark?.kind === mark))
     .filter((i) => !failed || i.failedTitles.includes(failed))
+    .filter((i) => !knownIssue || i.knownIssues.some((k) => k.id === knownIssue))
     .filter((i) => flag !== 'attention' || (i.status !== 'ok' && !i.mark))
     .filter((i) => !flag || flag === 'attention' || (flag === 'failed' ? i.osFailed > 0 : flag === 'agent-stale' ? i.agent.stale : flag === 'inventory-stale' ? i.inventory.stale : i.esuLikely))
     .filter((i) => !q || [i.computerName, i.ip, i.user.name, i.user.department, i.os.product, i.mark?.note, i.mark?.incidentId].join(' ').toLowerCase().includes(q))
@@ -182,6 +196,41 @@ function summary() {
         { version: '10.1(10.1.24.1016_20241016)', count: items.filter((i) => i.agent.outdated).length, outdated: true },
       ],
     },
+    knownIssues: {
+      state: 'ready' as const,
+      fetchedAt: new Date().toISOString(),
+      lastError: null,
+      lastErrorAt: null,
+      sourcesTotal: 7,
+      sourcesOk: 7,
+      matchedPcs: items.filter((i) => i.knownIssues.length > 0).length,
+      items: [
+        {
+          id: 'ms-5112msg',
+          title: 'Windows might not start on devices with old versions of the PxHlpa64.sys driver',
+          summary: 'Affected devices might restart repeatedly or open the Windows recovery screen.',
+          status: 'confirmed' as const,
+          rawStatus: 'Confirmed',
+          affectedVersions: ['Windows 11 24H2', 'Windows 11 25H2'],
+          kbs: ['KB5132061'],
+          resolvedByKbs: [],
+          lastUpdated: '2026-12-02',
+          sourceUrl: 'https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2#5112msgdesc',
+          affectedPcs: items.filter((i) => i.knownIssues.length > 0).length,
+          affectedComputers: items.filter((i) => i.knownIssues.length > 0).map((i) => i.computerName),
+        },
+      ],
+      byKb: {
+        KB5132061: [
+          {
+            id: 'ms-5112msg',
+            title: 'Windows might not start on devices with old versions of the PxHlpa64.sys driver',
+            status: 'confirmed' as const,
+            sourceUrl: 'https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2#5112msgdesc',
+          },
+        ],
+      },
+    },
   };
 }
 
@@ -190,6 +239,10 @@ export function handleEndpoints(ctx: MockCtx): boolean {
   if (!p.startsWith('/api/netops/endpoint')) return false;
   if (ctx.method === 'GET' && p === '/api/netops/endpoint-winupdate-summary') {
     if (ctx.need('netops.endpoint.read')) ctx.send(200, summary());
+    return true;
+  }
+  if (ctx.method === 'GET' && p === '/api/netops/endpoint-known-issues') {
+    if (ctx.need('netops.endpoint.read')) ctx.send(200, summary().knownIssues);
     return true;
   }
   if (ctx.method === 'GET' && p === '/api/netops/endpoints') {

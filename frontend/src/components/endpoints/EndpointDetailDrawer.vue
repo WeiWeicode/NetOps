@@ -4,7 +4,7 @@
  */
 import { computed, ref } from 'vue';
 import { describeError } from '@/api/gateway';
-import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, fmtMb, fmtTime, MARK_META, STATUS_META, type EndpointDetail, type UpdateCategory } from '@/api/endpoints';
+import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, extractKbs, fmtMb, fmtTime, KNOWN_ISSUE_STATUS_META, MARK_META, STATUS_META, type EndpointDetail, type MatchedKnownIssueRef, type UpdateCategory } from '@/api/endpoints';
 import MarkButton from '@/components/incident/MarkButton.vue';
 
 const open = defineModel<boolean>({ default: false });
@@ -36,6 +36,30 @@ const RESULT_LABEL: Record<string, string> = { Succeeded: '成功', Failed: '失
 const catLabel = (c: UpdateCategory) => CATEGORY_LABEL[c] ?? c;
 const fmtDay = (v: string | null) => (v && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}` : (v ?? '—'));
 const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.totalMb && d.freeMb !== null ? Math.round(((d.totalMb - d.freeMb) / d.totalMb) * 100) : null);
+const knownIssuesByKb = computed(() => {
+  const m = new Map<string, MatchedKnownIssueRef[]>();
+  for (const ki of props.detail?.knownIssues ?? []) {
+    for (const kb of ki.kbs) {
+      const list = m.get(kb);
+      if (list) list.push(ki);
+      else m.set(kb, [ki]);
+    }
+  }
+  return m;
+});
+function issuesForText(text: string | null): MatchedKnownIssueRef[] {
+  const kbs = extractKbs(text);
+  const seen = new Set<string>();
+  const out: MatchedKnownIssueRef[] = [];
+  for (const kb of kbs) {
+    for (const ki of knownIssuesByKb.value.get(kb) ?? []) {
+      if (seen.has(ki.id)) continue;
+      seen.add(ki.id);
+      out.push(ki);
+    }
+  }
+  return out;
+}
 </script>
 
 <template>
@@ -57,6 +81,7 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
         <GBadge :tone="STATUS_META[detail.status].tone">{{ STATUS_META[detail.status].label }}</GBadge>
         <GBadge v-if="detail.esuLikely" tone="info">可能已購 ESU</GBadge>
         <GBadge v-if="detail.agent.stale" tone="warning">Agent 逾期未回報</GBadge>
+        <GBadge v-if="detail.knownIssues?.length" tone="danger">命中 {{ detail.knownIssues.length }} 項微軟已知問題</GBadge>
         <GBadge v-if="detail.mark" :tone="MARK_META[detail.mark.kind].tone" icon="check-square">
           {{ MARK_META[detail.mark.kind].label }}{{ detail.mark.expired ? '(已過期)' : '' }}
         </GBadge>
@@ -160,7 +185,13 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
               <td class="mono nowrap">{{ l.installDate ?? '—' }}</td>
               <td><GBadge :tone="RESULT_TONE[l.result ?? ''] ?? 'neutral'">{{ RESULT_LABEL[l.result ?? ''] ?? l.result ?? '—' }}</GBadge></td>
               <td class="nowrap">{{ catLabel(l.category) }}</td>
-              <td>{{ l.title ?? '—' }}</td>
+              <td>
+                <div>{{ l.title ?? '—' }}</div>
+                <div v-for="ki in issuesForText(l.title)" :key="ki.id" class="ki-note">
+                  <GBadge :tone="KNOWN_ISSUE_STATUS_META[ki.status].tone">有已知問題({{ KNOWN_ISSUE_STATUS_META[ki.status].label }})</GBadge>
+                  <a :href="ki.sourceUrl" target="_blank" rel="noopener noreferrer" class="inc-link ml">{{ ki.title }}</a>
+                </div>
+              </td>
             </tr>
             <tr v-if="!logs.length"><td colspan="4" class="faint">沒有紀錄</td></tr>
           </tbody>
@@ -174,7 +205,13 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
             <tr v-for="(h, i) in detail.hotfixes" :key="i">
               <td class="mono nowrap">{{ fmtDay(h.installOn) }}</td>
               <td>{{ h.product ?? '—' }}</td>
-              <td>{{ h.hotfix ?? '—' }}</td>
+              <td>
+                <div>{{ h.hotfix ?? '—' }}</div>
+                <div v-for="ki in issuesForText(h.hotfix)" :key="ki.id" class="ki-note">
+                  <GBadge :tone="KNOWN_ISSUE_STATUS_META[ki.status].tone">有已知問題({{ KNOWN_ISSUE_STATUS_META[ki.status].label }})</GBadge>
+                  <a :href="ki.sourceUrl" target="_blank" rel="noopener noreferrer" class="inc-link ml">{{ ki.title }}</a>
+                </div>
+              </td>
             </tr>
             <tr v-if="!detail.hotfixes.length"><td colspan="3" class="faint">沒有資料</td></tr>
           </tbody>
@@ -284,5 +321,12 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
 }
 .inc-link:hover {
   text-decoration: underline;
+}
+.ki-note {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 </style>

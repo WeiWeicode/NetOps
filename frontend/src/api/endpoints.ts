@@ -10,6 +10,42 @@ export type OsFamily = 'win11' | 'win10' | 'win10-ltsc' | 'server' | 'legacy' | 
 export type MarkKind = 'exception' | 'tracking' | 'notified' | 'replace' | 'done';
 export type UpdateCategory = 'os-feature' | 'os-quality' | 'dotnet' | 'office' | 'defender' | 'msrt' | 'store' | 'other';
 export type AntivirusStatus = 'ok' | 'nonstandard' | 'none';
+export type KnownIssueStatus = 'investigating' | 'confirmed' | 'mitigated' | 'resolved' | 'paused' | 'other';
+
+export interface MatchedKnownIssueRef {
+  id: string;
+  title: string;
+  status: KnownIssueStatus;
+  kbs: string[];
+  sourceUrl: string;
+}
+
+export interface KnownIssueSummaryItem {
+  id: string;
+  title: string;
+  summary: string;
+  status: KnownIssueStatus;
+  rawStatus: string;
+  affectedVersions: string[];
+  kbs: string[];
+  resolvedByKbs: string[];
+  lastUpdated: string | null;
+  sourceUrl: string;
+  affectedPcs: number;
+  affectedComputers: string[];
+}
+
+export interface KnownIssuesSummaryBlock {
+  state: 'ready' | 'empty' | 'error' | 'disabled';
+  fetchedAt: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  sourcesTotal: number;
+  sourcesOk: number;
+  matchedPcs: number;
+  items: KnownIssueSummaryItem[];
+  byKb: Record<string, { id: string; title: string; status: KnownIssueStatus; sourceUrl: string }[]>;
+}
 
 export interface AntivirusProduct {
   name: string;
@@ -85,6 +121,7 @@ export interface EndpointItem {
   inventory: { auditAt: string | null; stale: boolean; firstSeenAt: string | null };
   hardware: { cpu: string | null; cores: number | null; memoryMb: number | null; diskMb: number | null; diskFreeMb: number | null; manufacturer: string | null; model: string | null; serialNumber: string | null };
   lastBootAt: string | null;
+  knownIssues?: MatchedKnownIssueRef[];
   mark: EndpointMark | null;
 }
 
@@ -158,6 +195,7 @@ export interface WinUpdateSummary {
     noPolicy: number;
     versions: { version: string; count: number; outdated: boolean | null }[];
   };
+  knownIssues?: KnownIssuesSummaryBlock;
 }
 
 export interface EndpointQuery {
@@ -182,6 +220,8 @@ export interface EndpointQuery {
   flag?: '' | 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention';
   /** 近期失敗過這個更新(完整標題或 Defender 合併標題) */
   failed?: string;
+  /** P1: 命中指定微軟已知問題識別碼 */
+  knownIssue?: string;
   sort?: 'name' | 'status' | 'lastUpdate' | 'supportEnd' | 'agent';
   page?: number;
   pageSize?: number;
@@ -218,6 +258,21 @@ export const AV_META: Record<AntivirusStatus, { label: string; tone: string }> =
   none: { label: '沒有防毒', tone: 'danger' },
 };
 
+export const KNOWN_ISSUE_STATUS_META: Record<KnownIssueStatus, { label: string; tone: string }> = {
+  paused: { label: '暫停推送', tone: 'danger' },
+  confirmed: { label: '已確認', tone: 'danger' },
+  investigating: { label: '調查中', tone: 'warning' },
+  mitigated: { label: '已緩解', tone: 'info' },
+  resolved: { label: '已解決', tone: 'success' },
+  other: { label: '其他', tone: 'neutral' },
+};
+
+export function extractKbs(text: string | null | undefined): string[] {
+  const s = String(text ?? '');
+  if (!s) return [];
+  return [...new Set([...s.matchAll(/\bKB\d{6,8}\b/gi)].map((m) => m[0].toUpperCase()))];
+}
+
 export const FAMILY_LABEL: Record<OsFamily, string> = {
   win11: 'Windows 11',
   win10: 'Windows 10',
@@ -242,6 +297,7 @@ const toQuery = (q: EndpointQuery): Query => Object.fromEntries(Object.entries(q
 
 export const endpointApi = {
   summary: () => http.get<WinUpdateSummary>('/api/netops/endpoint-winupdate-summary'),
+  knownIssues: () => http.get<KnownIssuesSummaryBlock>('/api/netops/endpoint-known-issues'),
   list: (q: EndpointQuery) => http.get<EndpointList>('/api/netops/endpoints', { query: toQuery(q) }),
   get: (id: string) => http.get<EndpointDetail>(`/api/netops/endpoints/${encodeURIComponent(id)}`),
   refresh: () => http.post<{ generatedAt: string; total: number }>('/api/netops/endpoint-refreshes', {}),

@@ -26,6 +26,7 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
     mark: '',
     flag: '',
     failed: '',
+    knownIssue: '',
     sort: 'status',
     page: 1,
     pageSize: 50,
@@ -112,7 +113,7 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
   function quickFilter(patch: EndpointQuery) {
     Object.assign(
       filters,
-      { status: '', family: '', product: '', version: '', zone: '', av: '', hw: '', agentHealth: '', agentVersion: '', mark: '', flag: '', failed: '', q: '', sort: defaults.sort },
+      { status: '', family: '', product: '', version: '', zone: '', av: '', hw: '', agentHealth: '', agentVersion: '', mark: '', flag: '', failed: '', knownIssue: '', q: '', sort: defaults.sort },
       patch,
       { page: 1 },
     );

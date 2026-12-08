@@ -179,7 +179,7 @@ describe('SI-1 / SI-3 端點 API', () => {
     const ops = Object.entries(doc.paths as Record<string, Record<string, Record<string, unknown>>>)
       .filter(([p]) => p.startsWith('/v1/endpoint'))
       .flatMap(([p, m]) => Object.entries(m).map(([verb, op]) => ({ p, verb, op })));
-    assert.equal(ops.length, 8);
+    assert.equal(ops.length, 9);
     for (const { p, verb, op } of ops) {
       assert.equal(op['x-permission'], p.startsWith('/v1/endpoint-marks') ? 'netops.endpoint-mark.write' : 'netops.endpoint.read', `${verb} ${p}`);
       assert.ok(op['x-gherkin'], `${verb} ${p}`);

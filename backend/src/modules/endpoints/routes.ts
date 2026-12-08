@@ -30,6 +30,7 @@ const LIST_QUERY = {
     mark: { type: 'string', enum: ['', 'marked', 'unmarked', ...MARK_KINDS] },
     flag: { type: 'string', enum: ['', 'failed', 'agent-stale', 'inventory-stale', 'esu', 'attention'] },
     failed: { type: 'string', maxLength: 300 },
+    knownIssue: { type: 'string', maxLength: 80 },
     sort: { type: 'string', enum: ['name', 'status', 'lastUpdate', 'supportEnd', 'agent'], default: 'status' },
     page: { type: 'integer', minimum: 1, default: 1 },
     pageSize: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
@@ -120,6 +121,30 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
       },
     },
     async () => svc.summary(),
+  );
+
+  app.get(
+    '/v1/endpoint-known-issues',
+    {
+      schema: {
+        operationId: 'netops.endpoint-known-issues.list',
+        summary: '查詢微軟已知問題與受影響電腦統計',
+        description:
+          '對照微軟 Windows Release Health 已知問題與公司電腦已安裝／近期安裝紀錄 KB 編號，回傳狀態(ready/empty/error/disabled)、最後成功抓取時間、錯誤提示、已知問題清單（標題、狀態、影響版本、相關 KB、來源連結、公司受影響台數與電腦名稱）與 byKb 對照表。抓取外部來源失敗不回 5xx，保留舊快取並標示 lastError。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint.read',
+        'x-timeout-ms': 60000,
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 查詢微軟已知問題清單',
+          '  假如 使用者擁有 netops.endpoint.read',
+          '  當 呼叫 GET /api/netops/endpoint-known-issues',
+          '  那麼 回應 200 且含 state、fetchedAt、items、byKb',
+        ].join('\n'),
+        response: { 200: looseObject('{ state, fetchedAt, lastError, lastErrorAt, sourcesTotal, sourcesOk, matchedPcs, items, byKb }') },
+      },
+    },
+    async () => svc.knownIssues(),
   );
 
   app.get<{ Querystring: ListQuery }>(

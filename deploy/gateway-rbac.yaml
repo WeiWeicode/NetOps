@@ -79,6 +79,7 @@ permissions:
   # SmartIT 端點資訊(SI-4):端點電腦、Windows 更新合規(docs/SMARTIT-PLAN.md §7):資料來自 SmartIT,含使用者帳號、姓名、部門(個資),只給 netops-admin,netops-viewer 不列;
   #   標記按鈕 includes netops.endpoint-mark.write(只給 netops-admin)
   - { code: netops.winupdate-page.read, name: Windows 更新合規, kind: menu, parent: netops.group.smartit, sort: 10, includes: [netops.endpoint.read] }
+  #   標記按鈕兩頁共用(Windows 更新合規、端點電腦都看這個節點;parent 掛在 netops.winupdate-page.read 下,同 netops.incident-page.write 的做法)
   - { code: netops.winupdate-page.mark, name: 標記電腦, kind: button, parent: netops.winupdate-page.read, sort: 10, includes: [netops.endpoint-mark.write, netops.endpoint.read] }
   - { code: netops.endpoint-page.read, name: 端點電腦, kind: menu, parent: netops.group.smartit, sort: 20, includes: [netops.endpoint.read] }
 

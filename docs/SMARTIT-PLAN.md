@@ -131,7 +131,7 @@ API(`docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-aud
 | SI-2 | 後端:生命週期與 Windows 更新判斷規則 | 完成(單元測試 + 正式資料離線試算) |
 | SI-3 | 後端:標記與異動紀錄 | 完成(單元測試) |
 | SI-4 | 前端:SmartIT 端點資訊群組、兩頁、明細抽屜、標記對話框;權限登記(`deploy/gateway-rbac.yaml`) | 完成(mock 畫面檢查) |
-| SI-5 | 測試區驗收(真實 SmartIT、權限、標記);正式區上架(主機 3 已有 SmartIT 密碼檔則不需新設定) | 待辦 |
+| SI-5 | 測試區驗收(真實 SmartIT、admin / viewer 兩帳號實測,viewer 呼叫 `/api/netops/endpoints` 要 403;標記、匯出);新路由是 Gateway 草稿,要在 GigaItApp 發布;`rbac-test` 若早於新映像啟動,`includes` 會略過,要重跑一次。正式區上架(主機 3 已有 SmartIT 密碼檔則不需新設定) | 待辦 |
 | SI-6 | 標記資料加入 NAS 每日備份(`endpoints/`) | 待決(Q2) |
 
 ## 9. 規劃中(未實作,依價值排序)
@@ -162,4 +162,4 @@ API(`docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-aud
 | Q3 | 落後 45 天、即將到期 180 天、逾期 30 天的門檻 | 照主管截圖;要調整時改 `DEFAULT_RULES` 或做成設定 |
 | Q4 | Windows 11 26H2 支援期限 | 先推估 2028-10-10(Pro)/ 2029-10-09(Enterprise),微軟公告後更新 `lifecycle.ts` |
 | Q5 | 微軟 release health 能否從主機 2、3 連線 | 未確認;P1 開工前測 |
-| Q6 | 只給網管還是也給主管檢視 | 目前只給 `netops-admin`;主管要看可另建角色或指派兩個選單節點 |
+| Q6 | 只給網管還是也給主管檢視 | 目前只給 `netops-admin`;主管要看可另建角色或指派兩個選單節點。注意:`netops.endpoint.read` 也包含「重新整理」與匯出含個資的 CSV,開唯讀主管角色時視需要拆權限(Gemini 審查 2026-12-08 提醒 3) |

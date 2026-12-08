@@ -1,0 +1,164 @@
+# NetOps VPN(GlobalProtect)使用紀錄企劃(VP)
+
+> 狀態:**企劃草稿**(2026-12-08,Claude 撰寫),待需求方決定 §10 的 Q1–Q10。**排在 SmartIT(SI、P1–P11)完成後開工**(需求方 2026-12-08)。
+> 需求來源:網管 Eric Zheng 2026-12-08 來信「PA VPN global protect 登入紀錄」:NetOps 做 VPN 報表,記錄遠端登入公司人員的活動時間;人資以後可能需要,內部也要統計使用人數與時間。
+> 相關文件:`docs/PA-FORWARDING-SPEC.md` B.5、D.2(GlobalProtect 轉送格式)、`docs/INCIDENT-REPORT-PLAN.md` §4(管理報告 RP)、ARCHITECTURE D21、D27、D51。
+
+## 1. 目標
+
+1. **VPN 使用紀錄頁**:在「防火牆 PA-560」群組新增「VPN 使用紀錄」,把 GlobalProtect 的登入 / 登出事件配成**連線紀錄**(誰、何時登入、何時登出、用了多久、從哪裡連),可查詢、可匯出給人資。
+2. **圖表**:使用人數、使用時數、同時在線人數、尖峰時段、來源地區,以及**登入失敗 / 撞密碼**(PA 畫面已看到大量來自 DE、PL、HK 的 `portal-auth` 失敗)。
+3. **加入管理報告**:週 / 月 / 季報新增 VPN 區塊(使用人數、時數、尖峰、失敗次數與上一期比較),依 INCIDENT-REPORT-PLAN §4.7 的來源擴充介面加入。
+
+## 2. 現況:NetOps 目前有沒有撈 GlobalProtect 與 System log
+
+| PA log 類型 | 有沒有收 | 怎麼收 | 存在哪裡、留多久 | 能不能直接做 VPN 報表 |
+| --- | --- | --- | --- | --- |
+| **GlobalProtect** | **有** | ① 即時:PA HTTP Server Profile → `netops-pa` `/v1/logs/globalprotect`(PA-FORWARDING-SPEC B.5、D.2)<br>② 每日:FTP `/globalprotect` CSV,對帳後每日同步(AC1) | ① `netops-redis`,**只留 2 天**(D21)<br>② 只存**每日摘要**(KPI 與排行,例如失敗 IP、失敗帳號、成功帳號),不存逐筆;FTP 本身**只留 10 天** | **不能**:沒有長期保存的逐筆事件,無法配對登入 / 登出、算每人時數。**不進 ClickHouse**(D27、AGENT §7.2) |
+| **System** | **沒有** | 沒有設定轉送,也沒有 FTP 匯出目錄;程式裡的 `show system ...` 是 SDK 輪詢 CPU / 版本,不是 System log | — | 不需要(見下) |
+
+**欄位已齊全**:需求信要的 7 個欄位,目前 GlobalProtect 轉送格式(B.5)都有,不用請網管改 PA 設定:
+
+| 需求欄位 | PA 畫面欄位 | NetOps key(B.5) |
+| --- | --- | --- |
+| 1. receive time | RECEIVE TIME | `time` |
+| 2. status | STATUS | `status` |
+| 3. stage | STAGE | `stage` |
+| 4. event | EVENT | `eventId` |
+| 5. source user | SOURCE USER | `user` |
+| 6. source region | SOURCE REGION | `region` |
+| 7. host name | HOST NAME(Machine Name) | `machine` |
+
+另有 `publicIp`、`privateIp`、`clientVer`、`os`、`auth`、`error`、`description`、`portal` 可用(來源 IP、配到的內網 IP、用戶端版本、失敗原因)。
+
+**System log 的 VPN 類(第二張截圖 `subtype eq vpn`)**是 IKE / IPsec 的設定載入訊息(`ike-config-p1/p2-success`),屬於**站對站 VPN 通道**,不是人員的 GlobalProtect 連線,做人員活動報表用不到。若之後要監控站對站通道斷線,另案處理(§9)。
+
+## 3. 連線紀錄的組法(登入 / 登出配對)
+
+依需求信的條件:
+
+| 事件 | 條件 |
+| --- | --- |
+| 登入 | `status = success` 且 `stage = login` 且 `eventId = gateway-register` |
+| 登出 | `status = success` 且 `stage = logout` 且 `eventId = gateway-logout` |
+
+**配對規則**(建議,Q3 確認):
+
+1. 以 **帳號 + 主機名稱**(`user` + `machine`)為一組;同組內依時間,一筆登入配**之後最近的一筆登出**。
+2. 同一組在登出前又出現登入(斷線重連、換網路)→ 前一段記為**未正常登出**,結束時間 = 下一次登入時間,標記 `endReason = relogin`。
+3. 登入後一直沒有登出 → 到**每天日結時**(次日 04:00)仍沒有登出且超過 24 小時,標記 `endReason = unknown`,時數**不計入統計**,畫面列出讓網管查(PA 逾時登出的事件格式要先用實際 log 核對,V0)。
+4. 跨日的連線:列表顯示完整起迄;**每日統計依實際在線時間切到各天**(例 23:00–01:00 算前一天 1 小時、當天 1 小時)。
+5. 同一人同時兩台電腦:各自算一筆連線;「使用人數」以帳號去重。
+6. 帳號正規化:去掉網域前綴、轉小寫(`gsmctw\S112009` → `s112009`)再比對姓名(Q5)。
+
+**失敗事件**(不配對,另外統計):`status = failure` 的 `portal-prelogin`、`portal-auth`、`gateway-auth` 等,依來源 IP、地區、帳號統計。
+
+## 4. 資料保存(要需求方決定,Q1、Q2)
+
+現在的 GlobalProtect 資料最多留 10 天,做不出人資要的月 / 季紀錄,**一定要新增長期保存**。量很小(每天數百到數千筆,撞密碼期間可能上萬筆)。
+
+| 選項 | 做法 | 優點 | 缺點 |
+| --- | --- | --- | --- |
+| **A(建議)** | ① **逐筆事件進 ClickHouse** 新表 `netops.pa_globalprotect`(沿用 `netops-ingest` 讀 Redis Stream 的管線,和威脅類一樣)保留 **1 年**;② **連線紀錄與每日統計寫 SQL Server** schema `netops`(`vpn_session`、沿用 RP 的 `daily_metric` / `daily_top`)保留 **N 年**(人資需求) | 原始事件可重算、可追查;人資用的連線紀錄有交易與長期保存;沿用既有兩套管線 | 修改 D27(ClickHouse 多一類)與 D51(SQL Server 多一張表),要改 ARCHITECTURE |
+| B | 只寫 SQL Server:`netops-api` 每天從 ClickHouse 以外的來源(Redis 2 天內)算好連線紀錄寫進去 | 只改 D51 | Redis 只留 2 天,服務停超過 2 天就永久遺失;原始事件不能重算 |
+| C | 只進 ClickHouse,連線紀錄查詢時才算 | 只改 D27 | 超過 TTL 就沒了;人資要的長期保存要另外歸檔 |
+
+- **FTP 補漏**:FTP `/globalprotect` 只留 10 天,且 11 月驗收時 PA 匯出 GlobalProtect 到 FTP 沒有執行紀錄(HANDOFF「網管修 PA 匯出到 FTP 失敗」)。V0 要確認即時轉送與 FTP 匯出是否都正常;補漏比照威脅類(依 `seqno` 去重要先確認 GlobalProtect log 有沒有 `seqno`,沒有就以 `time + user + machine + eventId + publicIp` 去重)。
+- **上線前的歷史拿不到**:開工前的資料只剩 FTP 10 天內與 Redis 2 天內。需求方 2026-12-08 決定照原計畫,**SmartIT 完成後才開始保存**(Q10),所以 VPN 紀錄從 VP-1 上線那天起算。
+
+## 5. 畫面:防火牆 PA-560 › VPN 使用紀錄
+
+路由 `/firewall/vpn`,四個分頁。期間選擇沿用其他 PA 頁(今天 / 7 天 / 30 天 / 本月 / 自訂),上方篩選:帳號或姓名、部門、地區、主機名稱。
+
+### 5.1 總覽(建議的圖表)
+
+| # | 圖表 | 形式 | 用途 |
+| --- | --- | --- | --- |
+| G1 | 重點指標 | 指標卡 6 張(附和上一期比較) | 使用人數、連線次數、總使用時數、平均每次時長、尖峰同時在線人數、登入失敗次數 |
+| G2 | 目前在線 | 指標卡 + 名單(點開) | 現在有登入、還沒登出的人數(由即時資料算,今天範圍才顯示) |
+| G3 | 每日使用趨勢 | 柱狀(使用人數)+ 折線(總時數),雙軸 | 看遠端辦公的變化(颱風假、連假前後) |
+| G4 | 同時在線人數 | 折線(每 15 分鐘取樣),可疊上一期 | 尖峰負載,評估 VPN 授權與頻寬 |
+| G5 | 星期 × 小時熱力圖 | 熱力圖(7 × 24,值 = 平均在線人數) | 看哪些時段最常用;下班時間、假日的使用一眼看出 |
+| G6 | 使用時數 Top 10 | 水平長條(帳號 + 姓名) | 內部統計;點一下進該人的連線紀錄 |
+| G7 | 部門使用時數 | 甜甜圈或長條(需 Q5 姓名 / 部門對照) | 依部門統計 |
+| G8 | 來源地區 | 長條(成功登入的 `region`),非 TW 以警示色 | 出國使用或帳號外洩的線索 |
+| G9 | 登入成功 vs 失敗 | 堆疊柱狀(每天),失敗依 stage 分色 | 撞密碼攻擊的規模 |
+| G10 | 撞密碼來源 Top 10 | 表格:來源 IP、地區、失敗次數、嘗試帳號數、是否曾成功 | **任何「失敗很多又曾成功」的 IP 以紅色標示**;可一鍵開事件單(IR) |
+| G11 | 用戶端分布 | 小甜甜圈 × 2 | 作業系統、GlobalProtect 版本(找出要升級的舊版) |
+
+### 5.2 連線紀錄
+
+- 表格:帳號、姓名、部門、主機名稱、登入時間、登出時間、時長、來源 IP / 地區、內網 IP、用戶端、結束原因(正常 / 重連 / 未知)。
+- 分頁(上限 100)、排序、篩選;**匯出 CSV**(人資用,`x-audit-level: meta`)。
+- 點一列展開:該次連線前後的原始事件(登入、登出、失敗)。
+
+### 5.3 人員時間軸
+
+- 選一個人與期間,以**甘特圖**顯示每天的在線時段(沿用 IR 時間線的圖表元件);人資查「某人某天幾點到幾點在線」最直覺。
+- 多選(最多 20 人)時並排顯示,依部門篩選。
+
+### 5.4 登入失敗
+
+- 失敗事件清單(時間、來源 IP、地區、帳號、stage、失敗原因)與 G9、G10。
+- 帳號不是公司格式(例如截圖的 `slut90`、`samtheman2`)的失敗另外標「非公司帳號」,和員工打錯密碼分開看。
+- AI(沿用 `POST /ai/explanations`,新 kind `vpn`):只送統計(來源 IP 失敗數、帳號數、成功與否),請 AI 判斷是否為撞密碼並給處理建議(封鎖 IP、檢查是否有成功登入)。
+
+## 6. 加入管理報告(RP)
+
+依 INCIDENT-REPORT-PLAN §4.7 新增來源 `vpn`,不改既有區塊:
+
+| 區塊 | 內容 |
+| --- | --- |
+| R9 VPN 使用 | 指標卡:使用人數、總時數、平均每人時數、尖峰同時在線(附上一期);小折線:每日使用人數 本期 vs 上一期 |
+| R10 VPN 安全 | 登入失敗次數、撞密碼來源 IP 數、**非台灣地區成功登入次數**;失敗來源國家 Top 5 |
+
+- **每日統計**:`rollupDay` 寫 `daily_metric`(`vpn / users`、`vpn / sessions`、`vpn / hours`、`vpn / peak_concurrent`、`vpn / fail`、`vpn / fail_ips`、`vpn / foreign_success`)與 `daily_top`(`fail_country`、`fail_ip`)。
+- **報告不列帳號與姓名**(RP §4.1 原則);個人明細只在 VPN 頁與匯出。若主管要在報告看「使用時數前 5 名」,要改 RP 原則(Q7)。
+- R8 重點摘要的 AI 擬稿加入 R9、R10 的數字。
+
+## 7. 權限(登記在 `deploy/gateway-rbac.yaml`;代碼依 Gateway 命名規則)
+
+```text
+netops.group.firewall
+└─ netops.vpn-page.read          VPN 使用紀錄(總覽、連線紀錄、時間軸、登入失敗) → netops.vpn.read
+   └─ netops.vpn.export          匯出 CSV(按鈕;x-audit-level: meta)
+```
+
+- 連線紀錄含**個人上下班外的活動時間**,屬個人資料:建議**只給 `netops-admin`**;人資另開角色 `netops-vpn-hr`(只有 `netops.app.access` + `netops.vpn-page.read` + `netops.vpn.export`,看不到防火牆其他頁)(Q6)。
+- 管理報告的 R9、R10 只有統計,沿用 `netops.report.read`。
+
+## 8. 工作項目(開工時再定分工,Q9)
+
+| 項目 | 內容 | 完成條件 |
+| --- | --- | --- |
+| **VP-0** | 用正式區實際 log 核對:登出 / 逾時 / 斷線的 eventId 與 stage 有哪些、有沒有 `seqno`、帳號格式;確認即時轉送與 FTP 匯出都正常 | 核對報告 `docs/test-reports/YYYY-MM-DD-vpn-vp0.md`;§3 配對規則定稿 |
+| **VP-1** | 保存:ClickHouse `pa_globalprotect`(migration、`netops-ingest` 寫入、TTL)+ FTP 補漏去重;改 ARCHITECTURE D27、AGENT §7.2 | 測試區連續 3 天逐筆筆數和 PA 畫面一致 |
+| **VP-2** | 連線紀錄:配對程式(純函式 + 單元測試)、每日日結寫 SQL Server `netops.vpn_session`(migration,改 D51)、回補 | 用 VP-0 的樣本驗證配對結果與人工核對一致 |
+| **VP-3** | API:`/v1/vpn/overview`、`/v1/vpn/sessions`(分頁、匯出)、`/v1/vpn/timeline`、`/v1/vpn/failures`;API.md、OpenAPI `x-gherkin` | `npm test` 通過;匯出有稽核 |
+| **VP-4** | 前端四個分頁(§5)與權限節點(§7) | 測試區畫面驗收 |
+| **VP-5** | 管理報告 R9、R10(§6)、每日統計回補 | 產生一份測試月報,數字和 VPN 頁一致 |
+| **VP-6** | AI `vpn` kind(§5.4)、手冊與 PROJECT-MAP | 測試區驗收、正式區上架 |
+
+敏感變更(ClickHouse / SQL Server migration、`gateway-rbac.yaml`)合併前需另一方 AI 的審查紀錄(AGENT「AI 分工」)。
+
+## 9. 不在第一版
+
+- System log 收集(站對站 IPsec 通道上下線、GlobalProtect 閘道錯誤告警)。要做時請網管在 Device > Log Settings > System 加 HTTP 轉送,`netops-pa` 新增 `/v1/logs/system`。
+- 自動封鎖撞密碼 IP(寫防火牆屬 R2,D22)。
+- 寄信給人資或主管(第一版只在畫面與報告)。
+- 和出勤 / 打卡系統比對。
+
+## 10. 待決事項(需求方決定)
+
+| # | 問題 | 選項 | 建議 |
+| --- | --- | --- | --- |
+| Q1 | 保存方式 | A / B / C(§4) | **A**:逐筆進 ClickHouse,連線紀錄與每日統計寫 SQL Server |
+| Q2 | 保留期限 | 逐筆事件 90 天 / 1 年;連線紀錄 1 年 / 3 年 / 5 年 | 逐筆 **1 年**(量小);連線紀錄**依人資規定**,未定前先 **3 年** |
+| Q3 | 登入 / 登出配對規則 | §3 第 1–6 點 | 照 §3,VP-0 用實際 log 核對後定稿 |
+| Q4 | 沒有登出的連線 | 不計時數 / 以最後一筆活動或 24 小時封頂計算 | **不計入統計**,列出讓網管查 |
+| Q5 | 帳號對姓名、部門 | Gateway 使用者資料(經 BFF)/ NetOps IP 對照表的工號 / 不顯示 | **經 BFF 查 Gateway 使用者**(工號 → 姓名、部門);開工時先查 BFF 路由表有無現成 API,**目前未查詢** |
+| Q6 | 誰能看個人連線紀錄 | 只給 netops-admin / 加人資角色 / netops-viewer 也看 | **netops-admin + 新角色 `netops-vpn-hr`**;netops-viewer 只看總覽統計 |
+| Q7 | 管理報告要不要列人名 | 不列(RP 原則)/ 列使用時數前 5 | **不列**,個人明細在 VPN 頁 |
+| Q8 | 人資要的格式 | 畫面查詢 + CSV / 每月固定格式報表 | 先**畫面 + CSV**,人資提出格式後再加 |
+| Q9 | 實作分工 | Claude / Gemini | 比照 IR / RP:**Gemini 實作、Claude 審查**;或後端 Claude、畫面 Gemini |
+| Q10 | 保存要不要提前 | SmartIT 後一起做 / VP-0、VP-1 先做 | ✅ **SmartIT 後一起做**(需求方 2026-12-08);開工前的歷史只剩 FTP 10 天內與 Redis 2 天內 |

@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-08 VPN(GlobalProtect)使用紀錄企劃
+- 工作項目:VP-0 ~ VP-6(只寫企劃,不改程式碼;SmartIT 完成後開工)
+- 內容:網管 12-08 來信要 VPN 報表(人員遠端登入活動時間,人資可能需要、內部統計人數與時間)。新增 `docs/VPN-REPORT-PLAN.md`:現況(GlobalProtect 有收但只留 Redis 2 天與 FTP 每日摘要,System log 沒收也不需要)、登入 / 登出配對規則、保存選項、VPN 使用紀錄頁與建議圖表、管理報告 R9 / R10、權限草案、待決 Q1–Q10。
+- 檔案:`docs/VPN-REPORT-PLAN.md`
+- 驗證:欄位對照 `PA-FORWARDING-SPEC.md` B.5、`pa-collector/netops_pa/records.py`、`modules/pa-events/core/paevents.js`;未執行測試(沒有程式變更)。
+
 ## 2026-12-08 SmartIT 端點資訊(SI-0 ~ SI-4):Windows 更新合規、端點電腦、標記
 - 工作項目:SI-0 ~ SI-4(`docs/SMARTIT-PLAN.md`)
 - 內容:需求方 2026-12-08 要求以 SmartIT(190)資料做基本資訊與主管要求的 Windows 更新合規,並可標記;新增側欄群組「SmartIT 端點資訊」(放在 AD 網域與事件與報告之間)。SmartIT 資料表關聯調查寫在 `docs/smartit/`;其他有用的功能寫在企劃 §9(規劃中,未做)。

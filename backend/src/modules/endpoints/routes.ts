@@ -24,6 +24,7 @@ const LIST_QUERY = {
     zone: { type: 'string', enum: ['', 'it'] },
     av: { type: 'string', enum: ['', 'none', 'nonstandard', 'ok'] },
     hw: { type: 'string', enum: ['', 'disk-low', 'memory-low', 'ssd-low'] },
+    lifecycle: { type: 'string', enum: ['', 'long-uptime', 'replace-age'] },
     agentHealth: { type: 'string', enum: ['', 'outdated', 'no-policy'] },
     agentVersion: { type: 'string', maxLength: 80 },
     q: { type: 'string', maxLength: 100 },
@@ -44,6 +45,7 @@ const AV_LABEL: Record<EndpointItem['antivirus']['status'], string> = { ok: '標
 const EXPORT_COLUMNS = [
   '電腦名稱', 'IP', '使用者帳號', '工號', '姓名', '部門', '作業系統', '版本', '組建', '支援期限', '狀態', '最後 OS 更新', '距今天數', '近期 OS 更新失敗', 'Agent 最後回報', '完整盤點時間', '標記', '標記備註', '標記人', '標記時間',
   '專區', '防毒狀態', '防毒產品', '系統碟剩餘%', '記憶體(GB)', '最低SSD健康度', 'Agent版本', '政策名稱',
+  '上次開機天數', '久未重開機', 'BIOS日期', '推估機齡(年)', '汰換評估',
 ];
 
 const toRow = (i: EndpointItem) => [
@@ -75,6 +77,11 @@ const toRow = (i: EndpointItem) => [
   i.health.minSsdHealth !== null ? i.health.minSsdHealth : '',
   i.agent.version ?? '',
   i.agent.policy ?? '',
+  i.lifecycle.uptimeDays !== null ? i.lifecycle.uptimeDays : '',
+  i.lifecycle.longUptime ? '是' : '',
+  i.lifecycle.biosDate ?? '',
+  i.lifecycle.machineAgeYears !== null ? i.lifecycle.machineAgeYears : '',
+  i.lifecycle.replaceAge ? '汰換評估' : '',
 ];
 
 const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app, { svc }) => {

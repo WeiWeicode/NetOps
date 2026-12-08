@@ -59,6 +59,13 @@ const ITEMS = Array.from({ length: 64 }, (_, n) => {
       ssdLow: n % 17 === 0,
       minSsdHealth: n % 17 === 0 ? 65 : 96,
     },
+    lifecycle: {
+      uptimeDays: stale ? null : n % 8 === 0 ? 35 : 3,
+      longUptime: !stale && n % 8 === 0,
+      biosDate: n % 9 === 0 ? '2020-03-15' : '2024-06-01',
+      machineAgeYears: n % 9 === 0 ? 6.7 : 2.5,
+      replaceAge: n % 9 === 0,
+    },
     agent: {
       online: !stale,
       lastCheckAt: stale ? '2026-09-30T08:00:00+08:00' : '2026-12-08T08:15:00+08:00',
@@ -100,6 +107,7 @@ function filtered(sp: URLSearchParams) {
   const zone = sp.get('zone') ?? '';
   const av = sp.get('av') ?? '';
   const hw = sp.get('hw') ?? '';
+  const lifecycle = sp.get('lifecycle') ?? '';
   const agentHealth = sp.get('agentHealth') ?? '';
   const agentVersion = sp.get('agentVersion') ?? '';
   const mark = sp.get('mark') ?? '';
@@ -116,6 +124,7 @@ function filtered(sp: URLSearchParams) {
     .filter((i) => zone !== 'it' || i.inZone)
     .filter((i) => !av || i.antivirus.status === av)
     .filter((i) => !hw || (hw === 'disk-low' ? i.health.diskLow : hw === 'memory-low' ? i.health.memoryLow : i.health.ssdLow))
+    .filter((i) => !lifecycle || (lifecycle === 'long-uptime' ? i.lifecycle.longUptime : i.lifecycle.replaceAge))
     .filter((i) => !agentHealth || (agentHealth === 'outdated' ? i.agent.outdated : i.agent.noPolicy))
     .filter((i) => !agentVersion || i.agent.version === agentVersion)
     .filter((i) => !mark || (mark === 'marked' ? i.mark : mark === 'unmarked' ? !i.mark : i.mark?.kind === mark))
@@ -185,6 +194,10 @@ function summary() {
       diskLow: items.filter((i) => i.health.diskLow).length,
       memoryLow: items.filter((i) => i.health.memoryLow).length,
       ssdLow: items.filter((i) => i.health.ssdLow).length,
+    },
+    lifecycle: {
+      longUptime: items.filter((i) => i.lifecycle.longUptime).length,
+      replaceAge: items.filter((i) => i.lifecycle.replaceAge).length,
     },
     agentHealth: {
       latestVersion: '10.1(10.1.26.0508_20260720)',

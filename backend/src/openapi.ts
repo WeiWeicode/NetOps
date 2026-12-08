@@ -66,6 +66,8 @@ export const PERMISSIONS = [
   // SI-1 ~ SI-3:SmartIT 端點資訊(只給 admin;含姓名、部門,docs/SMARTIT-PLAN.md §7)
   { code: 'netops.endpoint.read', name: 'NetOps SmartIT 端點資訊:查詢與匯出' },
   { code: 'netops.endpoint-mark.write', name: 'NetOps SmartIT 端點資訊:標記電腦' },
+  // P7 ~ P9:SmartIT 端點稽核(K1 獨立權限,只給 admin)
+  { code: 'netops.endpoint-audit.read', name: 'NetOps SmartIT 端點稽核:查詢與匯出' },
 ];
 
 /** project:開發專案(package.json gateway.project,由 SDK loadGatewayEnv 讀取) */

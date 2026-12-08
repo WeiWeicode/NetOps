@@ -10,7 +10,15 @@ import path from 'node:path';
 import { GatewayEnvError, isGatewayPort, loadGatewayEnv, loadMonitorEnv, type GatewayEnv, type GwEnv, type MonitorEnv } from '@giganexus/backend-sdk';
 import type { NetOpsDbConfig } from './infra/db/client.js';
 import type { SmartItDbConfig } from './infra/mssql/smartit.js';
-import { DEFAULT_HEALTH_RULES, validateNamePatterns, type EndpointHealthRules, type EndpointZoneConfig } from './modules/endpoints/health.js';
+import {
+  DEFAULT_HEALTH_RULES,
+  DEFAULT_MACHINE_AGE_YEARS,
+  DEFAULT_REBOOT_DAYS,
+  validateNamePatterns,
+  type EndpointHealthRules,
+  type EndpointZoneConfig,
+} from './modules/endpoints/health.js';
+import { DEFAULT_BULK_UPLOAD_MB_PER_DAY } from './modules/endpoints/audit-utils.js';
 import {
   DEFAULT_KNOWN_ISSUES_INTERVAL_MS,
   DEFAULT_KNOWN_ISSUES_MAX_BYTES,
@@ -164,7 +172,12 @@ export interface Config {
    *   - health: 硬碟 / 記憶體 / SSD 門檻與公司標準防毒 antivirus_sort 清單,皆有預設值
    *   - knownIssues: 微軟 Release Health 已知問題來源 URL、抓取間隔、逾時、回應大小上限
    */
-  endpoints: { zone: EndpointZoneConfig; health: EndpointHealthRules; knownIssues: KnownIssuesConfig };
+  endpoints: {
+    zone: EndpointZoneConfig;
+    health: EndpointHealthRules;
+    knownIssues: KnownIssuesConfig;
+    audit: { bulkUploadMbPerDay: number };
+  };
   /** 啟動時要寫進服務日誌的設定提醒(例:不再使用的設定);不含機密 */
   startupWarnings?: string[];
 }
@@ -578,6 +591,8 @@ export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] =
       memoryLowMb: int(env, 'NETOPS_ENDPOINT_MEMORY_LOW_MB', DEFAULT_HEALTH_RULES.memoryLowMb, 256, 131072),
       ssdLowHealth: int(env, 'NETOPS_ENDPOINT_SSD_LOW_HEALTH', DEFAULT_HEALTH_RULES.ssdLowHealth, 1, 100),
       antivirusStandardSorts,
+      rebootDays: int(env, 'NETOPS_ENDPOINT_REBOOT_DAYS', DEFAULT_REBOOT_DAYS, 1, 3650),
+      machineAgeYears: int(env, 'NETOPS_ENDPOINT_MACHINE_AGE_YEARS', DEFAULT_MACHINE_AGE_YEARS, 1, 30),
     },
     knownIssues: {
       enabled: kiEnabled,
@@ -585,6 +600,9 @@ export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] =
       intervalMs: int(env, 'NETOPS_KNOWN_ISSUES_INTERVAL_MS', DEFAULT_KNOWN_ISSUES_INTERVAL_MS, 60_000, 7 * 86_400_000),
       timeoutMs: int(env, 'NETOPS_KNOWN_ISSUES_TIMEOUT_MS', DEFAULT_KNOWN_ISSUES_TIMEOUT_MS, 1000, 30_000),
       maxBytes: int(env, 'NETOPS_KNOWN_ISSUES_MAX_BYTES', DEFAULT_KNOWN_ISSUES_MAX_BYTES, 16_384, 10 * 1024 * 1024),
+    },
+    audit: {
+      bulkUploadMbPerDay: int(env, 'NETOPS_AUDIT_BULK_UPLOAD_MB', DEFAULT_BULK_UPLOAD_MB_PER_DAY, 1, 102400),
     },
   };
 }

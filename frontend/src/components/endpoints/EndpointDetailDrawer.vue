@@ -153,7 +153,24 @@ function issuesForText(text: string | null): MatchedKnownIssueRef[] {
           <dt>完整盤點</dt>
           <dd>{{ fmtTime(detail.inventory.auditAt) }}<span v-if="detail.inventory.stale" class="warn">(逾 30 天,組建可能比實際舊)</span> · 首次納管 {{ fmtTime(detail.inventory.firstSeenAt) }}</dd>
           <dt>最後開機</dt>
-          <dd>{{ fmtTime(detail.lastBootAt) }}</dd>
+          <dd>
+            {{ fmtTime(detail.lastBootAt) }}
+            <template v-if="detail.lifecycle">
+              <span v-if="detail.lifecycle.uptimeDays !== null" class="faint ml">(已開機 {{ detail.lifecycle.uptimeDays }} 天)</span>
+              <span v-else class="faint ml">(無法判斷)</span>
+              <GBadge v-if="detail.lifecycle.longUptime" tone="warning" class="ml">久未重開機</GBadge>
+              <span class="faint xs ml">（Windows 快速啟動可能使上次開機時間較實際早）</span>
+            </template>
+          </dd>
+          <dt v-if="detail.lifecycle">機齡</dt>
+          <dd v-if="detail.lifecycle">
+            <template v-if="detail.lifecycle.machineAgeYears !== null">
+              <span>{{ detail.lifecycle.machineAgeYears }} 年</span>
+              <span class="faint ml">BIOS {{ detail.lifecycle.biosDate }}(以 BIOS 日期推估)</span>
+              <GBadge v-if="detail.lifecycle.replaceAge" tone="warning" class="ml">汰換評估</GBadge>
+            </template>
+            <span v-else class="faint">無法判斷(以 BIOS 日期推估)</span>
+          </dd>
           <dt>硬體</dt>
           <dd>{{ detail.hardware.manufacturer ?? '' }} {{ detail.hardware.model ?? '' }} <span class="mono faint">SN {{ detail.hardware.serialNumber ?? '—' }}</span></dd>
           <dt>CPU / 記憶體</dt>

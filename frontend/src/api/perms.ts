@@ -25,6 +25,8 @@ export const NETOPS = {
   // SI-4:端點電腦、Windows 更新合規(SmartIT;含姓名、部門個資只給網管)
   endpointPage: 'netops.endpoint-page.read',
   winUpdatePage: 'netops.winupdate-page.read',
+  // P7–P9:端點稽核(K1 獨立權限,只給網管)
+  endpointAuditPage: 'netops.endpoint-audit-page.read',
   kbPage: 'netops.kb-page.read',
   // AC3:IP 對照表(只給網管;PA 畫面的名稱不需要這個權限)
   ipNamePage: 'netops.ip-name-page.read',
@@ -107,4 +109,5 @@ export const API = {
   reportWrite: 'netops.report.write',
   endpointRead: 'netops.endpoint.read',
   endpointMarkWrite: 'netops.endpoint-mark.write',
+  endpointAuditRead: 'netops.endpoint-audit.read',
 } as const;

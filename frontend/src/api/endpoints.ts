@@ -75,6 +75,16 @@ export interface EndpointHealthRules {
   memoryLowMb: number;
   ssdLowHealth: number;
   antivirusStandardSorts: number[];
+  rebootDays?: number;
+  machineAgeYears?: number;
+}
+
+export interface LifecycleEval {
+  uptimeDays: number | null;
+  longUptime: boolean;
+  biosDate: string | null;
+  machineAgeYears: number | null;
+  replaceAge: boolean;
 }
 
 export interface EndpointMark {
@@ -108,6 +118,7 @@ export interface EndpointItem {
   esuLikely: boolean;
   antivirus?: AntivirusEval;
   health?: HardwareHealthEval;
+  lifecycle?: LifecycleEval;
   agent: {
     online: boolean | null;
     lastCheckAt: string | null;
@@ -188,6 +199,7 @@ export interface WinUpdateSummary {
   healthRules?: EndpointHealthRules;
   antivirus?: { ok: number; nonstandard: number; none: number; defender: number };
   hardwareHealth?: { diskLow: number; memoryLow: number; ssdLow: number };
+  lifecycle?: { longUptime: number; replaceAge: number };
   agentHealth?: {
     latestVersion: string | null;
     outdated: number;
@@ -211,6 +223,8 @@ export interface EndpointQuery {
   av?: '' | AntivirusStatus;
   /** P5: 硬體健康 */
   hw?: '' | 'disk-low' | 'memory-low' | 'ssd-low';
+  /** P10: 久未重開機 / 機齡汰換評估 */
+  lifecycle?: '' | 'long-uptime' | 'replace-age';
   /** P6: Agent 健康 */
   agentHealth?: '' | 'outdated' | 'no-policy';
   /** P6: Agent 版本分布點選篩選 */

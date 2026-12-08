@@ -20,7 +20,14 @@ export interface EndpointHealthRules {
   ssdLowHealth: number;
   /** 公司標準防毒 antivirus_sort 清單(預設 19 / 20 / 22 = 趨勢科技;30 = Windows Defender 預設非標準) */
   antivirusStandardSorts: readonly number[];
+  /** P10: 距上次開機達此天數算久未重開機(預設 30) */
+  rebootDays?: number;
+  /** P10: BIOS 推估機齡達此年數標「汰換評估」(預設 5) */
+  machineAgeYears?: number;
 }
+
+export const DEFAULT_REBOOT_DAYS = 30;
+export const DEFAULT_MACHINE_AGE_YEARS = 5;
 
 export const DEFAULT_ZONE_CONFIG: EndpointZoneConfig = {
   deptCodes: [],
@@ -32,6 +39,8 @@ export const DEFAULT_HEALTH_RULES: EndpointHealthRules = {
   memoryLowMb: 4096,
   ssdLowHealth: 80,
   antivirusStandardSorts: [19, 20, 22],
+  rebootDays: DEFAULT_REBOOT_DAYS,
+  machineAgeYears: DEFAULT_MACHINE_AGE_YEARS,
 };
 
 /** Windows Defender 的 SmartIT antivirus_sort 代碼 */
@@ -255,4 +264,110 @@ export function isPolicyUnassigned(policyName: string | null | undefined, policy
   if (!name || name === UNASSIGNED_POLICY_NAME) return true;
   if (String(policyApplySwitch ?? '').trim().toUpperCase() === 'N') return true;
   return false;
+}
+
+export interface LifecycleEval {
+  /** 距上次開機天數(Agent 逾時未回報或無法解析時為 null = 無法判斷) */
+  uptimeDays: number | null;
+  /** 是否久未重開機(≥ rebootDays;Agent 逾時一律 false) */
+  longUptime: boolean;
+  /** 解析後的 BIOS 日期(YYYY-MM-DD;無法解析或 <2000 或 >today 回 null) */
+  biosDate: string | null;
+  /** 以 BIOS 日期推估的機齡(年,小數點 1 位;null = 無法判斷) */
+  machineAgeYears: number | null;
+  /** 是否達汰換評估門檻(≥ machineAgeYears) */
+  replaceAge: boolean;
+}
+
+function isValidCalendarDate(y: number, m: number, d: number): boolean {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function diffDaysYmd(fromYmd: string, toYmd: string): number {
+  return Math.floor((Date.parse(`${toYmd}T00:00:00Z`) - Date.parse(`${fromYmd}T00:00:00Z`)) / 86_400_000);
+}
+
+/**
+ * P10: 解析 SmartIT bios_date(標準格式 MM/dd/yyyy,亦容錯 M/d/yyyy 或 yyyy-MM-dd)。
+ * 明顯不合理(早於 2000 年、晚於今天或不存在的日期)一律回 null(無法判斷)。
+ */
+export function parseBiosDate(raw: string | null | undefined, todayYmd: string): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  const ymd = !mdy ? /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s) : null;
+  if (mdy) {
+    m = Number(mdy[1]);
+    d = Number(mdy[2]);
+    y = Number(mdy[3]);
+  } else if (ymd) {
+    y = Number(ymd[1]);
+    m = Number(ymd[2]);
+    d = Number(ymd[3]);
+  } else {
+    return null;
+  }
+  if (y < 2000 || !isValidCalendarDate(y, m, d)) return null;
+  const iso = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  if (iso > todayYmd) return null;
+  return iso;
+}
+
+/**
+ * P10: 解析 systemlastboottime(17 碼 yyyyMMddHHmmssfff 或 14 碼 yyyyMMddHHmmss 本地時間)為 YYYY-MM-DD。
+ * 未來日期或無效日期回 null。
+ */
+export function parseLastBootDay(raw: string | null | undefined, todayYmd: string): string | null {
+  const s = String(raw ?? '').trim();
+  if (!/^\d{14}(\d{3})?$/.test(s)) return null;
+  const y = Number(s.slice(0, 4));
+  const m = Number(s.slice(4, 6));
+  const d = Number(s.slice(6, 8));
+  const hh = Number(s.slice(8, 10));
+  const mm = Number(s.slice(10, 12));
+  const ss = Number(s.slice(12, 14));
+  if (y < 2000 || !isValidCalendarDate(y, m, d) || hh > 23 || mm > 59 || ss > 59) return null;
+  const iso = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  if (iso > todayYmd) return null;
+  return iso;
+}
+
+/** P10: 評估單台電腦久未重開機與機齡(Agent 逾時未回報時開機天數為 null,不算久未重開機) */
+export function evaluateLifecycle(
+  input: { lastBoot: string | null | undefined; agentStale: boolean; biosDate: string | null | undefined },
+  todayYmd: string,
+  rules: Pick<EndpointHealthRules, 'rebootDays' | 'machineAgeYears'> = DEFAULT_HEALTH_RULES,
+): LifecycleEval {
+  const rebootDays = rules.rebootDays ?? DEFAULT_REBOOT_DAYS;
+  const ageYearsThreshold = rules.machineAgeYears ?? DEFAULT_MACHINE_AGE_YEARS;
+
+  let uptimeDays: number | null = null;
+  if (!input.agentStale) {
+    const bootDay = parseLastBootDay(input.lastBoot, todayYmd);
+    if (bootDay) {
+      const diff = diffDaysYmd(bootDay, todayYmd);
+      if (diff >= 0) uptimeDays = diff;
+    }
+  }
+  const longUptime = uptimeDays !== null && uptimeDays >= rebootDays;
+
+  const biosDate = parseBiosDate(input.biosDate, todayYmd);
+  let rawAgeYears: number | null = null;
+  let machineAgeYears: number | null = null;
+  if (biosDate) {
+    const days = diffDaysYmd(biosDate, todayYmd);
+    if (days >= 0) {
+      rawAgeYears = days / 365.25;
+      machineAgeYears = Math.round(rawAgeYears * 10) / 10;
+    }
+  }
+  const replaceAge = rawAgeYears !== null && rawAgeYears >= ageYearsThreshold;
+
+  return { uptimeDays, longUptime, biosDate, machineAgeYears, replaceAge };
 }

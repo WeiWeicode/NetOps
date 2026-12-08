@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createClickHouseReader } from '../../src/infra/clickhouse/reader.js';
 import { LlmError } from '../../src/infra/llm/index.js';
 import type { SmartItComputerRow, SmartItEndpointSnapshot, SmartItEndpointSource } from '../../src/infra/mssql/smartit-endpoints.js';
 import {
@@ -12,8 +13,8 @@ import {
   createEndpointAdviceService,
   type EndpointAdviceFile,
 } from '../../src/modules/endpoints/advice.js';
-import { evaluateOfflinePaTraffic } from '../../src/modules/endpoints/health.js';
-import type { WinUpdateSummary } from '../../src/modules/endpoints/service.js';
+import { evaluateOfflinePaTraffic, isValidPaIp, MAX_PA_TRAFFIC_IPS } from '../../src/modules/endpoints/health.js';
+import { PA_TRAFFIC_TIMEOUT_MS, type WinUpdateSummary } from '../../src/modules/endpoints/service.js';
 import { createTestApp } from '../helpers.js';
 
 const NOW = Date.parse('2026-12-08T10:00:00+08:00');
@@ -94,9 +95,81 @@ describe('P2 AI 更新建議純函式與背景工作生命週期', () => {
     assert.ok(fullText.includes('KB5132061'));
     assert.ok(fullText.includes('PxHlpa64.sys'));
     assert.ok(fullText.includes('沒有防毒 2 台'));
-    // 嚴禁出現受影響電腦名稱、IP、個資或部門代碼
+    // 嚴禁出現受影響電腦名稱、IP、個資或部門代碼(含全文 IPv4 / 工號正則斷言)
     for (const forbidden of ['SECRET-CEO-PC', 'FIN-NB-99', '10.10.', 'S112009', 'D-IT', 'IT-*', '王網管', '資訊部']) {
       assert.ok(!fullText.includes(forbidden), `AI prompt 不得包含敏感或主機資訊: ${forbidden}`);
+    }
+    assert.ok(!/\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(fullText), 'AI prompt 不得含任何 IPv4 位址');
+    assert.ok(!/\b[A-Z]\d{6}\b/i.test(fullText), 'AI prompt 不得含任何員工工號');
+  });
+
+  it('M1 saveAdvice 拋錯時背景工作不產生 unhandledRejection、程序不崩且後續可重新觸發', async () => {
+    let memFile: EndpointAdviceFile | null = null;
+    let failSave = false;
+    const warnings: unknown[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const svc = createEndpointAdviceService({
+        getSummary: async () => sampleSummary(),
+        llm: {
+          async chatOnce() {
+            return '### 建議\n- 測試';
+          },
+        },
+        store: {
+          readAdvice: <T>() => memFile as T | null,
+          saveAdvice: <T>(d: T) => {
+            if (failSave) throw new Error('ENOSPC: no space left on device');
+            memFile = structuredClone(d) as unknown as EndpointAdviceFile;
+          },
+        },
+        now: () => NOW,
+        log: {
+          warn(obj) {
+            warnings.push(obj);
+          },
+        },
+      });
+
+      // 啟動寫入 running 成功，但背景工作內存檔（成功路徑與 catch 錯誤路徑）都丟 ENOSPC
+      let saveCalls = 0;
+      const flakySvc = createEndpointAdviceService({
+        getSummary: async () => sampleSummary(),
+        llm: { async chatOnce() { return '### 建議\n- 測試'; } },
+        store: {
+          readAdvice: <T>() => memFile as T | null,
+          saveAdvice: <T>(d: T) => {
+            saveCalls++;
+            if (saveCalls >= 2 && failSave) throw new Error('ENOSPC');
+            memFile = structuredClone(d) as unknown as EndpointAdviceFile;
+          },
+        },
+        now: () => NOW,
+        log: { warn(obj) { warnings.push(obj); } },
+      });
+
+      failSave = true;
+      const r1 = await flakySvc.trigger('S112009 王網管');
+      assert.equal(r1.accepted, true);
+      await flakySvc.waitForIdle();
+      // 等一個 tick 確認沒有 unhandledRejection
+      await new Promise((r) => setImmediate(r));
+      assert.equal(unhandled.length, 0, '背景存檔失敗不可產生 unhandledRejection');
+      assert.ok(warnings.length > 0);
+      assert.equal(flakySvc.status().state, 'error');
+
+      // 磁碟恢復後可再次觸發並成功完成
+      failSave = false;
+      const r2 = await flakySvc.trigger('S112009 王網管');
+      assert.equal(r2.alreadyRunning, false);
+      await flakySvc.waitForIdle();
+      assert.equal(flakySvc.status().state, 'idle');
+      assert.ok(flakySvc.status().latest?.text.includes('測試'));
+      void svc;
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
     }
   });
 
@@ -208,6 +281,54 @@ describe('P11 Agent 離線但 PA 仍有流量純函式與 API 整合', () => {
     const errRes = evaluateOfflinePaTraffic(pcs, new Map(), false);
     assert.equal(errRes.get('c1')?.status, 'unknown');
     assert.equal(errRes.get('c3')?.status, 'none');
+
+    // M4 + L: IP null / 空字串 → none; 無效 IP 或未送查(截斷) IP → unknown(不判沒流量)
+    const edgePcs = [
+      { id: 'n1', ip: null, agentStale: true },
+      { id: 'n2', ip: '   ', agentStale: true },
+      { id: 'bad', ip: 'not-an-ip', agentStale: true },
+      { id: 'trunc', ip: '10.10.9.9', agentStale: true },
+      { id: 'queried-miss', ip: '10.10.9.10', agentStale: true },
+    ];
+    const queried = new Set(['10.10.9.10']);
+    const edgeRes = evaluateOfflinePaTraffic(edgePcs, new Map(), true, queried);
+    assert.equal(edgeRes.get('n1')?.status, 'none');
+    assert.equal(edgeRes.get('n2')?.status, 'none');
+    assert.equal(edgeRes.get('bad')?.status, 'unknown');
+    assert.equal(edgeRes.get('trunc')?.status, 'unknown');
+    assert.equal(edgeRes.get('queried-miss')?.status, 'none');
+    assert.equal(isValidPaIp('10.10.1.1'), true);
+    assert.equal(isValidPaIp('2001:db8::1'), true);
+    assert.equal(isValidPaIp('fe80::1%eth0'), false);
+    assert.equal(isValidPaIp('999.1.1.1'), false);
+  });
+
+  it('L: ClickHouse reader recentSrcActivity 過濾無效 IP、去重、截斷 2000 並正確格式化 param_ips', async () => {
+    let capturedUrl = '';
+    const reader = createClickHouseReader(
+      { url: 'http://ch.local:8123', user: 'netops_reader', password: 'pw' },
+      (async (u: string | URL) => {
+        capturedUrl = String(u);
+        return new Response('{"ip":"10.1.1.1","n":42,"b":2048,"last_h":1796691600}\n', { status: 200 });
+      }) as typeof fetch,
+    );
+    const manyIps = [
+      'invalid-ip',
+      '10.1.1.1',
+      ' 10.1.1.1 ',
+      '2001:db8::1',
+      ...Array.from({ length: 2005 }, (_, i) => `10.${Math.floor(i / 250) + 1}.${i % 250}.1`),
+    ];
+    const rows = await reader.recentSrcActivity!(manyIps, NOW - 86_400_000, NOW);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.ip, '10.1.1.1');
+    assert.equal(rows[0]!.sessions, 42);
+    assert.equal(rows[0]!.lastSeenMs, 1796691600 * 1000);
+    const paramIps = new URL(capturedUrl).searchParams.get('param_ips') ?? '';
+    assert.ok(!paramIps.includes('invalid-ip'), '無效 IP 不得送進 param_ips');
+    assert.ok(paramIps.startsWith("['10.1.1.1','2001:db8::1',"));
+    // 總數截斷至 MAX_PA_TRAFFIC_IPS(2000)
+    assert.equal(paramIps.split(',').length, MAX_PA_TRAFFIC_IPS);
   });
 
   it('API 整合:P2 GET/POST /v1/endpoint-advice 與 P11 篩選 / ClickHouse 失敗不回 5xx', async () => {
@@ -301,16 +422,141 @@ describe('P11 Agent 離線但 PA 仍有流量純函式與 API 整合', () => {
       assert.equal(allErr.total, 3);
       assert.equal(allErr.items.find((x: { id: string }) => x.id === 'stale-hit').paTraffic.status, 'unknown');
 
-      // P2 API: POST 202 → GET 取到建議
+      // P2 API: POST 202 → 輪詢 GET 直到非 running(避免固定 setTimeout 偶發失敗)
       const post = await t.call({ method: 'POST', url: '/v1/endpoint-advice' });
       assert.equal(post.statusCode, 202);
-      await new Promise((r) => setTimeout(r, 30));
-      const get = (await t.call({ url: '/v1/endpoint-advice' })).json();
+      let get = (await t.call({ url: '/v1/endpoint-advice' })).json();
+      const deadline = Date.now() + 2000;
+      while (get.state === 'running' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+        get = (await t.call({ url: '/v1/endpoint-advice' })).json();
+      }
       assert.equal(get.enabled, true);
       assert.equal(get.state, 'idle');
       assert.ok(get.latest.text.includes('測試建議內容'));
     } finally {
       await t.close();
+    }
+  });
+
+  it('M2 LLM 未設定回 409 NETOPS_AI_DISABLED、M3 P11 逾時 AbortSignal 降級 unknown、M4 >2000 IP 截斷標 unknown 且 log 不含 IP', async () => {
+    assert.equal(PA_TRAFFIC_TIMEOUT_MS, 8_000);
+    const mkPc = (serial: string, ip: string): SmartItComputerRow => ({
+      serial,
+      computerName: `PC-${serial}`,
+      userId: 'S112009',
+      lastUserId: 'S112009',
+      ip,
+      mac: null,
+      domain: 'gsmc.com.tw',
+      os: 'Windows 11 Pro',
+      osDisplayVersion: '25H2',
+      osBuild: '26200.9974',
+      cpu: 'Intel',
+      cpuCores: 4,
+      memoryMb: 16384,
+      diskMb: 500000,
+      diskFreeMb: 200000,
+      manufacturer: 'ASUS',
+      model: 'B1403',
+      serialNumber: 'SN1',
+      lastBoot: '20261207083438000',
+      auditDate: '20261201120000',
+      firstSeen: '20241118092916',
+      agentVersion: '10.1(10.1.26.0508_20260720)',
+      policyName: 'default',
+      policyApplySwitch: 'Y',
+      agentOnline: 'L',
+      agentLastCheck: '20261001000000',
+    });
+
+    // M2 + M3: LLM 未設定回 409;PA 查詢逾時(透過 AbortSignal)降級為 error + unknown
+    let receivedSignal: AbortSignal | undefined;
+    const tTimeout = await createTestApp({
+      endpoints: {
+        source: {
+          async snapshot() {
+            return { computers: [mkPc('s1', '10.10.1.10')], lastHotfix: new Map(), logs: [], people: [] };
+          },
+          async detail() {
+            return { disks: [], hotfixes: [], logs: [] };
+          },
+        },
+        now: () => NOW,
+        adviceLlm: null,
+        paTrafficTimeoutMs: 30,
+        paTraffic: {
+          recentSrcActivity(_ips, _from, _to, signal) {
+            receivedSignal = signal;
+            return new Promise((_resolve, reject) => {
+              signal?.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')));
+            });
+          },
+        },
+      },
+    });
+    try {
+      const r409 = await tTimeout.call({ method: 'POST', url: '/v1/endpoint-advice' });
+      assert.equal(r409.statusCode, 409);
+      assert.equal(r409.json().code, 'NETOPS_AI_DISABLED');
+
+      const sum = (await tTimeout.call({ url: '/v1/endpoint-winupdate-summary' })).json();
+      assert.ok(receivedSignal instanceof AbortSignal, '必須傳入 AbortSignal 給 recentSrcActivity');
+      assert.equal(receivedSignal?.aborted, true, '逾時應由 AbortSignal 中止');
+      assert.equal(sum.paTraffic.state, 'error');
+      const list = (await tTimeout.call({ url: '/v1/endpoints' })).json();
+      assert.equal(list.items[0].paTraffic.status, 'unknown');
+    } finally {
+      await tTimeout.close();
+    }
+
+    // M4: 2002 個合法逾時 IP + 1 個無效 IP → 只送查前 2000 個，第 2001/2002 與無效 IP 標 unknown，且 log.warn 不帶 IP
+    const computers: SmartItComputerRow[] = [
+      mkPc('bad-ip', 'not-a-valid-ip'),
+      ...Array.from({ length: 2002 }, (_, i) =>
+        mkPc(`s-${i}`, `10.${Math.floor(i / 250) + 1}.${i % 250}.5`),
+      ),
+    ];
+    let queriedCount = 0;
+    const logLines: string[] = [];
+    const tTrunc = await createTestApp({
+      env: { LOG_LEVEL: 'warn' },
+      logStream: { write(m) { logLines.push(m); } },
+      endpoints: {
+        source: {
+          async snapshot() {
+            return { computers, lastHotfix: new Map(), logs: [], people: [] };
+          },
+          async detail() {
+            return { disks: [], hotfixes: [], logs: [] };
+          },
+        },
+        now: () => NOW,
+        paTraffic: {
+          async recentSrcActivity(ips) {
+            queriedCount = ips.length;
+            return [];
+          },
+        },
+      },
+    });
+    try {
+      const listBad = (await tTrunc.call({ url: '/v1/endpoints?q=PC-bad-ip' })).json();
+      assert.equal(queriedCount, MAX_PA_TRAFFIC_IPS);
+      assert.equal(listBad.items[0].paTraffic.status, 'unknown', '無效 IP 必須標 unknown');
+
+      const listTrunc = (await tTrunc.call({ url: '/v1/endpoints?q=PC-s-2001' })).json();
+      assert.equal(listTrunc.items[0].paTraffic.status, 'unknown', '超過 2000 上限被截斷的 IP 必須標 unknown');
+
+      const listInLimit = (await tTrunc.call({ url: '/v1/endpoints?q=PC-s-0&pageSize=10' })).json();
+      const s0 = listInLimit.items.find((x: { id: string }) => x.id === 's-0');
+      assert.equal(s0.paTraffic.status, 'none', '在 2000 上限內且查無流量才判 none');
+
+      const warnLog = logLines.find((l) => l.includes('超過查詢上限'));
+      assert.ok(warnLog, '超過 2000 上限應記 warn 日誌');
+      assert.ok(!/\b10\.\d+\.\d+\.\d+\b/.test(warnLog!), 'warn 日誌只記數量，不得記錄任何 IP');
+    } finally {
+      await tTrunc.close();
     }
   });
 });

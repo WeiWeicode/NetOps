@@ -196,7 +196,9 @@ export async function buildApp(
       knownIssues?: KnownIssuesProvider | null;
       bulkUploadMbPerDay?: number;
       /** P11: 注入 PA 近 24h 流量來源(null = 未啟用) */
-      paTraffic?: { recentSrcActivity(ips: readonly string[], fromMs: number, toMs: number): Promise<PaSrcActivity[]> } | null;
+      paTraffic?: { recentSrcActivity(ips: readonly string[], fromMs: number, toMs: number, signal?: AbortSignal): Promise<PaSrcActivity[]> } | null;
+      /** P11: 測試用縮短 PA 流量查詢逾時 */
+      paTrafficTimeoutMs?: number;
       /** P2: 注入測試用 LLM */
       adviceLlm?: { chatOnce: ReturnType<typeof createLlm>['chatOnce'] } | null;
     };
@@ -486,7 +488,10 @@ export async function buildApp(
     deps.endpoints?.paTraffic !== undefined
       ? deps.endpoints.paTraffic
       : chReader?.recentSrcActivity
-        ? { recentSrcActivity: (ips: readonly string[], fromMs: number, toMs: number) => chReader.recentSrcActivity!(ips, fromMs, toMs) }
+        ? {
+            recentSrcActivity: (ips: readonly string[], fromMs: number, toMs: number, signal?: AbortSignal) =>
+              chReader.recentSrcActivity!(ips, fromMs, toMs, signal),
+          }
         : null;
   const endpointSvc = createEndpointService({
     source: deps.endpoints?.source !== undefined ? deps.endpoints.source : config.smartit ? createSmartItEndpointSource(config.smartit.db) : null,
@@ -495,6 +500,7 @@ export async function buildApp(
     healthRules: deps.endpoints?.healthRules ?? config.endpoints.health,
     knownIssues: knownIssuesProvider,
     paTraffic: paTrafficSource,
+    paTrafficTimeoutMs: deps.endpoints?.paTrafficTimeoutMs,
     now: deps.endpoints?.now,
     cooldownMs: deps.endpoints?.cooldownMs,
     cacheMs: deps.endpoints?.cacheMs,

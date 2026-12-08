@@ -13,6 +13,7 @@ import {
   fmtMb,
   fmtTime,
   MARK_META,
+  paLast24hQuery,
   STATUS_META,
   type AntivirusStatus,
   type EndpointItem,
@@ -384,7 +385,7 @@ onMounted(() => {
                   <template v-if="i.paTraffic.status === 'hit'">
                     <GBadge tone="danger">離線有流量(需確認)</GBadge>
                     <div class="faint">{{ i.paTraffic.sessions }} 連線 · {{ fmtBytes(i.paTraffic.bytes) }}</div>
-                    <RouterLink v-if="i.ip" :to="{ path: '/firewall/search', query: { src: i.ip } }" class="inc-link" @click.stop>查 PA 明細</RouterLink>
+                    <RouterLink v-if="i.ip" :to="{ path: '/firewall/search', query: paLast24hQuery(i.ip) }" class="inc-link" @click.stop>查 PA 明細</RouterLink>
                   </template>
                   <GBadge v-else-if="i.paTraffic.status === 'ip-reassigned'" tone="neutral">IP 可能已改配</GBadge>
                   <span v-else-if="i.paTraffic.status === 'unknown'" class="faint">PA 流量無法判斷</span>

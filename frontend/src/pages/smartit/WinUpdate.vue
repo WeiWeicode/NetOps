@@ -46,6 +46,7 @@ const advice = ref<EndpointAdviceStatus | null>(null);
 const adviceError = ref<unknown>(null);
 const adviceTriggering = ref(false);
 let adviceTimer: ReturnType<typeof setTimeout> | null = null;
+let advicePollErrors = 0;
 
 function stopAdvicePoll() {
   if (adviceTimer) {
@@ -57,6 +58,7 @@ async function loadAdvice() {
   adviceError.value = null;
   try {
     const r = await endpointApi.advice();
+    advicePollErrors = 0;
     advice.value = r;
     if (r.state === 'running') {
       stopAdvicePoll();
@@ -65,6 +67,13 @@ async function loadAdvice() {
       stopAdvicePoll();
     }
   } catch (e) {
+    // 輪詢期間遇暫時性網路錯誤重試最多 3 次，避免單次抖動永久中斷輪詢
+    if (advice.value?.state === 'running' && advicePollErrors < 3) {
+      advicePollErrors++;
+      stopAdvicePoll();
+      adviceTimer = setTimeout(() => void loadAdvice(), 2500);
+      return;
+    }
     adviceError.value = e;
     stopAdvicePoll();
   }

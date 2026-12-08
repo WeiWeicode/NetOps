@@ -201,7 +201,7 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService; advice?: Endpoi
         operationId: 'netops.endpoint-advice.create',
         summary: '觸發背景產生 AI 端點更新建議',
         description:
-          '按按鈕觸發背景產生本週端點更新建議（K3，不排程），立即回應 202 並由前端輪詢 GET /v1/endpoint-advice；同時只允許一個產生中工作；送 AI 資料僅含統計彙總。沿用 netops.ai.use 權限。',
+          '按按鈕觸發背景產生本週端點更新建議（K3，不排程），立即回應 202 並由前端輪詢 GET /v1/endpoint-advice；同時只允許一個產生中工作；送 AI 資料僅含統計彙總。沿用 netops.ai.use 權限。LLM_URL 未設定時回 409 NETOPS_AI_DISABLED。',
         tags: TAG,
         'x-permission': 'netops.ai.use',
         'x-audit-level': 'meta',
@@ -210,12 +210,17 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService; advice?: Endpoi
           '  假如 使用者擁有 netops.ai.use 且已設定 LLM_URL',
           '  當 呼叫 POST /api/netops/endpoint-advice',
           '  那麼 回應 202 且 status.state 為 running',
+          '',
+          '場景: LLM 未設定',
+          '  假如 主機未設定 LLM_URL',
+          '  當 呼叫 POST /api/netops/endpoint-advice',
+          '  那麼 回應 409 NETOPS_AI_DISABLED',
         ].join('\n'),
         response: { 202: looseObject('{ accepted, alreadyRunning, status }') },
       },
     },
     async (req, reply) => {
-      if (!advice) throw new AppError(503, 'NETOPS_AI_DISABLED', 'AI 服務未啟用');
+      if (!advice) throw new AppError(409, 'NETOPS_AI_DISABLED', 'AI 服務未啟用（主機尚未設定 LLM_URL）');
       const who = [req.identity?.emp, req.identity?.name].filter(Boolean).join(' ') || '未知使用者';
       const r = await advice.trigger(who);
       return reply.status(202).send(r);

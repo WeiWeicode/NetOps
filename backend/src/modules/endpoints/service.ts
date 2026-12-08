@@ -31,7 +31,9 @@ import {
   findLatestAgentVersion,
   isInZone,
   isPolicyUnassigned,
+  isValidPaIp,
   isZoneConfigured,
+  MAX_PA_TRAFFIC_IPS,
   parseAgentVersion,
   type AntivirusEval,
   type AntivirusStatus,
@@ -305,8 +307,10 @@ export interface EndpointServiceDeps {
   knownIssues?: KnownIssuesProvider | null;
   /** P11: ClickHouse PA 流量查詢(可選;未設定或查詢失敗時降級為無法判斷,不回 5xx) */
   paTraffic?: {
-    recentSrcActivity(ips: readonly string[], fromMs: number, toMs: number): Promise<PaSrcActivity[]>;
+    recentSrcActivity(ips: readonly string[], fromMs: number, toMs: number, signal?: AbortSignal): Promise<PaSrcActivity[]>;
   } | null;
+  /** P11: ClickHouse PA 查詢逾時毫秒(預設 PA_TRAFFIC_TIMEOUT_MS = 8000) */
+  paTrafficTimeoutMs?: number;
   cacheMs?: number;
   cooldownMs?: number;
   /** 安裝紀錄讀幾天(預設 400:找最後 OS 更新與近期失敗) */
@@ -338,6 +342,9 @@ interface Snapshot {
   paTrafficError: string | null;
 }
 
+/** P11 ClickHouse PA 24h 流量交叉查詢專用逾時(避免 ClickHouse 慢時拖累端點快照與重新整理) */
+export const PA_TRAFFIC_TIMEOUT_MS = 8_000;
+
 /** 讀取失敗後多久內不再重連(沒有舊快照時直接回 424,避免每個請求都打 SmartIT) */
 const FAIL_RETRY_MS = 15_000;
 
@@ -351,6 +358,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
   const cacheMs = deps.cacheMs ?? 15 * 60_000;
   const cooldownMs = deps.cooldownMs ?? 60_000;
   const logDays = deps.logDays ?? 400;
+  const paTrafficTimeoutMs = deps.paTrafficTimeoutMs ?? PA_TRAFFIC_TIMEOUT_MS;
   const now = deps.now ?? Date.now;
 
   let snap: Snapshot | null = null;
@@ -382,6 +390,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     paActivityByIp: ReadonlyMap<string, PaSrcActivity>,
     paTrafficState: 'ready' | 'error' | 'disabled',
     paTrafficError: string | null,
+    paQueriedIps: ReadonlySet<string>,
     at: number,
   ): Snapshot {
     const today = taipeiDay(at);
@@ -505,11 +514,12 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         mark: null,
       };
     });
-    // P11: 依全部有效電腦判斷 DHCP IP 改配與離線但有流量狀態
+    // P11: 依全部有效電腦判斷 DHCP IP 改配與離線但有流量狀態(被上限截斷或無效 IP 標 unknown)
     const paMap = evaluateOfflinePaTraffic(
       items.map((x) => ({ id: x.id, ip: x.ip, agentStale: x.agent.stale })),
       paActivityByIp,
       paTrafficState === 'ready',
+      paQueriedIps,
     );
     for (const item of items) {
       item.paTraffic = paMap.get(item.id) ?? { status: 'none', sessions: 0, bytes: 0, lastSeenAt: null };
@@ -532,9 +542,9 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       try {
         const s = await source.snapshot(logDays, new Date(at));
         const { byId } = indexPeople(s.people);
-        // P11: 一次批次查詢全部逾時 Agent IP 近 24h 的 PA 流量;失敗只記錄降級為無法判斷,不阻斷端點清單
+        // P11: 一次批次查詢全部逾時 Agent 合法 IP 近 24h 的 PA 流量;超過上限截斷或無效 IP 皆標 unknown(不判沒流量)
         const today = taipeiDay(at);
-        const staleIps = [
+        const allStaleIps = [
           ...new Set(
             s.computers
               .filter((c) => {
@@ -545,12 +555,26 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
               .filter(Boolean),
           ),
         ];
+        const validStaleIps = allStaleIps.filter(isValidPaIp);
+        if (validStaleIps.length > MAX_PA_TRAFFIC_IPS) {
+          deps.log?.warn(
+            { total: validStaleIps.length, limit: MAX_PA_TRAFFIC_IPS, truncated: validStaleIps.length - MAX_PA_TRAFFIC_IPS },
+            'P11 逾時端點 IP 數超過查詢上限，超出部分標為無法判斷',
+          );
+        }
+        const ipsToQuery = validStaleIps.slice(0, MAX_PA_TRAFFIC_IPS);
+        const queriedIps = new Set(ipsToQuery);
         let paTrafficState: 'ready' | 'error' | 'disabled' = deps.paTraffic ? 'ready' : 'disabled';
         let paTrafficError: string | null = null;
         const paActivityByIp = new Map<string, PaSrcActivity>();
-        if (deps.paTraffic && staleIps.length > 0) {
+        if (deps.paTraffic && ipsToQuery.length > 0) {
           try {
-            const rows = await deps.paTraffic.recentSrcActivity(staleIps, at - 24 * 3600_000, at);
+            const rows = await deps.paTraffic.recentSrcActivity(
+              ipsToQuery,
+              at - 24 * 3600_000,
+              at,
+              AbortSignal.timeout(paTrafficTimeoutMs),
+            );
             for (const r of rows) if (r.ip) paActivityByIp.set(r.ip, r);
           } catch (paErr) {
             paTrafficState = 'error';
@@ -570,6 +594,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
           paActivityByIp,
           paTrafficState,
           paTrafficError,
+          queriedIps,
           at,
         );
         lastEnd = now();

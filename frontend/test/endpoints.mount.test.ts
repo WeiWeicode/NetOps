@@ -851,7 +851,37 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     expect(wPa.text()).toContain('IP 可能已改配');
     const paLink = wPa.findAll('a.router-link-stub').find((a) => a.text().includes('查 PA 明細'));
     expect(paLink).toBeTruthy();
-    expect(paLink!.attributes('data-to')).toContain('/firewall/search');
-    expect(paLink!.attributes('data-to')).toContain('10.10.112.15');
+    const epTo = JSON.parse(paLink!.attributes('data-to') ?? '{}') as { path?: string; query?: { src?: string; from?: string; to?: string } };
+    expect(epTo.path).toBe('/firewall/search');
+    expect(epTo.query?.src).toBe('10.10.112.15');
+    expect(epTo.query?.from).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(epTo.query?.to).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(Date.parse(epTo.query!.to!) - Date.parse(epTo.query!.from!)).toBe(24 * 3600_000);
+
+    // M5 + L: EndpointDetailDrawer 的 PA 連結亦帶 src + 24h from/to，並標註「最後出現（小時）」
+    const paDetail: EndpointDetail = {
+      ...sampleItem({
+        ip: '10.10.112.15',
+        paTraffic: { status: 'hit', sessions: 88, bytes: 2_097_152, lastSeenAt: '2026-12-08T01:00:00Z' },
+      }),
+      disks: [],
+      hotfixes: [],
+      logs: [],
+      history: [],
+    };
+    const wPaDrawer = mount(EndpointDetailDrawer, {
+      props: { modelValue: true, detail: paDetail, loading: false, error: null, canMark: true },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wPaDrawer.text()).toContain('最後出現（小時）');
+    const drawerPaLink = wPaDrawer.findAll('a.router-link-stub').find((a) => a.text().includes('查 PA 明細'));
+    expect(drawerPaLink).toBeTruthy();
+    const drTo = JSON.parse(drawerPaLink!.attributes('data-to') ?? '{}') as { path?: string; query?: { src?: string; from?: string; to?: string } };
+    expect(drTo.path).toBe('/firewall/search');
+    expect(drTo.query?.src).toBe('10.10.112.15');
+    expect(drTo.query?.from).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(drTo.query?.to).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(Date.parse(drTo.query!.to!) - Date.parse(drTo.query!.from!)).toBe(24 * 3600_000);
   });
 });

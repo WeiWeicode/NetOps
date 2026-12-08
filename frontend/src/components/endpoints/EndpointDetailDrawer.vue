@@ -4,7 +4,7 @@
  */
 import { computed, ref } from 'vue';
 import { describeError } from '@/api/gateway';
-import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, extractKbs, fmtMb, fmtTime, KNOWN_ISSUE_STATUS_META, MARK_META, safeMsUrl, STATUS_META, type EndpointDetail, type MatchedKnownIssueRef, type UpdateCategory } from '@/api/endpoints';
+import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, extractKbs, fmtMb, fmtTime, KNOWN_ISSUE_STATUS_META, MARK_META, paLast24hQuery, safeMsUrl, STATUS_META, type EndpointDetail, type MatchedKnownIssueRef, type UpdateCategory } from '@/api/endpoints';
 import { fmtBytes } from '@/api/endpointAudit';
 import MarkButton from '@/components/incident/MarkButton.vue';
 
@@ -155,8 +155,8 @@ function issuesForText(text: string | null): MatchedKnownIssueRef[] {
           <dd v-if="detail.paTraffic && detail.paTraffic.status !== 'none'">
             <template v-if="detail.paTraffic.status === 'hit'">
               <GBadge tone="danger">離線但有流量(需確認)</GBadge>
-              <span class="ml">{{ detail.paTraffic.sessions }} 次連線 · {{ fmtBytes(detail.paTraffic.bytes) }} · 最後出現 {{ fmtTime(detail.paTraffic.lastSeenAt) }}</span>
-              <RouterLink v-if="detail.ip" :to="{ path: '/firewall/search', query: { src: detail.ip } }" class="inc-link ml" @click="open = false">查 PA 明細</RouterLink>
+              <span class="ml">{{ detail.paTraffic.sessions }} 次連線 · {{ fmtBytes(detail.paTraffic.bytes) }} · 最後出現（小時） {{ fmtTime(detail.paTraffic.lastSeenAt) }}</span>
+              <RouterLink v-if="detail.ip" :to="{ path: '/firewall/search', query: paLast24hQuery(detail.ip) }" class="inc-link ml" @click="open = false">查 PA 明細</RouterLink>
             </template>
             <template v-else-if="detail.paTraffic.status === 'ip-reassigned'">
               <GBadge tone="neutral">IP 可能已改配</GBadge>

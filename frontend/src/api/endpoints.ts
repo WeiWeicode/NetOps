@@ -387,6 +387,21 @@ export function fmtTime(iso: string | null | undefined): string {
   return new Date(t + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
 }
 
+function fmtLocalInput(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** M5: 組出 /firewall/search 網址條件(src + 近 24 小時 from/to，格式同 pages/firewall/Search.vue 的 toLocalInput) */
+export function paLast24hQuery(ip: string, nowMs = Date.now()): { src: string; from: string; to: string } {
+  return {
+    src: ip,
+    from: fmtLocalInput(nowMs - 24 * 3600_000),
+    to: fmtLocalInput(nowMs),
+  };
+}
+
 /** 端點電腦「建立 / 加到事件單」的證據草稿(SI-5 方案 B:lookupKey 用 SmartIT serial) */
 export function buildEndpointIncidentDraft(
   item: EndpointItem,

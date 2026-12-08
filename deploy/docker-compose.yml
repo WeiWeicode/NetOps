@@ -26,7 +26,7 @@
 # AD 事件即時收集(AD-1,ARCHITECTURE D49、docs/AD-AGENT-PLAN.md):netops-ad-receiver(netops-api 同映像、不同進入點)收 DC Agent 的事件與心跳,
 #   只寫 netops-redis;netops-ingest 寫 ClickHouse netops.ad_events,冷歸檔到 NAS ad-archive(NETOPS_AD_ARCHIVE_HOST_DIR)。
 #   機密 ad_agent_tokens(DC Token 對應表,只含雜湊)由 deploy/host2-set-ad-secrets.sh 產生;主機設定見 deploy/RUNBOOK-ad.md
-# 知識庫 NAS 備份(ARCHITECTURE Q3):netops-kb-backup 每天打包資料目錄的 knowledge/ 與 warroom/(網段設定與歷史,排除 ai-hourly.json;SEGMENT-SETTINGS-PLAN §7 Q7)到 NAS(deploy/kb-backup/backup.sh;目錄與標記檔由 deploy/host2-setup-kb-backup.sh 建立)
+# 知識庫 NAS 備份(ARCHITECTURE Q3):netops-kb-backup 每天打包資料目錄的 knowledge/、warroom/(網段設定與歷史,排除 ai-hourly.json;SEGMENT-SETTINGS-PLAN §7 Q7)與 endpoints/(SmartIT 端點標記與 AI 建議,排除 known-issues.json;SMARTIT-PLAN Q2)到 NAS(deploy/kb-backup/backup.sh;目錄與標記檔由 deploy/host2-setup-kb-backup.sh 建立)
 name: giganexus-netops-${GW_ENV:?GW_ENV 必須設定(test / prod)}
 
 services:
@@ -425,7 +425,7 @@ services:
       - "127.0.0.1:51295:51295"
     networks: [ad-ingress, netops-internal]
 
-  # 知識庫與網段設定每日備份到 NAS(唯讀掛載資料目錄;不連網路)。NAS 晚於容器掛載時需重建容器(--force-recreate,CI 部署每次都會)
+  # 知識庫、網段設定與端點標記每日備份到 NAS(唯讀掛載資料目錄;不連網路)。NAS 晚於容器掛載時需重建容器(--force-recreate,CI 部署每次都會)
   netops-kb-backup:
     image: ${NETOPS_IMAGE_PREFIX:-giganexus}/netops-kb-backup:${IMAGE_TAG:-dev}
     build:

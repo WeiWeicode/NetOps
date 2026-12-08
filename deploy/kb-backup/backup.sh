@@ -2,7 +2,9 @@
 # 知識庫與資料目錄每日備份到 NAS(ARCHITECTURE Q3;比照附件服務備份到 NAS docker-folder,giga-file-service STORAGE.md §2)
 #   來源(netops-api 的資料目錄 /data,唯讀掛載),每天兩個檔:
 #   1) netops-kb-<區>-YYYYMMDD.tar.gz:knowledge(筆記 *.md 與匯整檔)+ warroom(網段設定 warroom.json 與 history/;SEGMENT-SETTINGS-PLAN §7 Q7)
-#      兩者都不可重建;warroom/ai-hourly.json 每小時重算、不備份。warroom 目錄不存在(還沒存過網段設定)時只打包 knowledge。保留 KB_BACKUP_KEEP 份
+#      + endpoints(SmartIT 端點標記 marks.json、mark-history.json 與 AI 更新建議 advice.json;2026-12-08 需求方決定 SMARTIT-PLAN Q2)
+#      三者都不可重建;warroom/ai-hourly.json 每小時重算、endpoints/known-issues.json 是微軟已知問題快取(可重抓),都不備份。
+#      warroom、endpoints 目錄不存在(還沒存過網段設定 / 標記)時略過。保留 KB_BACKUP_KEEP 份
 #   2) netops-data-<區>-YYYYMMDD.tar.gz(2026-11-18 需求方決定 #5):palogs(FTP 分析結果、ClickHouse 每小時摘要與對帳結果 ch/recon、AI 每日摘要)、
 #      adlogs(AD 事件)、ipnames(IP 對照表,含姓名、部門)、papolicy(PA 安全規則版本歷史 50 份,PR-2)、pa-signature(PA 威脅特徵碼版本歷史 90 份與精簡索引,TS-2)。FTP 只留約 1 個月,超過就無法重算。保留 KB_BACKUP_DATA_KEEP 份
 #      (資料目錄不自動清除、每天成長約 26 MB(ARCHITECTURE D16),一份會越來越大:份數另外設定,不和知識庫共用)
@@ -45,7 +47,7 @@ existing() {
   for d in "$@"; do [ -d "$DATA/$d" ] && [ ! -L "$DATA/$d" ] && out="$out $d"; done
   echo "$out"
 }
-kb_dirs() { existing knowledge warroom; }
+kb_dirs() { existing knowledge warroom endpoints; }
 
 # pack <前綴> <保留份數> <子目錄...>:打包成 <前綴>-<日期>.tar.gz;今天的檔已存在就略過。成功時印出「檔名 files=N size=S」
 pack() {
@@ -61,10 +63,10 @@ pack() {
     log "失敗:$DEST 剩餘空間 ${free:-?} MB,低於 $MIN_FREE_MB MB,不備份 $prefix"; return 1
   fi
   rm -f "$part" "$list"
-  # 只列一般檔案(不跟隨 symlink);排除每小時重算的 ai-hourly.json、原子寫入的暫存檔 *.tmp,
+  # 只列一般檔案(不跟隨 symlink);排除每小時重算的 ai-hourly.json、可重抓的微軟已知問題快取 known-issues.json、原子寫入的暫存檔 *.tmp,
   # 以及檔名含換行的檔(清單一行一個檔名;資安審查 L2)
   nl="$(printf '*\n*')"
-  if ! (cd "$DATA" && find "$@" -type f ! -path 'warroom/ai-hourly.json' ! -name '*.tmp' ! -name "$nl") > "$list"; then
+  if ! (cd "$DATA" && find "$@" -type f ! -path 'warroom/ai-hourly.json' ! -path 'endpoints/known-issues.json' ! -name '*.tmp' ! -name "$nl") > "$list"; then
     rm -f "$list"; log "失敗:$prefix 列出檔案錯誤"; return 1
   fi
   want="$(wc -l < "$list" | tr -d ' ')"
@@ -111,7 +113,7 @@ done_today() {
   [ -z "$(existing $DATA_DIRS)" ] || [ -f "$DEST/$DATA_PREFIX-$(today).tar.gz" ]
 }
 
-log "啟動:每天 $HOUR 點備份 $DATA 的 knowledge、warroom(保留 $KEEP 份)與 $DATA_DIRS(保留 $DATA_KEEP 份)→ $DEST"
+log "啟動:每天 $HOUR 點備份 $DATA 的 knowledge、warroom、endpoints(保留 $KEEP 份)與 $DATA_DIRS(保留 $DATA_KEEP 份)→ $DEST"
 # 前次被中止(容器重建)留下的暫存檔與清單
 [ -f "$MARK" ] && rm -f "$DEST"/"$KB_PREFIX"-*.tar.gz.part "$DEST"/"$DATA_PREFIX"-*.tar.gz.part
 done_today || run_backup || true

@@ -140,12 +140,12 @@ API(`docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-aud
 
 | # | 功能 | 資料 | 可用性 |
 | --- | --- | --- | --- |
-| P1 | **微軟已知問題對照**:抓微軟 Windows release health(已知問題 / 暫停推送的 KB),對照公司內已裝或失敗的 KB,提示「這個 KB 有已知問題,建議先暫緩」(主管信中「針對微軟更新給建議」;PatchLight 類工具的做法) | 外部:Microsoft release health;內部:`hotfixlog`、`hotfix` | 外部來源待確認可連線(Q5) |
+| P1 | **微軟已知問題對照**:抓微軟 Windows release health(已知問題 / 暫停推送的 KB),對照公司內已裝或失敗的 KB,提示「這個 KB 有已知問題,建議先暫緩」(主管信中「針對微軟更新給建議」;PatchLight 類工具的做法) | 外部:Microsoft release health;內部:`hotfixlog`、`hotfix` | 外部來源待確認可連線(Q5)。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md`)** |
 | P2 | **AI 更新建議**:把合規摘要、失敗排行、已知問題交給 AI 主機,產出「本週建議處理清單」(不送個資) | 本功能摘要 + AI 主機 | 可做 |
-| P3 | **網通 / IT 電腦專區**:以部門(NaNa)或電腦名稱篩出網通人員電腦,列沒更新的(主管信「網通電腦常沒更新」) | `smartit` + NaNa 部門 | 可用 |
-| P4 | 未裝防毒 / 防毒非公司標準(趨勢科技 / Defender) | `software.is_antivirus`、`antivirus_sort` | 可用(實測沒有防毒 2 台、沒有趨勢 10 台) |
-| P5 | 硬碟快滿、記憶體不足、SSD 健康度 | `logical_disk`、`smartit.memory_*`、`physical_disk.ssdhealth` | 可用(剩餘 <10% 2 台、<4GB 25 台) |
-| P6 | Agent 版本分布與待升級、沒套政策的電腦(`_policy_unassigned` 64 台) | `smartit.version`、`client_policy_name`、`policy_apply` | 可用 |
+| P3 | **網通 / IT 電腦專區**:以部門(NaNa)或電腦名稱篩出網通人員電腦,列沒更新的(主管信「網通電腦常沒更新」) | `smartit` + NaNa 部門 | 可用。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-HEALTH.md`)** |
+| P4 | 未裝防毒 / 防毒非公司標準(趨勢科技 / Defender) | `software.is_antivirus`、`antivirus_sort` | 可用(實測沒有防毒 2 台、沒有趨勢 10 台)。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-HEALTH.md`)** |
+| P5 | 硬碟快滿、記憶體不足、SSD 健康度 | `logical_disk`、`smartit.memory_*`、`physical_disk.ssdhealth` | 可用(剩餘 <10% 2 台、<4GB 25 台)。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-HEALTH.md`)** |
+| P6 | Agent 版本分布與待升級、沒套政策的電腦(`_policy_unassigned` 64 台) | `smartit.version`、`client_policy_name`、`policy_apply` | 可用。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-HEALTH.md`)** |
 | P7 | USB / 隨身碟插拔稽核、軟體安裝 / 移除稽核 | `system_change`、`software_change` | 可用(每天約 180 / 95 筆) |
 | P8 | 大量外傳檔案(IM 傳檔、網頁上傳)排行 | `im_trans_log`、`web_upload_backup_log` | 可用;內容敏感,只出統計 |
 | P9 | 非授權軟體、軟體授權數 | `software`、`virtual_software*` | 部分(授權數是否有維護待確認) |
@@ -163,3 +163,4 @@ API(`docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-aud
 | Q4 | Windows 11 26H2 支援期限 | 先推估 2028-10-10(Pro)/ 2029-10-09(Enterprise),微軟公告後更新 `lifecycle.ts` |
 | Q5 | 微軟 release health 能否從主機 2、3 連線 | 未確認;P1 開工前測 |
 | Q6 | 只給網管還是也給主管檢視 | 目前只給 `netops-admin`;主管要看可另建角色或指派兩個選單節點。注意:`netops.endpoint.read` 也包含「重新整理」與匯出含個資的 CSV,開唯讀主管角色時視需要拆權限(Gemini 審查 2026-12-08 提醒 3) |
+| Q7 | 標記要不要綁定事件處理 | **需求方 2026-12-08 選 B**:保留現有 5 種標記,另加「建立 / 加到事件單」並互相連結(標記存 INC 編號、事件單證據存電腦資訊;`lookupKey` 用 SmartIT `serial`、事件來源 `endpoint`;「需處理未標記」照舊;不動資料庫 schema)。手冊 `GEMINI-PROMPT-SMARTIT-SI5-FIX.md` |

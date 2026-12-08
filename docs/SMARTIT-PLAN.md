@@ -134,7 +134,7 @@ P1–P11 新增:`GET /endpoint-known-issues`、`GET` / `POST /endpoint-advice`(P
 | SI-2 | 後端:生命週期與 Windows 更新判斷規則 | 完成(單元測試 + 正式資料離線試算) |
 | SI-3 | 後端:標記與異動紀錄 | 完成(單元測試) |
 | SI-4 | 前端:SmartIT 端點資訊群組、兩頁、明細抽屜、標記對話框;權限登記(`deploy/gateway-rbac.yaml`) | 完成(mock 畫面檢查) |
-| SI-5 | 測試區驗收(真實 SmartIT、admin / viewer 兩帳號實測;標記、匯出),驗收後的待修與標記綁定事件單(Q7)已修;新路由是 Gateway 草稿,要在 GigaItApp 發布;`rbac-test` 若早於新映像啟動,`includes` 會略過,要重跑一次。報告 `docs/archive/test-reports/2026-12-08-smartit-si5-acceptance.md` | 測試區完成(2026-12-08);**正式區上架待辦**(主機 3 已有 SmartIT 密碼檔則不需新設定) |
+| SI-5 | 測試區驗收(真實 SmartIT、admin / viewer 兩帳號實測;標記、匯出),驗收後的待修 F1–F6 與標記綁定事件單(方案 B:有效標記才回寫 INC,否則開標記對話框預填)已修(驗收報告 !245、修正 !246);新路由是 Gateway 草稿,要在 GigaItApp 發布;`rbac-test` 若早於新映像啟動,`includes` 會略過,要重跑一次。報告 `docs/archive/test-reports/2026-12-08-smartit-si5-acceptance.md` | 測試區完成(2026-12-08);**正式區上架待辦**(主機 3 已有 SmartIT 密碼檔則不需新設定) |
 | SI-6 | 標記資料(`endpoints/`)加入 NAS 每日備份 | 需求方 2026-12-08 決定要(Q2);**MR !258 待 Gemini 審查** |
 | P3–P6 | 網通 / IT 專區、防毒、硬碟 / 記憶體 / SSD、Agent 版本與沒套政策(`modules/endpoints/health.ts`) | 完成,MR !248 |
 | P1 | 微軟已知問題對照(`infra/ms-release-health.ts`、`modules/endpoints/known-issues.ts`) | 完成,MR !249 |

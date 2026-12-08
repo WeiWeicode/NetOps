@@ -70,7 +70,7 @@ const endpointAuditRoutes: FastifyPluginAsync<{ svc: EndpointAuditService }> = a
       schema: {
         operationId: 'netops.endpoint-audit.usb-export',
         summary: '匯出端點 USB / 周邊異動稽核(CSV)',
-        description: '依期間與條件匯出 USB / Portable 異動明細(UTF-8 含 BOM)，最多 10,000 筆。內容含個資。',
+        description: '依期間與條件匯出 USB / Portable 異動明細(UTF-8 含 BOM)，最多 10,000 筆；超過上限回 400 NETOPS_EXPORT_TOO_LARGE（不靜默截斷）。內容含個資。',
         tags: TAG,
         produces: ['text/csv'],
         'x-permission': 'netops.endpoint-audit.read',
@@ -157,7 +157,7 @@ const endpointAuditRoutes: FastifyPluginAsync<{ svc: EndpointAuditService }> = a
       schema: {
         operationId: 'netops.endpoint-audit.software-changes-export',
         summary: '匯出端點軟體異動稽核(CSV)',
-        description: '依期間與關鍵字匯出軟體安裝 / 移除明細(UTF-8 含 BOM)，最多 10,000 筆。內容含個資。',
+        description: '依期間與關鍵字匯出軟體安裝 / 移除明細(UTF-8 含 BOM)，最多 10,000 筆；超過上限回 400 NETOPS_EXPORT_TOO_LARGE（不靜默截斷）。內容含個資。',
         tags: TAG,
         produces: ['text/csv'],
         'x-permission': 'netops.endpoint-audit.read',

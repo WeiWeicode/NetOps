@@ -48,16 +48,21 @@ const usbTypeOptions = [
   { value: 'Portable Initial', label: '隨身碟/手機初始化 (Portable Initial)' },
 ];
 const usbPages = computed(() => Math.max(1, Math.ceil((usbData.value?.total ?? 0) / usbFilters.pageSize)));
+let usbSeq = 0;
 async function loadUsb() {
+  const my = ++usbSeq;
   usbLoading.value = true;
   usbError.value = null;
   try {
-    usbData.value = await endpointAuditApi.usb({ from: range.from, to: range.to, ...usbFilters });
+    const res = await endpointAuditApi.usb({ from: range.from, to: range.to, ...usbFilters });
+    if (my !== usbSeq) return;
+    usbData.value = res;
   } catch (e) {
+    if (my !== usbSeq) return;
     usbError.value = e;
     usbData.value = null;
   } finally {
-    usbLoading.value = false;
+    if (my === usbSeq) usbLoading.value = false;
   }
 }
 
@@ -72,16 +77,21 @@ const swTypeOptions = [
   { value: 'SOFTWARE_CHANGE_TYPE_REMOVE', label: '移除' },
 ];
 const swPages = computed(() => Math.max(1, Math.ceil((swData.value?.total ?? 0) / swFilters.pageSize)));
+let swSeq = 0;
 async function loadSoftware() {
+  const my = ++swSeq;
   swLoading.value = true;
   swError.value = null;
   try {
-    swData.value = await endpointAuditApi.softwareChanges({ from: range.from, to: range.to, ...swFilters });
+    const res = await endpointAuditApi.softwareChanges({ from: range.from, to: range.to, ...swFilters });
+    if (my !== swSeq) return;
+    swData.value = res;
   } catch (e) {
+    if (my !== swSeq) return;
     swError.value = e;
     swData.value = null;
   } finally {
-    swLoading.value = false;
+    if (my === swSeq) swLoading.value = false;
   }
 }
 
@@ -90,16 +100,21 @@ const uploadSort = ref<'bytes' | 'count'>('bytes');
 const uploadLoading = ref(false);
 const uploadError = ref<unknown>(null);
 const uploadData = ref<UploadStatsResponse | null>(null);
+let uploadSeq = 0;
 async function loadUploads() {
+  const my = ++uploadSeq;
   uploadLoading.value = true;
   uploadError.value = null;
   try {
-    uploadData.value = await endpointAuditApi.uploads({ from: range.from, to: range.to, sort: uploadSort.value });
+    const res = await endpointAuditApi.uploads({ from: range.from, to: range.to, sort: uploadSort.value });
+    if (my !== uploadSeq) return;
+    uploadData.value = res;
   } catch (e) {
+    if (my !== uploadSeq) return;
     uploadError.value = e;
     uploadData.value = null;
   } finally {
-    uploadLoading.value = false;
+    if (my === uploadSeq) uploadLoading.value = false;
   }
 }
 
@@ -109,16 +124,21 @@ const licLoading = ref(false);
 const licError = ref<unknown>(null);
 const licData = ref<LicenseOverviewResponse | null>(null);
 const licUncatPages = computed(() => Math.max(1, Math.ceil((licData.value?.uncategorized.total ?? 0) / licFilters.pageSize)));
+let licSeq = 0;
 async function loadLicenses(refresh = false) {
+  const my = ++licSeq;
   licLoading.value = true;
   licError.value = null;
   try {
-    licData.value = await endpointAuditApi.licenses({ ...licFilters, refresh });
+    const res = await endpointAuditApi.licenses({ ...licFilters, refresh });
+    if (my !== licSeq) return;
+    licData.value = res;
   } catch (e) {
+    if (my !== licSeq) return;
     licError.value = e;
-    licData.value = null;
+    if (!refresh) licData.value = null;
   } finally {
-    licLoading.value = false;
+    if (my === licSeq) licLoading.value = false;
   }
 }
 
@@ -128,7 +148,9 @@ const swDrawerTitle = ref('');
 const swDrawerLoading = ref(false);
 const swDrawerError = ref<unknown>(null);
 const swDrawerItems = ref<SoftwareComputerItem[]>([]);
+let swDrawerSeq = 0;
 async function openSoftwareComputers(kind: 'authorized' | 'uncategorized', key: string, label: string) {
+  const my = ++swDrawerSeq;
   swDrawerOpen.value = true;
   swDrawerTitle.value = label;
   swDrawerLoading.value = true;
@@ -136,11 +158,13 @@ async function openSoftwareComputers(kind: 'authorized' | 'uncategorized', key: 
   swDrawerItems.value = [];
   try {
     const r = await endpointAuditApi.softwareComputers(kind, key);
+    if (my !== swDrawerSeq) return;
     swDrawerItems.value = r.items;
   } catch (e) {
+    if (my !== swDrawerSeq) return;
     swDrawerError.value = e;
   } finally {
-    swDrawerLoading.value = false;
+    if (my === swDrawerSeq) swDrawerLoading.value = false;
   }
 }
 
@@ -204,7 +228,7 @@ onMounted(() => void loadUsb());
       </GCard>
 
       <div class="two">
-        <GCard title="電腦排行 Top 20" icon="monitor" padding="none">
+        <GCard title="電腦排行 Top 20" subtitle="排行統計為期間全部（不含類型與關鍵字篩選）" icon="monitor" padding="none">
           <div class="tw">
             <table class="tbl">
               <thead><tr><th>電腦名稱</th><th class="r">次數</th></tr></thead>
@@ -218,7 +242,7 @@ onMounted(() => void loadUsb());
             </table>
           </div>
         </GCard>
-        <GCard title="使用者排行 Top 20" icon="users" padding="none">
+        <GCard title="使用者排行 Top 20" subtitle="排行統計為期間全部（不含類型與關鍵字篩選）" icon="users" padding="none">
           <div class="tw">
             <table class="tbl">
               <thead><tr><th>使用者</th><th>部門</th><th class="r">次數</th></tr></thead>
@@ -287,7 +311,7 @@ onMounted(() => void loadUsb());
         </div>
       </GCard>
 
-      <GCard title="最常被安裝的軟體 Top 20" subtitle="已去掉尾端「(版本)」後合併統計" icon="layers" padding="none">
+      <GCard title="最常被安裝的軟體 Top 20" subtitle="期間全部，已去掉尾端「(版本)」後合併統計" icon="layers" padding="none">
         <div class="tw">
           <table class="tbl">
             <thead><tr><th>軟體名稱</th><th class="r">安裝次數</th></tr></thead>
@@ -365,8 +389,8 @@ onMounted(() => void loadUsb());
             size="sm"
             @update:model-value="loadUploads()"
           />
-          <GButton size="sm" variant="secondary" icon="download" @click="doExport(() => endpointAuditApi.exportUploads({ from: range.from, to: range.to, sort: uploadSort, scope: 'users' }))">匯出使用者排行 CSV</GButton>
-          <GButton size="sm" variant="secondary" icon="download" @click="doExport(() => endpointAuditApi.exportUploads({ from: range.from, to: range.to, sort: uploadSort, scope: 'computers' }))">匯出電腦排行 CSV</GButton>
+          <GButton size="sm" variant="secondary" icon="download" @click="doExport(() => endpointAuditApi.exportUploads({ from: range.from, to: range.to, sort: uploadSort, scope: 'users' }))">匯出使用者排行 Top 50 CSV</GButton>
+          <GButton size="sm" variant="secondary" icon="download" @click="doExport(() => endpointAuditApi.exportUploads({ from: range.from, to: range.to, sort: uploadSort, scope: 'computers' }))">匯出電腦排行 Top 50 CSV</GButton>
           <GButton size="sm" variant="secondary" icon="download" @click="doExport(() => endpointAuditApi.exportUploads({ from: range.from, to: range.to, sort: uploadSort, scope: 'daily' }))">匯出每日趨勢 CSV</GButton>
         </div>
       </GCard>

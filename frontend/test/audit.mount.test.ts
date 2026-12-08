@@ -158,4 +158,99 @@ describe('SmartIT 端點稽核頁 Audit.vue (P7–P9)', () => {
     await flushPromises();
     expect(w.text()).toContain('SmartIT 資料庫連線逾時');
   });
+
+  it('M5 請求競態防護:舊請求晚回時直接丟棄，不覆蓋新請求結果（含 USB 與抽屜）', async () => {
+    let resolveFirst!: (v: unknown) => void;
+    let resolveSecond!: (v: unknown) => void;
+    auditMocks.usb
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+
+    const w = mount(Audit, { global: { plugins: [ui], stubs: { teleport: true } } });
+    // 觸發第 2 次查詢（模擬使用者快速改條件）
+    const filterBtn = w.findAll('button').find((b) => b.text().trim() === '篩選');
+    await filterBtn!.trigger('click');
+
+    // 第 2 次請求先回來
+    resolveSecond({
+      from: '2026-12-02',
+      to: '2026-12-08',
+      includeHistory: false,
+      cards: { insertCount: 9, computerCount: 3, portableCount: 2 },
+      items: [
+        {
+          time: '2026-12-08 11:00:00',
+          serial: 's-new',
+          computerName: 'PC-NEW',
+          user: { account: 'S1', employeeId: 'S1', name: '新資料', department: 'IT' },
+          changeType: 'USB ADD',
+          deviceName: 'NEW-USB-DEVICE',
+          volSerial: 'NEW-1',
+          usbPolicy: 'allow',
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      topComputers: [],
+      topUsers: [],
+    });
+    await flushPromises();
+    expect(w.text()).toContain('NEW-USB-DEVICE');
+
+    // 第 1 次（較舊）請求晚回：不得蓋掉新結果
+    resolveFirst({
+      from: '2026-12-02',
+      to: '2026-12-08',
+      includeHistory: false,
+      cards: { insertCount: 1, computerCount: 1, portableCount: 0 },
+      items: [
+        {
+          time: '2026-12-08 08:00:00',
+          serial: 's-old',
+          computerName: 'PC-OLD',
+          user: { account: 'S0', employeeId: 'S0', name: '舊資料', department: 'IT' },
+          changeType: 'USB ADD',
+          deviceName: 'STALE-USB-DEVICE',
+          volSerial: 'OLD-1',
+          usbPolicy: 'deny',
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      topComputers: [],
+      topUsers: [],
+    });
+    await flushPromises();
+    expect(w.text()).toContain('NEW-USB-DEVICE');
+    expect(w.text()).not.toContain('STALE-USB-DEVICE');
+
+    // 切到授權分頁測試抽屜競態
+    const licTab = w.findAll('button').find((b) => b.text().includes('軟體授權'));
+    await licTab!.trigger('click');
+    await flushPromises();
+
+    let resolveDrawer1!: (v: unknown) => void;
+    let resolveDrawer2!: (v: unknown) => void;
+    auditMocks.softwareComputers
+      .mockImplementationOnce(() => new Promise((r) => { resolveDrawer1 = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveDrawer2 = r; }));
+
+    const rows = w.findAll('tbody tr.click');
+    await rows[0]!.trigger('click');
+    await rows[1]!.trigger('click');
+    resolveDrawer2({
+      items: [{ serial: 's-2', computerName: 'PC-DRAWER-NEW', ip: '10.0.0.2', user: { account: 'S2', employeeId: 'S2', name: '李二', department: 'IT' }, softwareName: '7-Zip', version: '24', installDate: '2025-01-01' }],
+    });
+    await flushPromises();
+    expect(w.text()).toContain('PC-DRAWER-NEW');
+
+    resolveDrawer1({
+      items: [{ serial: 's-1', computerName: 'PC-DRAWER-STALE', ip: '10.0.0.1', user: { account: 'S1', employeeId: 'S1', name: '王一', department: 'IT' }, softwareName: 'Office', version: '16', installDate: '2025-01-01' }],
+    });
+    await flushPromises();
+    expect(w.text()).toContain('PC-DRAWER-NEW');
+    expect(w.text()).not.toContain('PC-DRAWER-STALE');
+  });
 });

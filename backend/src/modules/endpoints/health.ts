@@ -358,12 +358,16 @@ export function evaluateLifecycle(
   const longUptime = uptimeDays !== null && uptimeDays >= rebootDays;
 
   const biosDate = parseBiosDate(input.biosDate, todayYmd);
+  let rawAgeYears: number | null = null;
   let machineAgeYears: number | null = null;
   if (biosDate) {
     const days = diffDaysYmd(biosDate, todayYmd);
-    if (days >= 0) machineAgeYears = Math.round((days / 365.25) * 10) / 10;
+    if (days >= 0) {
+      rawAgeYears = days / 365.25;
+      machineAgeYears = Math.round(rawAgeYears * 10) / 10;
+    }
   }
-  const replaceAge = machineAgeYears !== null && machineAgeYears >= ageYearsThreshold;
+  const replaceAge = rawAgeYears !== null && rawAgeYears >= ageYearsThreshold;
 
   return { uptimeDays, longUptime, biosDate, machineAgeYears, replaceAge };
 }

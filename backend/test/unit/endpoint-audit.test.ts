@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { SmartItDbError } from '../../src/infra/mssql/smartit.js';
-import { P8_UPLOAD_SQL_CONSTANTS, type SmartItAuditSource } from '../../src/infra/mssql/smartit-audit.js';
+import { MAX_AUDIT_EXPORT_ROWS, P7_AUDIT_SQL_CONSTANTS, P8_UPLOAD_SQL_CONSTANTS, type SmartItAuditSource } from '../../src/infra/mssql/smartit-audit.js';
 import {
   escapeLike,
   formatAuditDateTime,
@@ -36,6 +36,12 @@ describe('P7 / P8 / P9 稽核純函式與 K2 SQL 資安斷言', () => {
     assert.equal(r90.includeHistory, true);
     assert.equal(r90.fromYmd8, '20260910');
     assert.equal(r90.to17, '20261208235959999');
+
+    // 剛好 29 天前(2026-11-09)不算 history;剛好 30 天前(2026-11-08)才開 includeHistory
+    const r29 = resolveAuditRange({ from: '2026-11-09', to: '2026-12-08' }, NOW);
+    assert.equal(r29.includeHistory, false, '距今 29 天應只查 current');
+    const r30 = resolveAuditRange({ from: '2026-11-08', to: '2026-12-08' }, NOW);
+    assert.equal(r30.includeHistory, true, '距今 30 天應 UNION ALL _history');
 
     // 91 天拒絕 400 NETOPS_AUDIT_RANGE_TOO_LONG
     assert.throws(
@@ -82,6 +88,33 @@ describe('P7 / P8 / P9 稽核純函式與 K2 SQL 資安斷言', () => {
       assert.ok(lower.includes('group by'), `P8 SQL ${name} 必須在 SQL 內 GROUP BY 彙總`);
     }
   });
+
+  it('M1 / M3 / M4 / L SQL 常數檢查:無 TOP 200 截斷、唯一排序鍵、匯出 TOP (10001) 與 UNION ALL 雙邊日期條件', () => {
+    // M1: 軟體 Top 20 SQL 不得有 TOP 200 預先截斷
+    assert.ok(!/\btop\s*\(?\s*200\b/i.test(P7_AUDIT_SQL_CONSTANTS.swTopInstalled), 'SW_TOP_INSTALLED_SQL 不可有 TOP 200');
+    // M3: 分頁排序含唯一鍵(smartit_serial + 裝置/軟體名稱)
+    assert.match(P7_AUDIT_SQL_CONSTANTS.usbListPage, /ORDER BY c\.audit_date DESC, c\.audit_time DESC, c\.smartit_serial ASC/i);
+    assert.match(P7_AUDIT_SQL_CONSTANTS.usbListPage, /c\.devicename ASC, c\.volserial ASC/i);
+    assert.match(P7_AUDIT_SQL_CONSTANTS.swListPage, /ORDER BY c\.change_date DESC, c\.change_time DESC, c\.smartit_serial ASC/i);
+    assert.match(P7_AUDIT_SQL_CONSTANTS.swListPage, /c\.software_name ASC/i);
+    // M4: 匯出查 TOP (10001) 供超限判定
+    assert.ok(P7_AUDIT_SQL_CONSTANTS.usbListExport.includes(`TOP (${MAX_AUDIT_EXPORT_ROWS + 1})`));
+    assert.ok(P7_AUDIT_SQL_CONSTANTS.swListExport.includes(`TOP (${MAX_AUDIT_EXPORT_ROWS + 1})`));
+    // L: UNION ALL 兩半皆有日期條件(避免全表掃描)
+    for (const [label, sqlText] of [
+      ['USB', P7_AUDIT_SQL_CONSTANTS.usbSrcWithHistory],
+      ['SW', P7_AUDIT_SQL_CONSTANTS.swSrcWithHistory],
+      ['P8 IM', P8_UPLOAD_SQL_CONSTANTS.imWithHistory],
+      ['P8 WEB', P8_UPLOAD_SQL_CONSTANTS.webWithHistory],
+    ] as const) {
+      const halves = sqlText.split(/UNION ALL/i);
+      assert.equal(halves.length, 2, `${label} 應有 UNION ALL 兩半`);
+      for (const h of halves) {
+        assert.match(h, /WHERE[\s\S]*>= @from/i, `${label} UNION ALL 每一半皆須帶起始日期條件`);
+        assert.match(h, /<= @to/i, `${label} UNION ALL 每一半皆須帶結束日期條件`);
+      }
+    }
+  });
 });
 
 describe('P10 久未重開機與機齡純函式', () => {
@@ -119,6 +152,24 @@ describe('P10 久未重開機與機齡純函式', () => {
     assert.equal(stale.biosDate, null);
     assert.equal(stale.machineAgeYears, null);
     assert.equal(stale.replaceAge, false);
+  });
+
+  it('M2 機齡門檻以未進位值比較:4.95 年與 4.99 年顯示 5.0 但不判汰換,滿 5.0 年才判汰換', () => {
+    // TODAY = 2026-12-08;5 * 365.25 = 1826.25 天
+    // 1808 天 = 4.95003 年(顯示進位 5.0) → 未滿 5 年,replaceAge 必須為 false
+    const y495 = evaluateLifecycle({ lastBoot: null, agentStale: false, biosDate: '12/26/2021' }, TODAY);
+    assert.equal(y495.machineAgeYears, 5.0);
+    assert.equal(y495.replaceAge, false, '4.95 年不得因進位成 5.0 而判汰換');
+
+    // 1824 天 = 4.99384 年(顯示進位 5.0) → 未滿 5 年,replaceAge 必須為 false
+    const y499 = evaluateLifecycle({ lastBoot: null, agentStale: false, biosDate: '12/10/2021' }, TODAY);
+    assert.equal(y499.machineAgeYears, 5.0);
+    assert.equal(y499.replaceAge, false, '4.99 年不得判汰換');
+
+    // 1827 天 = 5.00205 年 → 滿 5 年,replaceAge 為 true
+    const y500 = evaluateLifecycle({ lastBoot: null, agentStale: false, biosDate: '12/07/2021' }, TODAY);
+    assert.equal(y500.machineAgeYears, 5.0);
+    assert.equal(y500.replaceAge, true, '滿 5.0 年才判汰換');
   });
 });
 
@@ -265,7 +316,7 @@ describe('P7 / P8 / P9 端點稽核 API 整合', () => {
       await t.close();
     }
 
-    // SmartIT 未設定回 503
+      // SmartIT 未設定回 503
     const tDisabled = await createTestApp({ endpoints: { auditSource: null } });
     try {
       const r503 = await tDisabled.call({ url: '/v1/endpoint-audit/usb' });
@@ -273,6 +324,106 @@ describe('P7 / P8 / P9 端點稽核 API 整合', () => {
       assert.equal(r503.json().code, 'NETOPS_SMARTIT_DISABLED');
     } finally {
       await tDisabled.close();
+    }
+  });
+
+  it('M1 多版本軟體合併排名(>200 筆原名不低估)、M4 匯出超過 10,000 筆回 400、L 授權快照冷卻 429', async () => {
+    let clock = NOW;
+    const hugeUsbRows = Array.from({ length: MAX_AUDIT_EXPORT_ROWS + 1 }, (_, i) => ({
+      serial: `s-${i}`,
+      computerName: `PC-${i}`,
+      userId: 'S112009',
+      lastUserId: 'S112009',
+      auditDate: '20261208',
+      auditTime: '090000',
+      changeType: 'USB ADD',
+      deviceName: 'USB',
+      volSerial: `V-${i}`,
+      denyExternal: 'R',
+    }));
+    const hugeSwRows = Array.from({ length: MAX_AUDIT_EXPORT_ROWS + 1 }, (_, i) => ({
+      serial: `s-${i}`,
+      computerName: `PC-${i}`,
+      userId: 'S112009',
+      lastUserId: 'S112009',
+      changeDate: '20261208',
+      changeTime: '090000',
+      changeType: 'SOFTWARE_CHANGE_TYPE_ADD',
+      softwareName: `App-${i}`,
+      publisher: 'Pub',
+    }));
+    // 210 個其他軟體(各 2 次) + 30 個不同版本 Chrome(各 1 次 → 合併後 30 次應排第 1)
+    const manyVersionRaw = [
+      ...Array.from({ length: 210 }, (_, i) => ({ softwareName: `OtherApp-${i} (1.0)`, count: 2 })),
+      ...Array.from({ length: 30 }, (_, i) => ({ softwareName: `Google Chrome (131.0.6778.${i})`, count: 1 })),
+    ];
+
+    let licCalls = 0;
+    const mockAudit: SmartItAuditSource = {
+      async usb({ forExport }) {
+        return {
+          cards: { insertCount: 0, computerCount: 0, portableCount: 0 },
+          total: forExport ? hugeUsbRows.length : 0,
+          rows: forExport ? hugeUsbRows : [],
+          topComputers: [],
+          topUsers: [],
+          people: [],
+        };
+      },
+      async softwareChanges({ forExport }) {
+        return {
+          cards: { addCount: 450, removeCount: 0, computerCount: 50 },
+          total: forExport ? hugeSwRows.length : 0,
+          rows: forExport ? hugeSwRows : [],
+          topInstalledRaw: manyVersionRaw,
+          people: [],
+        };
+      },
+      async uploads() {
+        return { rows: [], people: [] };
+      },
+      async licenseSnapshot() {
+        licCalls++;
+        return { authorized: [], uncategorized: [] };
+      },
+      async softwareComputers() {
+        return { rows: [], people: [] };
+      },
+    };
+
+    const t = await createTestApp({ endpoints: { auditSource: mockAudit, now: () => clock } });
+    try {
+      // M1: 超過 200 個原始版本列時 Chrome 合併後正確排第 1(30 次)
+      const sw = (await t.call({ url: '/v1/endpoint-audit/software-changes' })).json();
+      assert.equal(sw.topInstalled.length, 20);
+      assert.deepEqual(sw.topInstalled[0], { name: 'Google Chrome', count: 30 });
+
+      // M4: USB 與軟體異動匯出超過 10,000 筆皆回 400 NETOPS_EXPORT_TOO_LARGE(不得靜默截斷)
+      const usbExp = await t.call({ url: '/v1/endpoint-audit/usb/export' });
+      assert.equal(usbExp.statusCode, 400);
+      assert.equal(usbExp.json().code, 'NETOPS_EXPORT_TOO_LARGE');
+
+      const swExp = await t.call({ url: '/v1/endpoint-audit/software-changes/export' });
+      assert.equal(swExp.statusCode, 400);
+      assert.equal(swExp.json().code, 'NETOPS_EXPORT_TOO_LARGE');
+
+      // L: 授權快照初次讀取後，冷卻期間內 refresh=true 回 429 NETOPS_ENDPOINT_TOO_SOON；冷卻過後允許重整
+      const l1 = await t.call({ url: '/v1/endpoint-audit/licenses' });
+      assert.equal(l1.statusCode, 200);
+      assert.equal(licCalls, 1);
+
+      clock += 10_000;
+      const l2 = await t.call({ url: '/v1/endpoint-audit/licenses?refresh=true' });
+      assert.equal(l2.statusCode, 429);
+      assert.equal(l2.json().code, 'NETOPS_ENDPOINT_TOO_SOON');
+      assert.equal(licCalls, 1);
+
+      clock += 60_000;
+      const l3 = await t.call({ url: '/v1/endpoint-audit/licenses?refresh=true' });
+      assert.equal(l3.statusCode, 200);
+      assert.equal(licCalls, 2);
+    } finally {
+      await t.close();
     }
   });
 });

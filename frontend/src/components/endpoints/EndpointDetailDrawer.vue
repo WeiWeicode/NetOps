@@ -159,6 +159,7 @@ function issuesForText(text: string | null): MatchedKnownIssueRef[] {
               <span v-if="detail.lifecycle.uptimeDays !== null" class="faint ml">(已開機 {{ detail.lifecycle.uptimeDays }} 天)</span>
               <span v-else class="faint ml">(無法判斷)</span>
               <GBadge v-if="detail.lifecycle.longUptime" tone="warning" class="ml">久未重開機</GBadge>
+              <span class="faint xs ml">（Windows 快速啟動可能使上次開機時間較實際早）</span>
             </template>
           </dd>
           <dt v-if="detail.lifecycle">機齡</dt>

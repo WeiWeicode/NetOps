@@ -110,7 +110,8 @@ export interface SmartItAuditSource {
   softwareComputers(opts: { kind: 'authorized' | 'uncategorized'; key: string }): Promise<{ rows: SmartItSoftwareComputerRow[]; people: NanaPerson[] }>;
 }
 
-const MAX_EXPORT_ROWS = 10_000;
+export const MAX_AUDIT_EXPORT_ROWS = 10_000;
+const MAX_EXPORT_ROWS = MAX_AUDIT_EXPORT_ROWS;
 
 const USB_TYPE_CLAUSE = `change_type IN (N'USB ADD', N'USB Remove', N'Portable ADD', N'Portable Remove', N'Portable Initial')`;
 const SW_TYPE_CLAUSE = `change_type IN (N'SOFTWARE_CHANGE_TYPE_ADD', N'SOFTWARE_CHANGE_TYPE_REMOVE')`;
@@ -137,7 +138,7 @@ WHERE (@changeType = N'' OR change_type = @changeType)
   AND (@kw = N'' OR computername LIKE @kw ESCAPE N'\\' OR devicename LIKE @kw ESCAPE N'\\' OR userid LIKE @kw ESCAPE N'\\')`;
 
 const USB_LIST_SQL = (withHistory: boolean, forExport: boolean) => `WITH src AS (${withHistory ? USB_SRC_WITH_HISTORY : USB_SRC_CURRENT})
-SELECT ${forExport ? `TOP (${MAX_EXPORT_ROWS})` : ''}
+SELECT ${forExport ? `TOP (${MAX_EXPORT_ROWS + 1})` : ''}
   c.smartit_serial AS serial,
   COALESCE(s.computername, c.computername) AS computername,
   COALESCE(NULLIF(c.userid, N''), s.userid) AS userid,
@@ -158,7 +159,7 @@ OUTER APPLY (
 ) pol
 WHERE (@changeType = N'' OR c.change_type = @changeType)
   AND (@kw = N'' OR COALESCE(s.computername, c.computername) LIKE @kw ESCAPE N'\\' OR c.devicename LIKE @kw ESCAPE N'\\' OR COALESCE(NULLIF(c.userid, N''), s.userid) LIKE @kw ESCAPE N'\\')
-ORDER BY c.audit_date DESC, c.audit_time DESC
+ORDER BY c.audit_date DESC, c.audit_time DESC, c.smartit_serial ASC, c.change_type ASC, c.devicename ASC, c.volserial ASC
 ${forExport ? '' : 'OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY'}`;
 
 const USB_TOP_COMPUTERS_SQL = (withHistory: boolean) => `WITH src AS (${withHistory ? USB_SRC_WITH_HISTORY : USB_SRC_CURRENT})
@@ -202,7 +203,7 @@ WHERE (@changeType = N'' OR change_type = @changeType)
   AND (@kw = N'' OR software_name LIKE @kw ESCAPE N'\\' OR publisher LIKE @kw ESCAPE N'\\' OR computername LIKE @kw ESCAPE N'\\')`;
 
 const SW_LIST_SQL = (withHistory: boolean, forExport: boolean) => `WITH src AS (${withHistory ? SW_SRC_WITH_HISTORY : SW_SRC_CURRENT})
-SELECT ${forExport ? `TOP (${MAX_EXPORT_ROWS})` : ''}
+SELECT ${forExport ? `TOP (${MAX_EXPORT_ROWS + 1})` : ''}
   c.smartit_serial AS serial,
   COALESCE(s.computername, c.computername) AS computername,
   COALESCE(NULLIF(c.userid, N''), s.userid) AS userid,
@@ -216,17 +217,29 @@ FROM src c
 LEFT JOIN dbo.smartit s ON CAST(s.serial AS NVARCHAR(100)) = c.smartit_serial
 WHERE (@changeType = N'' OR c.change_type = @changeType)
   AND (@kw = N'' OR c.software_name LIKE @kw ESCAPE N'\\' OR c.publisher LIKE @kw ESCAPE N'\\' OR COALESCE(s.computername, c.computername) LIKE @kw ESCAPE N'\\')
-ORDER BY c.change_date DESC, c.change_time DESC
+ORDER BY c.change_date DESC, c.change_time DESC, c.smartit_serial ASC, c.change_type ASC, c.software_name ASC
 ${forExport ? '' : 'OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY'}`;
 
+/** M1: 不做 TOP 200 預先截斷，由 SQL 完整聚合所有軟體名稱後再由 Node 去尾端版本號合併 Top 20，避免多版本軟體排名失真 */
 const SW_TOP_INSTALLED_SQL = (withHistory: boolean) => `WITH src AS (${withHistory ? SW_SRC_WITH_HISTORY : SW_SRC_CURRENT})
-SELECT TOP 200
+SELECT
   software_name,
   COUNT(*) AS cnt
 FROM src
 WHERE change_type = N'SOFTWARE_CHANGE_TYPE_ADD' AND software_name IS NOT NULL AND LTRIM(RTRIM(software_name)) <> N''
 GROUP BY software_name
 ORDER BY cnt DESC`;
+
+/** 供單元測試檢查 P7 SQL 排序鍵、匯出上限(TOP MAX+1)、UNION ALL 雙邊日期與 Top 20 完整聚合 */
+export const P7_AUDIT_SQL_CONSTANTS = {
+  usbSrcWithHistory: USB_SRC_WITH_HISTORY,
+  usbListPage: USB_LIST_SQL(false, false),
+  usbListExport: USB_LIST_SQL(true, true),
+  swSrcWithHistory: SW_SRC_WITH_HISTORY,
+  swListPage: SW_LIST_SQL(false, false),
+  swListExport: SW_LIST_SQL(true, true),
+  swTopInstalled: SW_TOP_INSTALLED_SQL(true),
+} as const;
 
 /**
  * P8 外傳檔案統計(K2 嚴格遵守:只 SELECT 彙總需要的欄位,絕不 SELECT 檔名 / 網址 / 路徑 / 視窗標題)。

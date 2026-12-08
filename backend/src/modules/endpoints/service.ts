@@ -406,8 +406,15 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     }
     const items = rows.map((r): EndpointItem => {
       const ev = evaluate({ os: r.os, displayVersion: r.osDisplayVersion, build: r.osBuild }, { lastHotfixDay: lastHotfix.get(r.serial) ?? null, logs: logsBySerial.get(r.serial) ?? [] }, today, rules);
-      // SCHEMA-ASSETS §7: userid = SYSTEM 時改用 last_userid
-      const account = r.userId && r.userId.trim().toUpperCase() !== 'SYSTEM' ? r.userId : (r.lastUserId ?? r.userId);
+      // SCHEMA-ASSETS §7: userid = SYSTEM 時改用 last_userid;若 last_userid 也空或 SYSTEM 則回 null(不拿 SYSTEM 去查 NaNa)
+      const rawU = r.userId?.trim();
+      const rawLast = r.lastUserId?.trim();
+      const account =
+        rawU && rawU.toUpperCase() !== 'SYSTEM'
+          ? rawU
+          : rawLast && rawLast.toUpperCase() !== 'SYSTEM'
+            ? rawLast
+            : null;
       const person = people.get(normAccount(account));
       const lastCheckAt = stampToIso(r.agentLastCheck);
       const auditAt = stampToIso(r.auditDate);

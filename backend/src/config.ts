@@ -10,7 +10,7 @@ import path from 'node:path';
 import { GatewayEnvError, isGatewayPort, loadGatewayEnv, loadMonitorEnv, type GatewayEnv, type GwEnv, type MonitorEnv } from '@giganexus/backend-sdk';
 import type { NetOpsDbConfig } from './infra/db/client.js';
 import type { SmartItDbConfig } from './infra/mssql/smartit.js';
-import { DEFAULT_HEALTH_RULES, type EndpointHealthRules, type EndpointZoneConfig } from './modules/endpoints/health.js';
+import { DEFAULT_HEALTH_RULES, validateNamePatterns, type EndpointHealthRules, type EndpointZoneConfig } from './modules/endpoints/health.js';
 import {
   DEFAULT_KNOWN_ISSUES_INTERVAL_MS,
   DEFAULT_KNOWN_ISSUES_MAX_BYTES,
@@ -460,7 +460,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
     ad: loadAd(env, gateway.gwEnv, Boolean(clickhouse)),
     smartit: loadSmartIt(env, gateway.gwEnv, startupWarnings),
     db: loadNetOpsDb(env, gateway.gwEnv, startupWarnings),
-    endpoints: loadEndpointsConfig(env),
+    endpoints: loadEndpointsConfig(env, startupWarnings),
     startupWarnings,
   };
 }
@@ -528,14 +528,19 @@ export function archiveEnabled(env: NodeJS.ProcessEnv): boolean {
   return v === '1';
 }
 
-/** SmartIT 端點專區與健康門檻設定(P3–P6;皆為非機密、可選設定,未設則用預設值) */
-export function loadEndpointsConfig(env: NodeJS.ProcessEnv): Config['endpoints'] {
-  const splitList = (key: string): string[] =>
+/**
+ * SmartIT 端點專區與健康門檻設定(P3–P6;皆為非機密、可選設定,未設則用預設值):
+ *   - NETOPS_ENDPOINT_ZONE_DEPT_CODES: 逗號 `,` 分隔
+ *   - NETOPS_ENDPOINT_ZONE_NAME_PATTERNS: 分號 `;` 分隔(避免正規表示式量詞如 `{1,3}` 內的逗號被切斷);
+ *     無效 /regex/ 會在啟動警告列出並略過,不影響服務啟動
+ */
+export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] = []): Config['endpoints'] {
+  const splitBy = (key: string, sep: string): string[] =>
     str(env, key)
-      .split(',')
+      .split(sep)
       .map((s) => s.trim())
       .filter(Boolean);
-  const rawSorts = splitList('NETOPS_ENDPOINT_AV_STANDARD_SORTS');
+  const rawSorts = splitBy('NETOPS_ENDPOINT_AV_STANDARD_SORTS', ',');
   let antivirusStandardSorts: readonly number[] = DEFAULT_HEALTH_RULES.antivirusStandardSorts;
   if (rawSorts.length) {
     const parsed = rawSorts.map((x) => Number(x));
@@ -544,7 +549,11 @@ export function loadEndpointsConfig(env: NodeJS.ProcessEnv): Config['endpoints']
     }
     antivirusStandardSorts = parsed;
   }
-  const rawUrls = splitList('NETOPS_KNOWN_ISSUES_URLS');
+  const { valid: namePatterns, invalid: invalidPatterns } = validateNamePatterns(splitBy('NETOPS_ENDPOINT_ZONE_NAME_PATTERNS', ';'));
+  if (invalidPatterns.length) {
+    warnings.push(`NETOPS_ENDPOINT_ZONE_NAME_PATTERNS 含無效正規表示式,已略過:${invalidPatterns.join('、')}`);
+  }
+  const rawUrls = splitBy('NETOPS_KNOWN_ISSUES_URLS', ',');
   const urls = rawUrls.length ? rawUrls : [...DEFAULT_KNOWN_ISSUES_URLS];
   for (const u of urls) {
     let parsed: URL;
@@ -561,8 +570,8 @@ export function loadEndpointsConfig(env: NodeJS.ProcessEnv): Config['endpoints']
   const kiEnabled = kiEnabledRaw ? bool(env, 'NETOPS_KNOWN_ISSUES_ENABLED') : true;
   return {
     zone: {
-      deptCodes: splitList('NETOPS_ENDPOINT_ZONE_DEPT_CODES'),
-      namePatterns: splitList('NETOPS_ENDPOINT_ZONE_NAME_PATTERNS'),
+      deptCodes: splitBy('NETOPS_ENDPOINT_ZONE_DEPT_CODES', ','),
+      namePatterns,
     },
     health: {
       diskLowPct: int(env, 'NETOPS_ENDPOINT_DISK_LOW_PCT', DEFAULT_HEALTH_RULES.diskLowPct, 1, 90),

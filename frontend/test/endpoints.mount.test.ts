@@ -1,0 +1,424 @@
+// @vitest-environment happy-dom
+/**
+ * SI-5 SmartIT 端點資訊前端掛載測試:
+ *   - F2: 失敗排行說明文字
+ *   - F3: 點 OS 版本分布列套用 product + version 篩選並顯示篩選標籤
+ *   - F4: 標記對話框「有效到」日期欄設 min = 今天(本地時區)
+ *   - F5: 「取消標記」須先確認;抽屜標記紀錄顯示取消的標記與關聯事件單
+ *   - 方案 B: 有 / 無 incident 寫入權限控制 MarkButton 顯示、建立新事件單 / 併入既有事件單後回寫標記並顯示 INC 連結
+ */
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EndpointDetail, EndpointItem, WinUpdateSummary } from '@/api/endpoints';
+import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
+import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
+import WinUpdate from '@/pages/smartit/WinUpdate.vue';
+import ui from '@/ui';
+
+const perms = vi.hoisted(() => ({
+  endpointMark: true,
+  incidentWrite: true,
+}));
+
+const routeState = vi.hoisted(() => ({
+  query: {} as Record<string, string>,
+  push: vi.fn(),
+}));
+
+const confirmMock = vi.hoisted(() => vi.fn());
+
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: routeState.query }),
+  useRouter: () => ({ push: routeState.push }),
+}));
+
+vi.mock('@/api/gateway', async (orig) => {
+  const real = await orig<typeof import('@/api/gateway')>();
+  return {
+    ...real,
+    can: (code: string) => {
+      if (code === 'netops.winupdate-page.mark' || code === 'netops.endpoint-mark.write') return perms.endpointMark;
+      if (code === 'netops.incident-page.write' || code === 'netops.incident.write') return perms.incidentWrite;
+      return true;
+    },
+  };
+});
+
+vi.mock('@/ui/feedback', async (orig) => {
+  const real = await orig<typeof import('@/ui/feedback')>();
+  return {
+    ...real,
+    confirm: confirmMock,
+    toast: {
+      success: vi.fn(),
+      info: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+      fromError: vi.fn(),
+    },
+  };
+});
+
+const epMocks = vi.hoisted(() => ({
+  summary: vi.fn(),
+  list: vi.fn(),
+  get: vi.fn(),
+  setMark: vi.fn(),
+  clearMark: vi.fn(),
+  refresh: vi.fn(),
+  exportCsv: vi.fn(),
+}));
+
+vi.mock('@/api/endpoints', async (orig) => {
+  const real = await orig<typeof import('@/api/endpoints')>();
+  return {
+    ...real,
+    endpointApi: {
+      summary: epMocks.summary,
+      list: epMocks.list,
+      get: epMocks.get,
+      setMark: epMocks.setMark,
+      clearMark: epMocks.clearMark,
+      refresh: epMocks.refresh,
+      exportCsv: epMocks.exportCsv,
+    },
+  };
+});
+
+const incMocks = vi.hoisted(() => ({
+  openByKey: vi.fn(),
+  create: vi.fn(),
+  addEvidence: vi.fn(),
+}));
+
+vi.mock('@/api/incident', async (orig) => {
+  const real = await orig<typeof import('@/api/incident')>();
+  return {
+    ...real,
+    incidentApi: {
+      ...real.incidentApi,
+      openByKey: incMocks.openByKey,
+      create: incMocks.create,
+      addEvidence: incMocks.addEvidence,
+    },
+  };
+});
+
+function sampleItem(over: Partial<EndpointItem> = {}): EndpointItem {
+  return {
+    id: 'ser-001',
+    computerName: 'IT-PC01',
+    ip: '10.10.112.15',
+    mac: null,
+    domain: 'gsmc.com.tw',
+    user: { account: 'S112009', employeeId: 'S112009', name: '王網管', department: '資訊部' },
+    os: {
+      family: 'win11',
+      product: 'Windows 11 Pro',
+      version: '25H2',
+      build: 26200,
+      revision: 9974,
+      supportEnd: '2027-10-12',
+      estimated: false,
+      esuEnd: null,
+      buildText: '26200.9974',
+    },
+    status: 'behind',
+    lastOsUpdate: '2026-08-01',
+    daysSinceUpdate: 129,
+    daysToEnd: 308,
+    osFailed: 1,
+    failedTitles: ['2026-11 安全性修補程式 (KB5132061)'],
+    esuLikely: false,
+    agent: { online: true, lastCheckAt: '2026-12-08T08:15:00+08:00', stale: false, version: '10.1', policy: 'default' },
+    inventory: { auditAt: '2026-12-07T12:00:00+08:00', stale: false, firstSeenAt: '2024-11-18T09:00:00+08:00' },
+    hardware: { cpu: 'Intel i5', cores: 6, memoryMb: 16384, diskMb: 512000, diskFreeMb: 200000, manufacturer: 'ASUS', model: 'B1403', serialNumber: 'SN1' },
+    lastBootAt: '2026-12-07T08:00:00+08:00',
+    mark: null,
+    ...over,
+  };
+}
+
+function sampleSummary(): WinUpdateSummary {
+  return {
+    generatedAt: '2026-12-08T01:00:00Z',
+    lastError: null,
+    today: '2026-12-08',
+    rules: { behindDays: 45, expiringDays: 180, staleDays: 30, failedDays: 30 },
+    total: 66,
+    byStatus: { eol: 0, expiring: 0, behind: 10, ok: 56, unknown: 0 },
+    osFailedPcs: 1,
+    failedPcsByCategory: { 'os-quality': 1, defender: 2, store: 5 },
+    agentStale: 0,
+    inventoryStale: 0,
+    esuLikely: 0,
+    marked: { exception: 0, tracking: 1, notified: 0, replace: 0, done: 0, expired: 0 },
+    unmarkedAttention: 9,
+    osRows: [
+      {
+        product: 'Windows 11 Pro',
+        version: '25H2',
+        family: 'win11',
+        count: 66,
+        supportEnd: '2027-10-12',
+        estimated: false,
+        esuEnd: null,
+        byStatus: { eol: 0, expiring: 0, behind: 10, ok: 56, unknown: 0 },
+        builds: [{ build: '26200.9974', count: 66 }],
+        latestBuild: '26200.9974',
+        olderBuild: 0,
+      },
+    ],
+    topFailed: [{ title: '安全情報更新 Microsoft Defender Antivirus - KB2267602', category: 'defender', pcs: 2 }],
+  };
+}
+
+const RouterLinkStub = {
+  props: ['to'],
+  template: '<a class="router-link-stub" :data-to="JSON.stringify(to)"><slot /></a>',
+};
+
+describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    perms.endpointMark = true;
+    perms.incidentWrite = true;
+    routeState.query = {};
+    confirmMock.mockResolvedValue(true);
+    epMocks.summary.mockResolvedValue(sampleSummary());
+    epMocks.list.mockResolvedValue({
+      items: [
+        sampleItem({
+          mark: {
+            id: 'ser-001',
+            computerName: 'IT-PC01',
+            kind: 'tracking',
+            note: '追蹤中',
+            until: '2026-12-31',
+            incidentId: 'INC-2026-0008',
+            by: 'S112009 王網管',
+            at: '2026-12-08T01:00:00Z',
+            expired: false,
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      generatedAt: '2026-12-08T01:00:00Z',
+      lastError: null,
+    });
+    epMocks.setMark.mockResolvedValue({
+      id: 'ser-001',
+      computerName: 'IT-PC01',
+      kind: 'tracking',
+      note: '追蹤中',
+      until: '2026-12-31',
+      incidentId: 'INC-2026-0099',
+      by: 'S112009 王網管',
+      at: '2026-12-08T01:10:00Z',
+    });
+    incMocks.openByKey.mockResolvedValue({ items: [] });
+    incMocks.create.mockResolvedValue({ id: 'INC-2026-0099' });
+    incMocks.addEvidence.mockResolvedValue({ evidence: { id: 1 }, incident: { id: 'INC-2026-0015' } });
+  });
+
+  it('F2 / F3 / 方案 B:WinUpdate 顯示失敗排行說明、點 OS 列套用該版本篩選、顯示 INC 連結與權限控管', async () => {
+    const w = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+
+    // F2: 失敗排行說明文字
+    expect(w.text()).toContain('含 .NET / Office / Defender 等非 OS 更新;指標卡只算 OS 更新');
+
+    // 方案 B: 標記欄顯示 INC 連結並指向 /ops/incidents?id=INC-2026-0008
+    const incLink = w.find('a.router-link-stub');
+    expect(incLink.exists()).toBe(true);
+    expect(incLink.text()).toBe('INC-2026-0008');
+    expect(incLink.attributes('data-to')).toContain('/ops/incidents');
+    expect(incLink.attributes('data-to')).toContain('INC-2026-0008');
+
+    // F3: 點 OS 版本分布列套用 family + product + version
+    const osRow = w.findAll('tbody tr.click').find((tr) => tr.text().includes('Windows 11 Pro') && tr.text().includes('25H2'));
+    expect(osRow).toBeTruthy();
+    await osRow!.trigger('click');
+    await flushPromises();
+
+    expect(epMocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ family: 'win11', product: 'Windows 11 Pro', version: '25H2', page: 1 }),
+    );
+    expect(w.text()).toContain('版本:Windows 11 Pro 25H2');
+
+    // 權限控管: 有 incidentWrite 時顯示「事件單」按鈕
+    expect(w.findAll('button').some((b) => b.text().trim() === '事件單')).toBe(true);
+
+    // 無 incidentWrite 時完全不顯示「事件單」按鈕
+    perms.incidentWrite = false;
+    const wNoInc = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wNoInc.findAll('button').some((b) => b.text().trim() === '事件單')).toBe(false);
+  });
+
+  it('方案 B:從清單列開 MarkDialog 建立新事件單與併入既有事件單(serial lookupKey)皆自動回寫標記', async () => {
+    // 1. 無既有未結案單 → 建立新單
+    const w = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+
+    const evBtn = w.findAll('button').find((b) => b.text().trim() === '事件單');
+    expect(evBtn).toBeTruthy();
+    await evBtn!.trigger('click');
+    await flushPromises();
+
+    expect(incMocks.openByKey).toHaveBeenCalledWith('serial', 'ser-001');
+    const createBtn = w.findAll('button').find((b) => b.text().includes('建立事件單'));
+    expect(createBtn).toBeTruthy();
+    await createBtn!.trigger('click');
+    await flushPromises();
+
+    expect(incMocks.create).toHaveBeenCalledTimes(1);
+    const createdPayload = incMocks.create.mock.calls[0]![0] as { evidence: { source: string; data: { serial: string; computerName: string } }[] };
+    expect(createdPayload.evidence[0]!.source).toBe('endpoint');
+    expect(createdPayload.evidence[0]!.data.serial).toBe('ser-001');
+    expect(createdPayload.evidence[0]!.data.computerName).toBe('IT-PC01');
+    expect(epMocks.setMark).toHaveBeenCalledWith('ser-001', expect.objectContaining({ incidentId: 'INC-2026-0099' }));
+
+    // 2. 已有未結案單 → 併入既有事件單
+    vi.clearAllMocks();
+    incMocks.openByKey.mockResolvedValue({
+      items: [
+        {
+          id: 'INC-2026-0015',
+          title: '既有端點事件單',
+          severity: 'high',
+          category: 'other',
+          status: 'open',
+          sources: ['endpoint'],
+          keys: [{ type: 'serial', value: 'ser-001' }],
+          occurredFrom: null,
+          occurredTo: null,
+          assignee: null,
+          openedAt: '2026-12-08T00:00:00Z',
+          openedBy: { emp: 'S1', name: 'A' },
+          resolvedAt: null,
+          resolution: null,
+          rootCause: null,
+          updatedAt: '2026-12-08T00:00:00Z',
+          updatedByEmp: 'S1',
+          version: '0000000000000001',
+        },
+      ],
+    });
+    incMocks.addEvidence.mockResolvedValue({ evidence: { id: 2 }, incident: { id: 'INC-2026-0015' } });
+    epMocks.summary.mockResolvedValue(sampleSummary());
+    epMocks.list.mockResolvedValue({ items: [sampleItem()], total: 1, page: 1, pageSize: 50, generatedAt: '2026-12-08T01:00:00Z', lastError: null });
+    epMocks.setMark.mockResolvedValue({ id: 'ser-001', computerName: 'IT-PC01', kind: 'tracking', note: '', until: null, incidentId: 'INC-2026-0015', by: 'S1', at: '2026-12-08T01:00:00Z' });
+
+    const w2 = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    const evBtn2 = w2.findAll('button').find((b) => b.text().trim() === '事件單');
+    await evBtn2!.trigger('click');
+    await flushPromises();
+
+    const attachBtn = w2.findAll('button').find((b) => b.text().includes('併入事件單'));
+    expect(attachBtn).toBeTruthy();
+    await attachBtn!.trigger('click');
+    await flushPromises();
+
+    expect(incMocks.addEvidence).toHaveBeenCalledWith('INC-2026-0015', expect.objectContaining({ source: 'endpoint' }));
+    expect(epMocks.setMark).toHaveBeenCalledWith('ser-001', expect.objectContaining({ incidentId: 'INC-2026-0015' }));
+  });
+
+  it('F4 / F5:EndpointMarkModal 日期欄設 min=今天,取消標記需經確認', async () => {
+    const markedItem = sampleItem({
+      mark: {
+        id: 'ser-001',
+        computerName: 'IT-PC01',
+        kind: 'tracking',
+        note: '測試備註',
+        until: '2026-12-31',
+        incidentId: 'INC-2026-0008',
+        by: 'S112009 王網管',
+        at: '2026-12-08T01:00:00Z',
+        expired: false,
+      },
+    });
+    const w = mount(EndpointMarkModal, {
+      props: { open: true, item: markedItem, saving: false },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+
+    // F4: type="date" 的 min 為本地今天 YYYY-MM-DD
+    const d = new Date();
+    const expectedToday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const dateInput = w.find('input[type="date"]');
+    expect(dateInput.exists()).toBe(true);
+    expect(dateInput.attributes('min')).toBe(expectedToday);
+
+    // F5: 取消確認時不送出 clear;確認後才送出 clear
+    const clearBtn = w.findAll('button').find((b) => b.text().includes('取消標記'));
+    expect(clearBtn).toBeTruthy();
+
+    confirmMock.mockResolvedValueOnce(false);
+    await clearBtn!.trigger('click');
+    await flushPromises();
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(w.emitted('clear')).toBeUndefined();
+
+    confirmMock.mockResolvedValueOnce(true);
+    await clearBtn!.trigger('click');
+    await flushPromises();
+    expect(w.emitted('clear')?.[0]).toEqual(['ser-001']);
+  });
+
+  it('抽屜標記紀錄顯示取消的標記與關聯事件單編號', async () => {
+    const detail: EndpointDetail = {
+      ...sampleItem({
+        mark: {
+          id: 'ser-001',
+          computerName: 'IT-PC01',
+          kind: 'tracking',
+          note: '開單追蹤',
+          until: null,
+          incidentId: 'INC-2026-0008',
+          by: 'S112009 王網管',
+          at: '2026-12-08T01:00:00Z',
+          expired: false,
+        },
+      }),
+      disks: [],
+      hotfixes: [],
+      logs: [],
+      history: [
+        { id: 'ser-001', computerName: 'IT-PC01', action: 'clear', kind: 'replace', note: '舊備註', until: null, incidentId: 'INC-2026-0003', by: 'S112009 王網管', at: '2026-12-08T02:00:00Z' },
+      ],
+    };
+    const w = mount(EndpointDetailDrawer, {
+      props: { modelValue: true, detail, loading: false, error: null, canMark: true },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+
+    // 頂部有「建立 / 加到事件單」與目前標記關聯的 INC 編號
+    expect(w.text()).toContain('建立 / 加到事件單');
+    expect(w.text()).toContain('INC-2026-0008');
+
+    // 切換到「標記紀錄」分頁
+    const histTab = w.findAll('button').find((b) => b.text().includes('標記紀錄'));
+    expect(histTab).toBeTruthy();
+    await histTab!.trigger('click');
+    await flushPromises();
+
+    expect(w.text()).toContain('取消');
+    expect(w.text()).toContain('待汰換');
+    expect(w.text()).toContain('舊備註');
+    expect(w.text()).toContain('INC-2026-0003');
+  });
+});

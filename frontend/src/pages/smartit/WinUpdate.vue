@@ -6,12 +6,15 @@
  *   - 電腦清單(篩選、分頁、匯出 CSV)+ 明細抽屜 + 標記
  */
 import { computed, onMounted, ref } from 'vue';
+import { useRoute } from 'vue-router';
 import { describeError } from '@/api/gateway';
-import { CATEGORY_LABEL, FAMILY_LABEL, fmtTime, MARK_META, STATUS_META, type EndpointItem, type EndpointQuery, type MarkKind, type OsFamily, type WinUpdateStatus } from '@/api/endpoints';
+import { buildEndpointIncidentDraft, CATEGORY_LABEL, FAMILY_LABEL, fmtTime, MARK_META, STATUS_META, type EndpointItem, type EndpointQuery, type MarkKind, type OsFamily, type OsRow, type WinUpdateStatus } from '@/api/endpoints';
 import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
 import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
+import MarkButton from '@/components/incident/MarkButton.vue';
 import { useEndpoints } from '@/composables/useEndpoints';
 
+const route = useRoute();
 const ep = useEndpoints({ withSummary: true });
 const s = computed(() => ep.summary.value);
 
@@ -21,7 +24,7 @@ function openMark(item: EndpointItem) {
   markTarget.value = item;
   markOpen.value = true;
 }
-async function onSave(v: { id: string; kind: MarkKind; note: string; until: string | null }) {
+async function onSave(v: { id: string; kind: MarkKind; note: string; until: string | null; incidentId: string | null }) {
   if (await ep.saveMark(v.id, v)) markOpen.value = false;
 }
 async function onClear(id: string) {
@@ -77,16 +80,34 @@ const sortOptions = [
   { value: 'agent', label: '依 Agent 回報(舊到新)' },
 ];
 
-function osFilter(row: { family: OsFamily }) {
+function osFilter(row: OsRow) {
   activeKpi.value = '';
-  ep.quickFilter({ family: row.family });
+  ep.quickFilter({ family: row.family, product: row.product, version: row.version ?? '__none__' });
 }
+function onFamilyChange() {
+  ep.filters.product = '';
+  ep.filters.version = '';
+  ep.applyFilter();
+}
+function clearOsVersion() {
+  ep.filters.product = '';
+  ep.filters.version = '';
+  ep.applyFilter();
+}
+const osVersionLabel = computed(() => {
+  const parts = [ep.filters.product, ep.filters.version && ep.filters.version !== '__none__' ? ep.filters.version : ''].filter(Boolean);
+  return parts.join(' ');
+});
 function failedFilter(title: string) {
   activeKpi.value = '';
   ep.quickFilter({ failed: title });
 }
 
-onMounted(() => void ep.load());
+onMounted(() => {
+  const q = typeof route.query?.q === 'string' ? route.query.q.trim() : '';
+  if (q) ep.filters.q = q;
+  void ep.load();
+});
 </script>
 
 <template>
@@ -148,7 +169,12 @@ onMounted(() => void ep.load());
         </div>
       </GCard>
 
-      <GCard :title="`近 ${s?.rules.failedDays ?? 30} 天失敗的更新`" icon="alert-triangle" padding="none">
+      <GCard
+        :title="`近 ${s?.rules.failedDays ?? 30} 天失敗的更新`"
+        subtitle="含 .NET / Office / Defender 等非 OS 更新;指標卡只算 OS 更新"
+        icon="alert-triangle"
+        padding="none"
+      >
         <div class="tw">
           <table class="tbl">
             <thead><tr><th>更新</th><th>分類</th><th class="r">台數</th></tr></thead>
@@ -171,13 +197,17 @@ onMounted(() => void ep.load());
     <GCard padding="sm">
       <div class="filters">
         <GSelect v-model="ep.filters.status" :options="statusOptions" @update:model-value="ep.applyFilter()" />
-        <GSelect v-model="ep.filters.family" :options="familyOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.family" :options="familyOptions" @update:model-value="onFamilyChange()" />
         <GSelect v-model="ep.filters.mark" :options="markOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.flag" :options="flagOptions" @update:model-value="ep.applyFilter()" />
         <GSelect v-model="ep.filters.sort" :options="sortOptions" @update:model-value="ep.applyFilter()" />
         <GInput v-model="ep.filters.q" icon="search" placeholder="電腦名稱 / IP / 使用者 / 部門 / 備註" clearable @keyup.enter="ep.applyFilter()" />
         <GButton size="sm" variant="primary" @click="ep.applyFilter()">查詢</GButton>
         <GButton size="sm" variant="ghost" @click="(activeKpi = 'total'), ep.resetFilter()">重設</GButton>
+        <span v-if="osVersionLabel" class="chip">
+          版本:{{ osVersionLabel }}
+          <GButton size="sm" variant="ghost" icon="x" @click="clearOsVersion">清除</GButton>
+        </span>
         <span v-if="ep.filters.failed" class="chip">
           失敗過:{{ ep.filters.failed }}
           <GButton size="sm" variant="ghost" icon="x" @click="ep.quickFilter({})">清除</GButton>
@@ -221,12 +251,16 @@ onMounted(() => void ep.load());
               <td>
                 <template v-if="i.mark">
                   <GBadge :tone="i.mark.expired ? 'neutral' : MARK_META[i.mark.kind].tone">{{ MARK_META[i.mark.kind].label }}{{ i.mark.expired ? '(已過期)' : '' }}</GBadge>
+                  <div v-if="i.mark.incidentId" class="xs">
+                    <RouterLink :to="{ path: '/ops/incidents', query: { id: i.mark.incidentId } }" class="inc-link mono" @click.stop>{{ i.mark.incidentId }}</RouterLink>
+                  </div>
                   <div v-if="i.mark.note" class="faint xs note" :title="i.mark.note">{{ i.mark.note }}</div>
                 </template>
                 <span v-else class="faint">—</span>
               </td>
-              <td class="nowrap" @click.stop>
+              <td class="nowrap row-actions" @click.stop>
                 <GButton v-if="ep.canMark.value" size="sm" variant="ghost" icon="check-square" @click="openMark(i)">標記</GButton>
+                <MarkButton :draft="buildEndpointIncidentDraft(i, '/smartit/winupdate')" label="事件單" @marked="(id) => ep.linkIncident(i, id)" />
               </td>
             </tr>
             <tr v-if="!ep.loading.value && !ep.items.value.length"><td colspan="9"><GEmpty compact title="沒有符合條件的電腦" /></td></tr>
@@ -249,9 +283,11 @@ onMounted(() => void ep.load());
       :loading="ep.detailLoading.value"
       :error="ep.detailError.value"
       :can-mark="ep.canMark.value"
+      page-path="/smartit/winupdate"
       @mark="openMark"
+      @incident-linked="(d, id) => ep.linkIncident(d, id)"
     />
-    <EndpointMarkModal v-model:open="markOpen" :item="markTarget" :saving="ep.saving.value" @save="onSave" @clear="onClear" />
+    <EndpointMarkModal v-model:open="markOpen" :item="markTarget" :saving="ep.saving.value" page-path="/smartit/winupdate" @save="onSave" @clear="onClear" />
   </div>
 </template>
 
@@ -275,6 +311,8 @@ onMounted(() => void ep.load());
 .kpis {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  align-items: stretch;
   gap: 10px;
 }
 @media (max-width: 1400px) {
@@ -289,10 +327,30 @@ onMounted(() => void ep.load());
 }
 .kpi {
   all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  text-align: left;
   cursor: pointer;
   border-radius: 14px;
   outline: 2px solid transparent;
   transition: outline-color 0.15s;
+}
+.kpi :deep(.g-stat) {
+  flex: 1;
+  height: 100%;
+  min-height: 152px;
+  box-sizing: border-box;
+}
+.kpi :deep(.g-stat .body) {
+  display: flex;
+  flex-direction: column;
+}
+.kpi :deep(.g-stat .bottom) {
+  align-items: flex-start;
 }
 .kpi.active,
 .kpi:focus-visible {
@@ -358,6 +416,19 @@ onMounted(() => void ep.load());
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.inc-link {
+  color: var(--c-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+.inc-link:hover {
+  text-decoration: underline;
+}
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .filters {
   display: flex;

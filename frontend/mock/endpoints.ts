@@ -11,6 +11,7 @@ interface Mark {
   kind: string;
   note: string;
   until: string | null;
+  incidentId: string | null;
   by: string;
   at: string;
   expired: boolean;
@@ -50,7 +51,7 @@ const ITEMS = Array.from({ length: 64 }, (_, n) => {
   };
 });
 const MARKS = new Map<string, Mark>();
-const HISTORY: { id: string; computerName: string; action: 'set' | 'clear'; kind: string | null; note: string; until: string | null; by: string; at: string }[] = [];
+const HISTORY: { id: string; computerName: string; action: 'set' | 'clear'; kind: string | null; note: string; until: string | null; incidentId: string | null; by: string; at: string }[] = [];
 
 const withMark = () => ITEMS.map((i) => ({ ...i, mark: MARKS.get(i.id) ?? null }));
 const ORDER: Record<Status, number> = { eol: 0, expiring: 1, behind: 2, unknown: 3, ok: 4 };
@@ -58,6 +59,8 @@ const ORDER: Record<Status, number> = { eol: 0, expiring: 1, behind: 2, unknown:
 function filtered(sp: URLSearchParams) {
   const st = sp.get('status') ?? '';
   const fam = sp.get('family') ?? '';
+  const product = sp.get('product') ?? '';
+  const version = sp.get('version') ?? '';
   const mark = sp.get('mark') ?? '';
   const flag = sp.get('flag') ?? '';
   const failed = sp.get('failed') ?? '';
@@ -66,11 +69,13 @@ function filtered(sp: URLSearchParams) {
   return withMark()
     .filter((i) => !st || i.status === st)
     .filter((i) => !fam || i.os.family === fam)
+    .filter((i) => !product || i.os.product === product)
+    .filter((i) => !version || (version === '__none__' ? i.os.version === null : i.os.version === version))
     .filter((i) => !mark || (mark === 'marked' ? i.mark : mark === 'unmarked' ? !i.mark : i.mark?.kind === mark))
     .filter((i) => !failed || i.failedTitles.includes(failed))
     .filter((i) => flag !== 'attention' || (i.status !== 'ok' && !i.mark))
     .filter((i) => !flag || flag === 'attention' || (flag === 'failed' ? i.osFailed > 0 : flag === 'agent-stale' ? i.agent.stale : flag === 'inventory-stale' ? i.inventory.stale : i.esuLikely))
-    .filter((i) => !q || [i.computerName, i.ip, i.user.name, i.user.department, i.os.product, i.mark?.note].join(' ').toLowerCase().includes(q))
+    .filter((i) => !q || [i.computerName, i.ip, i.user.name, i.user.department, i.os.product, i.mark?.note, i.mark?.incidentId].join(' ').toLowerCase().includes(q))
     .sort((a, b) => (sort === 'name' ? a.computerName.localeCompare(b.computerName) : ORDER[a.status] - ORDER[b.status] || a.computerName.localeCompare(b.computerName)));
 }
 
@@ -177,15 +182,18 @@ export function handleEndpoints(ctx: MockCtx): boolean {
     if (!item) return void ctx.fail(404, 'NETOPS_ENDPOINT_NOT_FOUND', '找不到這台電腦'), true;
     const at = new Date().toISOString();
     if (ctx.method === 'DELETE') {
-      if (MARKS.delete(item.id)) HISTORY.unshift({ id: item.id, computerName: item.computerName, action: 'clear', kind: null, note: '', until: null, by: ctx.user, at });
+      const prev = MARKS.get(item.id);
+      if (prev && MARKS.delete(item.id)) {
+        HISTORY.unshift({ id: item.id, computerName: item.computerName, action: 'clear', kind: prev.kind, note: prev.note, until: prev.until, incidentId: prev.incidentId, by: ctx.user, at });
+      }
       ctx.send(204, null);
       return true;
     }
-    const b = (ctx.body ?? {}) as { kind?: string; note?: string; until?: string | null };
+    const b = (ctx.body ?? {}) as { kind?: string; note?: string; until?: string | null; incidentId?: string | null };
     if (!b.kind) return void ctx.fail(400, 'VALIDATION_FAILED', '缺少 kind'), true;
-    const m: Mark = { id: item.id, computerName: item.computerName, kind: b.kind, note: b.note ?? '', until: b.until ?? null, by: ctx.user, at, expired: false };
+    const m: Mark = { id: item.id, computerName: item.computerName, kind: b.kind, note: b.note ?? '', until: b.until ?? null, incidentId: b.incidentId ?? null, by: ctx.user, at, expired: false };
     MARKS.set(item.id, m);
-    HISTORY.unshift({ id: item.id, computerName: item.computerName, action: 'set', kind: m.kind, note: m.note, until: m.until, by: ctx.user, at });
+    HISTORY.unshift({ id: item.id, computerName: item.computerName, action: 'set', kind: m.kind, note: m.note, until: m.until, incidentId: m.incidentId, by: ctx.user, at });
     ctx.send(200, m);
     return true;
   }

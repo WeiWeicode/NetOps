@@ -6,7 +6,7 @@ import { after, before, describe, it } from 'node:test';
 import { SmartItDbError } from '../../src/infra/mssql/smartit.js';
 import type { SmartItComputerRow, SmartItEndpointSource, SmartItEndpointSnapshot } from '../../src/infra/mssql/smartit-endpoints.js';
 import { classifyOs, parseBuild } from '../../src/modules/endpoints/lifecycle.js';
-import { categorize, evaluate, toDay } from '../../src/modules/endpoints/winupdate.js';
+import { categorize, evaluate, normalizeFailedTitle, toDay, toTaipeiIso } from '../../src/modules/endpoints/winupdate.js';
 import { createTestApp, type TestApp } from '../helpers.js';
 
 const TODAY = '2026-12-08';
@@ -327,6 +327,111 @@ describe('SI-1 / SI-3 端點 API', () => {
       assert.equal(r.json().code, 'NETOPS_SMARTIT_DISABLED');
     } finally {
       await t2.close();
+    }
+  });
+
+  it('SI-5 F2 / F3 / F5 / F6 與方案 B(incidentId 驗證、舊資料相容)', async () => {
+    // F2: Defender 定義檔去掉版本號分組
+    assert.equal(
+      normalizeFailedTitle('安全情報更新 Microsoft Defender Antivirus - KB2267602 (版本 1.463.531.0)', 'defender'),
+      '安全情報更新 Microsoft Defender Antivirus - KB2267602',
+    );
+    assert.equal(
+      normalizeFailedTitle('Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.463.642.0)', 'defender'),
+      'Security Intelligence Update for Microsoft Defender Antivirus - KB2267602',
+    );
+    assert.equal(normalizeFailedTitle('2026-11 安全性修補程式 (KB5132061)', 'os-quality'), '2026-11 安全性修補程式 (KB5132061)');
+
+    // F6: 標記時間轉 +08:00(精確到秒)
+    assert.equal(toTaipeiIso('2026-12-08T01:14:37.927Z'), '2026-12-08T09:14:37+08:00');
+    assert.equal(toTaipeiIso(null), null);
+
+    // 建立含多版本 Defender 失敗、不同 OS 產品 / 版本的測試服務
+    const snap2: SmartItEndpointSnapshot = {
+      computers: [
+        computer({ serial: 's-1', computerName: 'W11-PRO-25H2', os: 'Windows 11 Pro', osDisplayVersion: '25H2', osBuild: '26200.9974' }),
+        computer({ serial: 's-2', computerName: 'W11-ENT-25H2', os: 'Windows 11 Enterprise', osDisplayVersion: '25H2', osBuild: '26200.9974' }),
+        computer({ serial: 's-3', computerName: 'W11-PRO-24H2', os: 'Windows 11 Pro', osDisplayVersion: '24H2', osBuild: '26100.1' }),
+        computer({ serial: 's-4', computerName: 'SRV-2016', os: 'Windows Server 2016 Standard', osDisplayVersion: '', osBuild: '14393.1' }),
+      ],
+      lastHotfix: new Map([
+        ['s-1', '20261125'],
+        ['s-2', '20261125'],
+        ['s-3', '20261125'],
+        ['s-4', '20261125'],
+      ]),
+      logs: [
+        { serial: 's-1', type: 3, result: 'Failed', title: '安全情報更新 Microsoft Defender Antivirus - KB2267602 (版本 1.463.531.0)', installDate: '2026/12/05 01:00:00' },
+        { serial: 's-2', type: 3, result: 'Failed', title: '安全情報更新 Microsoft Defender Antivirus - KB2267602 (版本 1.463.642.0)', installDate: '2026/12/06 01:00:00' },
+      ],
+      people: [],
+    };
+    const src2: SmartItEndpointSource = {
+      async snapshot() {
+        return snap2;
+      },
+      async detail() {
+        return { disks: [], hotfixes: [], logs: [] };
+      },
+    };
+    const ts = Date.parse('2026-12-08T01:14:37.927Z');
+    const t4 = await createTestApp({ endpoints: { source: src2, now: () => ts, cooldownMs: 0 } });
+    try {
+      // F2: 兩台不同版本的 Defender 合併為 1 列(pcs = 2),且不影響 osFailedPcs(= 0)
+      const sum = (await t4.call({ url: '/v1/endpoint-winupdate-summary' })).json();
+      assert.equal(sum.osFailedPcs, 0);
+      assert.equal(sum.topFailed.length, 1);
+      assert.equal(sum.topFailed[0].title, '安全情報更新 Microsoft Defender Antivirus - KB2267602');
+      assert.equal(sum.topFailed[0].pcs, 2);
+      const byDef = (await t4.call({ url: `/v1/endpoints?failed=${encodeURIComponent(sum.topFailed[0].title)}` })).json();
+      assert.equal(byDef.total, 2);
+
+      // F3: 依 product + version 精準篩選該版本,以及無版本號 __none__
+      const pro25 = (await t4.call({ url: '/v1/endpoints?family=win11&product=Windows%2011%20Pro&version=25H2' })).json();
+      assert.deepEqual(pro25.items.map((x: { id: string }) => x.id), ['s-1']);
+      const all25 = (await t4.call({ url: '/v1/endpoints?version=25H2' })).json();
+      assert.equal(all25.total, 2);
+      const srv = (await t4.call({ url: '/v1/endpoints?product=Windows%20Server%202016%20Standard&version=__none__' })).json();
+      assert.deepEqual(srv.items.map((x: { id: string }) => x.id), ['s-4']);
+
+      // 方案 B: incidentId 格式驗證與正規化
+      assert.equal((await t4.call({ method: 'PUT', url: '/v1/endpoint-marks/s-1', payload: { kind: 'tracking', incidentId: 'BAD-1' } })).statusCode, 400);
+      const putOk = await t4.call({
+        method: 'PUT',
+        url: '/v1/endpoint-marks/s-1',
+        payload: { kind: 'tracking', note: '已開單追蹤', until: '2026-12-31', incidentId: 'inc-2026-0012' },
+      });
+      assert.equal(putOk.statusCode, 200, putOk.body);
+      assert.equal(putOk.json().incidentId, 'INC-2026-0012');
+
+      // 關鍵字 q 可查事件單編號
+      assert.deepEqual((await t4.call({ url: '/v1/endpoints?q=INC-2026-0012' })).json().items.map((x: { id: string }) => x.id), ['s-1']);
+
+      // F6: CSV 標記時間為 +08:00 格式
+      const csv = (await t4.call({ url: '/v1/endpoints/export?mark=marked' })).body.replace(/^\uFEFF/, '').trim().split('\r\n');
+      assert.equal(csv.length, 2);
+      assert.ok(csv[1]!.endsWith(',2026-12-08T09:14:37+08:00'), `CSV 最後一欄應為 +08:00:${csv[1]}`);
+
+      // F5: 取消標記時,異動紀錄保留被取消的標記種類、備註、有效日期與事件單編號
+      assert.equal((await t4.call({ method: 'DELETE', url: '/v1/endpoint-marks/s-1' })).statusCode, 204);
+      const hist = (await t4.call({ url: '/v1/endpoint-mark-history' })).json().items;
+      assert.equal(hist[0].action, 'clear');
+      assert.equal(hist[0].kind, 'tracking');
+      assert.equal(hist[0].note, '已開單追蹤');
+      assert.equal(hist[0].until, '2026-12-31');
+      assert.equal(hist[0].incidentId, 'INC-2026-0012');
+
+      // 向下相容:舊格式 marks.json(沒有 incidentId 欄)照常讀取
+      t4.app.store.endpoints.saveMarks({
+        version: 99,
+        marks: [{ id: 's-2', computerName: 'W11-ENT-25H2', kind: 'exception', note: '舊標記', until: null, by: 'S1', at: '2026-12-07T00:00:00Z' }],
+      });
+      const legacy = (await t4.call({ url: '/v1/endpoints?mark=marked' })).json();
+      assert.equal(legacy.total, 1);
+      assert.equal(legacy.items[0].mark.kind, 'exception');
+      assert.equal(legacy.items[0].mark.incidentId, null);
+    } finally {
+      await t4.close();
     }
   });
 });

@@ -12,7 +12,7 @@ import { toast } from '@/ui/feedback';
 export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQuery } = {}) {
   const canMark = computed(() => can(UI.winUpdateMark) && can(API.endpointMarkWrite));
 
-  const defaults: EndpointQuery = { status: '', family: '', q: '', mark: '', flag: '', failed: '', sort: 'status', page: 1, pageSize: 50, ...opts.defaults };
+  const defaults: EndpointQuery = { status: '', family: '', product: '', version: '', q: '', mark: '', flag: '', failed: '', sort: 'status', page: 1, pageSize: 50, ...opts.defaults };
   const filters = reactive<EndpointQuery>({ ...defaults });
 
   const items = ref<EndpointItem[]>([]);
@@ -92,7 +92,7 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
 
   /** 從摘要卡片 / 表格快速套用篩選 */
   function quickFilter(patch: EndpointQuery) {
-    Object.assign(filters, { status: '', family: '', mark: '', flag: '', failed: '', q: '', sort: defaults.sort }, patch, { page: 1 });
+    Object.assign(filters, { status: '', family: '', product: '', version: '', mark: '', flag: '', failed: '', q: '', sort: defaults.sort }, patch, { page: 1 });
     void loadList();
   }
 
@@ -141,7 +141,7 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
   }
 
   /** 標記;成功回 true(失敗時已顯示錯誤) */
-  async function saveMark(id: string, body: { kind: MarkKind; note?: string; until?: string | null }): Promise<boolean> {
+  async function saveMark(id: string, body: { kind: MarkKind; note?: string; until?: string | null; incidentId?: string | null }): Promise<boolean> {
     saving.value = true;
     try {
       await endpointApi.setMark(id, body);
@@ -154,6 +154,18 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
     } finally {
       saving.value = false;
     }
+  }
+
+  /** 建立或併入事件單後,將 INC 編號回寫到端點標記(沒有端點標記權限時只維持事件單,不呼叫標記 API) */
+  async function linkIncident(item: EndpointItem, incidentId: string): Promise<boolean> {
+    if (!canMark.value) return false;
+    const validUntil = item.mark && !item.mark.expired ? item.mark.until : null;
+    return saveMark(item.id, {
+      kind: item.mark?.kind ?? (item.status === 'eol' ? 'replace' : 'tracking'),
+      note: item.mark?.note ?? '',
+      until: validUntil,
+      incidentId,
+    });
   }
 
   async function clearMark(id: string): Promise<boolean> {
@@ -204,6 +216,7 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
     openDetail,
     exportCsv,
     saveMark,
+    linkIncident,
     clearMark,
   };
 }

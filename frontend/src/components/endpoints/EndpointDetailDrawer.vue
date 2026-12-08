@@ -4,11 +4,22 @@
  */
 import { computed, ref } from 'vue';
 import { describeError } from '@/api/gateway';
-import { CATEGORY_LABEL, fmtMb, fmtTime, MARK_META, STATUS_META, type EndpointDetail, type UpdateCategory } from '@/api/endpoints';
+import { buildEndpointIncidentDraft, CATEGORY_LABEL, fmtMb, fmtTime, MARK_META, STATUS_META, type EndpointDetail, type UpdateCategory } from '@/api/endpoints';
+import MarkButton from '@/components/incident/MarkButton.vue';
 
 const open = defineModel<boolean>({ default: false });
-const props = defineProps<{ detail: EndpointDetail | null; loading: boolean; error: unknown; canMark: boolean }>();
-const emit = defineEmits<{ mark: [EndpointDetail] }>();
+const props = withDefaults(
+  defineProps<{
+    detail: EndpointDetail | null;
+    loading: boolean;
+    error: unknown;
+    canMark: boolean;
+    pagePath?: '/smartit/winupdate' | '/smartit/endpoints';
+  }>(),
+  { pagePath: '/smartit/winupdate' },
+);
+const emit = defineEmits<{ mark: [EndpointDetail]; incidentLinked: [EndpointDetail, string] }>();
+const incidentDraft = computed(() => (props.detail ? buildEndpointIncidentDraft(props.detail, props.pagePath) : null));
 
 const tab = ref<'info' | 'logs' | 'hotfix' | 'history'>('info');
 const tabItems = computed(() => [
@@ -30,6 +41,13 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
 <template>
   <GDrawer v-model="open" :title="detail?.computerName ?? '電腦明細'" width="760px">
     <template #actions>
+      <MarkButton
+        v-if="detail && incidentDraft"
+        :draft="incidentDraft"
+        label="建立 / 加到事件單"
+        variant="secondary"
+        @marked="(id) => detail && emit('incidentLinked', detail, id)"
+      />
       <GButton v-if="detail && canMark" size="sm" variant="primary" icon="check-square" @click="emit('mark', detail)">標記</GButton>
     </template>
     <div v-if="loading" class="pad faint">載入中…</div>
@@ -42,6 +60,14 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
         <GBadge v-if="detail.mark" :tone="MARK_META[detail.mark.kind].tone" icon="check-square">
           {{ MARK_META[detail.mark.kind].label }}{{ detail.mark.expired ? '(已過期)' : '' }}
         </GBadge>
+        <RouterLink
+          v-if="detail.mark?.incidentId"
+          :to="{ path: '/ops/incidents', query: { id: detail.mark.incidentId } }"
+          class="inc-link mono"
+          @click="open = false"
+        >
+          {{ detail.mark.incidentId }}
+        </RouterLink>
         <span class="faint xs">{{ STATUS_META[detail.status].hint }}</span>
       </div>
       <GAlert v-if="detail.mark?.note" tone="neutral" icon="message">{{ detail.mark.note }} — {{ detail.mark.by }} · {{ fmtTime(detail.mark.at) }}{{ detail.mark.until ? ` · 有效到 ${detail.mark.until}` : '' }}</GAlert>
@@ -133,16 +159,27 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
 
       <template v-else>
         <table class="mini">
-          <thead><tr><th>時間</th><th>動作</th><th>標記</th><th>備註</th><th>人員</th></tr></thead>
+          <thead><tr><th>時間</th><th>動作</th><th>標記</th><th>事件單</th><th>備註</th><th>人員</th></tr></thead>
           <tbody>
             <tr v-for="(h, i) in detail.history" :key="i">
               <td class="mono nowrap">{{ fmtTime(h.at) }}</td>
               <td>{{ h.action === 'set' ? '標記' : '取消' }}</td>
               <td>{{ h.kind ? MARK_META[h.kind].label : '—' }}{{ h.until ? `(到 ${h.until})` : '' }}</td>
+              <td class="mono nowrap">
+                <RouterLink
+                  v-if="h.incidentId"
+                  :to="{ path: '/ops/incidents', query: { id: h.incidentId } }"
+                  class="inc-link"
+                  @click="open = false"
+                >
+                  {{ h.incidentId }}
+                </RouterLink>
+                <span v-else class="faint">—</span>
+              </td>
               <td>{{ h.note || '—' }}</td>
               <td class="nowrap">{{ h.by }}</td>
             </tr>
-            <tr v-if="!detail.history.length"><td colspan="5" class="faint">沒有紀錄</td></tr>
+            <tr v-if="!detail.history.length"><td colspan="6" class="faint">沒有紀錄</td></tr>
           </tbody>
         </table>
       </template>
@@ -214,5 +251,14 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
   margin: 4px 0 0;
   padding-left: 18px;
   color: var(--text-2);
+}
+.inc-link {
+  color: var(--c-primary);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.inc-link:hover {
+  text-decoration: underline;
 }
 </style>

@@ -19,6 +19,7 @@ import {
   daysBetween,
   DEFAULT_RULES,
   evaluate,
+  normalizeFailedTitle,
   stampToIso,
   taipeiDay,
   toDay,
@@ -37,6 +38,8 @@ export interface EndpointMark {
   note: string;
   /** 標記有效到哪天(YYYY-MM-DD);null = 不限 */
   until: string | null;
+  /** 關聯事件單編號(選填,例 INC-2026-0001;方案 B 向下相容舊資料) */
+  incidentId?: string | null;
   by: string;
   at: string;
 }
@@ -48,6 +51,8 @@ export interface MarkHistoryItem {
   kind: MarkKind | null;
   note: string;
   until: string | null;
+  /** 關聯事件單編號(選填,例 INC-2026-0001) */
+  incidentId?: string | null;
   by: string;
   at: string;
 }
@@ -121,12 +126,16 @@ export interface WinUpdateSummary {
 export interface ListQuery {
   status?: WinUpdateStatus | '';
   family?: string;
+  /** 作業系統產品名稱(OS 版本分布點選帶入,例 Windows 11 Pro;F3) */
+  product?: string;
+  /** 作業系統版本(OS 版本分布點選帶入,例 25H2;__none__ 表示沒有版本號;F3) */
+  version?: string;
   q?: string;
   /** marked = 有標記、unmarked = 沒有、或某個標記種類 */
   mark?: string;
   /** attention = 停止支援 / 即將到期 / 落後,且沒有有效標記(指標卡「需處理未標記」) */
   flag?: 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention' | '';
-  /** 近期失敗過這個更新(完整標題,失敗排行點進來;後來成功補裝的不算) */
+  /** 近期失敗過這個更新(完整標題或 Defender 合併後標題,失敗排行點進來;後來成功補裝的不算) */
   failed?: string;
   sort?: 'name' | 'status' | 'lastUpdate' | 'supportEnd' | 'agent';
   page?: number;
@@ -150,7 +159,7 @@ export interface EndpointService {
   refresh(): Promise<{ generatedAt: string; total: number }>;
   /** 啟動後預熱快取(失敗只記錄,不丟錯) */
   warm(): Promise<void>;
-  setMark(id: string, body: { kind: MarkKind; note?: string; until?: string | null }, author: string): Promise<EndpointMark>;
+  setMark(id: string, body: { kind: MarkKind; note?: string; until?: string | null; incidentId?: string | null }, author: string): Promise<EndpointMark>;
   clearMark(id: string, author: string): Promise<void>;
   history(id?: string): MarkHistoryItem[];
 }
@@ -169,6 +178,7 @@ export interface EndpointServiceDeps {
 
 const MAX_HISTORY = 2000;
 const NOTE_MAX = 200;
+const INCIDENT_ID_RE = /^INC-\d{4}-\d{4,}$/i;
 const STATUS_ORDER: Record<WinUpdateStatus, number> = { eol: 0, expiring: 1, behind: 2, unknown: 3, ok: 4 };
 const emptyStatus = (): Record<WinUpdateStatus, number> => ({ eol: 0, expiring: 0, behind: 0, ok: 0, unknown: 0 });
 
@@ -208,7 +218,9 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
 
   function markMap(today: string) {
     const m = new Map<string, EndpointMark & { expired: boolean }>();
-    for (const x of marks.readMarks<EndpointMark>().marks) m.set(x.id, { ...x, expired: x.until !== null && x.until < today });
+    for (const x of marks.readMarks<EndpointMark>().marks) {
+      m.set(x.id, { ...x, incidentId: x.incidentId ?? null, expired: x.until !== null && x.until < today });
+    }
     return m;
   }
 
@@ -323,6 +335,14 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     let out = items.filter((i) => {
       if (q.status && i.status !== q.status) return false;
       if (q.family && i.os.family !== q.family) return false;
+      if (q.product && i.os.product !== q.product) return false;
+      if (q.version) {
+        if (q.version === '__none__') {
+          if (i.os.version !== null) return false;
+        } else if (i.os.version !== q.version) {
+          return false;
+        }
+      }
       const activeMark = i.mark && !i.mark.expired;
       if (q.mark === 'marked' && !i.mark) return false;
       // 過期標記視同未標記(與摘要的 unmarkedAttention 一致)
@@ -333,9 +353,9 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (q.flag === 'inventory-stale' && !i.inventory.stale) return false;
       if (q.flag === 'esu' && !i.esuLikely) return false;
       if (q.flag === 'attention' && (activeMark || !(i.status === 'eol' || i.status === 'expiring' || i.status === 'behind'))) return false;
-      if (q.failed && !fails.get(i.id)?.some((f) => f.title === q.failed)) return false;
+      if (q.failed && !fails.get(i.id)?.some((f) => f.title === q.failed || normalizeFailedTitle(f.title, f.category) === q.failed)) return false;
       if (kw) {
-        const hay = [i.computerName, i.ip, i.user.account, i.user.employeeId, i.user.name, i.user.department, i.os.product, i.os.version, i.os.buildText, i.mark?.note]
+        const hay = [i.computerName, i.ip, i.user.account, i.user.employeeId, i.user.name, i.user.department, i.os.product, i.os.version, i.os.buildText, i.mark?.note, i.mark?.incidentId]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -396,16 +416,17 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       })
       .sort((a, b) => b.count - a.count);
 
-    // 近期失敗的更新排行(依台數;同一台同一標題算一次;後來成功補裝的不算)
+    // 近期失敗的更新排行(依台數;同一台同一標題算一次;Defender 定義檔去掉版本號合併;後來成功補裝的不算;F2)
     const live = new Set(items.map((i) => i.id));
     const fail = new Map<string, { title: string; category: UpdateCategory; pcs: Set<string> }>();
     const failedPcsByCat = new Map<UpdateCategory, Set<string>>();
     for (const [serial, list] of s.fails) {
       if (!live.has(serial)) continue;
       for (const { title, category } of list) {
-        const f = fail.get(title) ?? { title, category, pcs: new Set<string>() };
+        const groupTitle = normalizeFailedTitle(title, category);
+        const f = fail.get(groupTitle) ?? { title: groupTitle, category, pcs: new Set<string>() };
         f.pcs.add(serial);
-        fail.set(title, f);
+        fail.set(groupTitle, f);
         const set = failedPcsByCat.get(category) ?? new Set<string>();
         set.add(serial);
         failedPcsByCat.set(category, set);
@@ -487,7 +508,11 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         disks: d.disks,
         hotfixes: d.hotfixes,
         logs: d.logs.map((l) => ({ type: l.type, category: categorize(l.type, l.title), result: l.result, title: l.title, installDate: l.installDate })),
-        history: marks.readHistory<MarkHistoryItem>().filter((h) => h.id === id).slice(0, 50),
+        history: marks
+          .readHistory<MarkHistoryItem>()
+          .filter((h) => h.id === id)
+          .slice(0, 50)
+          .map((h) => ({ ...h, incidentId: h.incidentId ?? null })),
       };
     },
 
@@ -515,11 +540,17 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       const until = body.until ? String(body.until) : null;
       if (until !== null && toDay(until) !== until) throw new AppError(400, 'VALIDATION_FAILED', '有效日期格式要是 YYYY-MM-DD(且是存在的日期)');
       if (until !== null && until < taipeiDay(now())) throw new AppError(400, 'VALIDATION_FAILED', '有效日期不能早於今天');
+      const rawInc = typeof body.incidentId === 'string' ? body.incidentId.trim() : '';
+      let incidentId: string | null = null;
+      if (rawInc) {
+        if (!INCIDENT_ID_RE.test(rawInc)) throw new AppError(400, 'VALIDATION_FAILED', '事件單編號格式不正確(例 INC-2026-0001)');
+        incidentId = rawInc.toUpperCase();
+      }
       const note = String(body.note ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, NOTE_MAX);
-      const mark: EndpointMark = { id, computerName: item.computerName, kind: body.kind, note, until, by: author, at: new Date(now()).toISOString() };
+      const mark: EndpointMark = { id, computerName: item.computerName, kind: body.kind, note, until, incidentId, by: author, at: new Date(now()).toISOString() };
       const file = marks.readMarks<EndpointMark>();
       marks.saveMarks({ version: file.version + 1, marks: [...file.marks.filter((m) => m.id !== id), mark] });
-      appendHistory({ id, computerName: item.computerName, action: 'set', kind: mark.kind, note, until, by: author, at: mark.at });
+      appendHistory({ id, computerName: item.computerName, action: 'set', kind: mark.kind, note, until, incidentId, by: author, at: mark.at });
       return mark;
     },
 
@@ -528,12 +559,25 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       const old = file.marks.find((m) => m.id === id);
       if (!old) return; // DELETE 冪等
       marks.saveMarks({ version: file.version + 1, marks: file.marks.filter((m) => m.id !== id) });
-      appendHistory({ id, computerName: old.computerName, action: 'clear', kind: null, note: '', until: null, by: author, at: new Date(now()).toISOString() });
+      // F5:取消列保留被取消的標記種類、備註、有效日期與關聯事件單,方便稽核追蹤
+      appendHistory({
+        id,
+        computerName: old.computerName,
+        action: 'clear',
+        kind: old.kind,
+        note: old.note,
+        until: old.until,
+        incidentId: old.incidentId ?? null,
+        by: author,
+        at: new Date(now()).toISOString(),
+      });
     },
 
     history(id) {
       const list = marks.readHistory<MarkHistoryItem>();
-      return (id ? list.filter((h) => h.id === id) : list).slice(0, 200);
+      return (id ? list.filter((h) => h.id === id) : list)
+        .slice(0, 200)
+        .map((h) => ({ ...h, incidentId: h.incidentId ?? null }));
     },
   };
 }

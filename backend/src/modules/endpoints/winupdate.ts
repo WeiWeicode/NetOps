@@ -82,6 +82,30 @@ export function taipeiDay(ms: number): string {
   return new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
 }
 
+/** ISO 時間字串或毫秒 → 台灣時間 ISO 8601(+08:00,精確到秒,與 Agent / 盤點時間一致;F6) */
+export function toTaipeiIso(v: string | number | null | undefined): string | null {
+  if (v === null || v === undefined || v === '') return null;
+  const ms = typeof v === 'number' ? v : Date.parse(v);
+  if (!Number.isFinite(ms)) return null;
+  return `${new Date(ms + 8 * 3600_000).toISOString().slice(0, 19)}+08:00`;
+}
+
+/**
+ * 失敗更新排行分組標題(F2):
+ *   - Defender 定義檔去掉版本號(例「(版本 1.463.531.0)」「(Version 1.463.531.0)」「(Definition 1.295.100.0)」)合併為一列
+ *   - 其他分類維持原標題;不影響指標卡 osFailedPcs 口徑
+ */
+export function normalizeFailedTitle(title: string, category: UpdateCategory): string {
+  const trimmed = title.trim();
+  if (category !== 'defender') return trimmed;
+  const stripped = trimmed
+    .replace(/\s*[（(]\s*(?:版本|Version|Definition|Build)\s*[\d.]+\s*[)）]/gi, '')
+    .replace(/\s+v?\d+\.\d+\.\d+(?:\.\d+)?$/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return stripped || trimmed;
+}
+
 export interface WinUpdateFacts {
   /** hotfix 清單中 Microsoft Windows 最近一筆安裝日(YYYYMMDD 或其他格式) */
   lastHotfixDay: string | null;

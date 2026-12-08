@@ -17,15 +17,27 @@ const ep = useEndpoints({ defaults: { sort: 'name' } });
 
 const markOpen = ref(false);
 const markTarget = ref<EndpointItem | null>(null);
-function openMark(item: EndpointItem) {
+const prefillIncidentId = ref<string | null>(null);
+function openMark(item: EndpointItem, incidentId: string | null = null) {
   markTarget.value = item;
+  prefillIncidentId.value = incidentId;
   markOpen.value = true;
 }
+async function onIncidentLinked(item: EndpointItem, incidentId: string) {
+  const res = await ep.linkIncident(item, incidentId);
+  if (res === 'open-modal') openMark(item, incidentId);
+}
 async function onSave(v: { id: string; kind: MarkKind; note: string; until: string | null; incidentId: string | null }) {
-  if (await ep.saveMark(v.id, v)) markOpen.value = false;
+  if (await ep.saveMark(v.id, v)) {
+    markOpen.value = false;
+    prefillIncidentId.value = null;
+  }
 }
 async function onClear(id: string) {
-  if (await ep.clearMark(id)) markOpen.value = false;
+  if (await ep.clearMark(id)) {
+    markOpen.value = false;
+    prefillIncidentId.value = null;
+  }
 }
 
 const familyOptions = [{ value: '', label: '全部 OS' }, ...(Object.keys(FAMILY_LABEL) as OsFamily[]).map((k) => ({ value: k, label: FAMILY_LABEL[k] }))];
@@ -119,9 +131,11 @@ onMounted(() => {
                 </template>
                 <span v-else class="faint">—</span>
               </td>
-              <td class="nowrap row-actions" @click.stop>
-                <GButton v-if="ep.canMark.value" size="sm" variant="ghost" icon="check-square" @click="openMark(i)">標記</GButton>
-                <MarkButton :draft="buildEndpointIncidentDraft(i, '/smartit/endpoints')" label="事件單" @marked="(id) => ep.linkIncident(i, id)" />
+              <td class="nowrap" @click.stop>
+                <div class="row-actions">
+                  <GButton v-if="ep.canMark.value" size="sm" variant="ghost" icon="check-square" @click="openMark(i)">標記</GButton>
+                  <MarkButton :draft="buildEndpointIncidentDraft(i, '/smartit/endpoints')" label="事件單" @marked="(id) => onIncidentLinked(i, id)" />
+                </div>
               </td>
             </tr>
             <tr v-if="!ep.loading.value && !ep.items.value.length"><td colspan="11"><GEmpty compact title="沒有符合條件的電腦" /></td></tr>
@@ -146,9 +160,17 @@ onMounted(() => {
       :can-mark="ep.canMark.value"
       page-path="/smartit/endpoints"
       @mark="openMark"
-      @incident-linked="(d, id) => ep.linkIncident(d, id)"
+      @incident-linked="onIncidentLinked"
     />
-    <EndpointMarkModal v-model:open="markOpen" :item="markTarget" :saving="ep.saving.value" page-path="/smartit/endpoints" @save="onSave" @clear="onClear" />
+    <EndpointMarkModal
+      v-model:open="markOpen"
+      :item="markTarget"
+      :saving="ep.saving.value"
+      :prefill-incident-id="prefillIncidentId"
+      page-path="/smartit/endpoints"
+      @save="onSave"
+      @clear="onClear"
+    />
   </div>
 </template>
 
@@ -225,7 +247,7 @@ onMounted(() => {
   text-decoration: underline;
 }
 .row-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
 }

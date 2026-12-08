@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndpointDetail, EndpointItem, WinUpdateSummary } from '@/api/endpoints';
 import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
 import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
+import Endpoints from '@/pages/smartit/Endpoints.vue';
 import WinUpdate from '@/pages/smartit/WinUpdate.vue';
 import ui from '@/ui';
 
@@ -262,12 +263,38 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     expect(wNoInc.findAll('button').some((b) => b.text().trim() === '事件單')).toBe(false);
   });
 
-  it('方案 B:從清單列開 MarkDialog 建立新事件單與併入既有事件單(serial lookupKey)皆自動回寫標記', async () => {
-    // 1. 無既有未結案單 → 建立新單
+  it('方案 B / M1:有有效標記時直接回寫 incidentId(種類 / 備註 / 有效日不變);無標記與過期標記不自動寫入,改開標記對話框預填 INC', async () => {
+    // 1. 有有效標記(notified / 已通知 / 2026-12-31) → 建立新單後直接回寫 incidentId,維持原標記欄位
+    epMocks.list.mockResolvedValueOnce({
+      items: [
+        sampleItem({
+          mark: {
+            id: 'ser-001',
+            computerName: 'IT-PC01',
+            kind: 'notified',
+            note: '已通知使用者',
+            until: '2026-12-31',
+            incidentId: null,
+            by: 'S112009 王網管',
+            at: '2026-12-08T01:00:00Z',
+            expired: false,
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      generatedAt: '2026-12-08T01:00:00Z',
+      lastError: null,
+    });
     const w = mount(WinUpdate, {
       global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
     });
     await flushPromises();
+
+    // L2: 確認 row-actions 在 td 內層 div,不在 td 上
+    expect(w.find('td.row-actions').exists()).toBe(false);
+    expect(w.find('td > div.row-actions').exists()).toBe(true);
 
     const evBtn = w.findAll('button').find((b) => b.text().trim() === '事件單');
     expect(evBtn).toBeTruthy();
@@ -285,9 +312,15 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     expect(createdPayload.evidence[0]!.source).toBe('endpoint');
     expect(createdPayload.evidence[0]!.data.serial).toBe('ser-001');
     expect(createdPayload.evidence[0]!.data.computerName).toBe('IT-PC01');
-    expect(epMocks.setMark).toHaveBeenCalledWith('ser-001', expect.objectContaining({ incidentId: 'INC-2026-0099' }));
+    expect(epMocks.setMark).toHaveBeenCalledTimes(1);
+    expect(epMocks.setMark).toHaveBeenCalledWith('ser-001', {
+      kind: 'notified',
+      note: '已通知使用者',
+      until: '2026-12-31',
+      incidentId: 'INC-2026-0099',
+    });
 
-    // 2. 已有未結案單 → 併入既有事件單
+    // 2. 沒有標記 + 併入既有事件單 → 不呼叫 setMark,改開標記對話框預填 INC-2026-0015,按儲存後才寫入
     vi.clearAllMocks();
     incMocks.openByKey.mockResolvedValue({
       items: [
@@ -315,7 +348,7 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     });
     incMocks.addEvidence.mockResolvedValue({ evidence: { id: 2 }, incident: { id: 'INC-2026-0015' } });
     epMocks.summary.mockResolvedValue(sampleSummary());
-    epMocks.list.mockResolvedValue({ items: [sampleItem()], total: 1, page: 1, pageSize: 50, generatedAt: '2026-12-08T01:00:00Z', lastError: null });
+    epMocks.list.mockResolvedValue({ items: [sampleItem({ mark: null })], total: 1, page: 1, pageSize: 50, generatedAt: '2026-12-08T01:00:00Z', lastError: null });
     epMocks.setMark.mockResolvedValue({ id: 'ser-001', computerName: 'IT-PC01', kind: 'tracking', note: '', until: null, incidentId: 'INC-2026-0015', by: 'S1', at: '2026-12-08T01:00:00Z' });
 
     const w2 = mount(WinUpdate, {
@@ -332,7 +365,113 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     await flushPromises();
 
     expect(incMocks.addEvidence).toHaveBeenCalledWith('INC-2026-0015', expect.objectContaining({ source: 'endpoint' }));
-    expect(epMocks.setMark).toHaveBeenCalledWith('ser-001', expect.objectContaining({ incidentId: 'INC-2026-0015' }));
+    // M1 方案 b: 尚未按儲存前絕不呼叫 setMark,且已開啟標記對話框並預填 INC-2026-0015
+    expect(epMocks.setMark).not.toHaveBeenCalled();
+    expect(w2.text()).toContain('標記電腦');
+    expect(w2.text()).toContain('INC-2026-0015');
+
+    const saveBtn2 = w2.findAll('button').find((b) => b.text().trim() === '儲存');
+    expect(saveBtn2).toBeTruthy();
+    await saveBtn2!.trigger('click');
+    await flushPromises();
+    expect(epMocks.setMark).toHaveBeenCalledWith('ser-001', expect.objectContaining({ kind: 'tracking', incidentId: 'INC-2026-0015' }));
+
+    // 3. 標記已過期(expired: true) → 同沒有標記:不呼叫 setMark,改開標記對話框預填 INC 並清空已過期日期
+    vi.clearAllMocks();
+    incMocks.openByKey.mockResolvedValue({ items: [] });
+    incMocks.create.mockResolvedValue({ id: 'INC-2026-0077' });
+    epMocks.list.mockResolvedValue({
+      items: [
+        sampleItem({
+          mark: {
+            id: 'ser-001',
+            computerName: 'IT-PC01',
+            kind: 'exception',
+            note: '舊例外已過期',
+            until: '2026-11-01',
+            incidentId: null,
+            by: 'S112009 王網管',
+            at: '2026-10-01T01:00:00Z',
+            expired: true,
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      generatedAt: '2026-12-08T01:00:00Z',
+      lastError: null,
+    });
+    const w3 = mount(Endpoints, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(w3.find('td.row-actions').exists()).toBe(false);
+    expect(w3.find('td > div.row-actions').exists()).toBe(true);
+
+    const evBtn3 = w3.findAll('button').find((b) => b.text().trim() === '事件單');
+    await evBtn3!.trigger('click');
+    await flushPromises();
+    const createBtn3 = w3.findAll('button').find((b) => b.text().includes('建立事件單'));
+    await createBtn3!.trigger('click');
+    await flushPromises();
+
+    expect(epMocks.setMark).not.toHaveBeenCalled();
+    expect(w3.text()).toContain('標記電腦');
+    expect(w3.text()).toContain('INC-2026-0077');
+    const dateInput3 = w3.find('input[type="date"]');
+    expect((dateInput3.element as HTMLInputElement).value).toBe('');
+  });
+
+  it('L1:在標記對話框內建立事件單後按取消,提示尚未連到標記並可選擇直接儲存或放棄關閉', async () => {
+    const w = mount(EndpointMarkModal, {
+      props: { open: true, item: sampleItem({ mark: null }), saving: false },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+
+    // 在對話框內按「建立 / 加到事件單」並建單
+    const incBtn = w.findAll('button').find((b) => b.text().includes('建立 / 加到事件單'));
+    expect(incBtn).toBeTruthy();
+    await incBtn!.trigger('click');
+    await flushPromises();
+    const createBtn = w.findAll('button').find((b) => b.text().includes('建立事件單'));
+    await createBtn!.trigger('click');
+    await flushPromises();
+
+    expect(w.text()).toContain('INC-2026-0099');
+    expect(w.text()).toContain('尚未連到標記');
+
+    // 按「取消」→ 提示是否儲存;使用者選「確認(儲存)」→ 觸發 save 帶 INC-2026-0099
+    confirmMock.mockResolvedValueOnce(true);
+    const cancelBtn = w.findAll('button').find((b) => b.text().trim() === '取消');
+    expect(cancelBtn).toBeTruthy();
+    await cancelBtn!.trigger('click');
+    await flushPromises();
+
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({ message: expect.stringContaining('已建立但尚未連到標記') }),
+    );
+    expect(w.emitted('save')?.[0]).toEqual([
+      expect.objectContaining({ id: 'ser-001', incidentId: 'INC-2026-0099' }),
+    ]);
+
+    // 另一情境:預填事件單後按「取消」且選「不儲存」→ 不送 save 並關閉對話框
+    vi.clearAllMocks();
+    const w2 = mount(EndpointMarkModal, {
+      props: { open: true, item: sampleItem({ mark: null }), saving: false, prefillIncidentId: 'INC-2026-0088' },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    confirmMock.mockResolvedValueOnce(false);
+    const cancelBtn2 = w2.findAll('button').find((b) => b.text().trim() === '取消');
+    await cancelBtn2!.trigger('click');
+    await flushPromises();
+
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(w2.emitted('save')).toBeUndefined();
+    expect(w2.emitted('update:open')?.[0]).toEqual([false]);
   });
 
   it('F4 / F5:EndpointMarkModal 日期欄設 min=今天,取消標記需經確認', async () => {

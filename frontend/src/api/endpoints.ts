@@ -3,7 +3,7 @@
  * 讀取 netops.endpoint.read,標記 netops.endpoint-mark.write(畫面節點只給網管;內容含姓名、部門)。
  */
 import { download, http, type Query } from './gateway';
-import type { MarkEvidenceDraft } from '@/components/incident/MarkDialog.vue';
+import type { MarkEvidenceDraft } from './incident';
 
 export type WinUpdateStatus = 'eol' | 'expiring' | 'behind' | 'ok' | 'unknown';
 export type OsFamily = 'win11' | 'win10' | 'win10-ltsc' | 'server' | 'legacy' | 'unknown';

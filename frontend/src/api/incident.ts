@@ -158,6 +158,21 @@ export interface CreateIncidentPayload {
   note?: string | null;
 }
 
+/** 各頁共用「標記為事件單」按鈕與對話框的證據草稿(IR-4 / MR !246 L3) */
+export interface MarkEvidenceDraft {
+  source: 'pa' | 'ad' | 'endpoint';
+  kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat' | 'endpoint' | 'winupdate';
+  summary: string;
+  data: Record<string, unknown>;
+  eventFrom?: string | null;
+  eventTo?: string | null;
+  link?: string | null;
+  defaultTitle?: string;
+  defaultSeverity?: IncidentSeverity;
+  defaultCategory?: IncidentCategory;
+  lookupKey?: { type: IncidentKeyType; value: string } | null;
+}
+
 export interface UpdateIncidentPayload {
   version: string;
   title?: string;

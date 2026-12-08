@@ -16,24 +16,12 @@ import {
   SOURCE_LABELS,
   STATUS_META,
   type IncidentCategory,
-  type IncidentKeyType,
   type IncidentRecord,
   type IncidentSeverity,
+  type MarkEvidenceDraft,
 } from '@/api/incident';
 
-export interface MarkEvidenceDraft {
-  source: 'pa' | 'ad' | 'endpoint';
-  kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat' | 'endpoint' | 'winupdate';
-  summary: string;
-  data: Record<string, unknown>;
-  eventFrom?: string | null;
-  eventTo?: string | null;
-  link?: string | null;
-  defaultTitle?: string;
-  defaultSeverity?: IncidentSeverity;
-  defaultCategory?: IncidentCategory;
-  lookupKey?: { type: IncidentKeyType; value: string } | null;
-}
+export type { MarkEvidenceDraft };
 
 const props = defineProps<{
   open: boolean;

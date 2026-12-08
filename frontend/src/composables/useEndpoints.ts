@@ -156,16 +156,22 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
     }
   }
 
-  /** 建立或併入事件單後,將 INC 編號回寫到端點標記(沒有端點標記權限時只維持事件單,不呼叫標記 API) */
-  async function linkIncident(item: EndpointItem, incidentId: string): Promise<boolean> {
-    if (!canMark.value) return false;
-    const validUntil = item.mark && !item.mark.expired ? item.mark.until : null;
-    return saveMark(item.id, {
-      kind: item.mark?.kind ?? (item.status === 'eol' ? 'replace' : 'tracking'),
-      note: item.mark?.note ?? '',
-      until: validUntil,
+  /**
+   * 建立或併入事件單後的標記連動(MR !246 M1 方案 b):
+   *   - 沒有端點標記權限:不呼叫標記 API,回傳 'noop'
+   *   - 已有有效標記(有標記且未過期):只回寫 incidentId,標記種類 / 備註 / 有效日期都維持原值,回傳 'linked'
+   *   - 沒有標記或標記已過期:不呼叫標記 API、不自動建立或改動標記,回傳 'open-modal' 由畫面開標記對話框並預填 INC 編號
+   */
+  async function linkIncident(item: EndpointItem, incidentId: string): Promise<'linked' | 'open-modal' | 'noop'> {
+    if (!canMark.value) return 'noop';
+    if (!item.mark || item.mark.expired) return 'open-modal';
+    const ok = await saveMark(item.id, {
+      kind: item.mark.kind,
+      note: item.mark.note,
+      until: item.mark.until,
       incidentId,
     });
+    return ok ? 'linked' : 'noop';
   }
 
   async function clearMark(id: string): Promise<boolean> {

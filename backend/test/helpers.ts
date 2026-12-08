@@ -64,6 +64,8 @@ export async function createTestApp({
   ad?: NonNullable<Parameters<typeof buildApp>[1]>['ad'];
   /** AV-1:SmartIT 比對的假資料來源 */
   smartit?: NonNullable<Parameters<typeof buildApp>[1]>['smartit'];
+  /** SI-1:端點電腦 / Windows 更新的假資料來源 */
+  endpoints?: NonNullable<Parameters<typeof buildApp>[1]>['endpoints'];
 } = {}): Promise<TestApp> {
   const { publicKey, privateKey } = await generateKeyPair('ES256');
   const jwk = { ...(await exportJWK(publicKey)), kid: 'test', alg: 'ES256', use: 'sig' };

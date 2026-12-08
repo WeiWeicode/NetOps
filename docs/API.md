@@ -879,6 +879,7 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 404 | `NETOPS_AD_NO_DATA` | AI 解析的帳號在期間內沒有登入失敗或鎖定(§10.5) |
 | 503 / 429 | `NETOPS_SMARTIT_DISABLED` / `NETOPS_SMARTIT_TOO_SOON` | SmartIT 比對未設定 / 剛比對完(§11) |
 | 404 / 409 | `NETOPS_SMARTIT_PENDING_NOT_FOUND` / `NETOPS_SMARTIT_STALE` | 沒有待確認結果 / 比對後對照表被改過(§11) |
+| 424 / 404 / 429 / 403 | `NETOPS_SMARTIT_UNAVAILABLE` / `NETOPS_ENDPOINT_NOT_FOUND` / `NETOPS_ENDPOINT_TOO_SOON` / `NETOPS_ENDPOINT_AUTHOR_UNKNOWN` | SmartIT 連不上 / 找不到這台電腦 / 剛重新讀取過 / 無法識別標記人(§17) |
 | 404 | `NETOPS_JOB_NOT_FOUND` | 工作不存在、不是本人的、已逾期或服務重新啟動後失效 |
 | 404 | `NETOPS_PA_NO_DATA` | 期間內沒有已分析的 PA log 檔 |
 | 404 | `NETOPS_KB_NOTE_NOT_FOUND` | 找不到筆記 |
@@ -1419,3 +1420,20 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 - **回補參數**:`POST .../rollups/backfill` body 為 `{ from?, to?, days?, force?, sources? }`。`from` / `to` 為 `YYYY-MM-DD`(`to` 最晚為昨天);沒給時用 `days`(預設 30,最多 90)。`force: true` 連已 `ok` 的日子一併重算(預設跳過);`sources` 為 `["pa"]`、`["ad"]` 或兩者(預設全部)。範圍會依各來源資料保留期縮短,不寫 0。要帶 `X-CSRF-Token`。
 - **報告缺漏欄位**:報告 `content.meta` 的 `missingDays` / `prevMissingDays` 為 PA 或 AD 任一缺每日統計(狀態非 `ok`)的日子;`missingBySource` / `prevMissingBySource` 為 `{ pa: string[], ad: string[] }`,各來源缺漏的日子(舊版已發布報告沒有這兩個欄位)。缺漏日不計為 0。
 - **錯誤代碼**:400 `NETOPS_REPORT_PERIOD_INVALID`、`VALIDATION_FAILED`;403 `NETOPS_JOB_OWNER_UNKNOWN`、`NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_REPORT_NOT_FOUND`;409 `NETOPS_REPORT_PUBLISHED`、`NETOPS_REPORT_VERSION_CONFLICT`、`NETOPS_AI_DISABLED`;424 `NETOPS_DB_UNAVAILABLE`。
+
+## 17. SmartIT 端點資訊 — SI-1 ~ SI-3(SMARTIT-PLAN)
+
+資料來源 SmartIT(唯讀,`SMARTIT_DB_*` 同 §11);netops-api 記憶體快取 15 分鐘。全部 `x-audit-level: meta`(含使用者帳號、姓名、部門)。SmartIT 未設定回 503 `NETOPS_SMARTIT_DISABLED`,連不上回 424 `NETOPS_SMARTIT_UNAVAILABLE`。判斷規則見 `docs/SMARTIT-PLAN.md` §5.1。
+
+| 方法 | 路徑(對外 `/api/netops`) | 權限 | 說明 |
+| --- | --- | --- | --- |
+| GET | `/endpoint-winupdate-summary` | `netops.endpoint.read` | `{ generatedAt, today, rules, total, byStatus{eol,expiring,behind,ok,unknown}, osFailedPcs, failedPcsByCategory, agentStale, inventoryStale, esuLikely, marked, unmarkedAttention, osRows[], topFailed[] }` |
+| GET | `/endpoints` | `netops.endpoint.read` | 分頁 `{ items, total, page, pageSize, generatedAt }`;條件 `status`、`family`(win11 / win10 / win10-ltsc / server / legacy / unknown)、`q`、`mark`(marked / unmarked / 標記種類)、`flag`(failed / agent-stale / inventory-stale / esu)、`sort`(status 預設 / name / lastUpdate / supportEnd / agent)、`page`、`pageSize` ≤ 100 |
+| GET | `/endpoints/export` | `netops.endpoint.read` | 同清單條件(不分頁)匯出 CSV(UTF-8 BOM) |
+| GET | `/endpoints/{id}` | `netops.endpoint.read` | 清單欄位 + `disks`、`hotfixes`(500)、`logs`(500,含 `category`)、`history`(50);404 `NETOPS_ENDPOINT_NOT_FOUND` |
+| POST | `/endpoint-refreshes` | `netops.endpoint.read` | 立即重讀 SmartIT,回 `{ generatedAt, total }`;60 秒內回 429 `NETOPS_ENDPOINT_TOO_SOON`(`details.retryAfter`) |
+| GET | `/endpoint-mark-history` | `netops.endpoint.read` | 最近 200 筆標記異動 `{ items[{ id, computerName, action, kind, note, until, by, at }] }` |
+| PUT | `/endpoint-marks/{id}` | `netops.endpoint-mark.write` | body `{ kind, note?, until? }`;`kind`:exception / tracking / notified / replace / done;冪等(以最後一次為準) |
+| DELETE | `/endpoint-marks/{id}` | `netops.endpoint-mark.write` | 取消標記,沒有標記也回 204 |
+
+清單每台:`{ id, computerName, ip, mac, domain, user{ account, employeeId, name, department }, os{ family, product, version, build, revision, supportEnd, estimated, esuEnd, buildText }, status, lastOsUpdate, daysSinceUpdate, daysToEnd, osFailed, failedTitles, esuLikely, agent{ online, lastCheckAt, stale, version, policy }, inventory{ auditAt, stale, firstSeenAt }, hardware{ cpu, cores, memoryMb, diskMb, diskFreeMb, manufacturer, model, serialNumber }, lastBootAt, mark{ kind, note, until, by, at, expired } | null }`。

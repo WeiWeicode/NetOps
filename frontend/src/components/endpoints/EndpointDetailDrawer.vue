@@ -1,0 +1,218 @@
+<script setup lang="ts">
+/**
+ * 單台電腦明細抽屜(SI-4):基本資訊、硬體與磁碟、Windows 更新狀態、近期失敗、安裝紀錄、已安裝更新、標記與異動紀錄。
+ */
+import { computed, ref } from 'vue';
+import { describeError } from '@/api/gateway';
+import { CATEGORY_LABEL, fmtMb, fmtTime, MARK_META, STATUS_META, type EndpointDetail, type UpdateCategory } from '@/api/endpoints';
+
+const open = defineModel<boolean>({ default: false });
+const props = defineProps<{ detail: EndpointDetail | null; loading: boolean; error: unknown; canMark: boolean }>();
+const emit = defineEmits<{ mark: [EndpointDetail] }>();
+
+const tab = ref<'info' | 'logs' | 'hotfix' | 'history'>('info');
+const tabItems = computed(() => [
+  { label: '基本資訊', value: 'info', icon: 'monitor' },
+  { label: '安裝紀錄', value: 'logs', icon: 'history', count: props.detail?.logs.length },
+  { label: '已安裝更新', value: 'hotfix', icon: 'package', count: props.detail?.hotfixes.length },
+  { label: '標記紀錄', value: 'history', icon: 'check-square', count: props.detail?.history.length },
+]);
+
+const logCat = ref<'os' | 'all'>('os');
+const logs = computed(() => (props.detail?.logs ?? []).filter((l) => logCat.value === 'all' || l.category === 'os-quality' || l.category === 'os-feature'));
+const RESULT_TONE: Record<string, string> = { Succeeded: 'success', Failed: 'danger', Aborted: 'warning', InProgress: 'info' };
+const RESULT_LABEL: Record<string, string> = { Succeeded: '成功', Failed: '失敗', Aborted: '中止', InProgress: '進行中' };
+const catLabel = (c: UpdateCategory) => CATEGORY_LABEL[c] ?? c;
+const fmtDay = (v: string | null) => (v && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}` : (v ?? '—'));
+const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.totalMb && d.freeMb !== null ? Math.round(((d.totalMb - d.freeMb) / d.totalMb) * 100) : null);
+</script>
+
+<template>
+  <GDrawer v-model="open" :title="detail?.computerName ?? '電腦明細'" width="760px">
+    <template #actions>
+      <GButton v-if="detail && canMark" size="sm" variant="primary" icon="check-square" @click="emit('mark', detail)">標記</GButton>
+    </template>
+    <div v-if="loading" class="pad faint">載入中…</div>
+    <GAlert v-else-if="error" tone="danger">{{ describeError(error) }}</GAlert>
+    <div v-else-if="detail" class="stack">
+      <div class="head">
+        <GBadge :tone="STATUS_META[detail.status].tone">{{ STATUS_META[detail.status].label }}</GBadge>
+        <GBadge v-if="detail.esuLikely" tone="info">可能已購 ESU</GBadge>
+        <GBadge v-if="detail.agent.stale" tone="warning">Agent 逾期未回報</GBadge>
+        <GBadge v-if="detail.mark" :tone="MARK_META[detail.mark.kind].tone" icon="check-square">
+          {{ MARK_META[detail.mark.kind].label }}{{ detail.mark.expired ? '(已過期)' : '' }}
+        </GBadge>
+        <span class="faint xs">{{ STATUS_META[detail.status].hint }}</span>
+      </div>
+      <GAlert v-if="detail.mark?.note" tone="neutral" icon="message">{{ detail.mark.note }} — {{ detail.mark.by }} · {{ fmtTime(detail.mark.at) }}{{ detail.mark.until ? ` · 有效到 ${detail.mark.until}` : '' }}</GAlert>
+
+      <GTabs v-model="tab" :items="tabItems" />
+
+      <template v-if="tab === 'info'">
+        <dl class="kv">
+          <dt>使用者</dt>
+          <dd>{{ detail.user.name ? `${detail.user.name}(${detail.user.employeeId})` : (detail.user.account ?? '—') }} <span v-if="detail.user.department" class="faint">· {{ detail.user.department }}</span></dd>
+          <dt>IP / MAC</dt>
+          <dd class="mono">{{ detail.ip ?? '—' }} / {{ detail.mac ?? '—' }}</dd>
+          <dt>網域</dt>
+          <dd>{{ detail.domain ?? '—' }}</dd>
+          <dt>作業系統</dt>
+          <dd>{{ detail.os.product }} {{ detail.os.version ?? '' }} <span class="mono faint">({{ detail.os.buildText ?? '—' }})</span></dd>
+          <dt>支援期限</dt>
+          <dd>
+            {{ detail.os.supportEnd ?? '—' }}<span v-if="detail.os.estimated" class="faint">(推估)</span>
+            <span v-if="detail.daysToEnd !== null" class="faint"> · {{ detail.daysToEnd < 0 ? `已過期 ${-detail.daysToEnd} 天` : `剩 ${detail.daysToEnd} 天` }}</span>
+            <span v-if="detail.os.esuEnd" class="faint"> · ESU 可延到 {{ detail.os.esuEnd }}</span>
+          </dd>
+          <dt>最後 OS 更新</dt>
+          <dd>{{ detail.lastOsUpdate ?? '沒有紀錄' }}<span v-if="detail.daysSinceUpdate !== null" class="faint">({{ detail.daysSinceUpdate }} 天前)</span></dd>
+          <dt>近期 OS 更新失敗</dt>
+          <dd>
+            <template v-if="detail.osFailed">{{ detail.osFailed }} 次<ul class="fail"><li v-for="t in detail.failedTitles" :key="t">{{ t }}</li></ul></template>
+            <template v-else>無</template>
+          </dd>
+          <dt>Agent</dt>
+          <dd>{{ detail.agent.online === null ? '—' : detail.agent.online ? '線上' : '離線' }} · 最後回報 {{ fmtTime(detail.agent.lastCheckAt) }} · 版本 {{ detail.agent.version ?? '—' }}</dd>
+          <dt>政策</dt>
+          <dd>{{ detail.agent.policy ?? '—' }}</dd>
+          <dt>完整盤點</dt>
+          <dd>{{ fmtTime(detail.inventory.auditAt) }}<span v-if="detail.inventory.stale" class="warn">(逾 30 天,組建可能比實際舊)</span> · 首次納管 {{ fmtTime(detail.inventory.firstSeenAt) }}</dd>
+          <dt>最後開機</dt>
+          <dd>{{ fmtTime(detail.lastBootAt) }}</dd>
+          <dt>硬體</dt>
+          <dd>{{ detail.hardware.manufacturer ?? '' }} {{ detail.hardware.model ?? '' }} <span class="mono faint">SN {{ detail.hardware.serialNumber ?? '—' }}</span></dd>
+          <dt>CPU / 記憶體</dt>
+          <dd>{{ detail.hardware.cpu ?? '—' }}({{ detail.hardware.cores ?? '?' }} 核)· {{ fmtMb(detail.hardware.memoryMb) }}</dd>
+        </dl>
+        <h4 class="sub">磁碟</h4>
+        <table class="mini">
+          <thead><tr><th>磁碟機</th><th>類型</th><th>檔案系統</th><th class="r">總量</th><th class="r">剩餘</th><th class="r">使用率</th></tr></thead>
+          <tbody>
+            <tr v-for="d in detail.disks" :key="d.drive">
+              <td class="mono">{{ d.drive }}<GBadge v-if="d.system" tone="neutral" class="ml">系統</GBadge></td>
+              <td>{{ d.type ?? '—' }}</td>
+              <td>{{ d.fileSystem ?? '—' }}</td>
+              <td class="r">{{ fmtMb(d.totalMb) }}</td>
+              <td class="r">{{ fmtMb(d.freeMb) }}</td>
+              <td class="r" :class="{ warn: (diskPct(d) ?? 0) >= 90 }">{{ diskPct(d) === null ? '—' : `${diskPct(d)}%` }}</td>
+            </tr>
+            <tr v-if="!detail.disks.length"><td colspan="6" class="faint">沒有資料</td></tr>
+          </tbody>
+        </table>
+      </template>
+
+      <template v-else-if="tab === 'logs'">
+        <GSegmented v-model="logCat" :options="[{ label: '只看 OS 更新', value: 'os' }, { label: '全部', value: 'all' }]" size="sm" />
+        <table class="mini">
+          <thead><tr><th>安裝時間</th><th>結果</th><th>分類</th><th>更新</th></tr></thead>
+          <tbody>
+            <tr v-for="(l, i) in logs" :key="i">
+              <td class="mono nowrap">{{ l.installDate ?? '—' }}</td>
+              <td><GBadge :tone="RESULT_TONE[l.result ?? ''] ?? 'neutral'">{{ RESULT_LABEL[l.result ?? ''] ?? l.result ?? '—' }}</GBadge></td>
+              <td class="nowrap">{{ catLabel(l.category) }}</td>
+              <td>{{ l.title ?? '—' }}</td>
+            </tr>
+            <tr v-if="!logs.length"><td colspan="4" class="faint">沒有紀錄</td></tr>
+          </tbody>
+        </table>
+      </template>
+
+      <template v-else-if="tab === 'hotfix'">
+        <table class="mini">
+          <thead><tr><th>安裝日</th><th>產品</th><th>更新</th></tr></thead>
+          <tbody>
+            <tr v-for="(h, i) in detail.hotfixes" :key="i">
+              <td class="mono nowrap">{{ fmtDay(h.installOn) }}</td>
+              <td>{{ h.product ?? '—' }}</td>
+              <td>{{ h.hotfix ?? '—' }}</td>
+            </tr>
+            <tr v-if="!detail.hotfixes.length"><td colspan="3" class="faint">沒有資料</td></tr>
+          </tbody>
+        </table>
+      </template>
+
+      <template v-else>
+        <table class="mini">
+          <thead><tr><th>時間</th><th>動作</th><th>標記</th><th>備註</th><th>人員</th></tr></thead>
+          <tbody>
+            <tr v-for="(h, i) in detail.history" :key="i">
+              <td class="mono nowrap">{{ fmtTime(h.at) }}</td>
+              <td>{{ h.action === 'set' ? '標記' : '取消' }}</td>
+              <td>{{ h.kind ? MARK_META[h.kind].label : '—' }}{{ h.until ? `(到 ${h.until})` : '' }}</td>
+              <td>{{ h.note || '—' }}</td>
+              <td class="nowrap">{{ h.by }}</td>
+            </tr>
+            <tr v-if="!detail.history.length"><td colspan="5" class="faint">沒有紀錄</td></tr>
+          </tbody>
+        </table>
+      </template>
+    </div>
+  </GDrawer>
+</template>
+
+<style scoped>
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pad {
+  padding: 24px;
+}
+.head {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.kv {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 6px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.kv dt {
+  color: var(--text-3);
+}
+.kv dd {
+  margin: 0;
+}
+.sub {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+.mini {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.mini th,
+.mini td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  text-align: left;
+  vertical-align: top;
+}
+.mini th {
+  color: var(--text-3);
+  font-weight: 500;
+}
+.r {
+  text-align: right !important;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.ml {
+  margin-left: 6px;
+}
+.warn {
+  color: var(--c-warning);
+}
+.fail {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--text-2);
+}
+</style>

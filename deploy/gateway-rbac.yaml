@@ -20,6 +20,8 @@ permissions:
   # 選單目錄(kind group:側欄大項,只分組命名、不可授予;名稱 / 排序 / 圖示可在「選單管理」修改;圖示須是 frontend/src/ui/icons.ts 登記的名稱)
   - { code: netops.group.firewall, name: 防火牆 PA-560, kind: group, parent: netops.app.access, sort: 10, icon: shield }
   - { code: netops.group.ad, name: AD 網域, kind: group, parent: netops.app.access, sort: 20, icon: gateway }
+  # SI-4(docs/SMARTIT-PLAN.md):SmartIT 端點資訊群組,放在 AD 網域與事件與報告之間
+  - { code: netops.group.smartit, name: SmartIT 端點資訊, kind: group, parent: netops.app.access, sort: 22, icon: monitor }
   # IR-5(INCIDENT-REPORT-PLAN §5):事件與報告群組
   - { code: netops.group.ops, name: 事件與報告, kind: group, parent: netops.app.access, sort: 25, icon: ticket }
   # SG-1:群組改名「網通設定」(權限代碼不改,既有角色授權不失效;SEGMENT-SETTINGS-PLAN §6 Q2)。
@@ -74,6 +76,12 @@ permissions:
   - { code: netops.ad-search.read, name: Log 明細查詢, kind: menu, parent: netops.group.ad, sort: 20, includes: [netops.ad-log.read] }
   - { code: netops.ad-files.read, name: FTP Log 檔案, kind: menu, parent: netops.group.ad, sort: 30, includes: [netops.ftp.read] }
   - { code: netops.ad-files.manage, name: 同步 / 匯入 / 刪除匯入結果, kind: button, parent: netops.ad-files.read, sort: 10, includes: [netops.ftp.write] }
+  # SmartIT 端點資訊(SI-4):端點電腦、Windows 更新合規(docs/SMARTIT-PLAN.md §7):資料來自 SmartIT,含使用者帳號、姓名、部門(個資),只給 netops-admin,netops-viewer 不列;
+  #   標記按鈕 includes netops.endpoint-mark.write(只給 netops-admin)
+  - { code: netops.winupdate-page.read, name: Windows 更新合規, kind: menu, parent: netops.group.smartit, sort: 10, includes: [netops.endpoint.read] }
+  #   標記按鈕兩頁共用(Windows 更新合規、端點電腦都看這個節點;parent 掛在 netops.winupdate-page.read 下,同 netops.incident-page.write 的做法)
+  - { code: netops.winupdate-page.mark, name: 標記電腦, kind: button, parent: netops.winupdate-page.read, sort: 10, includes: [netops.endpoint-mark.write, netops.endpoint.read] }
+  - { code: netops.endpoint-page.read, name: 端點電腦, kind: menu, parent: netops.group.smartit, sort: 20, includes: [netops.endpoint.read] }
 
   # 網通設定(順序 網段設定 → IP 對照表 → 知識庫,§6 Q5)
   # SG-1 網段設定:戰情室內部網段,只給 netops-admin(§6 Q1);預覽讀即時流量統計,同在讀取權限
@@ -174,6 +182,10 @@ roles:
       - netops.incident-page.write
       - netops.report-page.read
       - netops.report-page.manage
+      # SI-4:端點電腦、Windows 更新合規與標記(含個資,只給網管)
+      - netops.winupdate-page.read
+      - netops.winupdate-page.mark
+      - netops.endpoint-page.read
   - code: netops-viewer
     name: 資訊網通管理系統檢視者
     description: 資訊網通管理系統全部畫面唯讀(不含 FTP 同步 / 分析與知識庫編輯;含 AI 分析與問答)

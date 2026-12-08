@@ -22,6 +22,9 @@ export const NETOPS = {
   adEvents: 'netops.ad-events.read',
   adSearch: 'netops.ad-search.read',
   adFiles: 'netops.ad-files.read',
+  // SI-4:端點電腦、Windows 更新合規(SmartIT;含姓名、部門個資只給網管)
+  endpointPage: 'netops.endpoint-page.read',
+  winUpdatePage: 'netops.winupdate-page.read',
   kbPage: 'netops.kb-page.read',
   // AC3:IP 對照表(只給網管;PA 畫面的名稱不需要這個權限)
   ipNamePage: 'netops.ip-name-page.read',
@@ -72,6 +75,8 @@ export const UI = {
   incidentWrite: 'netops.incident-page.write',
   // RP-3:編輯摘要 / AI 擬稿 / 發布 / 重新產生 / 回補(只給 netops-admin)
   reportManage: 'netops.report-page.manage',
+  // SI-4:標記 / 取消標記電腦(只給 netops-admin)
+  winUpdateMark: 'netops.winupdate-page.mark',
 } as const;
 
 export const API = {
@@ -100,4 +105,6 @@ export const API = {
   incidentWrite: 'netops.incident.write',
   reportRead: 'netops.report.read',
   reportWrite: 'netops.report.write',
+  endpointRead: 'netops.endpoint.read',
+  endpointMarkWrite: 'netops.endpoint-mark.write',
 } as const;

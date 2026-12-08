@@ -9,6 +9,7 @@
  *   warroom/warroom.json                            戰情室網段對照與儀表滿格值(WR-1;網通提供)
  *   papolicy/index.json、versions/                  PA 安全規則版本歷史(PR-2;保留 50 份)
  *   pa-signature/index.json、history/、latest-index PA 威脅特徵碼版本歷史(TS-2;保留 90 份)
+ *   endpoints/marks.json、mark-history.json         端點標記與異動紀錄(SI-3)
  *
  * 第一版不自動清除資料(D16)。API 回應不可帶出這裡的路徑或檔案結構(§4.2 第 3 點)。
  */
@@ -23,12 +24,14 @@ import { createIpNameStore, type IpNameStore } from './ip-names.js';
 import { createWarroomStore, type WarroomStore } from './warroom.js';
 import { createPaPolicyStore, type PaPolicyStore } from './pa-policy.js';
 import { createPaSignatureStore, type PaSignatureStore } from './pa-signature.js';
+import { createEndpointMarkStore, type EndpointMarkStore } from './endpoints.js';
 
 export type { AdStore } from './ad.js';
 export type { KbStore } from './kb.js';
 export type { PaIndex, PaStore } from './pa.js';
 export type { IpNameStore, IpNamesFile } from './ip-names.js';
 export type { WarroomStore } from './warroom.js';
+export type { EndpointMarkStore, EndpointMarksFile } from './endpoints.js';
 export type { PaPolicyStore, PaPolicyVersionMeta } from './pa-policy.js';
 export type {
   CompactSigEntry,
@@ -53,6 +56,7 @@ export const LAYOUT = {
   warroom: 'warroom',
   paPolicy: 'papolicy',
   paSignature: 'pa-signature',
+  endpoints: 'endpoints',
 } as const;
 
 export interface Store {
@@ -72,6 +76,8 @@ export interface Store {
   paPolicy: PaPolicyStore;
   /** PA 威脅特徵碼版本歷史(TS-2) */
   paSignature: PaSignatureStore;
+  /** 端點標記(SI-3) */
+  endpoints: EndpointMarkStore;
 }
 
 export function createStore(dataDir: string): Store {
@@ -87,6 +93,7 @@ export function createStore(dataDir: string): Store {
     warroom: createWarroomStore(root),
     paPolicy: createPaPolicyStore(root),
     paSignature: createPaSignatureStore(root),
+    endpoints: createEndpointMarkStore(root),
     async ready() {
       const probe = path.join(root, `.ready-${process.pid}`);
       try {

@@ -61,3 +61,19 @@
 2. O1 請需求方確認 Agent 舊版、硬碟快滿的定義與「沒趨勢」卡片。
 3. 項 13:需求方用非網管帳號打 `/api/netops/endpoint-audit/usb` 與 `/api/netops/endpoints`,回報狀態碼(應為 403)。
 4. F1 修好後,Claude 再補驗 P7、P8、冷讀取秒數。
+
+## 6. 補驗 !256(趨勢卡片、S18 專區)
+
+驗收人:Claude(Claude 內建瀏覽器,只讀)。版本:MR !256,pipeline 1599,commit 1de78af,測試區 15:4x 部署;資料讀取時間 2026-12-08 15:47。需求方 2026-12-08 決定:防毒新增「沒有趨勢科技」卡片;S18 開頭部門(資訊服務部、網路通訊課、資訊應用課)為網通 / IT 專區;Agent 舊版維持「非最新都算」。
+
+合計:**通過 5、失敗 0**。
+
+| # | 項目 | 結果 | 證據 |
+| --- | --- | --- | --- |
+| 1 | 新卡片「沒有趨勢科技」 | 通過 | 卡片 **10**(副標「沒有公司標準防毒(含沒裝與非標準)」)= 沒有防毒 2 + 非標準防毒 8;點卡片後清單「共 10 台」,請求 `GET /api/netops/endpoints?av=no-standard&sort=name&page=1&pageSize=50` → 200,防毒下拉值為 `no-standard`;再點一次取消篩選,清單回「共 283 台」;防毒下拉選項:全部防毒、沒有防毒、非標準防毒、標準防毒、**沒有趨勢科技** |
+| 2 | API `av=no-standard` | 通過 | `total=10`,10 列 `antivirus.status` 只有 `none`、`nonstandard`,沒有 `ok`;`endpoint-winupdate-summary` 的 `antivirus` = ok 273、nonstandard 8、none 2、defender 8、noStandard 10 |
+| 3 | 專區未更新卡片 | 通過 | Windows 更新合規頁「專區未更新」顯示 **10**(副標「網通 / IT 專區共 10 台(停止支援 / 即將到期 / 落後)」),不再是「未設定」;API `zone` = `{ configured: true, total: 10, needsAttention: 10, deptCodes: ["S18*"], namePatterns: [] }` |
+| 4 | 專區篩選 | 通過 | 端點電腦頁「網通 / IT 專區」卡片顯示 10(其中未更新 10 台);點後請求 `?zone=it` → 200、「共 10 台」= `zone.total`;10 台部門分布:資訊服務部 7、資訊應用課 2、網路通訊課 1,全部 `inZone=true`,沒有其他部門 |
+| 5 | 既有數字 | 通過 | 電腦總數 283、停止支援 199、更新落後 38、即將停止支援 5、正常 41(`byStatus` eol 199 / behind 38 / expiring 5 / ok 41)、近 30 天 OS 更新失敗 6、Agent 逾 30 天未回報 52、需處理未標記 241;Agent 舊版 129、沒套政策 64、硬碟快滿 6、記憶體不足 25、SSD 健康度低 10、久未重開機 28(上午 29,自然變動)、機齡汰換評估 92、離線但有流量 15 |
+
+觀察:專區 10 台全部都需處理(停止支援 / 即將到期 / 落後)且未標記,`zone.needsAttention` 與 `total` 相同;這是目前資料的事實,不是缺陷。

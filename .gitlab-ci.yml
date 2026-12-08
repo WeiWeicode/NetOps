@@ -32,9 +32,24 @@ variables:
 .runner: &runner
   tags: [windows-runner]
 
+# ---------- CI 加速(2026-12-08,需求方同意 1–3 項)----------
+#   1. check 依變更目錄決定:develop / main / tag 一律全跑(develop 會自動取消舊 pipeline,只比上一次推送會漏掉被取消那次的變更);
+#      其他分支用 compare_to: refs/heads/develop 和 develop 比,只改 docs/ 的分支不跑任何 check
+#   2. check 設 interruptible: true:同一分支有新 pipeline 時,舊的 check 會被取消(要在專案設定開「Auto-cancel redundant pipelines」);
+#      測試區部署 job 不中斷,並以 resource_group: netops-test 排隊,避免兩次部署同時進行
+#   3. check:ingest-int 只在整合測試涵蓋的程式(ingest、infra/clickhouse|redis|db|store、ad-receiver、ad、pa、pa-heat、incident、shared)變更時跑
+.always-on-main-branches: &always-on-main-branches
+  if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG
+
 check:backend:
   <<: *runner
   stage: check
+  interruptible: true
+  rules:
+    - *always-on-main-branches
+    - changes:
+        paths: [backend/**/*, deploy/**/*, .gitlab-ci.yml]
+        compare_to: refs/heads/develop
   script:
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
     - cd backend
@@ -47,6 +62,12 @@ check:backend:
 check:frontend:
   <<: *runner
   stage: check
+  interruptible: true
+  rules:
+    - *always-on-main-branches
+    - changes:
+        paths: [frontend/**/*, deploy/**/*, .gitlab-ci.yml]
+        compare_to: refs/heads/develop
   script:
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
     - cd frontend
@@ -61,6 +82,12 @@ check:frontend:
 check:pa-collector:
   <<: *runner
   stage: check
+  interruptible: true
+  rules:
+    - *always-on-main-branches
+    - changes:
+        paths: [pa-collector/**/*, deploy/**/*, .gitlab-ci.yml]
+        compare_to: refs/heads/develop
   script:
     # --pull:同 deploy-api-test(主機上的基底映像可能被其他專案覆寫)
     - docker build --pull --target test -t "netops-pa-test:$CI_COMMIT_SHORT_SHA" pa-collector
@@ -71,8 +98,32 @@ check:pa-collector:
 check:ingest-int:
   <<: *runner
   stage: check
+  interruptible: true
+  # 只看整合測試(backend/test/integration/*.int.test.ts)實際 import 的程式;develop / main / tag 一律跑
   rules:
-    - changes: [backend/**/*, deploy/clickhouse/**/*, deploy/host2-set-clickhouse-secrets.sh, .gitlab-ci.yml]
+    - *always-on-main-branches
+    - changes:
+        paths:
+          - backend/src/ingest/**/*
+          - backend/src/infra/clickhouse/**/*
+          - backend/src/infra/redis/**/*
+          - backend/src/infra/db/**/*
+          - backend/src/infra/store/**/*
+          - backend/src/ad-receiver/**/*
+          - backend/src/shared/**/*
+          - backend/src/errors.ts
+          - backend/src/modules/ad/**/*
+          - backend/src/modules/pa/**/*
+          - backend/src/modules/pa-heat/**/*
+          - backend/src/modules/incident/**/*
+          - backend/test/integration/**/*
+          - backend/test/fixtures/**/*
+          - backend/package.json
+          - backend/package-lock.json
+          - deploy/clickhouse/**/*
+          - deploy/host2-set-clickhouse-secrets.sh
+          - .gitlab-ci.yml
+        compare_to: refs/heads/develop
   variables:
     CH_IMAGE: clickhouse/clickhouse-server:26.3.62.3
   script:
@@ -177,6 +228,7 @@ deploy-api-test:
   stage: deploy-test
   rules:
     - if: $CI_COMMIT_BRANCH == "develop"
+  resource_group: netops-test
   environment: { name: test-api }
   variables:
     # 測試區 FTP 的 TRAFFIC log 在 /my-data(根目錄沒有;D1 驗收 2026-11-05 §3.1,需求方決定寫進部署設定)。
@@ -290,6 +342,7 @@ deploy-web-test:
   stage: deploy-test
   rules:
     - if: $CI_COMMIT_BRANCH == "develop"
+  resource_group: netops-test
   # 同一個 compose project:等後端部署完才發佈,不與 deploy-api-test 同時執行;後端失敗時不發佈前端
   needs: [deploy-api-test]
   environment: { name: test, url: https://giganexus-test.gigasolar.com.tw/netops/ }
@@ -321,6 +374,7 @@ rbac-test:
   stage: rbac-test
   rules:
     - if: $CI_COMMIT_BRANCH == "develop"
+  resource_group: netops-test
   script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     # 與測試區 Gateway 相同的映像(Gateway deploy-test 記錄);GATEWAY_DIR 為 Gateway 共用目錄(含 deploy/)

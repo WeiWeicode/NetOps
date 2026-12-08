@@ -105,7 +105,7 @@
    - A. 端點標記改成「建 INC 單 / 加到既有 INC 單」(新增事件來源 `endpoint`,以 SmartIT `serial` 為 lookupKey),原標記種類(例外、追蹤處理中、已通知使用者、待汰換、已處理)對應到事件單狀態或類別。
    - B. 保留現有標記,另加「建立事件單」並互相連結(標記存 INC 編號、事件單證據存電腦資訊)。
    - 以及:「需處理未標記」是否改成「無開啟中事件單」;原有標記資料(測試區目前有 1 筆)是否遷移;viewer 是否可見事件單連結。
-   - **決定(需求方 2026-12-08):選 B**。保留現有 5 種標記,另加「建立 / 加到事件單」並互相連結:標記存 INC 編號、事件單證據存電腦資訊(事件來源 `endpoint`、`lookupKey` 用 SmartIT `serial`);「需處理未標記」定義照舊;不動資料庫 schema(事件單已有證據表)。由 Gemini 實作、Claude 審查,細節見 `docs/GEMINI-PROMPT-SMARTIT-SI5-FIX.md`。
+   - **決定(需求方 2026-12-08):選 B**。保留現有 5 種標記,另加「建立 / 加到事件單」並互相連結:標記存 INC 編號、事件單證據存電腦資訊(事件來源 `endpoint`、`lookupKey` 用 SmartIT `serial`);「需處理未標記」定義照舊;不動資料庫 schema(事件單已有證據表)。由 Gemini 實作、Claude 審查,細節見 `docs/archive/GEMINI-PROMPT-SMARTIT-SI5-FIX.md`。
    - 需求方同日一併排入 P1、P3–P6(網通專區、防毒、硬體與 Agent 健康、微軟已知問題對照),手冊 `GEMINI-PROMPT-SMARTIT-HEALTH.md`、`GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md`。
 2. 6b:請需求方補 viewer 呼叫 `/api/netops/endpoints` 的狀態碼(應為 403);未補前 SI-5 權限項目不算完全結案。
 3. F1–F7 是否都修、先後順序;F7 的憑證驗證是否要等公司 CA。

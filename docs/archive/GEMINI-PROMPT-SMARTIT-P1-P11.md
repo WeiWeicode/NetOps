@@ -6,7 +6,7 @@
 
 ## 0. 共同規則
 
-**一律照 `docs/GEMINI-PROMPT-SMARTIT-SI5-FIX.md` §0**(Git、範圍與紀律、功能 MR 不改文件、測試不得刪減、完成標準、回報格式),本檔不重複。補充:
+**一律照 `docs/archive/GEMINI-PROMPT-SMARTIT-SI5-FIX.md` §0**(Git、範圍與紀律、功能 MR 不改文件、測試不得刪減、完成標準、回報格式),本檔不重複。補充:
 
 - SI-5 修正(!246)已合併進 `develop`,第 1 批從 `origin/develop` 開。
 - 每批一個 MR,**分支堆疊**:下一批從上一批的分支開;MR 目標指向上一批分支(上一批已合併就指向 `develop`),描述第一行寫「堆疊於 !<編號>,合併順序 …」。**只開不合併**。
@@ -29,8 +29,8 @@
 
 | 批 | 分支 | 項目 | 細節 |
 | --- | --- | --- | --- |
-| 1 | `feature/smartit-health`(從 `origin/develop`) | P3、P4、P5、P6 | `docs/GEMINI-PROMPT-SMARTIT-HEALTH.md` 全文(§2 的分支基準以本表為準) |
-| 2 | `feature/smartit-known-issues`(從第 1 批) | P1 | `docs/GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md` 全文。**§3 連線測試不通就依 K4 停下回報**,改從第 1 批分支開第 3 批 |
+| 1 | `feature/smartit-health`(從 `origin/develop`) | P3、P4、P5、P6 | `docs/archive/GEMINI-PROMPT-SMARTIT-HEALTH.md` 全文(§2 的分支基準以本表為準) |
+| 2 | `feature/smartit-known-issues`(從第 1 批) | P1 | `docs/archive/GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md` 全文。**§3 連線測試不通就依 K4 停下回報**,改從第 1 批分支開第 3 批 |
 | 3 | `feature/smartit-audit`(從第 2 批;第 2 批停下則從第 1 批) | P7、P8、P9、P10 | 本檔 §4、§5 |
 | 4 | `feature/smartit-ai-cross`(從第 3 批) | P2、P11 | 本檔 §6 |
 

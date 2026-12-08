@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-08 SmartIT P1–P11、「沒有趨勢科技」卡片、網通 / IT 專區 S18
+- 工作項目:P1 ~ P11(`docs/SMARTIT-PLAN.md` §9);MR !248(P3–P6)、!249(P1)、!250(P7–P10)、!251(P2、P11)、!256(趨勢卡片、S18 專區);MR !258(標記加入 NAS 備份)待 Gemini 審查
+- 內容:Gemini 依提示詞開發、Claude 審查兩輪、測試區驗收。端點電腦頁新增專區、防毒、硬碟 / 記憶體 / SSD、Agent 版本與政策、久未重開機與機齡、離線但有 PA 流量等健康指標卡與篩選;Windows 更新合規頁新增微軟已知問題對照(P1,依 KB 比對)與 AI 更新建議(P2,按按鈕產生,不送個資);新增「端點稽核」頁(USB、軟體異動、外傳檔案統計、軟體授權;獨立權限 `netops.endpoint-audit.read`,只給 netops-admin;外傳只出統計)。需求方 12-08 決定:Agent 舊版維持非最新都算;防毒新增「沒有趨勢科技」卡片(`av=no-standard`);專區 = NaNa 部門代碼 S18 開頭,程式預設 `S18*`。
+- 檔案:`backend/src/modules/endpoints/{health,known-issues,advice,audit-routes,audit-service,audit-utils}.ts`、`backend/src/infra/ms-release-health.ts`、`backend/src/infra/mssql/smartit-audit.ts`、`frontend/src/pages/smartit/{Audit,WinUpdate,Endpoints}.vue`、`deploy/gateway-rbac.yaml`、`docs/API.md` §17、`docs/SMARTIT-PLAN.md`、`docs/PROJECT-MAP.md`
+- 驗證:測試區驗收:初驗通過 10、失敗 2(F1,見 BugFix.md)、略過 1;!254 修正後 P7、P8、冷讀取補驗通過,合計 13 / 0 / 1(略過 = 一般帳號 403,待需求方),報告 `docs/archive/test-reports/2026-12-08-smartit-p1-p11-acceptance.md`;MR !256 補驗 5 項通過。
+
 ## 2026-12-08 VPN(GlobalProtect)使用紀錄企劃
 - 工作項目:VP-0 ~ VP-6(只寫企劃,不改程式碼;SmartIT 完成後開工)
 - 內容:網管 12-08 來信要 VPN 報表(人員遠端登入活動時間,人資可能需要、內部統計人數與時間)。新增 `docs/VPN-REPORT-PLAN.md`:現況(GlobalProtect 有收但只留 Redis 2 天與 FTP 每日摘要,System log 沒收也不需要)、登入 / 登出配對規則、保存選項、VPN 使用紀錄頁與建議圖表、管理報告 R9 / R10、權限草案、待決 Q1–Q10。
@@ -12,7 +18,7 @@
 - 工作項目:SI-0 ~ SI-4(`docs/SMARTIT-PLAN.md`)
 - 內容:需求方 2026-12-08 要求以 SmartIT(190)資料做基本資訊與主管要求的 Windows 更新合規,並可標記;新增側欄群組「SmartIT 端點資訊」(放在 AD 網域與事件與報告之間)。SmartIT 資料表關聯調查寫在 `docs/smartit/`;其他有用的功能寫在企劃 §9(規劃中,未做)。
 - 檔案:`docs/SMARTIT-PLAN.md`、`docs/smartit/SCHEMA-ASSETS.md`、`docs/smartit/SCHEMA-POLICY.md`、`docs/API.md` §17、`docs/PROJECT-MAP.md`
-- 驗證:見 `docs/test-reports/2026-12-08-smartit-si.md`(後端單元測試、正式 SmartIT 資料離線試算、前端 mock 畫面檢查)
+- 驗證:見 `docs/archive/test-reports/2026-12-08-smartit-si.md`(後端單元測試、正式 SmartIT 資料離線試算、前端 mock 畫面檢查)
 
 ## 2026-12-04 事件處理企劃定案:時間線甘特圖、寫 SQL Server
 - 工作項目:DB-0、DB-1、IR-1 ~ IR-5、RP-1 ~ RP-4(只改文件)

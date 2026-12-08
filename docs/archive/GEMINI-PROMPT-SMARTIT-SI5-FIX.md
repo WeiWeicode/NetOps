@@ -1,6 +1,6 @@
 # 給 Gemini(1/3):SmartIT 端點資訊 SI-5 待修 + 標記綁定事件單
 
-> 來源:`docs/test-reports/2026-12-08-smartit-si5-acceptance.md`。本手冊是三份中的第 1 份,後兩份是 `GEMINI-PROMPT-SMARTIT-HEALTH.md`(第 2 份)與 `GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md`(第 3 份),**依序做、依序開 MR**。
+> 來源:`docs/archive/test-reports/2026-12-08-smartit-si5-acceptance.md`。本手冊是三份中的第 1 份,後兩份是 `GEMINI-PROMPT-SMARTIT-HEALTH.md`(第 2 份)與 `GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md`(第 3 份),**依序做、依序開 MR**。
 > 分工:**Gemini 實作,Claude 審查**(需求方 2026-12-08 指定)。審查意見寫 MR 評論或 `docs/reviews/2026-12-08-smartit-si5-fix.md`;你不直接改 Claude 的分支,Claude 也不改你的。
 
 ## 0. 共同規則(三份手冊都適用)

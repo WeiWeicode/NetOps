@@ -105,14 +105,15 @@
    - A. 端點標記改成「建 INC 單 / 加到既有 INC 單」(新增事件來源 `endpoint`,以 SmartIT `serial` 為 lookupKey),原標記種類(例外、追蹤處理中、已通知使用者、待汰換、已處理)對應到事件單狀態或類別。
    - B. 保留現有標記,另加「建立事件單」並互相連結(標記存 INC 編號、事件單證據存電腦資訊)。
    - 以及:「需處理未標記」是否改成「無開啟中事件單」;原有標記資料(測試區目前有 1 筆)是否遷移;viewer 是否可見事件單連結。
-   - 建議:先決定 A 或 B,再由 Gemini 實作;細節見 `docs/GEMINI-PROMPT-SMARTIT-SI5-FIX.md`。
+   - **決定(需求方 2026-12-08):選 B**。保留現有 5 種標記,另加「建立 / 加到事件單」並互相連結:標記存 INC 編號、事件單證據存電腦資訊(事件來源 `endpoint`、`lookupKey` 用 SmartIT `serial`);「需處理未標記」定義照舊;不動資料庫 schema(事件單已有證據表)。由 Gemini 實作、Claude 審查,細節見 `docs/GEMINI-PROMPT-SMARTIT-SI5-FIX.md`。
+   - 需求方同日一併排入 P1、P3–P6(網通專區、防毒、硬體與 Agent 健康、微軟已知問題對照),手冊 `GEMINI-PROMPT-SMARTIT-HEALTH.md`、`GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md`。
 2. 6b:請需求方補 viewer 呼叫 `/api/netops/endpoints` 的狀態碼(應為 403);未補前 SI-5 權限項目不算完全結案。
 3. F1–F7 是否都修、先後順序;F7 的憑證驗證是否要等公司 CA。
 
 ## 6. 建議的處理項目
 
 1. 需求方決定 §5 第 1 點(A 或 B),並補 6b。
-2. 由 Gemini 依 `docs/GEMINI-PROMPT-SMARTIT-SI5-FIX.md` 修 F1–F6(小修一個 MR)與標記綁定事件處理(獨立 MR);Claude 審查,意見寫 MR 評論或 `docs/reviews/`。
+2. 由 Gemini 依三份手冊依序實作(SI5-FIX → HEALTH → KNOWN-ISSUES,各一個 MR、後者堆疊於前者);Claude 審查,意見寫 MR 評論或 `docs/reviews/`。
 3. 標記綁定改動會動到 `deploy/gateway-rbac.yaml`(新權限、按鈕掛點)時,屬敏感變更,合併前要有另一個 AI 的審查紀錄。
 4. 修完後在測試區重驗:卡片等高、OS 列點選、過期日、取消紀錄、CSV 時間,以及標記綁定流程。
 5. 正式區上架(主機 3)等修完與 6b 補上後再安排;企劃 SI-6(標記資料 NAS 備份)隨 §5 第 1 點決定一併處理(若標記改存事件單,可能不需要)。

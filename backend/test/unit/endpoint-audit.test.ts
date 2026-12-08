@@ -17,6 +17,7 @@ import {
   resolveAuditRange,
 } from '../../src/modules/endpoints/audit-utils.js';
 import { evaluateLifecycle, parseBiosDate, parseLastBootDay } from '../../src/modules/endpoints/health.js';
+import { sqlErrorDetail } from '../../src/modules/endpoints/audit-service.js';
 import { createTestApp } from '../helpers.js';
 
 const NOW = Date.parse('2026-12-08T10:00:00+08:00');
@@ -114,6 +115,31 @@ describe('P7 / P8 / P9 稽核純函式與 K2 SQL 資安斷言', () => {
         assert.match(h, /<= @to/i, `${label} UNION ALL 每一半皆須帶結束日期條件`);
       }
     }
+  });
+
+  it('驗收 F1:日誌表的電腦名稱欄位是 computer_name(只有 dbo.smartit 是 computername)', () => {
+    // 2026-12-08 測試區實查 INFORMATION_SCHEMA:system_change / software_change / im_trans_log / web_upload_backup_log(含 _history)
+    // 只有 computer_name;用 computername 會讓 SQL Server 回 Invalid column name,稽核 API 全回 424
+    const all = { ...P7_AUDIT_SQL_CONSTANTS, ...P8_UPLOAD_SQL_CONSTANTS };
+    for (const [name, sqlText] of Object.entries(all)) {
+      // 來源子查詢(直接 FROM 日誌表的 SELECT)不得出現裸的 computername
+      for (const m of sqlText.matchAll(/SELECT((?:(?!SELECT)[\s\S])*?)FROM dbo\.(system_change|software_change|im_trans_log|web_upload_backup_log)(_history)?\b/gi)) {
+        const cols = m[1]!.replace(/computer_name AS computername/gi, '').replace(/\bAS computername\b/gi, '');
+        assert.ok(!/(?<![.\w])computername\b/i.test(cols), `${name}:FROM dbo.${m[2]}${m[3] ?? ''} 的 SELECT 不可直接用 computername`);
+        assert.ok(!/\bl\.computername\b/i.test(cols), `${name}:直接讀 dbo.${m[2]} 時要用 l.computer_name`);
+      }
+    }
+    assert.match(P8_UPLOAD_SQL_CONSTANTS.imCurrent, /l\.computer_name/);
+    assert.match(P7_AUDIT_SQL_CONSTANTS.usbSrcWithHistory, /computer_name AS computername/);
+  });
+
+  it('驗收 F1:sqlErrorDetail 記錯誤編號與訊息,單引號內的值遮蔽', () => {
+    const cause = Object.assign(new Error("Conversion failed when converting the nvarchar value 'S123456' to data type int."), { number: 245 });
+    const d = sqlErrorDetail(new SmartItDbError('query', 'SmartIT 資料庫查詢失敗', { cause }));
+    assert.equal(d.sqlNumber, 245);
+    assert.ok(d.sqlMessage?.includes("'…'"));
+    assert.ok(!d.sqlMessage?.includes('S123456'), '資料值不可進 log');
+    assert.deepEqual(sqlErrorDetail(null), {});
   });
 });
 

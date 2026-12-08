@@ -174,6 +174,20 @@ export interface EndpointAuditService {
 
 const normAccount = (v: string | null | undefined) => String(v ?? '').trim().toUpperCase().replace(/^.*\\/, '').replace(/@.*$/, '');
 
+/**
+ * 驗收 F1:SmartIT 查詢失敗時 log 只有 reason='query',看不出原因。補記 SQL Server 錯誤編號與訊息
+ * (單引號內的值一律遮成 '…',避免轉型錯誤把資料值〔帳號、電腦名稱〕寫進 log;最多 200 字)。
+ */
+export function sqlErrorDetail(err: unknown): { sqlNumber?: number; sqlMessage?: string } {
+  const cause = (err as { cause?: unknown })?.cause ?? err;
+  const c = cause as { number?: unknown; message?: unknown; originalError?: { message?: unknown } };
+  const raw = typeof c?.message === 'string' ? c.message : typeof c?.originalError?.message === 'string' ? c.originalError.message : '';
+  const out: { sqlNumber?: number; sqlMessage?: string } = {};
+  if (typeof c?.number === 'number') out.sqlNumber = c.number;
+  if (raw) out.sqlMessage = raw.replace(/'[^']*'/g, "'…'").slice(0, 200);
+  return out;
+}
+
 function effectiveAccount(userId: string | null, lastUserId: string | null): string | null {
   if (userId && userId.trim().toUpperCase() !== 'SYSTEM') return userId;
   return lastUserId ?? userId;
@@ -209,7 +223,7 @@ export function createEndpointAuditService({
     } catch (err) {
       if (err instanceof AppError) throw err;
       const reason = err instanceof SmartItDbError ? err.reason : 'unexpected';
-      log?.warn({ reason }, 'SmartIT 端點稽核查詢失敗');
+      log?.warn({ reason, ...sqlErrorDetail(err) }, 'SmartIT 端點稽核查詢失敗');
       throw new AppError(424, 'NETOPS_SMARTIT_UNAVAILABLE', err instanceof SmartItDbError ? err.message : 'SmartIT 資料讀取失敗');
     }
   };

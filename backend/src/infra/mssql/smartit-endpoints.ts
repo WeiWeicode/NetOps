@@ -89,6 +89,8 @@ export interface SmartItEndpointSnapshot {
   systemDisks?: SmartItSystemDiskRow[];
   /** P5: physical_disk(SSD 健康度) */
   physicalDisks?: SmartItPhysicalDiskRow[];
+  /** P1: 每台電腦已安裝的 Windows hotfix 字串清單(供 KB 精準比對已知問題) */
+  installedHotfixes?: Map<string, string[]>;
 }
 
 export interface SmartItLogicalDisk {
@@ -136,6 +138,12 @@ WHERE s.isdelete = 0`;
 
 const LAST_HOTFIX_SQL = `SELECT CAST(smartit_serial AS NVARCHAR(100)) AS serial, MAX(installon) AS last_day
 FROM dbo.hotfix WHERE product = N'Microsoft Windows' GROUP BY smartit_serial`;
+
+/** P1: 已安裝的 Microsoft Windows hotfix 清單(含 KB 編號,與微軟已知問題比對) */
+const INSTALLED_HOTFIXES_SQL = `SELECT CAST(h.smartit_serial AS NVARCHAR(100)) AS serial, h.hotfix
+FROM dbo.hotfix h
+JOIN dbo.smartit s ON s.serial = h.smartit_serial AND s.isdelete = 0
+WHERE h.product = N'Microsoft Windows'`;
 
 /** P4: 防毒軟體清單(antiviruses 表全空,改查 software.is_antivirus = 'Y') */
 const ANTIVIRUS_SQL = `SELECT CAST(sw.smartit_serial AS NVARCHAR(100)) AS serial, sw.software, sw.version, sw.antivirus_sort
@@ -236,8 +244,9 @@ export function createSmartItEndpointSource(cfg: SmartItDbConfig): SmartItEndpoi
         const lu = c.lastUserId?.trim();
         return lu && lu.toUpperCase() !== 'SYSTEM' ? lu : null;
       });
-      const [hf, lg, avRaw, sdRaw, pdRaw, people] = await Promise.all([
+      const [hf, installedHfRaw, lg, avRaw, sdRaw, pdRaw, people] = await Promise.all([
         query<Record<string, unknown>>(db, (r) => r.query(LAST_HOTFIX_SQL)),
+        query<Record<string, unknown>>(db, (r) => r.query(INSTALLED_HOTFIXES_SQL)),
         query<Record<string, unknown>>(db, (r) => {
           r.input('from', sql.VarChar(20), from);
           return r.query(LOGS_SQL);
@@ -249,6 +258,15 @@ export function createSmartItEndpointSource(cfg: SmartItDbConfig): SmartItEndpoi
       ]);
       const lastHotfix = new Map<string, string>();
       for (const x of hf) if (x.serial && x.last_day) lastHotfix.set(String(x.serial), String(x.last_day));
+      const installedHotfixes = new Map<string, string[]>();
+      for (const x of installedHfRaw) {
+        const serial = String(x.serial ?? '');
+        const h = text(x.hotfix);
+        if (!serial || !h) continue;
+        const list = installedHotfixes.get(serial);
+        if (list) list.push(h);
+        else installedHotfixes.set(serial, [h]);
+      }
       if (lg.length > MAX_LOGS) throw new SmartItDbError('query', `SmartIT 安裝紀錄超過 ${MAX_LOGS} 筆,不顯示`);
 
       const antivirus: SmartItAntivirusRow[] = avRaw.map((x) => ({
@@ -272,7 +290,7 @@ export function createSmartItEndpointSource(cfg: SmartItDbConfig): SmartItEndpoi
         usageHours: num(x.usagehours),
         capacityMb: num(x.capacity),
       }));
-      return { computers, lastHotfix, logs: lg.map(toLog), people, antivirus, systemDisks, physicalDisks };
+      return { computers, lastHotfix, installedHotfixes, logs: lg.map(toLog), people, antivirus, systemDisks, physicalDisks };
     },
 
     async detail(serial) {

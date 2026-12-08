@@ -8,7 +8,24 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { describeError } from '@/api/gateway';
-import { buildEndpointIncidentDraft, CATEGORY_LABEL, FAMILY_LABEL, fmtTime, MARK_META, STATUS_META, type EndpointItem, type EndpointQuery, type MarkKind, type OsFamily, type OsRow, type WinUpdateStatus } from '@/api/endpoints';
+import {
+  buildEndpointIncidentDraft,
+  CATEGORY_LABEL,
+  extractKbs,
+  FAMILY_LABEL,
+  fmtTime,
+  KNOWN_ISSUE_STATUS_META,
+  MARK_META,
+  safeMsUrl,
+  STATUS_META,
+  type EndpointItem,
+  type EndpointQuery,
+  type KnownIssueSummaryItem,
+  type MarkKind,
+  type OsFamily,
+  type OsRow,
+  type WinUpdateStatus,
+} from '@/api/endpoints';
 import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
 import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
 import MarkButton from '@/components/incident/MarkButton.vue';
@@ -128,6 +145,29 @@ function failedFilter(title: string) {
   activeKpi.value = '';
   ep.quickFilter({ failed: title });
 }
+function knownIssueFilter(issue: KnownIssueSummaryItem) {
+  activeKpi.value = '';
+  ep.quickFilter({ knownIssue: issue.id });
+}
+const activeKnownIssueTitle = computed(() => {
+  if (!ep.filters.knownIssue) return '';
+  return s.value?.knownIssues?.items.find((x) => x.id === ep.filters.knownIssue)?.title ?? ep.filters.knownIssue;
+});
+function titleKnownIssues(title: string) {
+  const byKb = s.value?.knownIssues?.byKb;
+  if (!byKb) return [];
+  const kbs = extractKbs(title);
+  const seen = new Set<string>();
+  const hits: { id: string; title: string; status: string; sourceUrl: string | null }[] = [];
+  for (const kb of kbs) {
+    for (const item of byKb[kb] ?? []) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      hits.push(item);
+    }
+  }
+  return hits;
+}
 
 onMounted(() => {
   const q = typeof route.query?.q === 'string' ? route.query.q.trim() : '';
@@ -206,7 +246,10 @@ onMounted(() => {
             <thead><tr><th>更新</th><th>分類</th><th class="r">台數</th></tr></thead>
             <tbody>
               <tr v-for="f in s?.topFailed ?? []" :key="f.title" class="click" @click="failedFilter(f.title)">
-                <td>{{ f.title }}</td>
+                <td>
+                  <span>{{ f.title }}</span>
+                  <GBadge v-if="titleKnownIssues(f.title).length" tone="danger" class="ml">有已知問題(建議先暫緩)</GBadge>
+                </td>
                 <td class="nowrap">{{ CATEGORY_LABEL[f.category] }}</td>
                 <td class="r">{{ f.pcs }}</td>
               </tr>
@@ -219,6 +262,56 @@ onMounted(() => {
         </template>
       </GCard>
     </div>
+
+    <GCard
+      v-if="s?.knownIssues"
+      title="微軟已知問題對照"
+      :subtitle="s.knownIssues.fetchedAt ? `資料時間 ${fmtTime(s.knownIssues.fetchedAt)} · 公司命中 ${s.knownIssues.matchedPcs} 台` : '來源:微軟 Windows Release Health(只做本機 KB 比對，不傳送公司資料)'"
+      icon="shield-alert"
+      padding="none"
+    >
+      <div v-if="s.knownIssues.state === 'disabled'" class="ki-pad">
+        <GAlert tone="info" icon="info">微軟已知問題抓取目前未啟用，暫無對照資料。</GAlert>
+      </div>
+      <div v-else-if="s.knownIssues.state === 'empty'" class="ki-pad">
+        <GAlert tone="info" icon="info">尚未取得微軟已知問題資料（背景同步中或尚未成功抓取），請稍後重新整理。</GAlert>
+      </div>
+      <template v-else>
+        <div v-if="s.knownIssues.lastError" class="ki-pad">
+          <GAlert tone="warning" title="已知問題資料更新失敗">
+            {{ s.knownIssues.lastError }}
+            <template v-if="s.knownIssues.fetchedAt">（顯示最後成功時間 {{ fmtTime(s.knownIssues.fetchedAt) }} 的快取資料）</template>
+          </GAlert>
+        </div>
+        <div v-if="s.knownIssues.items.length" class="tw">
+          <table class="tbl">
+            <thead>
+              <tr><th>已知問題</th><th>狀態</th><th>影響版本</th><th>相關 KB</th><th class="r">受影響台數</th><th>官方頁</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="ki in s.knownIssues.items" :key="ki.id" class="click" @click="knownIssueFilter(ki)">
+                <td>
+                  <div class="name">{{ ki.title }}</div>
+                  <div v-if="ki.summary" class="faint xs">{{ ki.summary }}</div>
+                  <div v-if="ki.affectedPcs > 0 && ki.status !== 'resolved'" class="warn xs">此 KB 有微軟已知問題，建議先暫緩或確認影響</div>
+                </td>
+                <td class="nowrap">
+                  <GBadge :tone="KNOWN_ISSUE_STATUS_META[ki.status].tone">{{ KNOWN_ISSUE_STATUS_META[ki.status].label }}</GBadge>
+                </td>
+                <td class="xs">{{ ki.affectedVersions.join('、') }}</td>
+                <td class="mono xs">{{ ki.kbs.length ? ki.kbs.join('、') : '—' }}</td>
+                <td class="r" :class="{ danger: ki.affectedPcs > 0 && ki.status !== 'resolved' }">{{ ki.affectedPcs }}</td>
+                <td class="nowrap" @click.stop>
+                  <a v-if="safeMsUrl(ki.sourceUrl)" :href="safeMsUrl(ki.sourceUrl)!" target="_blank" rel="noopener noreferrer" class="inc-link">微軟說明</a>
+                  <span v-else class="faint">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else-if="!s.knownIssues.lastError" class="ki-pad faint xs">目前微軟 Release Health 來源頁無公開已知問題紀錄。</div>
+      </template>
+    </GCard>
 
     <GAlert v-if="s?.zone && !s.zone.configured && ep.filters.zone === 'it'" tone="info" icon="info">
       尚未設定部門代碼(NETOPS_ENDPOINT_ZONE_DEPT_CODES)或電腦名稱規則(NETOPS_ENDPOINT_ZONE_NAME_PATTERNS)，目前網通 / IT 專區沒有符合電腦。
@@ -241,6 +334,10 @@ onMounted(() => {
         </span>
         <span v-if="ep.filters.failed" class="chip">
           失敗過:{{ ep.filters.failed }}
+          <GButton size="sm" variant="ghost" icon="x" @click="ep.quickFilter({})">清除</GButton>
+        </span>
+        <span v-if="ep.filters.knownIssue" class="chip">
+          已知問題:{{ activeKnownIssueTitle }}
           <GButton size="sm" variant="ghost" icon="x" @click="ep.quickFilter({})">清除</GButton>
         </span>
       </div>
@@ -497,5 +594,11 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
   padding: 10px 14px;
+}
+.ki-pad {
+  padding: 12px 14px;
+}
+.ml {
+  margin-left: 6px;
 }
 </style>

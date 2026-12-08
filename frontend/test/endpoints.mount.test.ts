@@ -637,4 +637,135 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
       expect.objectContaining({ agentVersion: '10.1(10.1.24.1016_20241016)', page: 1 }),
     );
   });
+
+  it('P1 微軟已知問題:WinUpdate 顯示無資料 / 失敗保留快取 / 有資料三態與點列篩選;抽屜標示有已知問題', async () => {
+    // 1. 無資料態(empty)
+    epMocks.summary.mockResolvedValueOnce(
+      sampleSummary({
+        knownIssues: { state: 'empty', fetchedAt: null, lastError: null, lastErrorAt: null, sourcesTotal: 7, sourcesOk: 0, matchedPcs: 0, items: [], byKb: {} },
+      }),
+    );
+    const wEmpty = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wEmpty.text()).toContain('尚未取得微軟已知問題資料');
+
+    // 2. 抓取失敗但有舊快取態(error) + 失敗排行標示 KB + 點列篩選 knownIssue
+    epMocks.summary.mockResolvedValueOnce(
+      sampleSummary({
+        topFailed: [{ title: '2026-11 安全性修補程式 (KB5132061)', category: 'os-quality', pcs: 3 }],
+        knownIssues: {
+          state: 'error',
+          fetchedAt: '2026-12-08T01:00:00Z',
+          lastError: '無法取得微軟已知問題資料（ETIMEDOUT）',
+          lastErrorAt: '2026-12-08T02:00:00Z',
+          sourcesTotal: 7,
+          sourcesOk: 7,
+          matchedPcs: 2,
+          items: [
+            {
+              id: 'ms-5112msg',
+              title: 'PxHlpa64.sys driver boot issue',
+              summary: 'Affected devices might restart repeatedly.',
+              status: 'confirmed',
+              rawStatus: 'Confirmed',
+              affectedVersions: ['Windows 11 24H2'],
+              kbs: ['KB5132061'],
+              resolvedByKbs: [],
+              lastUpdated: '2026-12-02',
+              sourceUrl: 'https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2#5112msgdesc',
+              affectedPcs: 2,
+              affectedComputers: ['IT-PC01', 'IT-PC02'],
+            },
+          ],
+          byKb: {
+            KB5132061: [
+              {
+                id: 'ms-5112msg',
+                title: 'PxHlpa64.sys driver boot issue',
+                status: 'confirmed',
+                sourceUrl: 'https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2#5112msgdesc',
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const wReady = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wReady.text()).toContain('已知問題資料更新失敗');
+    expect(wReady.text()).toContain('PxHlpa64.sys driver boot issue');
+    expect(wReady.text()).toContain('有已知問題(建議先暫緩)');
+
+    const kiRow = wReady.findAll('tbody tr.click').find((tr) => tr.text().includes('PxHlpa64.sys driver boot issue'));
+    expect(kiRow).toBeTruthy();
+    await kiRow!.trigger('click');
+    await flushPromises();
+    expect(epMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ knownIssue: 'ms-5112msg', page: 1 }));
+
+    // 3. 抽屜:已安裝更新與安裝紀錄標示「有已知問題」
+    const detail: EndpointDetail = {
+      ...sampleItem({
+        knownIssues: [
+          {
+            id: 'ms-5112msg',
+            title: 'PxHlpa64.sys driver boot issue',
+            status: 'confirmed',
+            kbs: ['KB5132061'],
+            sourceUrl: 'https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2#5112msgdesc',
+          },
+        ],
+      }),
+      disks: [],
+      hotfixes: [{ product: 'Microsoft Windows', hotfix: 'Security Update(KB5132061)', installOn: '20261125' }],
+      logs: [{ type: 1, category: 'os-quality', result: 'Failed', title: '2026-11 安全性修補程式 (KB5132061)', installDate: '2026/12/01 01:00:00' }],
+      history: [],
+    };
+    const wDrawer = mount(EndpointDetailDrawer, {
+      props: { modelValue: true, detail, loading: false, error: null, canMark: true },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wDrawer.text()).toContain('命中 1 項微軟已知問題');
+    const logsTab = wDrawer.findAll('button').find((b) => b.text().includes('安裝紀錄'));
+    await logsTab!.trigger('click');
+    await flushPromises();
+    expect(wDrawer.text()).toContain('有已知問題(已確認)');
+    const hfTab = wDrawer.findAll('button').find((b) => b.text().includes('已安裝更新'));
+    await hfTab!.trigger('click');
+    await flushPromises();
+    expect(wDrawer.text()).toContain('有已知問題(已確認)');
+
+    // M3: 非微軟網址 / javascript: 不渲染 <a> 連結
+    const unsafeDetail: EndpointDetail = {
+      ...sampleItem({
+        knownIssues: [
+          {
+            id: 'ms-bad',
+            title: 'Untrusted Link Issue',
+            status: 'confirmed',
+            kbs: ['KB5132061'],
+            sourceUrl: 'javascript:alert(1)',
+          },
+        ],
+      }),
+      disks: [],
+      hotfixes: [{ product: 'Microsoft Windows', hotfix: 'Security Update(KB5132061)', installOn: '20261125' }],
+      logs: [{ type: 1, category: 'os-quality', result: 'Failed', title: '2026-11 安全性修補程式 (KB5132061)', installDate: '2026/12/01 01:00:00' }],
+      history: [],
+    };
+    const wUnsafe = mount(EndpointDetailDrawer, {
+      props: { modelValue: true, detail: unsafeDetail, loading: false, error: null, canMark: true },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    const unsafeLogsTab = wUnsafe.findAll('button').find((b) => b.text().includes('安裝紀錄'));
+    await unsafeLogsTab!.trigger('click');
+    await flushPromises();
+    expect(wUnsafe.text()).toContain('Untrusted Link Issue');
+    expect(wUnsafe.find('a[href^="javascript:"]').exists()).toBe(false);
+  });
 });

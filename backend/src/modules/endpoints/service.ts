@@ -37,6 +37,14 @@ import {
   type EndpointZoneConfig,
   type HardwareHealthEval,
 } from './health.js';
+import type { KnownIssuesProvider } from '../../infra/ms-release-health.js';
+import {
+  compareKnownIssuePriority,
+  extractKbs,
+  matchKnownIssuesByKbs,
+  type KnownIssueStatus,
+  type MatchedKnownIssueRef,
+} from './known-issues.js';
 import type { OsInfo } from './lifecycle.js';
 import {
   categorize,
@@ -117,6 +125,8 @@ export interface EndpointItem {
   inventory: { auditAt: string | null; stale: boolean; firstSeenAt: string | null };
   hardware: { cpu: string | null; cores: number | null; memoryMb: number | null; diskMb: number | null; diskFreeMb: number | null; manufacturer: string | null; model: string | null; serialNumber: string | null };
   lastBootAt: string | null;
+  /** P1: 命中的微軟已知問題(僅依 KB 精準比對) */
+  knownIssues: MatchedKnownIssueRef[];
   mark: (EndpointMark & { expired: boolean }) | null;
 }
 
@@ -142,6 +152,35 @@ export interface SourceError {
   code: string;
   message: string;
   at: string;
+}
+
+export interface KnownIssueSummaryItem {
+  id: string;
+  title: string;
+  summary: string;
+  status: KnownIssueStatus;
+  rawStatus: string;
+  affectedVersions: string[];
+  kbs: string[];
+  resolvedByKbs: string[];
+  lastUpdated: string | null;
+  sourceUrl: string | null;
+  affectedPcs: number;
+  /** 僅列出受影響電腦名稱(不含個人資料) */
+  affectedComputers: string[];
+}
+
+export interface KnownIssuesSummaryBlock {
+  state: 'ready' | 'empty' | 'error' | 'disabled';
+  fetchedAt: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  sourcesTotal: number;
+  sourcesOk: number;
+  matchedPcs: number;
+  items: KnownIssueSummaryItem[];
+  /** KB 編號 → 已知問題簡要清單(供失敗排行與抽屜標示) */
+  byKb: Record<string, { id: string; title: string; status: KnownIssueStatus; sourceUrl: string | null }[]>;
 }
 
 export interface WinUpdateSummary {
@@ -178,6 +217,8 @@ export interface WinUpdateSummary {
     noPolicy: number;
     versions: { version: string; count: number; outdated: boolean | null }[];
   };
+  /** P1: 微軟已知問題對照摘要 */
+  knownIssues: KnownIssuesSummaryBlock;
 }
 
 export interface ListQuery {
@@ -204,6 +245,8 @@ export interface ListQuery {
   flag?: 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention' | '';
   /** 近期失敗過這個更新(完整標題或 Defender 合併後標題,失敗排行點進來;後來成功補裝的不算) */
   failed?: string;
+  /** P1: 命中指定微軟已知問題識別碼 */
+  knownIssue?: string;
   sort?: 'name' | 'status' | 'lastUpdate' | 'supportEnd' | 'agent';
   page?: number;
   pageSize?: number;
@@ -219,6 +262,8 @@ export interface EndpointDetail extends EndpointItem {
 export interface EndpointService {
   enabled: boolean;
   summary(): Promise<WinUpdateSummary>;
+  /** P1: 微軟已知問題清單與受影響電腦台數 */
+  knownIssues(): Promise<KnownIssuesSummaryBlock>;
   list(q: ListQuery): Promise<{ items: EndpointItem[]; total: number; page: number; pageSize: number; generatedAt: string; lastError: SourceError | null }>;
   /** 匯出用:全部符合條件的列(不分頁) */
   all(q: ListQuery): Promise<{ items: EndpointItem[]; generatedAt: string }>;
@@ -237,6 +282,7 @@ export interface EndpointServiceDeps {
   rules?: WinUpdateRules;
   zone?: EndpointZoneConfig;
   healthRules?: EndpointHealthRules;
+  knownIssues?: KnownIssuesProvider | null;
   cacheMs?: number;
   cooldownMs?: number;
   /** 安裝紀錄讀幾天(預設 400:找最後 OS 更新與近期失敗) */
@@ -261,6 +307,8 @@ interface Snapshot {
   items: EndpointItem[];
   /** 每台近 failedDays 天失敗、之後沒有成功補裝的更新(全部分類) */
   fails: Map<string, RecentFail[]>;
+  /** 每台電腦已安裝 hotfix + 近期安裝紀錄中出現的所有 KB 編號(大寫去重,供 P1 即時比對) */
+  kbsBySerial: Map<string, Set<string>>;
 }
 
 /** 讀取失敗後多久內不再重連(沒有舊快照時直接回 424,避免每個請求都打 SmartIT) */
@@ -298,6 +346,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
   function build(
     rows: SmartItComputerRow[],
     lastHotfix: Map<string, string>,
+    installedHotfixes: Map<string, string[]>,
     logs: SmartItUpdateLog[],
     people: ReturnType<typeof indexPeople>['byId'],
     avRows: SmartItAntivirusRow[],
@@ -343,6 +392,17 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         seen.set(title, { title, category: categorize(l.type, l.title) });
       }
       if (seen.size) fails.set(serial, [...seen.values()]);
+    }
+    const kbsBySerial = new Map<string, Set<string>>();
+    for (const r of rows) {
+      const set = new Set<string>();
+      for (const h of installedHotfixes.get(r.serial) ?? []) {
+        for (const kb of extractKbs(h)) set.add(kb);
+      }
+      for (const l of logsBySerial.get(r.serial) ?? []) {
+        for (const kb of extractKbs(l.title)) set.add(kb);
+      }
+      if (set.size) kbsBySerial.set(r.serial, set);
     }
     const items = rows.map((r): EndpointItem => {
       const ev = evaluate({ os: r.os, displayVersion: r.osDisplayVersion, build: r.osBuild }, { lastHotfixDay: lastHotfix.get(r.serial) ?? null, logs: logsBySerial.get(r.serial) ?? [] }, today, rules);
@@ -404,10 +464,11 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         inventory: { auditAt, stale: stale(auditAt), firstSeenAt: stampToIso(r.firstSeen) },
         hardware: { cpu: r.cpu, cores: r.cpuCores, memoryMb: r.memoryMb, diskMb: r.diskMb, diskFreeMb: r.diskFreeMb, manufacturer: r.manufacturer, model: r.model, serialNumber: r.serialNumber },
         lastBootAt: stampToIso(r.lastBoot),
+        knownIssues: [],
         mark: null,
       };
     });
-    return { at, items, fails };
+    return { at, items, fails, kbsBySerial };
   }
 
   /** SmartIT 讀取 / 明細查詢失敗一律轉 424(不回 5xx,不觸發 BFF 斷路器;AGENT.md §7.3) */
@@ -425,7 +486,17 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       try {
         const s = await source.snapshot(logDays, new Date(at));
         const { byId } = indexPeople(s.people);
-        snap = build(s.computers, s.lastHotfix, s.logs, byId, s.antivirus ?? [], s.systemDisks ?? [], s.physicalDisks ?? [], at);
+        snap = build(
+          s.computers,
+          s.lastHotfix,
+          s.installedHotfixes ?? new Map(),
+          s.logs,
+          byId,
+          s.antivirus ?? [],
+          s.systemDisks ?? [],
+          s.physicalDisks ?? [],
+          at,
+        );
         lastEnd = now();
         lastError = null;
         return snap;
@@ -457,10 +528,104 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     }
   }
 
-  /** 快照的項目加上目前的標記(標記即時生效,不等快照過期) */
+  /** M2: 防禦讀取已知問題快照,任何異常退成空資料並標 error,絕不讓端點頁回 5xx */
+  function safeKnownIssuesSnapshot() {
+    if (!deps.knownIssues) return null;
+    try {
+      const snap = deps.knownIssues.getSnapshot();
+      if (!snap || !Array.isArray(snap.issues)) throw new Error('invalid snapshot');
+      return snap;
+    } catch (err) {
+      deps.log?.warn({ err: String(err) }, '讀取微軟已知問題快照失敗，降級為空資料');
+      return {
+        state: 'error' as const,
+        fetchedAt: null,
+        lastError: '微軟已知問題資料異常，已暫時停用比對',
+        lastErrorAt: new Date(now()).toISOString(),
+        sourcesTotal: 0,
+        sourcesOk: 0,
+        skippedRows: 0,
+        issues: [],
+      };
+    }
+  }
+
+  /** 快照的項目加上目前的標記與最新微軟已知問題比對(兩者皆即時生效,不等快照過期) */
   function withMarks(s: Snapshot): EndpointItem[] {
     const mm = markMap(taipeiDay(now()));
-    return s.items.map((i) => ({ ...i, mark: mm.get(i.id) ?? null }));
+    const kiSnap = safeKnownIssuesSnapshot();
+    const kiList = kiSnap?.issues ?? [];
+    return s.items.map((i) => {
+      const kbSet = s.kbsBySerial.get(i.id);
+      const knownIssues = kbSet && kiList.length ? matchKnownIssuesByKbs(kbSet, kiList) : [];
+      return { ...i, knownIssues, mark: mm.get(i.id) ?? null };
+    });
+  }
+
+  function buildKnownIssuesSummary(items: EndpointItem[]): KnownIssuesSummaryBlock {
+    const kiSnap = safeKnownIssuesSnapshot();
+    if (!kiSnap) {
+      return {
+        state: 'disabled',
+        fetchedAt: null,
+        lastError: null,
+        lastErrorAt: null,
+        sourcesTotal: 0,
+        sourcesOk: 0,
+        matchedPcs: 0,
+        items: [],
+        byKb: {},
+      };
+    }
+    const byIdComputers = new Map<string, string[]>();
+    const matchedPcIds = new Set<string>();
+    for (const item of items) {
+      for (const hit of item.knownIssues) {
+        matchedPcIds.add(item.id);
+        const list = byIdComputers.get(hit.id);
+        if (list) list.push(item.computerName);
+        else byIdComputers.set(hit.id, [item.computerName]);
+      }
+    }
+    const summaryItems: KnownIssueSummaryItem[] = kiSnap.issues
+      .map((issue) => {
+        const affectedComputers = [...new Set(byIdComputers.get(issue.id) ?? [])].sort((a, b) => a.localeCompare(b));
+        return {
+          id: issue.id,
+          title: issue.title,
+          summary: issue.summary,
+          status: issue.status,
+          rawStatus: issue.rawStatus,
+          affectedVersions: issue.affectedVersions,
+          kbs: issue.kbs,
+          resolvedByKbs: issue.resolvedByKbs,
+          lastUpdated: issue.lastUpdated,
+          sourceUrl: issue.sourceUrl,
+          affectedPcs: affectedComputers.length,
+          affectedComputers,
+        };
+      })
+      .sort(compareKnownIssuePriority);
+
+    const byKb: KnownIssuesSummaryBlock['byKb'] = {};
+    for (const issue of summaryItems) {
+      for (const kb of issue.kbs) {
+        const entry = { id: issue.id, title: issue.title, status: issue.status, sourceUrl: issue.sourceUrl };
+        if (byKb[kb]) byKb[kb]!.push(entry);
+        else byKb[kb] = [entry];
+      }
+    }
+    return {
+      state: kiSnap.state,
+      fetchedAt: kiSnap.fetchedAt,
+      lastError: kiSnap.lastError,
+      lastErrorAt: kiSnap.lastErrorAt,
+      sourcesTotal: kiSnap.sourcesTotal,
+      sourcesOk: kiSnap.sourcesOk,
+      matchedPcs: matchedPcIds.size,
+      items: summaryItems,
+      byKb,
+    };
   }
 
   function filter(items: EndpointItem[], q: ListQuery, fails: Snapshot['fails']): EndpointItem[] {
@@ -501,6 +666,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (q.flag === 'esu' && !i.esuLikely) return false;
       if (q.flag === 'attention' && (activeMark || !(i.status === 'eol' || i.status === 'expiring' || i.status === 'behind'))) return false;
       if (q.failed && !fails.get(i.id)?.some((f) => f.title === q.failed || normalizeFailedTitle(f.title, f.category) === q.failed)) return false;
+      if (q.knownIssue && !i.knownIssues.some((k) => k.id === q.knownIssue)) return false;
       if (kw) {
         const hay = [i.computerName, i.ip, i.user.account, i.user.employeeId, i.user.name, i.user.department, i.os.product, i.os.version, i.os.buildText, i.mark?.note, i.mark?.incidentId]
           .filter(Boolean)
@@ -650,6 +816,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         noPolicy: agentNoPolicy,
         versions: agentVersions,
       },
+      knownIssues: buildKnownIssuesSummary(items),
     };
   }
 
@@ -671,6 +838,11 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     async summary() {
       const s = await current();
       return summarize(s, withMarks(s));
+    },
+
+    async knownIssues() {
+      const s = await current();
+      return buildKnownIssuesSummary(withMarks(s));
     },
 
     async list(q) {

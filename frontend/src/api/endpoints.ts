@@ -225,7 +225,7 @@ export interface WinUpdateSummary {
   topFailed: { title: string; category: UpdateCategory; pcs: number }[];
   zone?: { configured: boolean; total: number; needsAttention: number; deptCodes: string[]; namePatterns: string[] };
   healthRules?: EndpointHealthRules;
-  antivirus?: { ok: number; nonstandard: number; none: number; defender: number };
+  antivirus?: { ok: number; nonstandard: number; none: number; defender: number; /** 沒有公司標準防毒(沒裝 + 非標準) */ noStandard?: number };
   hardwareHealth?: { diskLow: number; memoryLow: number; ssdLow: number };
   lifecycle?: { longUptime: number; replaceAge: number };
   paTraffic?: { state: 'ready' | 'error' | 'disabled'; error: string | null; hitCount: number; reassignedCount: number };
@@ -248,8 +248,8 @@ export interface EndpointQuery {
   version?: string;
   /** P3: 專區篩選(it = 網通 / IT 專區) */
   zone?: '' | 'it';
-  /** P4: 防毒狀態 */
-  av?: '' | AntivirusStatus;
+  /** P4: 防毒狀態;no-standard = 沒有公司標準防毒(趨勢科技) */
+  av?: '' | AntivirusStatus | 'no-standard';
   /** P5: 硬體健康 */
   hw?: '' | 'disk-low' | 'memory-low' | 'ssd-low';
   /** P10: 久未重開機 / 機齡汰換評估 */

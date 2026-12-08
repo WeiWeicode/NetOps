@@ -498,6 +498,24 @@ describe('P3 ~ P6 端點健康、專區、防毒、硬體與 Agent 純函式', (
     assert.deepEqual(validateNamePatterns(['IT-*', '/[bad/']), { valid: ['IT-*'], invalid: ['/[bad/'] });
   });
 
+  it('P3 部門代碼:預設 S18*(需求方 2026-12-08 資訊/IT 部門),結尾 * 為前綴比對,設 - 可關閉', () => {
+    const def = loadEndpointsConfig({});
+    assert.deepEqual(def.zone.deptCodes, ['S18*']);
+    assert.equal(isZoneConfigured(def.zone), true);
+    assert.equal(isInZone('S1810', 'ANY-PC', def.zone), true);
+    assert.equal(isInZone('s1800', 'ANY-PC', def.zone), true);
+    assert.equal(isInZone('S2180', 'ANY-PC', def.zone), false);
+    assert.equal(isInZone('S118', 'ANY-PC', def.zone), false);
+    assert.equal(isInZone(null, 'ANY-PC', def.zone), false);
+    // 只有 * 不算規則(不可讓所有部門都進專區)
+    assert.equal(isInZone('S2180', 'ANY-PC', { deptCodes: ['*'], namePatterns: [] }), false);
+    // 有設定時以設定為準;設 - 關閉部門代碼比對
+    assert.deepEqual(loadEndpointsConfig({ NETOPS_ENDPOINT_ZONE_DEPT_CODES: 'S21*,IT01' }).zone.deptCodes, ['S21*', 'IT01']);
+    const off = loadEndpointsConfig({ NETOPS_ENDPOINT_ZONE_DEPT_CODES: '-' });
+    assert.deepEqual(off.zone.deptCodes, []);
+    assert.equal(isZoneConfigured(off.zone), false);
+  });
+
   it('P4 防毒判斷:沒有防毒 / 只有 Defender / 趨勢科技標準 / 多防毒有任一標準 / 自訂標準', () => {
     assert.deepEqual(evaluateAntivirus([]), { status: 'none', hasDefender: false, items: [] });
     const defOnly = evaluateAntivirus([{ software: 'Windows Defender', version: '4.18', sort: 30 }]);
@@ -653,8 +671,8 @@ describe('P3 ~ P6 端點健康 API 整合與篩選', () => {
       },
     };
 
-    // 先驗證「專區未設定」
-    const tUnconf = await createTestApp({ endpoints: { source: src, now: () => NOW, cooldownMs: 0 } });
+    // 先驗證「專區未設定」:需求方 2026-12-08 起預設為 S18*(資訊/IT),要關閉部門代碼比對須明確設 `-`
+    const tUnconf = await createTestApp({ env: { NETOPS_ENDPOINT_ZONE_DEPT_CODES: '-' }, endpoints: { source: src, now: () => NOW, cooldownMs: 0 } });
     try {
       const s0 = (await tUnconf.call({ url: '/v1/endpoint-winupdate-summary' })).json();
       assert.equal(s0.zone.configured, false);
@@ -687,7 +705,7 @@ describe('P3 ~ P6 端點健康 API 整合與篩選', () => {
       assert.equal(s.zone.needsAttention, 1);
 
       // P4 防毒
-      assert.deepEqual(s.antivirus, { ok: 1, nonstandard: 1, none: 1, defender: 1 });
+      assert.deepEqual(s.antivirus, { ok: 1, nonstandard: 1, none: 1, defender: 1, noStandard: 2 });
 
       // P5 硬體健康 + P10 久未重開機與機齡
       assert.deepEqual(s.hardwareHealth, { diskLow: 1, memoryLow: 1, ssdLow: 1 });
@@ -709,6 +727,8 @@ describe('P3 ~ P6 端點健康 API 整合與篩選', () => {
 
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?av=none' })).json().items.map((x: { id: string }) => x.id), ['p2']);
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?av=nonstandard' })).json().items.map((x: { id: string }) => x.id), ['p3']);
+      // 需求方 2026-12-08「沒有趨勢科技」卡片:沒有公司標準防毒 = 沒裝 + 非標準
+      assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?av=no-standard' })).json().items.map((x: { id: string }) => x.id).sort(), ['p2', 'p3']);
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=disk-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=memory-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);
       assert.deepEqual((await tHealth.call({ url: '/v1/endpoints?hw=ssd-low' })).json().items.map((x: { id: string }) => x.id), ['p2']);

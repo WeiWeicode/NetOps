@@ -647,6 +647,15 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     expect(wEp.text()).toContain('機齡汰換評估');
     expect(wEp.text()).toContain('SSD 68%');
 
+    // 需求方 2026-12-08「沒有趨勢科技」卡片:點擊套用 av=no-standard
+    const noTrend = wEp.findAll('button.kpi').find((b) => b.text().includes('沒有趨勢科技'));
+    expect(noTrend).toBeTruthy();
+    await noTrend!.trigger('click');
+    await flushPromises();
+    expect(epMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ av: 'no-standard', page: 1 }));
+    await noTrend!.trigger('click');
+    await flushPromises();
+
     const oldVerRow = wEp.findAll('tbody tr.click').find((tr) => tr.text().includes('10.1(10.1.24.1016_20241016)'));
     expect(oldVerRow).toBeTruthy();
     await oldVerRow!.trigger('click');

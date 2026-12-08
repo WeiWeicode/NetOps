@@ -126,7 +126,7 @@ function filtered(sp: URLSearchParams) {
     .filter((i) => !product || i.os.product === product)
     .filter((i) => !version || (version === '__none__' ? i.os.version === null : i.os.version === version))
     .filter((i) => zone !== 'it' || i.inZone)
-    .filter((i) => !av || i.antivirus.status === av)
+    .filter((i) => !av || (av === 'no-standard' ? i.antivirus.status !== 'ok' : i.antivirus.status === av))
     .filter((i) => !hw || (hw === 'disk-low' ? i.health.diskLow : hw === 'memory-low' ? i.health.memoryLow : i.health.ssdLow))
     .filter((i) => !lifecycle || (lifecycle === 'long-uptime' ? i.lifecycle.longUptime : i.lifecycle.replaceAge))
     .filter((i) => !agentHealth || (agentHealth === 'outdated' ? i.agent.outdated : i.agent.noPolicy))
@@ -193,6 +193,7 @@ function summary() {
       nonstandard: items.filter((i) => i.antivirus.status === 'nonstandard').length,
       none: items.filter((i) => i.antivirus.status === 'none').length,
       defender: items.filter((i) => i.antivirus.status === 'nonstandard' && i.antivirus.hasDefender).length,
+      noStandard: items.filter((i) => i.antivirus.status !== 'ok').length,
     },
     hardwareHealth: {
       diskLow: items.filter((i) => i.health.diskLow).length,

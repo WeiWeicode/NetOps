@@ -52,7 +52,7 @@ function sampleSummary(): WinUpdateSummary {
     topFailed: [{ title: '2026-11 安全性修補程式 (KB5132061)', category: 'os-quality', pcs: 8 }],
     zone: { configured: true, total: 10, needsAttention: 2, deptCodes: ['D-IT'], namePatterns: ['IT-*'] },
     healthRules: { diskLowPct: 10, memoryLowMb: 4096, ssdLowHealth: 80, antivirusStandardSorts: [19, 20, 22], rebootDays: 30, machineAgeYears: 5 },
-    antivirus: { ok: 270, nonstandard: 11, none: 2, defender: 9 },
+    antivirus: { ok: 270, nonstandard: 11, none: 2, defender: 9, noStandard: 13 },
     hardwareHealth: { diskLow: 5, memoryLow: 4, ssdLow: 2 },
     lifecycle: { longUptime: 6, replaceAge: 18 },
     paTraffic: { state: 'ready', error: null, hitCount: 2, reassignedCount: 1 },

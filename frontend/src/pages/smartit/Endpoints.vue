@@ -104,6 +104,16 @@ const healthKpis = computed<HealthKpi[]>(() => {
       filter: { av: 'nonstandard' },
     },
     {
+      // 需求方 2026-12-08:新增「沒有趨勢科技」卡片(公司標準 = 趨勢科技;含沒裝防毒與 Windows Defender 等非標準)
+      key: 'av-nostd',
+      label: '沒有趨勢科技',
+      value: v(av?.noStandard ?? (av ? av.none + av.nonstandard : undefined)),
+      hint: '沒有公司標準防毒(含沒裝與非標準)',
+      tone: (av?.noStandard ?? 0) > 0 ? 'warning' : 'success',
+      icon: 'shield-alert',
+      filter: { av: 'no-standard' },
+    },
+    {
       key: 'hw-disk',
       label: '硬碟快滿',
       value: v(hw?.diskLow),
@@ -199,6 +209,7 @@ const zoneOptions = [
 const avOptions = [
   { value: '', label: '全部防毒' },
   ...(['none', 'nonstandard', 'ok'] as AntivirusStatus[]).map((k) => ({ value: k, label: AV_META[k].label })),
+  { value: 'no-standard', label: '沒有趨勢科技' },
 ];
 const hwOptions = [
   { value: '', label: '全部硬體健康' },

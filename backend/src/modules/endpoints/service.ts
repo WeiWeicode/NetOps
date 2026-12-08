@@ -217,7 +217,7 @@ export interface WinUpdateSummary {
   /** P4 / P5: 目前採用的健康門檻 */
   healthRules: EndpointHealthRules;
   /** P4: 防毒狀態統計 */
-  antivirus: { ok: number; nonstandard: number; none: number; defender: number };
+  antivirus: { ok: number; nonstandard: number; none: number; defender: number; /** 沒有公司標準防毒(none + nonstandard) */ noStandard: number };
   /** P5: 硬體健康統計 */
   hardwareHealth: { diskLow: number; memoryLow: number; ssdLow: number };
   /** P10: 久未重開機與機齡汰換評估統計 */
@@ -251,7 +251,8 @@ export interface ListQuery {
   /** P3: 專區篩選(it = 網通 / IT 專區) */
   zone?: '' | 'it';
   /** P4: 防毒狀態篩選 */
-  av?: '' | AntivirusStatus;
+  /** P4:防毒狀態;no-standard = 沒有公司標準防毒(沒裝防毒 + 非標準,需求方 2026-12-08 新增「沒有趨勢科技」卡片) */
+  av?: '' | AntivirusStatus | 'no-standard';
   /** P5: 硬體健康篩選 */
   hw?: '' | 'disk-low' | 'memory-low' | 'ssd-low';
   /** P10: 久未重開機 / 機齡汰換評估篩選 */
@@ -742,7 +743,9 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         }
       }
       if (q.zone === 'it' && !i.inZone) return false;
-      if (q.av && i.antivirus.status !== q.av) return false;
+      if (q.av === 'no-standard') {
+        if (i.antivirus.status === 'ok') return false;
+      } else if (q.av && i.antivirus.status !== q.av) return false;
       if (q.hw === 'disk-low' && !i.health.diskLow) return false;
       if (q.hw === 'memory-low' && !i.health.memoryLow) return false;
       if (q.hw === 'ssd-low' && !i.health.ssdLow) return false;
@@ -802,7 +805,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     let unmarkedAttention = 0;
     let zoneTotal = 0;
     let zoneNeedsAttention = 0;
-    const antivirus = { ok: 0, nonstandard: 0, none: 0, defender: 0 };
+    const antivirus = { ok: 0, nonstandard: 0, none: 0, defender: 0, noStandard: 0 };
     const hardwareHealth = { diskLow: 0, memoryLow: 0, ssdLow: 0 };
     const lifecycle = { longUptime: 0, replaceAge: 0 };
     let paHitCount = 0;
@@ -824,6 +827,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         if (i.status === 'eol' || i.status === 'expiring' || i.status === 'behind') zoneNeedsAttention++;
       }
       antivirus[i.antivirus.status]++;
+      if (i.antivirus.status !== 'ok') antivirus.noStandard++;
       if (i.antivirus.status === 'nonstandard' && i.antivirus.hasDefender) antivirus.defender++;
       if (i.health.diskLow) hardwareHealth.diskLow++;
       if (i.health.memoryLow) hardwareHealth.memoryLow++;

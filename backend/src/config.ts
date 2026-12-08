@@ -12,6 +12,7 @@ import type { NetOpsDbConfig } from './infra/db/client.js';
 import type { SmartItDbConfig } from './infra/mssql/smartit.js';
 import {
   DEFAULT_HEALTH_RULES,
+  DEFAULT_ZONE_DEPT_CODES,
   DEFAULT_MACHINE_AGE_YEARS,
   DEFAULT_REBOOT_DAYS,
   validateNamePatterns,
@@ -543,10 +544,12 @@ export function archiveEnabled(env: NodeJS.ProcessEnv): boolean {
 
 /**
  * SmartIT 端點專區與健康門檻設定(P3–P6;皆為非機密、可選設定,未設則用預設值):
- *   - NETOPS_ENDPOINT_ZONE_DEPT_CODES: 逗號 `,` 分隔
+ *   - NETOPS_ENDPOINT_ZONE_DEPT_CODES: 逗號 `,` 分隔,結尾 `*` 為前綴比對;未設定用 DEFAULT_ZONE_DEPT_CODES(S18*),設 `-` = 不用部門代碼
  *   - NETOPS_ENDPOINT_ZONE_NAME_PATTERNS: 分號 `;` 分隔(避免正規表示式量詞如 `{1,3}` 內的逗號被切斷);
  *     無效 /regex/ 會在啟動警告列出並略過,不影響服務啟動
  */
+const zoneDeptCodes = (raw: string[]): string[] => (raw.length === 0 ? [...DEFAULT_ZONE_DEPT_CODES] : raw.length === 1 && raw[0] === '-' ? [] : raw);
+
 export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] = []): Config['endpoints'] {
   const splitBy = (key: string, sep: string): string[] =>
     str(env, key)
@@ -583,7 +586,7 @@ export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] =
   const kiEnabled = kiEnabledRaw ? bool(env, 'NETOPS_KNOWN_ISSUES_ENABLED') : true;
   return {
     zone: {
-      deptCodes: splitBy('NETOPS_ENDPOINT_ZONE_DEPT_CODES', ','),
+      deptCodes: zoneDeptCodes(splitBy('NETOPS_ENDPOINT_ZONE_DEPT_CODES', ',')),
       namePatterns,
     },
     health: {

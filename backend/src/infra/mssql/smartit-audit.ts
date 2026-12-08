@@ -117,13 +117,13 @@ const USB_TYPE_CLAUSE = `change_type IN (N'USB ADD', N'USB Remove', N'Portable A
 const SW_TYPE_CLAUSE = `change_type IN (N'SOFTWARE_CHANGE_TYPE_ADD', N'SOFTWARE_CHANGE_TYPE_REMOVE')`;
 
 /** P7 USB / 周邊: current 與 current+history CTE 來源常數 */
-const USB_SRC_CURRENT = `SELECT CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computername, userid, audit_date, audit_time, change_type, devicename, volserial
+const USB_SRC_CURRENT = `SELECT CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computer_name AS computername, userid, audit_date, audit_time, change_type, devicename, volserial
 FROM dbo.system_change
 WHERE audit_date >= @from8 AND audit_date <= @to8 AND ${USB_TYPE_CLAUSE}`;
 
 const USB_SRC_WITH_HISTORY = `${USB_SRC_CURRENT}
 UNION ALL
-SELECT CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computername, userid, audit_date, audit_time, change_type, devicename, volserial
+SELECT CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computer_name AS computername, userid, audit_date, audit_time, change_type, devicename, volserial
 FROM dbo.system_change_history
 WHERE audit_date >= @from8 AND audit_date <= @to8 AND ${USB_TYPE_CLAUSE}`;
 
@@ -182,13 +182,13 @@ GROUP BY CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(c.userid, N'')))) IN (N'', N'SYSTEM'
 ORDER BY cnt DESC`;
 
 /** P7 軟體異動 */
-const SW_SRC_CURRENT = `SELECT CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computername, userid, change_date, change_time, change_type, software_name, publisher
+const SW_SRC_CURRENT = `SELECT CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computer_name AS computername, userid, change_date, change_time, change_type, software_name, publisher
 FROM dbo.software_change
 WHERE change_date >= @from8 AND change_date <= @to8 AND ${SW_TYPE_CLAUSE}`;
 
 const SW_SRC_WITH_HISTORY = `${SW_SRC_CURRENT}
 UNION ALL
-SELECT CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computername, userid, change_date, change_time, change_type, software_name, publisher
+SELECT CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computer_name AS computername, userid, change_date, change_time, change_type, software_name, publisher
 FROM dbo.software_change_history
 WHERE change_date >= @from8 AND change_date <= @to8 AND ${SW_TYPE_CLAUSE}`;
 
@@ -248,7 +248,7 @@ export const P7_AUDIT_SQL_CONSTANTS = {
 const P8_IM_CURRENT_SQL = `SELECT
   LEFT(l.audit_date, 8) AS day8,
   CAST(l.smartit_serial AS NVARCHAR(100)) AS serial,
-  MAX(COALESCE(s.computername, l.computername)) AS computername,
+  MAX(COALESCE(s.computername, l.computer_name)) AS computername,
   COALESCE(NULLIF(l.userid, N''), s.userid) AS userid,
   MAX(s.last_userid) AS last_userid,
   ISNULL(NULLIF(LTRIM(RTRIM(l.imname)), N''), N'(未知IM)') AS channel,
@@ -260,11 +260,11 @@ WHERE l.trans_action = N'upload' AND l.audit_date >= @from8 AND l.audit_date <= 
 GROUP BY LEFT(l.audit_date, 8), CAST(l.smartit_serial AS NVARCHAR(100)), COALESCE(NULLIF(l.userid, N''), s.userid), ISNULL(NULLIF(LTRIM(RTRIM(l.imname)), N''), N'(未知IM)')`;
 
 const P8_IM_WITH_HISTORY_SQL = `WITH src AS (
-  SELECT LEFT(audit_date, 8) AS day8, CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computername, userid, imname, filesize
+  SELECT LEFT(audit_date, 8) AS day8, CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computer_name AS computername, userid, imname, filesize
   FROM dbo.im_trans_log
   WHERE trans_action = N'upload' AND audit_date >= @from8 AND audit_date <= @to8
   UNION ALL
-  SELECT LEFT(audit_date, 8) AS day8, CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computername, userid, imname, filesize
+  SELECT LEFT(audit_date, 8) AS day8, CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computer_name AS computername, userid, imname, filesize
   FROM dbo.im_trans_log_history
   WHERE trans_action = N'upload' AND audit_date >= @from8 AND audit_date <= @to8
 )
@@ -284,7 +284,7 @@ GROUP BY l.day8, l.smartit_serial, COALESCE(NULLIF(l.userid, N''), s.userid), IS
 const P8_WEB_CURRENT_SQL = `SELECT
   LEFT(l.audit_date, 8) AS day8,
   CAST(l.smartit_serial AS NVARCHAR(100)) AS serial,
-  MAX(COALESCE(s.computername, l.computername)) AS computername,
+  MAX(COALESCE(s.computername, l.computer_name)) AS computername,
   COALESCE(NULLIF(l.userid, N''), s.userid) AS userid,
   MAX(s.last_userid) AS last_userid,
   ISNULL(NULLIF(LTRIM(RTRIM(l.browser)), N''), N'(未知瀏覽器)') AS channel,
@@ -296,11 +296,11 @@ WHERE l.audit_date >= @from17 AND l.audit_date <= @to17
 GROUP BY LEFT(l.audit_date, 8), CAST(l.smartit_serial AS NVARCHAR(100)), COALESCE(NULLIF(l.userid, N''), s.userid), ISNULL(NULLIF(LTRIM(RTRIM(l.browser)), N''), N'(未知瀏覽器)')`;
 
 const P8_WEB_WITH_HISTORY_SQL = `WITH src AS (
-  SELECT LEFT(audit_date, 8) AS day8, CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computername, userid, browser, filesize
+  SELECT LEFT(audit_date, 8) AS day8, CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computer_name AS computername, userid, browser, filesize
   FROM dbo.web_upload_backup_log
   WHERE audit_date >= @from17 AND audit_date <= @to17
   UNION ALL
-  SELECT LEFT(audit_date, 8) AS day8, CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computername, userid, browser, filesize
+  SELECT LEFT(audit_date, 8) AS day8, CAST(smartit_serial AS NVARCHAR(100)) AS smartit_serial, computer_name AS computername, userid, browser, filesize
   FROM dbo.web_upload_backup_log_history
   WHERE audit_date >= @from17 AND audit_date <= @to17
 )

@@ -7,9 +7,10 @@
  */
 import { AppError } from '../../errors.js';
 import { SmartItDbError } from '../../infra/mssql/smartit.js';
-import type {
-  SmartItAuditSource,
-  SmartItLicenseSnapshot,
+import {
+  MAX_AUDIT_EXPORT_ROWS,
+  type SmartItAuditSource,
+  type SmartItLicenseSnapshot,
 } from '../../infra/mssql/smartit-audit.js';
 import { indexPeople } from '../ip-names/smartit.js';
 import {
@@ -182,12 +183,14 @@ export function createEndpointAuditService({
   source,
   bulkUploadMbPerDay = DEFAULT_BULK_UPLOAD_MB_PER_DAY,
   licenseCacheMs = 15 * 60_000,
+  licenseCooldownMs = 60_000,
   now = Date.now,
   log,
 }: {
   source: SmartItAuditSource | null;
   bulkUploadMbPerDay?: number;
   licenseCacheMs?: number;
+  licenseCooldownMs?: number;
   now?: () => number;
   log?: { warn(obj: unknown, msg: string): void };
 }): EndpointAuditService {
@@ -223,7 +226,12 @@ export function createEndpointAuditService({
   };
 
   async function getLicenseSnapshot(forceRefresh = false): Promise<{ at: number; data: SmartItLicenseSnapshot }> {
-    if (!forceRefresh && licCache && now() - licCache.at < licenseCacheMs) return licCache;
+    const t = now();
+    if (forceRefresh && licCache && licenseCooldownMs > 0 && t - licCache.at < licenseCooldownMs) {
+      const waitSec = Math.max(1, Math.ceil((licenseCooldownMs - (t - licCache.at)) / 1000));
+      throw new AppError(429, 'NETOPS_ENDPOINT_TOO_SOON', `授權快照剛重新整理過，請於 ${waitSec} 秒後再試`);
+    }
+    if (!forceRefresh && licCache && t - licCache.at < licenseCacheMs) return licCache;
     if (licLoading) return licLoading;
     licLoading = wrap(async (s) => {
       const data = await s.licenseSnapshot();
@@ -273,6 +281,13 @@ export function createEndpointAuditService({
       const range = resolveAuditRange(q, now());
       const changeType = q.changeType && (USB_CHANGE_TYPES as readonly string[]).includes(q.changeType) ? q.changeType : '';
       const r = await wrap((s) => s.usb({ range, changeType, q: q.q ?? '', page: 1, pageSize: 100, forExport: true }));
+      if (r.rows.length > MAX_AUDIT_EXPORT_ROWS) {
+        throw new AppError(
+          400,
+          'NETOPS_EXPORT_TOO_LARGE',
+          `符合條件的紀錄超過 ${MAX_AUDIT_EXPORT_ROWS.toLocaleString('en-US')} 筆匯出上限，請縮小查詢期間或加上篩選條件後再匯出`,
+        );
+      }
       const { byId } = indexPeople(r.people);
       return {
         from: range.from,
@@ -335,6 +350,13 @@ export function createEndpointAuditService({
       const range = resolveAuditRange(q, now());
       const changeType = q.changeType && (SOFTWARE_CHANGE_TYPES as readonly string[]).includes(q.changeType) ? q.changeType : '';
       const r = await wrap((s) => s.softwareChanges({ range, changeType, q: q.q ?? '', page: 1, pageSize: 100, forExport: true }));
+      if (r.rows.length > MAX_AUDIT_EXPORT_ROWS) {
+        throw new AppError(
+          400,
+          'NETOPS_EXPORT_TOO_LARGE',
+          `符合條件的紀錄超過 ${MAX_AUDIT_EXPORT_ROWS.toLocaleString('en-US')} 筆匯出上限，請縮小查詢期間或加上篩選條件後再匯出`,
+        );
+      }
       const { byId } = indexPeople(r.people);
       return {
         from: range.from,

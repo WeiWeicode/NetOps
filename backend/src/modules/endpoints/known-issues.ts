@@ -28,8 +28,8 @@ export interface KnownIssueRecord {
   originatingBuilds: string[];
   /** 最後更新日期(YYYY-MM-DD 或原始文字) */
   lastUpdated: string | null;
-  /** 官方來源連結 */
-  sourceUrl: string;
+  /** 官方來源連結(經 safeMsUrl 驗證為 https://*.microsoft.com,否則 null) */
+  sourceUrl: string | null;
 }
 
 export interface ParseReleaseHealthResult {
@@ -43,7 +43,25 @@ export interface MatchedKnownIssueRef {
   title: string;
   status: KnownIssueStatus;
   kbs: string[];
-  sourceUrl: string;
+  sourceUrl: string | null;
+}
+
+/**
+ * M3 外部連結白名單:只接受 https: 且主機為 microsoft.com 或 *.microsoft.com,否則回 null(防釣魚與 javascript:)。
+ */
+export function safeMsUrl(raw: string | null | undefined): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  const host = u.hostname.toLowerCase();
+  if (host !== 'microsoft.com' && !host.endsWith('.microsoft.com')) return null;
+  return u.toString();
 }
 
 const KB_RE = /\bKB\d{6,8}\b/gi;
@@ -66,17 +84,22 @@ export function extractKbs(text: string | null | undefined): string[] {
 }
 
 function decodeHtmlEntities(s: string): string {
+  // 先解具名與數字實體(含十六進位 &#x..;),最後才解 &amp; 以避免 &amp;lt; 二次解碼成 <
   return s
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isInteger(cp) && cp >= 32 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
     .replace(/&#(\d+);/g, (_m, n) => {
       const cp = Number(n);
       return Number.isInteger(cp) && cp >= 32 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-    });
+    })
+    .replace(/&amp;/gi, '&');
 }
 
 function stripHtml(html: string): string {
@@ -175,7 +198,7 @@ export function parseReleaseHealthHtml(html: string, sourceUrl: string, osLabel?
     const msgIdMatch = /id="(\d+msg)"/i.exec(summaryCell);
     const id = msgIdMatch ? `ms-${msgIdMatch[1]}` : anchorMatch ? `ms-${anchorMatch[1]}` : makeSlugId('ms', title);
     const baseUrl = sourceUrl.split('#')[0] ?? sourceUrl;
-    const issueUrl = anchorMatch ? `${baseUrl}#${anchorMatch[1]}` : baseUrl;
+    const issueUrl = safeMsUrl(anchorMatch ? `${baseUrl}#${anchorMatch[1]}` : baseUrl);
 
     const kbs = extractKbs(origCell);
     const originatingBuilds = [...new Set([...origCell.matchAll(BUILD_RE)].map((m) => m[0]))];
@@ -243,7 +266,7 @@ export function parseKnownIssuesJson(rawJson: string, sourceUrl: string): ParseR
       : [inferOsLabelFromUrl(sourceUrl)];
     const rawStatus = typeof r.status === 'string' ? r.status.trim().slice(0, 60) : 'investigating';
     const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim().slice(0, 80) : makeSlugId('json', title);
-    const url = typeof r.sourceUrl === 'string' && /^https?:\/\//i.test(r.sourceUrl.trim()) ? r.sourceUrl.trim() : sourceUrl;
+    const url = safeMsUrl(typeof r.sourceUrl === 'string' ? r.sourceUrl : sourceUrl);
     issues.push({
       id,
       title,

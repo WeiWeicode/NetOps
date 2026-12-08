@@ -14,7 +14,9 @@ import {
   isPolicyUnassigned,
   isZoneConfigured,
   parseAgentVersion,
+  validateNamePatterns,
 } from '../../src/modules/endpoints/health.js';
+import { loadEndpointsConfig } from '../../src/config.js';
 import { classifyOs, parseBuild } from '../../src/modules/endpoints/lifecycle.js';
 import { categorize, evaluate, normalizeFailedTitle, toDay, toTaipeiIso } from '../../src/modules/endpoints/winupdate.js';
 import { createTestApp, type TestApp } from '../helpers.js';
@@ -461,18 +463,39 @@ describe('SI-1 / SI-3 端點 API', () => {
 });
 
 describe('P3 ~ P6 端點健康、專區、防毒、硬體與 Agent 純函式', () => {
-  it('P3 專區判斷:未設定一律 false;支援部門代碼、萬用字元 * 與 /regex/', () => {
+  it('P3 專區判斷:未設定一律 false;無 * 為完整比對,支援 * 萬用字元與 /regex/,分號分隔不切壞 {1,3},無效 regex 記啟動警告', () => {
     assert.equal(isZoneConfigured({ deptCodes: [], namePatterns: [] }), false);
     assert.equal(isInZone('D1', 'IT-PC01', { deptCodes: [], namePatterns: [] }), false);
-    const cfg = { deptCodes: ['IT01', 'NET'], namePatterns: ['IT-*', '/^NW\\d+$/'] };
+    const cfg = { deptCodes: ['IT01', 'NET'], namePatterns: ['IT', 'IT-*', '*NET*', '/^NW\\d{1,3}$/'] };
     assert.equal(isZoneConfigured(cfg), true);
     assert.equal(isInZone('it01', 'OTHER-PC', cfg), true);
+    // M2: 無 * 為完整比對,IT 不可誤中 WAIT-PC;要子字串用 *NET*
+    assert.equal(isInZone('SALES', 'IT', cfg), true);
+    assert.equal(isInZone('SALES', 'WAIT-PC', cfg), false);
+    assert.equal(isInZone('SALES', 'MY-NET-01', cfg), true);
     assert.equal(isInZone('SALES', 'it-laptop01', cfg), true);
     assert.equal(isInZone('SALES', 'NW002', cfg), true);
     assert.equal(isInZone('SALES', 'NW002-X', cfg), false);
     assert.equal(isInZone('SALES', 'OFFICE-01', cfg), false);
     // 無效正則不應拋錯
     assert.equal(isInZone('SALES', 'OFFICE-01', { deptCodes: [], namePatterns: ['/[invalid/'] }), false);
+
+    // M2 + M3: loadEndpointsConfig 以分號分隔 namePatterns(保留 {1,3}),無效 regex 進 startupWarnings 並略過
+    const warnings: string[] = [];
+    const loaded = loadEndpointsConfig(
+      {
+        NETOPS_ENDPOINT_ZONE_DEPT_CODES: 'IT01,NET',
+        NETOPS_ENDPOINT_ZONE_NAME_PATTERNS: 'IT-*; /^NW\\d{1,3}$/; /[bad-regex/',
+      },
+      warnings,
+    );
+    assert.deepEqual(loaded.zone.deptCodes, ['IT01', 'NET']);
+    assert.deepEqual(loaded.zone.namePatterns, ['IT-*', '/^NW\\d{1,3}$/']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /\[bad-regex/);
+    assert.equal(isInZone('SALES', 'NW12', loaded.zone), true);
+    assert.equal(isInZone('SALES', 'NW1234', loaded.zone), false);
+    assert.deepEqual(validateNamePatterns(['IT-*', '/[bad/']), { valid: ['IT-*'], invalid: ['/[bad/'] });
   });
 
   it('P4 防毒判斷:沒有防毒 / 只有 Defender / 趨勢科技標準 / 多防毒有任一標準 / 自訂標準', () => {
@@ -493,9 +516,21 @@ describe('P3 ~ P6 端點健康、專區、防毒、硬體與 Agent 純函式', (
     assert.equal(mixed.items.length, 2);
   });
 
-  it('P5 硬體健康:系統碟排除 Remote 與 4194303 上限值、記憶體門檻、多顆 SSD 取最低健康度', () => {
-    // 排除 Remote / 4194303 後改 fallback 到 smartit 欄位
+  it('P5 硬體健康:系統碟排除 Remote 與 4194303 上限值、僅在無系統碟列時退回 smartit.hdd、記憶體門檻、僅 isSsd=Y 取最低健康度', () => {
+    // 沒有任何系統碟列時退回 smartit.hdd / hdd_free
     const fallback = evaluateHardwareHealth(
+      { memoryMb: 8192, diskMb: 200000, diskFreeMb: 10000 },
+      [],
+      [{ isSsd: null, ssdHealth: 0 }],
+    );
+    assert.equal(fallback.sysDiskFreePct, 5);
+    assert.equal(fallback.diskLow, true);
+    assert.equal(fallback.memoryLow, false);
+    assert.equal(fallback.minSsdHealth, null, 'isSsd=null 的 ssdHealth=0 不應誤判為 SSD 0%');
+    assert.equal(fallback.ssdLow, false);
+
+    // 系統碟列存在但全為 Remote / 4194303 上限值:排除後不誤用 smartit.hdd 總和
+    const allExcluded = evaluateHardwareHealth(
       { memoryMb: 8192, diskMb: 200000, diskFreeMb: 10000 },
       [
         { drive: 'Z:\\', type: 'Remote', totalMb: 500000, freeMb: 1000 },
@@ -503,11 +538,8 @@ describe('P3 ~ P6 端點健康、專區、防毒、硬體與 Agent 純函式', (
       ],
       [],
     );
-    assert.equal(fallback.sysDiskFreePct, 5);
-    assert.equal(fallback.diskLow, true);
-    assert.equal(fallback.memoryLow, false);
-    assert.equal(fallback.minSsdHealth, null);
-    assert.equal(fallback.ssdLow, false);
+    assert.equal(allExcluded.sysDiskFreePct, null);
+    assert.equal(allExcluded.diskLow, false);
 
     // 多顆磁碟取最低 SSD 健康度,非 SSD 不計入
     const lowAll = evaluateHardwareHealth(

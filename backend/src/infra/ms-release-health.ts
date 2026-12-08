@@ -1,13 +1,16 @@
 /**
  * 微軟 Windows Release Health 外部來源抓取與快取(P1;docs/GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md):
  *   - 只用 GET、唯讀、不送任何公司資料(KB 比對完全在本機進行)
- *   - 來源 URL 清單、抓取間隔、逾時、最大回應大小皆由設定提供(下列具名常數為預設值)
- *   - 結果快取於 infra/store (endpoints/known-issues.json);抓取失敗保留舊快取並記 lastError,絕不影響端點頁或導致 5xx
+ *   - M4: redirect: 'manual',最多跟隨 3 次且每次重導目標與最終 URL 皆須通過 safeMsUrl(https://*.microsoft.com),否則視為該來源失敗
+ *   - M1: 依來源 URL 保存快取(bySource);部分來源失敗時保留該來源舊快取,只取代成功來源
+ *   - M2: 讀取快取檔時驗證結構,損壞當成無快取不丟例外,絕不讓端點頁回 5xx
  */
 import type { EndpointMarkStore } from './store/endpoints.js';
 import {
   mergeKnownIssues,
+  normalizeKnownIssueStatus,
   parseKnownIssueDocument,
+  safeMsUrl,
   type KnownIssueRecord,
 } from '../modules/endpoints/known-issues.js';
 
@@ -25,6 +28,7 @@ export const DEFAULT_KNOWN_ISSUES_URLS: readonly string[] = [
 export const DEFAULT_KNOWN_ISSUES_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const DEFAULT_KNOWN_ISSUES_TIMEOUT_MS = 10_000;
 export const DEFAULT_KNOWN_ISSUES_MAX_BYTES = 1_048_576; // 1 MB / page
+const MAX_REDIRECT_HOPS = 3;
 
 export interface KnownIssuesConfig {
   enabled: boolean;
@@ -40,6 +44,8 @@ export interface KnownIssuesCacheFile {
   sourcesOk: number;
   skippedRows: number;
   issues: KnownIssueRecord[];
+  /** M1: 依來源 URL 保存各頁最新成功記錄,供部分來源失敗時沿用 */
+  bySource?: Record<string, KnownIssueRecord[]>;
 }
 
 export interface KnownIssuesSnapshot {
@@ -58,6 +64,64 @@ export interface KnownIssuesProvider {
   refresh(): Promise<KnownIssuesSnapshot>;
   start(): void;
   stop(): void;
+}
+
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === 'string');
+}
+
+function sanitizeIssueRecord(raw: unknown): KnownIssueRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || !r.id.trim() || typeof r.title !== 'string' || !r.title.trim()) return null;
+  return {
+    id: r.id,
+    title: r.title,
+    summary: typeof r.summary === 'string' ? r.summary : '',
+    status: normalizeKnownIssueStatus(typeof r.status === 'string' ? r.status : 'other'),
+    rawStatus: typeof r.rawStatus === 'string' ? r.rawStatus : String(r.status ?? ''),
+    affectedVersions: isStringArray(r.affectedVersions) ? r.affectedVersions : [],
+    kbs: isStringArray(r.kbs) ? r.kbs : [],
+    resolvedByKbs: isStringArray(r.resolvedByKbs) ? r.resolvedByKbs : [],
+    originatingBuilds: isStringArray(r.originatingBuilds) ? r.originatingBuilds : [],
+    lastUpdated: typeof r.lastUpdated === 'string' ? r.lastUpdated : null,
+    sourceUrl: safeMsUrl(typeof r.sourceUrl === 'string' ? r.sourceUrl : null),
+  };
+}
+
+/** M2: 驗證快取檔結構,不合格回 null(視為無快取,不丟例外) */
+export function validateKnownIssuesCache(raw: unknown): KnownIssuesCacheFile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.fetchedAt !== 'string' || !Array.isArray(obj.issues)) return null;
+  const issues: KnownIssueRecord[] = [];
+  for (const item of obj.issues) {
+    const clean = sanitizeIssueRecord(item);
+    if (clean) issues.push(clean);
+  }
+  const bySource: Record<string, KnownIssueRecord[]> = {};
+  if (obj.bySource && typeof obj.bySource === 'object' && !Array.isArray(obj.bySource)) {
+    for (const [u, arr] of Object.entries(obj.bySource as Record<string, unknown>)) {
+      if (!Array.isArray(arr)) continue;
+      bySource[u] = arr.map(sanitizeIssueRecord).filter((x): x is KnownIssueRecord => x !== null);
+    }
+  } else {
+    // 向下相容沒有 bySource 的舊快取檔:以 sourceUrl 去錨點推回來源
+    for (const item of issues) {
+      const base = item.sourceUrl?.split('#')[0];
+      if (!base) continue;
+      if (bySource[base]) bySource[base]!.push(item);
+      else bySource[base] = [item];
+    }
+  }
+  return {
+    fetchedAt: obj.fetchedAt,
+    sourcesTotal: typeof obj.sourcesTotal === 'number' && Number.isFinite(obj.sourcesTotal) ? obj.sourcesTotal : Object.keys(bySource).length,
+    sourcesOk: typeof obj.sourcesOk === 'number' && Number.isFinite(obj.sourcesOk) ? obj.sourcesOk : 0,
+    skippedRows: typeof obj.skippedRows === 'number' && Number.isFinite(obj.skippedRows) ? obj.skippedRows : 0,
+    issues,
+    bySource,
+  };
 }
 
 /** 限制回應大小並讀取 UTF-8 文字,超過 maxBytes 立即中止避免 OOM */
@@ -97,6 +161,46 @@ export async function readLimitedText(res: Response, maxBytes: number): Promise<
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
+/**
+ * M4: 安全抓取單一來源:使用 redirect: 'manual',遇到 3xx 僅在目標符合 safeMsUrl(https://*.microsoft.com)時跟隨(最多 3 次),
+ * 避免重導至任意外部或內網主機;最終 res.url 若非空亦驗證為微軟 https 網域。
+ */
+async function fetchSafeMsSource(fetchFn: typeof fetch, initialUrl: string, timeoutMs: number): Promise<Response> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    const res = await fetchFn(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal,
+      headers: { 'user-agent': 'GigaNexus-NetOps/1.0 (ReleaseHealth-Reader)' },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error(`HTTP ${res.status} 缺少 Location`);
+      let resolved: string;
+      try {
+        resolved = new URL(loc, currentUrl).toString();
+      } catch {
+        throw new Error('無效的重導位址');
+      }
+      if (!safeMsUrl(resolved)) {
+        throw new Error('重導目標非微軟 HTTPS 網域，已拒絕');
+      }
+      if (hop === MAX_REDIRECT_HOPS) throw new Error('重導次數超過上限');
+      currentUrl = resolved;
+      continue;
+    }
+    if (res.url && !safeMsUrl(res.url)) {
+      throw new Error('最終回應位址非微軟 HTTPS 網域，已拒絕');
+    }
+    return res;
+  }
+  throw new Error('重導次數超過上限');
+}
+
+const shortSourceLabel = (u: string) => u.split(/[?#]/)[0]?.split('/').pop() || u;
+
 export function createKnownIssuesProvider({
   config,
   store,
@@ -112,7 +216,11 @@ export function createKnownIssuesProvider({
 }): KnownIssuesProvider {
   let cached: KnownIssuesCacheFile | null = null;
   try {
-    cached = store?.readKnownIssues<KnownIssuesCacheFile>() ?? null;
+    const raw = store?.readKnownIssues<unknown>() ?? null;
+    if (raw !== null) {
+      cached = validateKnownIssuesCache(raw);
+      if (!cached) onLog?.('warn', '微軟已知問題快取檔格式不合格，已忽略並當作無快取');
+    }
   } catch {
     cached = null;
   }
@@ -173,31 +281,33 @@ export function createKnownIssuesProvider({
 
   const doRefresh = async (): Promise<KnownIssuesSnapshot> => {
     if (!config.enabled || !config.urls.length) return getSnapshot();
-    const lists: KnownIssueRecord[][] = [];
+    const prevBySource = cached?.bySource ?? {};
+    const nextBySource: Record<string, KnownIssueRecord[]> = {};
     let okCount = 0;
     let skippedRows = 0;
     const errors: string[] = [];
+    const failedLabels: string[] = [];
 
     for (const url of config.urls) {
       try {
-        const res = await fetchFn(url, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: AbortSignal.timeout(config.timeoutMs),
-          headers: { 'user-agent': 'GigaNexus-NetOps/1.0 (ReleaseHealth-Reader)' },
-        });
+        const res = await fetchSafeMsSource(fetchFn, url, config.timeoutMs);
         if (!res.ok) {
           errors.push(`HTTP ${res.status}`);
+          failedLabels.push(shortSourceLabel(url));
+          if (prevBySource[url]) nextBySource[url] = prevBySource[url]!;
           continue;
         }
         const body = await readLimitedText(res, config.maxBytes);
         const parsed = parseKnownIssueDocument(body, res.headers.get('content-type'), url);
-        lists.push(parsed.issues);
+        nextBySource[url] = parsed.issues;
         skippedRows += parsed.skipped;
         okCount++;
       } catch (e) {
         const err = e as { cause?: { code?: string }; name?: string; message?: string };
-        errors.push(err?.cause?.code || err?.name || err?.message || '連線失敗');
+        errors.push(err?.cause?.code || err?.message || err?.name || '連線失敗');
+        failedLabels.push(shortSourceLabel(url));
+        // M1: 失敗來源沿用舊快取中屬於該 URL 的記錄
+        if (prevBySource[url]) nextBySource[url] = prevBySource[url]!;
       }
     }
 
@@ -205,21 +315,22 @@ export function createKnownIssuesProvider({
     if (okCount === 0) {
       lastError = `無法取得微軟已知問題資料（${errors[0] ?? '連線失敗'}）`;
       lastErrorAt = nowIso;
-      onLog?.('warn', '微軟已知問題更新失敗，保留舊快取', { sourcesTotal: config.urls.length, err: lastError });
+      onLog?.('warn', '微軟已知問題更新失敗，保留舊快取', { sourcesTotal: config.urls.length, failedSources: failedLabels, err: lastError });
       return getSnapshot();
     }
 
-    const merged = mergeKnownIssues(lists);
+    const merged = mergeKnownIssues(Object.values(nextBySource));
     const next: KnownIssuesCacheFile = {
       fetchedAt: nowIso,
       sourcesTotal: config.urls.length,
       sourcesOk: okCount,
       skippedRows,
       issues: merged,
+      bySource: nextBySource,
     };
     cached = next;
     if (okCount < config.urls.length) {
-      lastError = `部分來源抓取失敗（成功 ${okCount}/${config.urls.length}）`;
+      lastError = `部分來源抓取失敗（成功 ${okCount}/${config.urls.length}；失敗：${failedLabels.slice(0, 3).join('、')}${failedLabels.length > 3 ? '…' : ''}，失敗來源沿用舊快取）`;
       lastErrorAt = nowIso;
     } else {
       lastError = null;
@@ -249,9 +360,9 @@ export function createKnownIssuesProvider({
     start() {
       if (!config.enabled || !config.urls.length || timer) return;
       // 啟動不阻塞也不因抓取失敗影響啟動
-      void refresh();
+      void refresh().catch(() => undefined);
       timer = setInterval(() => {
-        void refresh();
+        void refresh().catch(() => undefined);
       }, Math.max(60_000, config.intervalMs));
       timer.unref();
     },

@@ -11,8 +11,32 @@
 import { AppError } from '../../errors.js';
 import type { EndpointMarkStore } from '../../infra/store/index.js';
 import { SmartItDbError } from '../../infra/mssql/smartit.js';
-import type { SmartItComputerRow, SmartItEndpointSource, SmartItUpdateLog } from '../../infra/mssql/smartit-endpoints.js';
+import type {
+  SmartItAntivirusRow,
+  SmartItComputerRow,
+  SmartItEndpointSource,
+  SmartItPhysicalDiskRow,
+  SmartItSystemDiskRow,
+  SmartItUpdateLog,
+} from '../../infra/mssql/smartit-endpoints.js';
 import { indexPeople } from '../ip-names/smartit.js';
+import {
+  compareAgentVersion,
+  DEFAULT_HEALTH_RULES,
+  DEFAULT_ZONE_CONFIG,
+  evaluateAntivirus,
+  evaluateHardwareHealth,
+  findLatestAgentVersion,
+  isInZone,
+  isPolicyUnassigned,
+  isZoneConfigured,
+  parseAgentVersion,
+  type AntivirusEval,
+  type AntivirusStatus,
+  type EndpointHealthRules,
+  type EndpointZoneConfig,
+  type HardwareHealthEval,
+} from './health.js';
 import type { OsInfo } from './lifecycle.js';
 import {
   categorize,
@@ -63,7 +87,9 @@ export interface EndpointItem {
   ip: string | null;
   mac: string | null;
   domain: string | null;
-  user: { account: string | null; employeeId: string | null; name: string | null; department: string | null };
+  user: { account: string | null; employeeId: string | null; name: string | null; deptCode: string | null; department: string | null };
+  /** P3: 是否屬於網通 / IT 專區 */
+  inZone: boolean;
   os: Pick<OsInfo, 'family' | 'product' | 'version' | 'build' | 'revision' | 'supportEnd' | 'estimated' | 'esuEnd'> & { buildText: string | null };
   status: WinUpdateStatus;
   lastOsUpdate: string | null;
@@ -72,7 +98,22 @@ export interface EndpointItem {
   osFailed: number;
   failedTitles: string[];
   esuLikely: boolean;
-  agent: { online: boolean | null; lastCheckAt: string | null; stale: boolean; version: string | null; policy: string | null };
+  /** P4: 防毒軟體狀態(none / nonstandard / ok) */
+  antivirus: AntivirusEval;
+  /** P5: 硬碟 / 記憶體 / SSD 健康 */
+  health: HardwareHealthEval;
+  agent: {
+    online: boolean | null;
+    lastCheckAt: string | null;
+    stale: boolean;
+    version: string | null;
+    /** P6: 比公司內最新 Agent 版本舊(null = 版本字串無法解析) */
+    outdated: boolean | null;
+    policy: string | null;
+    policyApplySwitch: string | null;
+    /** P6: 未套用政策(_policy_unassigned 或 policy_apply_switch = N) */
+    noPolicy: boolean;
+  };
   inventory: { auditAt: string | null; stale: boolean; firstSeenAt: string | null };
   hardware: { cpu: string | null; cores: number | null; memoryMb: number | null; diskMb: number | null; diskFreeMb: number | null; manufacturer: string | null; model: string | null; serialNumber: string | null };
   lastBootAt: string | null;
@@ -121,6 +162,22 @@ export interface WinUpdateSummary {
   osRows: OsRow[];
   /** 近期失敗更新排行(不含 Store App) */
   topFailed: { title: string; category: UpdateCategory; pcs: number }[];
+  /** P3: 網通 / IT 電腦專區統計 */
+  zone: { configured: boolean; total: number; needsAttention: number; deptCodes: readonly string[]; namePatterns: readonly string[] };
+  /** P4 / P5: 目前採用的健康門檻 */
+  healthRules: EndpointHealthRules;
+  /** P4: 防毒狀態統計 */
+  antivirus: { ok: number; nonstandard: number; none: number; defender: number };
+  /** P5: 硬體健康統計 */
+  hardwareHealth: { diskLow: number; memoryLow: number; ssdLow: number };
+  /** P6: Agent 版本與政策統計 */
+  agentHealth: {
+    latestVersion: string | null;
+    outdated: number;
+    unknownVersion: number;
+    noPolicy: number;
+    versions: { version: string; count: number; outdated: boolean | null }[];
+  };
 }
 
 export interface ListQuery {
@@ -130,6 +187,16 @@ export interface ListQuery {
   product?: string;
   /** 作業系統版本(OS 版本分布點選帶入,例 25H2;__none__ 表示沒有版本號;F3) */
   version?: string;
+  /** P3: 專區篩選(it = 網通 / IT 專區) */
+  zone?: '' | 'it';
+  /** P4: 防毒狀態篩選 */
+  av?: '' | AntivirusStatus;
+  /** P5: 硬體健康篩選 */
+  hw?: '' | 'disk-low' | 'memory-low' | 'ssd-low';
+  /** P6: Agent 健康篩選 */
+  agentHealth?: '' | 'outdated' | 'no-policy';
+  /** P6: 依 Agent 版本分布點選篩選(完整版本字串,__none__ 表無版本) */
+  agentVersion?: string;
   q?: string;
   /** marked = 有標記、unmarked = 沒有、或某個標記種類 */
   mark?: string;
@@ -168,6 +235,8 @@ export interface EndpointServiceDeps {
   source: SmartItEndpointSource | null;
   marks: EndpointMarkStore;
   rules?: WinUpdateRules;
+  zone?: EndpointZoneConfig;
+  healthRules?: EndpointHealthRules;
   cacheMs?: number;
   cooldownMs?: number;
   /** 安裝紀錄讀幾天(預設 400:找最後 OS 更新與近期失敗) */
@@ -202,6 +271,8 @@ const normAccount = (v: string | null) => String(v ?? '').trim().toUpperCase().r
 export function createEndpointService(deps: EndpointServiceDeps): EndpointService {
   const { source, marks } = deps;
   const rules = deps.rules ?? DEFAULT_RULES;
+  const zone = deps.zone ?? DEFAULT_ZONE_CONFIG;
+  const healthRules = deps.healthRules ?? DEFAULT_HEALTH_RULES;
   const cacheMs = deps.cacheMs ?? 15 * 60_000;
   const cooldownMs = deps.cooldownMs ?? 60_000;
   const logDays = deps.logDays ?? 400;
@@ -224,7 +295,16 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     return m;
   }
 
-  function build(rows: SmartItComputerRow[], lastHotfix: Map<string, string>, logs: SmartItUpdateLog[], people: ReturnType<typeof indexPeople>['byId'], at: number): Snapshot {
+  function build(
+    rows: SmartItComputerRow[],
+    lastHotfix: Map<string, string>,
+    logs: SmartItUpdateLog[],
+    people: ReturnType<typeof indexPeople>['byId'],
+    avRows: SmartItAntivirusRow[],
+    sysDiskRows: SmartItSystemDiskRow[],
+    physDiskRows: SmartItPhysicalDiskRow[],
+    at: number,
+  ): Snapshot {
     const today = taipeiDay(at);
     const logsBySerial = new Map<string, SmartItUpdateLog[]>();
     for (const l of logs) {
@@ -232,6 +312,25 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (list) list.push(l);
       else logsBySerial.set(l.serial, [l]);
     }
+    const avBySerial = new Map<string, SmartItAntivirusRow[]>();
+    for (const a of avRows) {
+      const list = avBySerial.get(a.serial);
+      if (list) list.push(a);
+      else avBySerial.set(a.serial, [a]);
+    }
+    const sysDiskBySerial = new Map<string, SmartItSystemDiskRow[]>();
+    for (const d of sysDiskRows) {
+      const list = sysDiskBySerial.get(d.serial);
+      if (list) list.push(d);
+      else sysDiskBySerial.set(d.serial, [d]);
+    }
+    const physDiskBySerial = new Map<string, SmartItPhysicalDiskRow[]>();
+    for (const p of physDiskRows) {
+      const list = physDiskBySerial.get(p.serial);
+      if (list) list.push(p);
+      else physDiskBySerial.set(p.serial, [p]);
+    }
+    const latestAgent = findLatestAgentVersion(rows.map((r) => r.agentVersion));
     const failFrom = taipeiDay(Date.parse(`${today}T00:00:00Z`) - rules.failedDays * 86_400_000);
     const fails = new Map<string, RecentFail[]>();
     for (const [serial, list] of logsBySerial) {
@@ -247,18 +346,36 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     }
     const items = rows.map((r): EndpointItem => {
       const ev = evaluate({ os: r.os, displayVersion: r.osDisplayVersion, build: r.osBuild }, { lastHotfixDay: lastHotfix.get(r.serial) ?? null, logs: logsBySerial.get(r.serial) ?? [] }, today, rules);
-      const account = r.userId ?? r.lastUserId;
+      // SCHEMA-ASSETS §7: userid = SYSTEM 時改用 last_userid;若 last_userid 也空或 SYSTEM 則回 null(不拿 SYSTEM 去查 NaNa)
+      const rawU = r.userId?.trim();
+      const rawLast = r.lastUserId?.trim();
+      const account =
+        rawU && rawU.toUpperCase() !== 'SYSTEM'
+          ? rawU
+          : rawLast && rawLast.toUpperCase() !== 'SYSTEM'
+            ? rawLast
+            : null;
       const person = people.get(normAccount(account));
       const lastCheckAt = stampToIso(r.agentLastCheck);
       const auditAt = stampToIso(r.auditDate);
       const stale = (iso: string | null) => !iso || daysBetween(iso.slice(0, 10), today) > rules.staleDays;
+      const computerName = r.computerName ?? '(沒有名稱)';
+      const parsedAgent = parseAgentVersion(r.agentVersion);
+      const agentOutdated = parsedAgent && latestAgent ? compareAgentVersion(parsedAgent, latestAgent.parsed) < 0 : null;
       return {
         id: r.serial,
-        computerName: r.computerName ?? '(沒有名稱)',
+        computerName,
         ip: r.ip,
         mac: r.mac,
         domain: r.domain,
-        user: { account, employeeId: person?.employeeId ?? null, name: person?.name ?? null, department: person?.deptName ?? null },
+        user: {
+          account,
+          employeeId: person?.employeeId ?? null,
+          name: person?.name ?? null,
+          deptCode: person?.deptCode ?? null,
+          department: person?.deptName ?? null,
+        },
+        inZone: isInZone(person?.deptCode ?? null, computerName, zone),
         os: { family: ev.os.family, product: ev.os.product, version: ev.os.version, build: ev.os.build, revision: ev.os.revision, supportEnd: ev.os.supportEnd, estimated: ev.os.estimated, esuEnd: ev.os.esuEnd, buildText: r.osBuild },
         status: ev.status,
         lastOsUpdate: ev.lastOsUpdate,
@@ -267,7 +384,23 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
         osFailed: ev.osFailed,
         failedTitles: ev.failedTitles,
         esuLikely: ev.esuLikely,
-        agent: { online: r.agentOnline === null ? null : r.agentOnline.toUpperCase() === 'Y', lastCheckAt, stale: stale(lastCheckAt), version: r.agentVersion, policy: r.policyName },
+        antivirus: evaluateAntivirus(avBySerial.get(r.serial) ?? [], healthRules.antivirusStandardSorts),
+        health: evaluateHardwareHealth(
+          { memoryMb: r.memoryMb, diskMb: r.diskMb, diskFreeMb: r.diskFreeMb },
+          sysDiskBySerial.get(r.serial) ?? [],
+          physDiskBySerial.get(r.serial) ?? [],
+          healthRules,
+        ),
+        agent: {
+          online: r.agentOnline === null ? null : r.agentOnline.toUpperCase() === 'Y',
+          lastCheckAt,
+          stale: stale(lastCheckAt),
+          version: r.agentVersion,
+          outdated: agentOutdated,
+          policy: r.policyName,
+          policyApplySwitch: r.policyApplySwitch ?? null,
+          noPolicy: isPolicyUnassigned(r.policyName, r.policyApplySwitch),
+        },
         inventory: { auditAt, stale: stale(auditAt), firstSeenAt: stampToIso(r.firstSeen) },
         hardware: { cpu: r.cpu, cores: r.cpuCores, memoryMb: r.memoryMb, diskMb: r.diskMb, diskFreeMb: r.diskFreeMb, manufacturer: r.manufacturer, model: r.model, serialNumber: r.serialNumber },
         lastBootAt: stampToIso(r.lastBoot),
@@ -292,7 +425,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       try {
         const s = await source.snapshot(logDays, new Date(at));
         const { byId } = indexPeople(s.people);
-        snap = build(s.computers, s.lastHotfix, s.logs, byId, at);
+        snap = build(s.computers, s.lastHotfix, s.logs, byId, s.antivirus ?? [], s.systemDisks ?? [], s.physicalDisks ?? [], at);
         lastEnd = now();
         lastError = null;
         return snap;
@@ -343,6 +476,20 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
           return false;
         }
       }
+      if (q.zone === 'it' && !i.inZone) return false;
+      if (q.av && i.antivirus.status !== q.av) return false;
+      if (q.hw === 'disk-low' && !i.health.diskLow) return false;
+      if (q.hw === 'memory-low' && !i.health.memoryLow) return false;
+      if (q.hw === 'ssd-low' && !i.health.ssdLow) return false;
+      if (q.agentHealth === 'outdated' && i.agent.outdated !== true) return false;
+      if (q.agentHealth === 'no-policy' && !i.agent.noPolicy) return false;
+      if (q.agentVersion) {
+        if (q.agentVersion === '__none__') {
+          if (i.agent.version !== null) return false;
+        } else if (i.agent.version !== q.agentVersion) {
+          return false;
+        }
+      }
       const activeMark = i.mark && !i.mark.expired;
       if (q.mark === 'marked' && !i.mark) return false;
       // 過期標記視同未標記(與摘要的 unmarkedAttention 一致)
@@ -384,6 +531,15 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     let inventoryStale = 0;
     let esuLikely = 0;
     let unmarkedAttention = 0;
+    let zoneTotal = 0;
+    let zoneNeedsAttention = 0;
+    const antivirus = { ok: 0, nonstandard: 0, none: 0, defender: 0 };
+    const hardwareHealth = { diskLow: 0, memoryLow: 0, ssdLow: 0 };
+    let agentOutdated = 0;
+    let agentUnknownVersion = 0;
+    let agentNoPolicy = 0;
+    const agentVerMap = new Map<string, { count: number; outdated: boolean | null }>();
+    const latestAgent = findLatestAgentVersion(items.map((x) => x.agent.version));
     const osMap = new Map<string, OsRow & { buildMap: Map<string, number> }>();
     for (const i of items) {
       byStatus[i.status]++;
@@ -391,6 +547,22 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (i.agent.stale) agentStale++;
       if (i.inventory.stale) inventoryStale++;
       if (i.esuLikely) esuLikely++;
+      if (i.inZone) {
+        zoneTotal++;
+        if (i.status === 'eol' || i.status === 'expiring' || i.status === 'behind') zoneNeedsAttention++;
+      }
+      antivirus[i.antivirus.status]++;
+      if (i.antivirus.status === 'nonstandard' && i.antivirus.hasDefender) antivirus.defender++;
+      if (i.health.diskLow) hardwareHealth.diskLow++;
+      if (i.health.memoryLow) hardwareHealth.memoryLow++;
+      if (i.health.ssdLow) hardwareHealth.ssdLow++;
+      if (i.agent.outdated === true) agentOutdated++;
+      else if (i.agent.outdated === null) agentUnknownVersion++;
+      if (i.agent.noPolicy) agentNoPolicy++;
+      const avKey = i.agent.version ?? '(未知)';
+      const avEntry = agentVerMap.get(avKey) ?? { count: 0, outdated: i.agent.outdated };
+      avEntry.count++;
+      agentVerMap.set(avKey, avEntry);
       if (i.mark) {
         if (i.mark.expired) marked.expired++;
         else marked[i.mark.kind]++;
@@ -441,6 +613,10 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     const failedPcsByCategory: Partial<Record<UpdateCategory, number>> = {};
     for (const [c, set] of failedPcsByCat) failedPcsByCategory[c] = set.size;
 
+    const agentVersions = [...agentVerMap.entries()]
+      .map(([version, v]) => ({ version, count: v.count, outdated: v.outdated }))
+      .sort((a, b) => b.count - a.count || a.version.localeCompare(b.version));
+
     return {
       generatedAt: new Date(s.at).toISOString(),
       lastError,
@@ -457,6 +633,23 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       unmarkedAttention,
       osRows,
       topFailed,
+      zone: {
+        configured: isZoneConfigured(zone),
+        total: zoneTotal,
+        needsAttention: zoneNeedsAttention,
+        deptCodes: zone.deptCodes,
+        namePatterns: zone.namePatterns,
+      },
+      healthRules,
+      antivirus,
+      hardwareHealth,
+      agentHealth: {
+        latestVersion: latestAgent?.version ?? null,
+        outdated: agentOutdated,
+        unknownVersion: agentUnknownVersion,
+        noPolicy: agentNoPolicy,
+        versions: agentVersions,
+      },
     };
   }
 

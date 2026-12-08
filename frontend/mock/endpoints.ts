@@ -35,7 +35,8 @@ const ITEMS = Array.from({ length: 64 }, (_, n) => {
     ip: `10.10.${110 + (n % 5)}.${20 + n}`,
     mac: null,
     domain: 'gsmc.com.tw',
-    user: { account: `S1${String(10000 + n)}`, employeeId: `S1${String(10000 + n)}`, name: `測試員${n + 1}`, department: DEPTS[n % 5]! },
+    user: { account: `S1${String(10000 + n)}`, employeeId: `S1${String(10000 + n)}`, name: `測試員${n + 1}`, deptCode: `D${n % 5}`, department: DEPTS[n % 5]! },
+    inZone: n % 5 === 0,
     os: { family: os.family, product: os.product, version: os.version, build: Number(os.build.split('.')[0]), revision: Number(os.build.split('.')[1] ?? 0) || null, supportEnd: os.supportEnd, estimated: false, esuEnd: os.esuEnd, buildText: os.build },
     status: os.status,
     lastOsUpdate: os.status === 'ok' ? '2026-11-25' : os.status === 'behind' ? '2026-08-12' : '2025-11-11',
@@ -44,7 +45,30 @@ const ITEMS = Array.from({ length: 64 }, (_, n) => {
     osFailed: n % 7 === 0 ? 2 : 0,
     failedTitles: n % 7 === 0 ? ['2026-11 安全性修補程式 (KB5132061) (26200.9974)'] : [],
     esuLikely: n % 11 === 0 && os.status === 'eol',
-    agent: { online: !stale, lastCheckAt: stale ? '2026-09-30T08:00:00+08:00' : '2026-12-08T08:15:00+08:00', stale, version: '10.1(10.1.26.0508_20260720)', policy: '預設全集團USB RO Wifi Deny' },
+    antivirus:
+      n === 0
+        ? { status: 'none' as const, hasDefender: false, items: [] }
+        : n % 15 === 0
+          ? { status: 'nonstandard' as const, hasDefender: true, items: [{ name: 'Windows Defender', version: '4.18', sort: 30, standard: false, defender: true }] }
+          : { status: 'ok' as const, hasDefender: false, items: [{ name: 'Apex One Security Agent', version: '14.0', sort: 22, standard: true, defender: false }] },
+    health: {
+      diskLow: n % 13 === 0,
+      sysDiskFreePct: n % 13 === 0 ? 6.2 : 46.7,
+      sysDiskDrive: 'C:\\',
+      memoryLow: n % 10 === 0,
+      ssdLow: n % 17 === 0,
+      minSsdHealth: n % 17 === 0 ? 65 : 96,
+    },
+    agent: {
+      online: !stale,
+      lastCheckAt: stale ? '2026-09-30T08:00:00+08:00' : '2026-12-08T08:15:00+08:00',
+      stale,
+      version: n % 4 === 0 ? '10.1(10.1.24.1016_20241016)' : '10.1(10.1.26.0508_20260720)',
+      outdated: n % 4 === 0,
+      policy: n % 6 === 0 ? '_policy_unassigned' : '預設全集團USB RO Wifi Deny',
+      policyApplySwitch: 'Y',
+      noPolicy: n % 6 === 0,
+    },
     inventory: { auditAt: n % 3 === 0 ? '2026-10-28T12:00:36+08:00' : '2026-12-07T12:01:23+08:00', stale: n % 3 === 0, firstSeenAt: '2024-11-18T09:29:16+08:00' },
     hardware: { cpu: 'Intel(R) Core(TM) i5-11400 @ 2.60GHz', cores: 6, memoryMb: n % 10 === 0 ? 3968 : 15986, diskMb: 487701, diskFreeMb: n % 13 === 0 ? 30000 : 227934, manufacturer: 'ASUSTeK COMPUTER INC.', model: 'EXPERTBOOK B1403', serialNumber: `SN${n}` },
     lastBootAt: '2026-12-07T08:34:38+08:00',
@@ -61,6 +85,11 @@ function filtered(sp: URLSearchParams) {
   const fam = sp.get('family') ?? '';
   const product = sp.get('product') ?? '';
   const version = sp.get('version') ?? '';
+  const zone = sp.get('zone') ?? '';
+  const av = sp.get('av') ?? '';
+  const hw = sp.get('hw') ?? '';
+  const agentHealth = sp.get('agentHealth') ?? '';
+  const agentVersion = sp.get('agentVersion') ?? '';
   const mark = sp.get('mark') ?? '';
   const flag = sp.get('flag') ?? '';
   const failed = sp.get('failed') ?? '';
@@ -71,6 +100,11 @@ function filtered(sp: URLSearchParams) {
     .filter((i) => !fam || i.os.family === fam)
     .filter((i) => !product || i.os.product === product)
     .filter((i) => !version || (version === '__none__' ? i.os.version === null : i.os.version === version))
+    .filter((i) => zone !== 'it' || i.inZone)
+    .filter((i) => !av || i.antivirus.status === av)
+    .filter((i) => !hw || (hw === 'disk-low' ? i.health.diskLow : hw === 'memory-low' ? i.health.memoryLow : i.health.ssdLow))
+    .filter((i) => !agentHealth || (agentHealth === 'outdated' ? i.agent.outdated : i.agent.noPolicy))
+    .filter((i) => !agentVersion || i.agent.version === agentVersion)
     .filter((i) => !mark || (mark === 'marked' ? i.mark : mark === 'unmarked' ? !i.mark : i.mark?.kind === mark))
     .filter((i) => !failed || i.failedTitles.includes(failed))
     .filter((i) => flag !== 'attention' || (i.status !== 'ok' && !i.mark))
@@ -119,6 +153,35 @@ function summary() {
       { title: '2024-01 適用於 x64 系統 Windows 10 Version 22H2 的安全性更新 (KB5034441)', category: 'os-quality', pcs: 3 },
       { title: 'Microsoft Office 2013 (KB5002274) 32 位元版本 的更新', category: 'office', pcs: 2 },
     ],
+    zone: {
+      configured: true,
+      total: items.filter((i) => i.inZone).length,
+      needsAttention: items.filter((i) => i.inZone && i.status !== 'ok').length,
+      deptCodes: ['D0'],
+      namePatterns: [],
+    },
+    healthRules: { diskLowPct: 10, memoryLowMb: 4096, ssdLowHealth: 80, antivirusStandardSorts: [19, 20, 22] },
+    antivirus: {
+      ok: items.filter((i) => i.antivirus.status === 'ok').length,
+      nonstandard: items.filter((i) => i.antivirus.status === 'nonstandard').length,
+      none: items.filter((i) => i.antivirus.status === 'none').length,
+      defender: items.filter((i) => i.antivirus.status === 'nonstandard' && i.antivirus.hasDefender).length,
+    },
+    hardwareHealth: {
+      diskLow: items.filter((i) => i.health.diskLow).length,
+      memoryLow: items.filter((i) => i.health.memoryLow).length,
+      ssdLow: items.filter((i) => i.health.ssdLow).length,
+    },
+    agentHealth: {
+      latestVersion: '10.1(10.1.26.0508_20260720)',
+      outdated: items.filter((i) => i.agent.outdated).length,
+      unknownVersion: 0,
+      noPolicy: items.filter((i) => i.agent.noPolicy).length,
+      versions: [
+        { version: '10.1(10.1.26.0508_20260720)', count: items.filter((i) => !i.agent.outdated).length, outdated: false },
+        { version: '10.1(10.1.24.1016_20241016)', count: items.filter((i) => i.agent.outdated).length, outdated: true },
+      ],
+    },
   };
 }
 

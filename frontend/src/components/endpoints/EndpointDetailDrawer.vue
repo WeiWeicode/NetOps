@@ -4,7 +4,7 @@
  */
 import { computed, ref } from 'vue';
 import { describeError } from '@/api/gateway';
-import { buildEndpointIncidentDraft, CATEGORY_LABEL, fmtMb, fmtTime, MARK_META, STATUS_META, type EndpointDetail, type UpdateCategory } from '@/api/endpoints';
+import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, fmtMb, fmtTime, MARK_META, STATUS_META, type EndpointDetail, type UpdateCategory } from '@/api/endpoints';
 import MarkButton from '@/components/incident/MarkButton.vue';
 
 const open = defineModel<boolean>({ default: false });
@@ -98,9 +98,33 @@ const diskPct = (d: { totalMb: number | null; freeMb: number | null }) => (d.tot
             <template v-else>無</template>
           </dd>
           <dt>Agent</dt>
-          <dd>{{ detail.agent.online === null ? '—' : detail.agent.online ? '線上' : '離線' }} · 最後回報 {{ fmtTime(detail.agent.lastCheckAt) }} · 版本 {{ detail.agent.version ?? '—' }}</dd>
+          <dd>
+            {{ detail.agent.online === null ? '—' : detail.agent.online ? '線上' : '離線' }} · 最後回報 {{ fmtTime(detail.agent.lastCheckAt) }} · 版本 {{ detail.agent.version ?? '—' }}
+            <GBadge v-if="detail.agent.outdated === true" tone="warning" class="ml">舊版</GBadge>
+          </dd>
           <dt>政策</dt>
-          <dd>{{ detail.agent.policy ?? '—' }}</dd>
+          <dd>
+            {{ detail.agent.policy ?? '—' }}
+            <GBadge v-if="detail.agent.noPolicy" tone="warning" class="ml">沒套政策</GBadge>
+          </dd>
+          <dt v-if="detail.antivirus">防毒軟體</dt>
+          <dd v-if="detail.antivirus">
+            <GBadge :tone="AV_META[detail.antivirus.status].tone">
+              {{ detail.antivirus.status === 'nonstandard' && detail.antivirus.hasDefender ? 'Windows Defender(非標準)' : AV_META[detail.antivirus.status].label }}
+            </GBadge>
+            <span v-if="detail.antivirus.items.length" class="faint ml">
+              {{ detail.antivirus.items.map((a) => `${a.name}${a.version ? ` ${a.version}` : ''}`).join(' / ') }}
+            </span>
+          </dd>
+          <dt v-if="detail.health">硬體健康</dt>
+          <dd v-if="detail.health">
+            <GBadge v-if="detail.health.diskLow" tone="danger" class="ml">硬碟快滿({{ detail.health.sysDiskFreePct }}%)</GBadge>
+            <GBadge v-if="detail.health.memoryLow" tone="warning" class="ml">記憶體不足({{ fmtMb(detail.hardware.memoryMb) }})</GBadge>
+            <GBadge v-if="detail.health.ssdLow" tone="warning" class="ml">SSD 健康度低({{ detail.health.minSsdHealth }}%)</GBadge>
+            <span v-if="!detail.health.diskLow && !detail.health.memoryLow && !detail.health.ssdLow" class="faint">
+              正常{{ detail.health.sysDiskFreePct !== null ? ` · 系統碟剩餘 ${detail.health.sysDiskFreePct}%` : '' }}{{ detail.health.minSsdHealth !== null ? ` · SSD ${detail.health.minSsdHealth}%` : '' }}
+            </span>
+          </dd>
           <dt>完整盤點</dt>
           <dd>{{ fmtTime(detail.inventory.auditAt) }}<span v-if="detail.inventory.stale" class="warn">(逾 30 天,組建可能比實際舊)</span> · 首次納管 {{ fmtTime(detail.inventory.firstSeenAt) }}</dd>
           <dt>最後開機</dt>

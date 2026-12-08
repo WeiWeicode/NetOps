@@ -112,7 +112,8 @@ function sampleItem(over: Partial<EndpointItem> = {}): EndpointItem {
     ip: '10.10.112.15',
     mac: null,
     domain: 'gsmc.com.tw',
-    user: { account: 'S112009', employeeId: 'S112009', name: '王網管', department: '資訊部' },
+    user: { account: 'S112009', employeeId: 'S112009', name: '王網管', department: '資訊部', deptCode: 'D-IT' },
+    inZone: true,
     os: {
       family: 'win11',
       product: 'Windows 11 Pro',
@@ -131,7 +132,9 @@ function sampleItem(over: Partial<EndpointItem> = {}): EndpointItem {
     osFailed: 1,
     failedTitles: ['2026-11 安全性修補程式 (KB5132061)'],
     esuLikely: false,
-    agent: { online: true, lastCheckAt: '2026-12-08T08:15:00+08:00', stale: false, version: '10.1', policy: 'default' },
+    antivirus: { status: 'ok', hasDefender: false, items: [{ name: 'Trend Micro Apex One', version: '14.0', sort: 22, standard: true, defender: false }] },
+    health: { diskLow: false, sysDiskFreePct: 39.1, sysDiskDrive: 'C:\\', memoryLow: false, ssdLow: false, minSsdHealth: 96 },
+    agent: { online: true, lastCheckAt: '2026-12-08T08:15:00+08:00', stale: false, version: '10.1(10.1.26.0508_20260720)', policy: 'default', policyApplySwitch: 'Y', outdated: false, noPolicy: false },
     inventory: { auditAt: '2026-12-07T12:00:00+08:00', stale: false, firstSeenAt: '2024-11-18T09:00:00+08:00' },
     hardware: { cpu: 'Intel i5', cores: 6, memoryMb: 16384, diskMb: 512000, diskFreeMb: 200000, manufacturer: 'ASUS', model: 'B1403', serialNumber: 'SN1' },
     lastBootAt: '2026-12-07T08:00:00+08:00',
@@ -140,12 +143,13 @@ function sampleItem(over: Partial<EndpointItem> = {}): EndpointItem {
   };
 }
 
-function sampleSummary(): WinUpdateSummary {
+function sampleSummary(over: Partial<WinUpdateSummary> = {}): WinUpdateSummary {
   return {
     generatedAt: '2026-12-08T01:00:00Z',
     lastError: null,
     today: '2026-12-08',
     rules: { behindDays: 45, expiringDays: 180, staleDays: 30, failedDays: 30 },
+    healthRules: { diskLowPct: 10, memoryLowMb: 4096, ssdLowHealth: 80, antivirusStandardSorts: [19, 20, 22] },
     total: 66,
     byStatus: { eol: 0, expiring: 0, behind: 10, ok: 56, unknown: 0 },
     osFailedPcs: 1,
@@ -155,6 +159,19 @@ function sampleSummary(): WinUpdateSummary {
     esuLikely: 0,
     marked: { exception: 0, tracking: 1, notified: 0, replace: 0, done: 0, expired: 0 },
     unmarkedAttention: 9,
+    zone: { configured: true, total: 5, needsAttention: 2, deptCodes: ['D-IT'], namePatterns: ['IT-*'] },
+    antivirus: { ok: 60, nonstandard: 4, none: 2, defender: 3 },
+    hardwareHealth: { diskLow: 3, memoryLow: 2, ssdLow: 1 },
+    agentHealth: {
+      latestVersion: '10.1(10.1.26.0508_20260720)',
+      outdated: 4,
+      unknownVersion: 0,
+      noPolicy: 2,
+      versions: [
+        { version: '10.1(10.1.26.0508_20260720)', count: 62, outdated: false },
+        { version: '10.1(10.1.24.1016_20241016)', count: 4, outdated: true },
+      ],
+    },
     osRows: [
       {
         product: 'Windows 11 Pro',
@@ -171,6 +188,7 @@ function sampleSummary(): WinUpdateSummary {
       },
     ],
     topFailed: [{ title: '安全情報更新 Microsoft Defender Antivirus - KB2267602', category: 'defender', pcs: 2 }],
+    ...over,
   };
 }
 
@@ -559,5 +577,64 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     expect(w.text()).toContain('待汰換');
     expect(w.text()).toContain('舊備註');
     expect(w.text()).toContain('INC-2026-0003');
+  });
+
+  it('P3 ~ P6:WinUpdate 顯示專區未更新卡(已設定 / 未設定);Endpoints 顯示健康 KPI、點 Agent 版本分布篩選', async () => {
+    // 1. 專區未設定時 WinUpdate 顯示「未設定」與「尚未設定部門代碼」提示
+    epMocks.summary.mockResolvedValueOnce(sampleSummary({ zone: { configured: false, total: 0, needsAttention: 0, deptCodes: [], namePatterns: [] } }));
+    const wUnconf = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wUnconf.text()).toContain('專區未更新');
+    expect(wUnconf.text()).toContain('未設定');
+    expect(wUnconf.text()).toContain('尚未設定部門代碼');
+
+    // 2. 專區已設定時 Endpoints 顯示健康指標卡與 Agent 版本分布,點擊舊版列觸發 agentVersion 篩選
+    epMocks.summary.mockResolvedValue(sampleSummary());
+    epMocks.list.mockResolvedValue({
+      items: [
+        sampleItem({
+          antivirus: { status: 'none', hasDefender: false, items: [] },
+          health: { diskLow: true, sysDiskFreePct: 7.5, sysDiskDrive: 'C:\\', memoryLow: true, ssdLow: true, minSsdHealth: 68 },
+          agent: {
+            online: true,
+            lastCheckAt: '2026-12-08T08:15:00+08:00',
+            stale: false,
+            version: '10.1(10.1.24.1016_20241016)',
+            policy: '_policy_unassigned',
+            policyApplySwitch: 'Y',
+            outdated: true,
+            noPolicy: true,
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      generatedAt: '2026-12-08T01:00:00Z',
+      lastError: null,
+    });
+    const wEp = mount(Endpoints, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(wEp.text()).toContain('網通 / IT 專區');
+    expect(wEp.text()).toContain('沒有防毒');
+    expect(wEp.text()).toContain('非標準防毒');
+    expect(wEp.text()).toContain('硬碟快滿');
+    expect(wEp.text()).toContain('記憶體不足');
+    expect(wEp.text()).toContain('SSD 健康度低');
+    expect(wEp.text()).toContain('Agent 舊版');
+    expect(wEp.text()).toContain('沒套政策');
+    expect(wEp.text()).toContain('SSD 68%');
+
+    const oldVerRow = wEp.findAll('tbody tr.click').find((tr) => tr.text().includes('10.1(10.1.24.1016_20241016)'));
+    expect(oldVerRow).toBeTruthy();
+    await oldVerRow!.trigger('click');
+    await flushPromises();
+    expect(epMocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentVersion: '10.1(10.1.24.1016_20241016)', page: 1 }),
+    );
   });
 });

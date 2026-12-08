@@ -21,6 +21,11 @@ const LIST_QUERY = {
     family: { type: 'string', enum: ['', 'win11', 'win10', 'win10-ltsc', 'server', 'legacy', 'unknown'] },
     product: { type: 'string', maxLength: 100 },
     version: { type: 'string', maxLength: 50 },
+    zone: { type: 'string', enum: ['', 'it'] },
+    av: { type: 'string', enum: ['', 'none', 'nonstandard', 'ok'] },
+    hw: { type: 'string', enum: ['', 'disk-low', 'memory-low', 'ssd-low'] },
+    agentHealth: { type: 'string', enum: ['', 'outdated', 'no-policy'] },
+    agentVersion: { type: 'string', maxLength: 80 },
     q: { type: 'string', maxLength: 100 },
     mark: { type: 'string', enum: ['', 'marked', 'unmarked', ...MARK_KINDS] },
     flag: { type: 'string', enum: ['', 'failed', 'agent-stale', 'inventory-stale', 'esu', 'attention'] },
@@ -34,7 +39,11 @@ const { page: _p, pageSize: _ps, ...EXPORT_PROPS } = LIST_QUERY.properties;
 
 const STATUS_LABEL: Record<EndpointItem['status'], string> = { eol: '停止支援', expiring: '即將停止支援', behind: '更新落後', ok: '正常', unknown: '無法判斷' };
 const MARK_LABEL: Record<MarkKind, string> = { exception: '例外(不需更新)', tracking: '追蹤處理中', notified: '已通知使用者', replace: '待汰換', done: '已處理' };
-const EXPORT_COLUMNS = ['電腦名稱', 'IP', '使用者帳號', '工號', '姓名', '部門', '作業系統', '版本', '組建', '支援期限', '狀態', '最後 OS 更新', '距今天數', '近期 OS 更新失敗', 'Agent 最後回報', '完整盤點時間', '標記', '標記備註', '標記人', '標記時間'];
+const AV_LABEL: Record<EndpointItem['antivirus']['status'], string> = { ok: '標準', nonstandard: '非標準', none: '沒有防毒' };
+const EXPORT_COLUMNS = [
+  '電腦名稱', 'IP', '使用者帳號', '工號', '姓名', '部門', '作業系統', '版本', '組建', '支援期限', '狀態', '最後 OS 更新', '距今天數', '近期 OS 更新失敗', 'Agent 最後回報', '完整盤點時間', '標記', '標記備註', '標記人', '標記時間',
+  '專區', '防毒狀態', '防毒產品', '系統碟剩餘%', '記憶體(GB)', '最低SSD健康度', 'Agent版本', '政策名稱',
+];
 
 const toRow = (i: EndpointItem) => [
   i.computerName,
@@ -57,6 +66,14 @@ const toRow = (i: EndpointItem) => [
   i.mark?.note ?? '',
   i.mark?.by ?? '',
   toTaipeiIso(i.mark?.at) ?? '',
+  i.inZone ? '網通/IT' : '',
+  AV_LABEL[i.antivirus.status],
+  i.antivirus.items.map((a) => (a.version ? `${a.name} ${a.version}` : a.name)).join(' / '),
+  i.health.sysDiskFreePct !== null ? `${i.health.sysDiskFreePct}%` : '',
+  i.hardware.memoryMb !== null ? (i.hardware.memoryMb / 1024).toFixed(1) : '',
+  i.health.minSsdHealth !== null ? i.health.minSsdHealth : '',
+  i.agent.version ?? '',
+  i.agent.policy ?? '',
 ];
 
 const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app, { svc }) => {
@@ -73,10 +90,9 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
         operationId: 'netops.endpoint-winupdate.summary',
         summary: '查詢 Windows 更新合規摘要',
         description:
-          'SmartIT 在用電腦(isdelete = 0)的 Windows 更新合規統計:total、byStatus(eol 停止支援 / expiring 即將停止支援 / behind 更新落後 / ok 正常 / unknown 無法判斷,互斥)、' +
-          'osFailedPcs(近 rules.failedDays 天 OS 更新失敗且未補裝的台數)、failedPcsByCategory、agentStale(Agent 逾 rules.staleDays 天未回報)、inventoryStale(完整盤點逾期)、esuLikely(過期後仍在裝更新)、' +
-          'marked(各標記種類台數與已過期標記)、unmarkedAttention(需處理且未標記)、osRows(OS 版本分布:支援期限、各狀態台數、組建分布、公司內最新組建與較舊台數)、topFailed(近期失敗更新排行,依台數)、generatedAt(SmartIT 讀取時間)、rules。' +
-          '資料快取 15 分鐘。SmartIT 未設定回 503 NETOPS_SMARTIT_DISABLED;連不上回 424 NETOPS_SMARTIT_UNAVAILABLE。不改變資料。',
+          'SmartIT 在用電腦(isdelete = 0)的 Windows 更新合規與端點健康摘要:total、byStatus(eol/expiring/behind/ok/unknown 互斥)、osFailedPcs、failedPcsByCategory、agentStale、inventoryStale、esuLikely、marked、unmarkedAttention、osRows、topFailed、' +
+          'zone(網通/IT 專區設定與未更新台數)、healthRules、antivirus(防毒狀態統計)、hardwareHealth(硬碟快滿/記憶體不足/SSD 健康度低)、agentHealth(最新版本/舊版/沒套政策/版本分布)、generatedAt、rules。' +
+          '快取 15 分鐘;未設定回 503 NETOPS_SMARTIT_DISABLED、連不上回 424 NETOPS_SMARTIT_UNAVAILABLE。',
         tags: TAG,
         'x-permission': 'netops.endpoint.read',
         // 快取過期時要重讀 SmartIT(數秒;最長 SMARTIT_DB_REQUEST_TIMEOUT_MS)
@@ -99,7 +115,11 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
           '  當 呼叫 GET /api/netops/endpoint-winupdate-summary',
           '  那麼 回應 424 NETOPS_SMARTIT_UNAVAILABLE',
         ].join('\n'),
-        response: { 200: looseObject('{ generatedAt, today, rules, total, byStatus, osFailedPcs, failedPcsByCategory, agentStale, inventoryStale, esuLikely, marked, unmarkedAttention, osRows, topFailed }') },
+        response: {
+          200: looseObject(
+            '{ generatedAt, lastError, today, rules, total, byStatus, osFailedPcs, failedPcsByCategory, agentStale, inventoryStale, esuLikely, marked, unmarkedAttention, osRows, topFailed, zone, healthRules, antivirus, hardwareHealth, agentHealth }',
+          ),
+        },
       },
     },
     async () => svc.summary(),
@@ -112,10 +132,9 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
         operationId: 'netops.endpoint.list',
         summary: '查詢端點電腦清單',
         description:
-          'SmartIT 在用電腦清單並分頁(pageSize 上限 100):每台含電腦名稱、IP、使用者(帳號 / 工號 / NaNa 姓名與部門)、OS(產品、版本、組建、支援期限、是否推估)、Windows 更新狀態與最後 OS 更新日、' +
-          '近期 OS 更新失敗、Agent 最後回報、完整盤點時間、硬體摘要(CPU、記憶體 MB、硬碟 MB)與標記。' +
-          '篩選:status、family(OS 系列)、product(OS 產品名稱)、version(OS 版本,__none__ 表示無版本號)、q(電腦名稱 / IP / 帳號 / 姓名 / 部門 / OS / 標記備註 / 事件單編號)、mark(marked / unmarked〔含已過期標記〕/ 標記種類)、flag(failed / agent-stale / inventory-stale / esu / attention〔需處理且沒有有效標記〕)、failed(近期失敗過的更新標題);排序 sort(預設 status:最需處理的在前)。' +
-          '回 { items, total, page, pageSize, generatedAt, lastError }(lastError 非 null = SmartIT 重讀失敗、沿用舊資料)。資料快取 15 分鐘;標記即時反映。不改變資料。',
+          'SmartIT 在用電腦清單(pageSize 上限 100):每台含電腦名稱、IP、user(含 deptCode/姓名/部門)、inZone(網通/IT 專區)、OS、更新狀態、antivirus(防毒)、health(系統碟%/記憶體/SSD)、agent(含 outdated/noPolicy/policyApplySwitch)、盤點、硬體與標記。' +
+          '篩選:status、family、product、version(__none__ 表無版本)、zone(it)、av(none/nonstandard/ok)、hw(disk-low/memory-low/ssd-low)、agentHealth(outdated/no-policy)、agentVersion、q、mark、flag(failed/agent-stale/inventory-stale/esu/attention)、failed、sort。' +
+          '回 { items, total, page, pageSize, generatedAt, lastError }。快取 15 分鐘;標記即時反映。',
         tags: TAG,
         'x-permission': 'netops.endpoint.read',
         // 快取過期時要重讀 SmartIT(數秒;最長 SMARTIT_DB_REQUEST_TIMEOUT_MS)
@@ -138,7 +157,11 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
           '  那麼 回應 403',
         ].join('\n'),
         querystring: LIST_QUERY,
-        response: { 200: looseObject('{ items, total, page, pageSize, generatedAt }') },
+        response: {
+          200: looseObject(
+            '{ items: [{ id, computerName, ip, user(deptCode), inZone, os, status, antivirus, health, agent(outdated, noPolicy), inventory, hardware, mark }], total, page, pageSize, generatedAt, lastError }',
+          ),
+        },
       },
     },
     async (req) => svc.list(req.query),
@@ -150,7 +173,7 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
       schema: {
         operationId: 'netops.endpoint.export',
         summary: '匯出端點電腦清單(CSV)',
-        description: '依清單相同的篩選條件(不分頁)匯出 CSV(UTF-8 含 BOM):電腦名稱、IP、使用者、工號、姓名、部門、OS、版本、組建、支援期限、狀態、最後 OS 更新、失敗次數、Agent 回報、盤點時間、標記。內容含個資。',
+        description: '依清單相同的篩選條件(含 zone/av/hw/agentHealth/agentVersion,不分頁)匯出 CSV(UTF-8 含 BOM):基本與更新欄位、標記，及專區、防毒狀態／產品、系統碟剩餘%、記憶體(GB)、最低 SSD 健康度、Agent 版本與政策。內容含個資。',
         tags: TAG,
         produces: ['text/csv'],
         'x-permission': 'netops.endpoint.read',

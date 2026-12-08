@@ -66,6 +66,10 @@ const ITEMS = Array.from({ length: 64 }, (_, n) => {
       machineAgeYears: n % 9 === 0 ? 6.7 : 2.5,
       replaceAge: n % 9 === 0,
     },
+    paTraffic:
+      stale && n === 9
+        ? { status: 'hit' as const, sessions: 420, bytes: 38_400_000, lastSeenAt: '2026-12-08T01:00:00Z' }
+        : { status: 'none' as const, sessions: 0, bytes: 0, lastSeenAt: null },
     agent: {
       online: !stale,
       lastCheckAt: stale ? '2026-09-30T08:00:00+08:00' : '2026-12-08T08:15:00+08:00',
@@ -131,7 +135,7 @@ function filtered(sp: URLSearchParams) {
     .filter((i) => !failed || i.failedTitles.includes(failed))
     .filter((i) => !knownIssue || i.knownIssues.some((k) => k.id === knownIssue))
     .filter((i) => flag !== 'attention' || (i.status !== 'ok' && !i.mark))
-    .filter((i) => !flag || flag === 'attention' || (flag === 'failed' ? i.osFailed > 0 : flag === 'agent-stale' ? i.agent.stale : flag === 'inventory-stale' ? i.inventory.stale : i.esuLikely))
+    .filter((i) => !flag || flag === 'attention' || (flag === 'failed' ? i.osFailed > 0 : flag === 'agent-stale' ? i.agent.stale : flag === 'inventory-stale' ? i.inventory.stale : flag === 'offline-with-traffic' ? i.paTraffic.status === 'hit' : i.esuLikely))
     .filter((i) => !q || [i.computerName, i.ip, i.user.name, i.user.department, i.os.product, i.mark?.note, i.mark?.incidentId].join(' ').toLowerCase().includes(q))
     .sort((a, b) => (sort === 'name' ? a.computerName.localeCompare(b.computerName) : ORDER[a.status] - ORDER[b.status] || a.computerName.localeCompare(b.computerName)));
 }
@@ -199,6 +203,12 @@ function summary() {
       longUptime: items.filter((i) => i.lifecycle.longUptime).length,
       replaceAge: items.filter((i) => i.lifecycle.replaceAge).length,
     },
+    paTraffic: {
+      state: 'ready' as const,
+      error: null,
+      hitCount: items.filter((i) => i.paTraffic.status === 'hit').length,
+      reassignedCount: 0,
+    },
     agentHealth: {
       latestVersion: '10.1(10.1.26.0508_20260720)',
       outdated: items.filter((i) => i.agent.outdated).length,
@@ -256,6 +266,36 @@ export function handleEndpoints(ctx: MockCtx): boolean {
   }
   if (ctx.method === 'GET' && p === '/api/netops/endpoint-known-issues') {
     if (ctx.need('netops.endpoint.read')) ctx.send(200, summary().knownIssues);
+    return true;
+  }
+  if (ctx.method === 'GET' && p === '/api/netops/endpoint-advice') {
+    if (ctx.need('netops.endpoint.read')) {
+      ctx.send(200, {
+        enabled: true,
+        state: 'idle',
+        runningBy: null,
+        runningStartedAt: null,
+        lastError: null,
+        latest: {
+          id: 'adv-mock',
+          at: new Date().toISOString(),
+          by: 'T000001 測試人員',
+          summaryGeneratedAt: new Date().toISOString(),
+          text: '### 本週端點更新建議\n- 優先處理已停止支援的 Windows 10 電腦並安排汰換或 ESU 評估。\n- 注意微軟已知問題 KB5132061，建議先確認相容性再全面推送。',
+        },
+        history: [],
+      });
+    }
+    return true;
+  }
+  if (ctx.method === 'POST' && p === '/api/netops/endpoint-advice') {
+    if (ctx.need('netops.ai.use')) {
+      ctx.send(202, {
+        accepted: true,
+        alreadyRunning: false,
+        status: { enabled: true, state: 'idle', runningBy: null, runningStartedAt: null, lastError: null, latest: null, history: [] },
+      });
+    }
     return true;
   }
   if (ctx.method === 'GET' && p === '/api/netops/endpoints') {

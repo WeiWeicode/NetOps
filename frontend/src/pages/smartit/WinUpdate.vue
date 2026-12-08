@@ -5,18 +5,21 @@
  *   - OS 版本分布(支援期限、各狀態台數、組建分布、較舊組建台數)、近期失敗更新排行
  *   - 電腦清單(篩選、分頁、匯出 CSV)+ 明細抽屜 + 標記
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
-import { describeError } from '@/api/gateway';
+import { can, describeError } from '@/api/gateway';
+import { API } from '@/api/perms';
 import {
   buildEndpointIncidentDraft,
   CATEGORY_LABEL,
+  endpointApi,
   extractKbs,
   FAMILY_LABEL,
   fmtTime,
   KNOWN_ISSUE_STATUS_META,
   MARK_META,
   STATUS_META,
+  type EndpointAdviceStatus,
   type EndpointItem,
   type EndpointQuery,
   type KnownIssueSummaryItem,
@@ -25,14 +28,61 @@ import {
   type OsRow,
   type WinUpdateStatus,
 } from '@/api/endpoints';
+import AiMarkdown from '@/components/AiMarkdown.vue';
 import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
 import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
 import MarkButton from '@/components/incident/MarkButton.vue';
 import { useEndpoints } from '@/composables/useEndpoints';
+import { toast } from '@/ui/feedback';
 
 const route = useRoute();
 const ep = useEndpoints({ withSummary: true });
 const s = computed(() => ep.summary.value);
+
+// P2: AI 本週更新建議(K3:按按鈕背景產生、輪詢狀態、保留前次結果)
+const canAiAdvice = computed(() => can(API.aiUse));
+const advice = ref<EndpointAdviceStatus | null>(null);
+const adviceError = ref<unknown>(null);
+const adviceTriggering = ref(false);
+let adviceTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stopAdvicePoll() {
+  if (adviceTimer) {
+    clearTimeout(adviceTimer);
+    adviceTimer = null;
+  }
+}
+async function loadAdvice() {
+  adviceError.value = null;
+  try {
+    const r = await endpointApi.advice();
+    advice.value = r;
+    if (r.state === 'running') {
+      stopAdvicePoll();
+      adviceTimer = setTimeout(() => void loadAdvice(), 2000);
+    } else {
+      stopAdvicePoll();
+    }
+  } catch (e) {
+    adviceError.value = e;
+    stopAdvicePoll();
+  }
+}
+async function generateAdvice() {
+  adviceTriggering.value = true;
+  try {
+    const r = await endpointApi.generateAdvice();
+    advice.value = r.status;
+    toast.info(r.alreadyRunning ? 'AI 建議正在產生中，請稍候' : '已送出背景產生 AI 建議');
+    stopAdvicePoll();
+    adviceTimer = setTimeout(() => void loadAdvice(), 1500);
+  } catch (e) {
+    toast.fromError(e, '無法觸發 AI 更新建議');
+  } finally {
+    adviceTriggering.value = false;
+  }
+}
+onBeforeUnmount(() => stopAdvicePoll());
 
 const markOpen = ref(false);
 const markTarget = ref<EndpointItem | null>(null);
@@ -172,6 +222,7 @@ onMounted(() => {
   const q = typeof route.query?.q === 'string' ? route.query.q.trim() : '';
   if (q) ep.filters.q = q;
   void ep.load();
+  void loadAdvice();
 });
 </script>
 
@@ -309,6 +360,48 @@ onMounted(() => {
         </div>
         <div v-else-if="!s.knownIssues.lastError" class="ki-pad faint xs">目前微軟 Release Health 來源頁無公開已知問題紀錄。</div>
       </template>
+    </GCard>
+
+    <GCard
+      title="本週建議（AI 更新建議）"
+      subtitle="AI 產生，僅供參考 · 僅送出彙總統計，不含電腦名稱、姓名、部門、IP 與帳號"
+      icon="sparkles"
+      padding="sm"
+    >
+      <template #actions>
+        <GButton
+          v-if="canAiAdvice"
+          size="sm"
+          variant="primary"
+          icon="sparkles"
+          :loading="adviceTriggering || advice?.state === 'running'"
+          :disabled="advice?.enabled === false"
+          @click="generateAdvice()"
+        >
+          {{ advice?.state === 'running' ? '產生中…' : '產生建議' }}
+        </GButton>
+      </template>
+      <div class="stack">
+        <GAlert v-if="adviceError" tone="danger">載入 AI 建議狀態失敗：{{ describeError(adviceError) }}</GAlert>
+        <GAlert v-if="advice?.lastError" tone="warning" title="前一次產生建議失敗">
+          {{ advice.lastError.message }}（{{ fmtTime(advice.lastError.at) }}）
+        </GAlert>
+        <div v-if="advice?.state === 'running'" class="faint xs">
+          正在背景產生本週更新建議（操作者：{{ advice.runningBy ?? '—' }}，開始時間 {{ fmtTime(advice.runningStartedAt) }}）…
+        </div>
+        <template v-if="advice?.latest">
+          <div class="faint xs">
+            最近產生時間：{{ fmtTime(advice.latest.at) }} · 產生者：{{ advice.latest.by }} · AI 產生，僅供參考
+          </div>
+          <AiMarkdown :text="advice.latest.text" />
+        </template>
+        <div v-else-if="advice && advice.enabled === false" class="faint xs">
+          AI 服務目前未啟用（主機未設定 LLM_URL），無法產生本週建議。
+        </div>
+        <div v-else-if="advice && advice.state !== 'running'" class="faint xs">
+          尚未產生過本週更新建議{{ canAiAdvice ? '，可點擊右上角「產生建議」' : '' }}。
+        </div>
+      </div>
     </GCard>
 
     <GAlert v-if="s?.zone && !s.zone.configured && ep.filters.zone === 'it'" tone="info" icon="info">

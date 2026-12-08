@@ -20,6 +20,7 @@ import {
   type MarkKind,
   type OsFamily,
 } from '@/api/endpoints';
+import { fmtBytes } from '@/api/endpointAudit';
 import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
 import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
 import MarkButton from '@/components/incident/MarkButton.vue';
@@ -71,6 +72,7 @@ const healthKpis = computed<HealthKpi[]>(() => {
   const av = x?.antivirus;
   const hw = x?.hardwareHealth;
   const lc = x?.lifecycle;
+  const pa = x?.paTraffic;
   const ag = x?.agentHealth;
   return [
     {
@@ -163,6 +165,15 @@ const healthKpis = computed<HealthKpi[]>(() => {
       icon: 'monitor',
       filter: { lifecycle: 'replace-age' },
     },
+    {
+      key: 'pa-offline',
+      label: '離線但有流量',
+      value: pa ? (pa.state === 'ready' ? pa.hitCount : '無法判斷') : '—',
+      hint: pa?.state === 'ready' ? 'Agent 逾時但 PA 近 24h 有流量(需確認)' : (pa?.error ?? 'ClickHouse 未啟用'),
+      tone: pa?.state === 'ready' && pa.hitCount > 0 ? 'danger' : 'neutral',
+      icon: 'activity',
+      filter: { flag: 'offline-with-traffic' },
+    },
   ];
 });
 const activeKpi = ref('');
@@ -208,6 +219,7 @@ const familyOptions = [{ value: '', label: '全部 OS' }, ...(Object.keys(FAMILY
 const flagOptions = [
   { value: '', label: '全部電腦' },
   { value: 'agent-stale', label: 'Agent 逾期未回報' },
+  { value: 'offline-with-traffic', label: '離線但有流量(需確認)' },
   { value: 'inventory-stale', label: '盤點逾期' },
 ];
 const markOptions = [{ value: '', label: '全部標記' }, { value: 'unmarked', label: '未標記' }, { value: 'marked', label: '已標記' }, ...(Object.keys(MARK_META) as MarkKind[]).map((k) => ({ value: k, label: MARK_META[k].label }))];
@@ -242,6 +254,9 @@ onMounted(() => {
 
     <GAlert v-if="ep.error.value" tone="danger">{{ describeError(ep.error.value) }}</GAlert>
     <GAlert v-if="ep.lastError.value" tone="warning" title="SmartIT 暫時讀不到,顯示的是上一次的資料">{{ ep.lastError.value.message }}(失敗時間 {{ fmtTime(ep.lastError.value.at) }})</GAlert>
+    <GAlert v-if="s?.paTraffic?.state === 'error'" tone="warning" title="PA 流量交叉檢查暫時無法判斷">
+      {{ s.paTraffic.error ?? 'ClickHouse 查詢失敗，端點清單照常顯示。' }}
+    </GAlert>
 
     <div class="kpis">
       <button v-for="k in healthKpis" :key="k.key" type="button" class="kpi" :class="{ active: activeKpi === k.key }" :title="k.hint" @click="pickKpi(k)">
@@ -364,6 +379,15 @@ onMounted(() => {
                 <div class="xs">
                   <GBadge v-if="i.agent.outdated === true" tone="warning" class="mr">舊版</GBadge>
                   <GBadge v-if="i.agent.noPolicy" tone="warning">沒套政策</GBadge>
+                </div>
+                <div v-if="i.paTraffic && i.paTraffic.status !== 'none'" class="xs">
+                  <template v-if="i.paTraffic.status === 'hit'">
+                    <GBadge tone="danger">離線有流量(需確認)</GBadge>
+                    <div class="faint">{{ i.paTraffic.sessions }} 連線 · {{ fmtBytes(i.paTraffic.bytes) }}</div>
+                    <RouterLink v-if="i.ip" :to="{ path: '/firewall/search', query: { src: i.ip } }" class="inc-link" @click.stop>查 PA 明細</RouterLink>
+                  </template>
+                  <GBadge v-else-if="i.paTraffic.status === 'ip-reassigned'" tone="neutral">IP 可能已改配</GBadge>
+                  <span v-else-if="i.paTraffic.status === 'unknown'" class="faint">PA 流量無法判斷</span>
                 </div>
               </td>
               <td class="nowrap" :class="{ warn: i.inventory.stale }">{{ fmtTime(i.inventory.auditAt) }}</td>

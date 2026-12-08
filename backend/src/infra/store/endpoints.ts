@@ -19,6 +19,8 @@ export interface EndpointMarkStore {
   saveHistory<T>(items: T[]): void;
   readKnownIssues<T>(): T | null;
   saveKnownIssues<T>(data: T): void;
+  readAdvice<T>(): T | null;
+  saveAdvice<T>(data: T): void;
 }
 
 export function createEndpointMarkStore(root: string): EndpointMarkStore {
@@ -26,6 +28,7 @@ export function createEndpointMarkStore(root: string): EndpointMarkStore {
   const marks = path.join(dir, 'marks.json');
   const history = path.join(dir, 'mark-history.json');
   const knownIssues = path.join(dir, 'known-issues.json');
+  const advice = path.join(dir, 'advice.json');
   return {
     readMarks: <T>() => readJson<EndpointMarksFile<T>>(marks) ?? { version: 0, marks: [] },
     saveMarks: (data) => writeJson(marks, data),
@@ -33,5 +36,7 @@ export function createEndpointMarkStore(root: string): EndpointMarkStore {
     saveHistory: (items) => writeJson(history, items),
     readKnownIssues: <T>() => readJson<T>(knownIssues),
     saveKnownIssues: (data) => writeJson(knownIssues, data),
+    readAdvice: <T>() => readJson<T>(advice),
+    saveAdvice: (data) => writeJson(advice, data),
   };
 }

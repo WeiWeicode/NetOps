@@ -85,6 +85,8 @@ import { createSmartItEndpointSource, type SmartItEndpointSource } from './infra
 import { createSmartItAuditSource, type SmartItAuditSource } from './infra/mssql/smartit-audit.js';
 import endpointRoutes from './modules/endpoints/routes.js';
 import { createEndpointService } from './modules/endpoints/service.js';
+import { createEndpointAdviceService } from './modules/endpoints/advice.js';
+import type { PaSrcActivity } from './modules/endpoints/health.js';
 import endpointAuditRoutes from './modules/endpoints/audit-routes.js';
 import { createEndpointAuditService } from './modules/endpoints/audit-service.js';
 import type { EndpointHealthRules, EndpointZoneConfig } from './modules/endpoints/health.js';
@@ -193,6 +195,10 @@ export async function buildApp(
       healthRules?: EndpointHealthRules;
       knownIssues?: KnownIssuesProvider | null;
       bulkUploadMbPerDay?: number;
+      /** P11: 注入 PA 近 24h 流量來源(null = 未啟用) */
+      paTraffic?: { recentSrcActivity(ips: readonly string[], fromMs: number, toMs: number): Promise<PaSrcActivity[]> } | null;
+      /** P2: 注入測試用 LLM */
+      adviceLlm?: { chatOnce: ReturnType<typeof createLlm>['chatOnce'] } | null;
     };
     /** 服務日誌的輸出(測試檢查日誌內容用;預設 stdout) */
     logStream?: { write(msg: string): void };
@@ -476,18 +482,38 @@ export async function buildApp(
             onLog: (level, msg, meta) => app.log[level](meta ?? {}, msg),
           })
         : null;
+  const paTrafficSource =
+    deps.endpoints?.paTraffic !== undefined
+      ? deps.endpoints.paTraffic
+      : chReader?.recentSrcActivity
+        ? { recentSrcActivity: (ips: readonly string[], fromMs: number, toMs: number) => chReader.recentSrcActivity!(ips, fromMs, toMs) }
+        : null;
   const endpointSvc = createEndpointService({
     source: deps.endpoints?.source !== undefined ? deps.endpoints.source : config.smartit ? createSmartItEndpointSource(config.smartit.db) : null,
     marks: app.store.endpoints,
     zone: deps.endpoints?.zone ?? config.endpoints.zone,
     healthRules: deps.endpoints?.healthRules ?? config.endpoints.health,
     knownIssues: knownIssuesProvider,
+    paTraffic: paTrafficSource,
     now: deps.endpoints?.now,
     cooldownMs: deps.endpoints?.cooldownMs,
     cacheMs: deps.endpoints?.cacheMs,
     log: app.log,
   });
-  await app.register(endpointRoutes, { svc: endpointSvc });
+  const adviceLlm =
+    deps.endpoints?.adviceLlm !== undefined
+      ? deps.endpoints.adviceLlm
+      : config.ai.llm.url
+        ? createLlm(config.ai.llm, deps.ai?.fetch ?? fetch)
+        : null;
+  const endpointAdviceSvc = createEndpointAdviceService({
+    getSummary: () => endpointSvc.summary(),
+    llm: adviceLlm,
+    store: app.store.endpoints,
+    now: deps.endpoints?.now,
+    log: app.log,
+  });
+  await app.register(endpointRoutes, { svc: endpointSvc, advice: endpointAdviceSvc });
   // P7–P9 端點稽核(K1 獨立權限 netops.endpoint-audit.read;獨立查詢不進 15 分鐘端點快照)
   const endpointAuditSvc = createEndpointAuditService({
     source: deps.endpoints?.auditSource !== undefined ? deps.endpoints.auditSource : config.smartit ? createSmartItAuditSource(config.smartit.db) : null,

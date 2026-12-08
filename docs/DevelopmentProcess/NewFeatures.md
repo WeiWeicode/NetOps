@@ -2,8 +2,14 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-08 SmartIT 端點資訊上正式區
+- 工作項目:SI-0 ~ SI-6、P1 ~ P11;MR !258(標記 NAS 備份)、!259(文件)、!260(develop → main)、!261(正式區驗收報告)
+- 內容:SmartIT 端點資訊整組第一次上正式區(Windows 更新合規、端點電腦、端點稽核、標記與事件單、P1–P11);端點標記與 AI 建議加入 NAS 每日備份。不需新的主機設定(主機 3 已有 SmartIT 連線設定與密碼檔)
+- 檔案:`deploy/kb-backup/backup.sh`、`docs/SMARTIT-PLAN.md`、`docs/HANDOFF.md`
+- 驗證:main pipeline 1606(deploy-prod、rbac-prod 成功);正式區只讀驗收 5 / 0,報告 `docs/archive/test-reports/2026-12-08-smartit-prod-acceptance.md`
+
 ## 2026-12-08 SmartIT P1–P11、「沒有趨勢科技」卡片、網通 / IT 專區 S18
-- 工作項目:P1 ~ P11(`docs/SMARTIT-PLAN.md` §9);MR !248(P3–P6)、!249(P1)、!250(P7–P10)、!251(P2、P11)、!256(趨勢卡片、S18 專區);MR !258(標記加入 NAS 備份)待 Gemini 審查
+- 工作項目:P1 ~ P11(`docs/SMARTIT-PLAN.md` §9);MR !248(P3–P6)、!249(P1)、!250(P7–P10)、!251(P2、P11)、!256(趨勢卡片、S18 專區);MR !258(標記加入 NAS 備份)
 - 內容:Gemini 依提示詞開發、Claude 審查兩輪、測試區驗收。端點電腦頁新增專區、防毒、硬碟 / 記憶體 / SSD、Agent 版本與政策、久未重開機與機齡、離線但有 PA 流量等健康指標卡與篩選;Windows 更新合規頁新增微軟已知問題對照(P1,依 KB 比對)與 AI 更新建議(P2,按按鈕產生,不送個資);新增「端點稽核」頁(USB、軟體異動、外傳檔案統計、軟體授權;獨立權限 `netops.endpoint-audit.read`,只給 netops-admin;外傳只出統計)。需求方 12-08 決定:Agent 舊版維持非最新都算;防毒新增「沒有趨勢科技」卡片(`av=no-standard`);專區 = NaNa 部門代碼 S18 開頭,程式預設 `S18*`。
 - 檔案:`backend/src/modules/endpoints/{health,known-issues,advice,audit-routes,audit-service,audit-utils}.ts`、`backend/src/infra/ms-release-health.ts`、`backend/src/infra/mssql/smartit-audit.ts`、`frontend/src/pages/smartit/{Audit,WinUpdate,Endpoints}.vue`、`deploy/gateway-rbac.yaml`、`docs/API.md` §17、`docs/SMARTIT-PLAN.md`、`docs/PROJECT-MAP.md`
 - 驗證:測試區驗收:初驗通過 10、失敗 2(F1,見 BugFix.md)、略過 1;!254 修正後 P7、P8、冷讀取補驗通過,合計 13 / 0 / 1(略過 = 一般帳號 403,待需求方),報告 `docs/archive/test-reports/2026-12-08-smartit-p1-p11-acceptance.md`;MR !256 補驗 5 項通過。

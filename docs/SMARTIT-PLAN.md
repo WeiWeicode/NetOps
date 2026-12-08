@@ -138,6 +138,8 @@ API(`docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-aud
 
 資料可用性以 2026-12-08 抽樣為準;「可用」= 有資料且持續更新。
 
+> 2026-12-08 需求方:P1–P11 交 Gemini 開發、Claude 驗收與修正,總提示詞 `docs/GEMINI-PROMPT-SMARTIT-P1-P11.md`(分 4 批:P3–P6 → P1 → P7–P10 → P2、P11)。同日決定:P7、P8 另開「端點稽核」頁與獨立權限(只給網管);P8 只出統計排行,不顯示檔名與網址;P2 按按鈕產生並保留結果;P1 連不到微軟時先停下回報。
+
 | # | 功能 | 資料 | 可用性 |
 | --- | --- | --- | --- |
 | P1 | **微軟已知問題對照**:抓微軟 Windows release health(已知問題 / 暫停推送的 KB),對照公司內已裝或失敗的 KB,提示「這個 KB 有已知問題,建議先暫緩」(主管信中「針對微軟更新給建議」;PatchLight 類工具的做法) | 外部:Microsoft release health;內部:`hotfixlog`、`hotfix` | 外部來源待確認可連線(Q5)。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md`)** |

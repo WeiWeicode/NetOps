@@ -3,6 +3,7 @@
  * 讀取 netops.endpoint.read,標記 netops.endpoint-mark.write(畫面節點只給網管;內容含姓名、部門)。
  */
 import { download, http, type Query } from './gateway';
+import type { MarkEvidenceDraft } from './incident';
 
 export type WinUpdateStatus = 'eol' | 'expiring' | 'behind' | 'ok' | 'unknown';
 export type OsFamily = 'win11' | 'win10' | 'win10-ltsc' | 'server' | 'legacy' | 'unknown';
@@ -15,6 +16,8 @@ export interface EndpointMark {
   kind: MarkKind;
   note: string;
   until: string | null;
+  /** 關聯事件單編號(選填,例 INC-2026-0001;方案 B) */
+  incidentId?: string | null;
   by: string;
   at: string;
   expired?: boolean;
@@ -49,6 +52,8 @@ export interface MarkHistoryItem {
   kind: MarkKind | null;
   note: string;
   until: string | null;
+  /** 關聯事件單編號(選填,例 INC-2026-0001) */
+  incidentId?: string | null;
   by: string;
   at: string;
 }
@@ -104,10 +109,14 @@ export interface WinUpdateSummary {
 export interface EndpointQuery {
   status?: WinUpdateStatus | '';
   family?: OsFamily | '';
+  /** 作業系統產品名稱(OS 版本分布點選帶入;F3) */
+  product?: string;
+  /** 作業系統版本(OS 版本分布點選帶入,__none__ 表示無版本號;F3) */
+  version?: string;
   q?: string;
   mark?: string;
   flag?: '' | 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention';
-  /** 近期失敗過這個更新(完整標題) */
+  /** 近期失敗過這個更新(完整標題或 Defender 合併標題) */
   failed?: string;
   sort?: 'name' | 'status' | 'lastUpdate' | 'supportEnd' | 'agent';
   page?: number;
@@ -166,7 +175,8 @@ export const endpointApi = {
   list: (q: EndpointQuery) => http.get<EndpointList>('/api/netops/endpoints', { query: toQuery(q) }),
   get: (id: string) => http.get<EndpointDetail>(`/api/netops/endpoints/${encodeURIComponent(id)}`),
   refresh: () => http.post<{ generatedAt: string; total: number }>('/api/netops/endpoint-refreshes', {}),
-  setMark: (id: string, body: { kind: MarkKind; note?: string; until?: string | null }) => http.put<EndpointMark>(`/api/netops/endpoint-marks/${encodeURIComponent(id)}`, body),
+  setMark: (id: string, body: { kind: MarkKind; note?: string; until?: string | null; incidentId?: string | null }) =>
+    http.put<EndpointMark>(`/api/netops/endpoint-marks/${encodeURIComponent(id)}`, body),
   clearMark: (id: string) => http.delete<void>(`/api/netops/endpoint-marks/${encodeURIComponent(id)}`),
   exportCsv: (q: EndpointQuery) => {
     const { page: _p, pageSize: _ps, ...rest } = q;
@@ -188,4 +198,54 @@ export function fmtTime(iso: string | null | undefined): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return '—';
   return new Date(t + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
+}
+
+/** 端點電腦「建立 / 加到事件單」的證據草稿(SI-5 方案 B:lookupKey 用 SmartIT serial) */
+export function buildEndpointIncidentDraft(
+  item: EndpointItem,
+  pagePath: '/smartit/winupdate' | '/smartit/endpoints' = '/smartit/winupdate',
+): MarkEvidenceDraft {
+  const osText = [item.os.product, item.os.version].filter(Boolean).join(' ');
+  const statusLabel = STATUS_META[item.status].label;
+  const userText = item.user.name
+    ? `${item.user.name}${item.user.department ? `(${item.user.department})` : ''}`
+    : (item.user.account ?? '');
+  const summaryParts = [item.computerName, item.ip, userText, osText, statusLabel].filter(Boolean);
+  return {
+    source: 'endpoint',
+    kind: pagePath === '/smartit/winupdate' ? 'winupdate' : 'endpoint',
+    summary: summaryParts.join(' · ').slice(0, 500),
+    defaultTitle: `${item.computerName} ${statusLabel}${osText ? ` (${osText})` : ''}`.slice(0, 100),
+    defaultSeverity: item.status === 'eol' ? 'high' : item.status === 'behind' || item.status === 'expiring' ? 'medium' : 'low',
+    defaultCategory: 'other',
+    lookupKey: { type: 'serial', value: item.id },
+    link: `${pagePath}?q=${encodeURIComponent(item.computerName)}`,
+    data: {
+      serial: item.id,
+      computerName: item.computerName,
+      ip: item.ip,
+      account: item.user.account,
+      employeeId: item.user.employeeId,
+      userName: item.user.name,
+      department: item.user.department,
+      osProduct: item.os.product,
+      osVersion: item.os.version,
+      osBuild: item.os.buildText,
+      supportEnd: item.os.supportEnd,
+      estimated: item.os.estimated,
+      lastOsUpdate: item.lastOsUpdate,
+      daysSinceUpdate: item.daysSinceUpdate,
+      status: item.status,
+      statusLabel,
+      osFailed: item.osFailed,
+      esuLikely: item.esuLikely,
+      agentLastCheckAt: item.agent.lastCheckAt,
+      agentStale: item.agent.stale,
+      auditAt: item.inventory.auditAt,
+      inventoryStale: item.inventory.stale,
+      markKind: item.mark?.kind ?? null,
+      markNote: item.mark?.note ?? null,
+      markUntil: item.mark?.until ?? null,
+    },
+  };
 }

@@ -35,7 +35,7 @@ export type IncidentRootCause = (typeof INCIDENT_ROOT_CAUSES)[number];
 export const INCIDENT_ENTRY_TYPES = ['note', 'action', 'status', 'assign', 'evidence', 'reopen'] as const;
 export type IncidentEntryType = (typeof INCIDENT_ENTRY_TYPES)[number];
 
-export const INCIDENT_KEY_TYPES = ['ip', 'account', 'threat', 'host'] as const;
+export const INCIDENT_KEY_TYPES = ['ip', 'account', 'threat', 'host', 'serial'] as const;
 export type IncidentKeyType = (typeof INCIDENT_KEY_TYPES)[number];
 
 export const MAX_LOG_SNAPSHOT_ROWS = 200;
@@ -354,9 +354,65 @@ const adSource: IncidentSource = {
   },
 };
 
+// ===== SmartIT 端點電腦白名單(SI-5 方案 B:只存電腦與更新合規快照,不存原始 log、序號金鑰或密碼)=====
+const ENDPOINT_FIELDS = new Set([
+  'serial',
+  'computerName',
+  'ip',
+  'account',
+  'employeeId',
+  'userName',
+  'department',
+  'osProduct',
+  'osVersion',
+  'osBuild',
+  'supportEnd',
+  'estimated',
+  'lastOsUpdate',
+  'daysSinceUpdate',
+  'status',
+  'statusLabel',
+  'osFailed',
+  'esuLikely',
+  'agentLastCheckAt',
+  'agentStale',
+  'auditAt',
+  'inventoryStale',
+  'markKind',
+  'markNote',
+  'markUntil',
+  'capturedAt',
+  'from',
+  'to',
+  'query',
+  'stats',
+]);
+
+const endpointSource: IncidentSource = {
+  code: 'endpoint',
+  label: 'SmartIT 端點電腦',
+  kinds: ['endpoint', 'winupdate'],
+  sanitize(_kind, data) {
+    return pickTopAllowed(asObj(data), ENDPOINT_FIELDS);
+  },
+  keysOf(_kind, data) {
+    const o = asObj(data);
+    const keys: IncidentKeyItem[] = [];
+    const serial = strVal(o.serial);
+    if (serial) keys.push({ type: 'serial', value: serial });
+    const host = strVal(o.computerName);
+    if (host) keys.push({ type: 'host', value: host });
+    return dedupeKeys(keys);
+  },
+  eventRange(_kind, data) {
+    return collectRangeFromObjects([asObj(data)], ['from', 'to', 'capturedAt', 'agentLastCheckAt']);
+  },
+};
+
 const SOURCES = new Map<string, IncidentSource>([
   [paSource.code, paSource],
   [adSource.code, adSource],
+  [endpointSource.code, endpointSource],
 ]);
 
 export function getIncidentSource(code: string): IncidentSource {

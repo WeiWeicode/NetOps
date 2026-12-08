@@ -9,6 +9,7 @@ import { AppError } from '../../errors.js';
 import { toCsv } from '../../shared/csv.js';
 import { looseObject, NO_CONTENT } from '../../shared/schemas.js';
 import { MARK_KINDS, type EndpointItem, type EndpointService, type ListQuery, type MarkKind } from './service.js';
+import { toTaipeiIso } from './winupdate.js';
 
 const TAG = ['端點電腦'];
 const ID = { type: 'object', required: ['id'], properties: { id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[0-9A-Za-z-]+$' } } } as const;
@@ -18,6 +19,8 @@ const LIST_QUERY = {
   properties: {
     status: { type: 'string', enum: ['', 'eol', 'expiring', 'behind', 'ok', 'unknown'] },
     family: { type: 'string', enum: ['', 'win11', 'win10', 'win10-ltsc', 'server', 'legacy', 'unknown'] },
+    product: { type: 'string', maxLength: 100 },
+    version: { type: 'string', maxLength: 50 },
     q: { type: 'string', maxLength: 100 },
     mark: { type: 'string', enum: ['', 'marked', 'unmarked', ...MARK_KINDS] },
     flag: { type: 'string', enum: ['', 'failed', 'agent-stale', 'inventory-stale', 'esu', 'attention'] },
@@ -53,7 +56,7 @@ const toRow = (i: EndpointItem) => [
   i.mark ? MARK_LABEL[i.mark.kind] + (i.mark.expired ? '(已過期)' : '') : '',
   i.mark?.note ?? '',
   i.mark?.by ?? '',
-  i.mark?.at ?? '',
+  toTaipeiIso(i.mark?.at) ?? '',
 ];
 
 const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app, { svc }) => {
@@ -111,7 +114,7 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
         description:
           'SmartIT 在用電腦清單並分頁(pageSize 上限 100):每台含電腦名稱、IP、使用者(帳號 / 工號 / NaNa 姓名與部門)、OS(產品、版本、組建、支援期限、是否推估)、Windows 更新狀態與最後 OS 更新日、' +
           '近期 OS 更新失敗、Agent 最後回報、完整盤點時間、硬體摘要(CPU、記憶體 MB、硬碟 MB)與標記。' +
-          '篩選:status、family(OS 系列)、q(電腦名稱 / IP / 帳號 / 姓名 / 部門 / OS / 標記備註)、mark(marked / unmarked〔含已過期標記〕/ 標記種類)、flag(failed / agent-stale / inventory-stale / esu / attention〔需處理且沒有有效標記〕)、failed(近期失敗過的更新完整標題);排序 sort(預設 status:最需處理的在前)。' +
+          '篩選:status、family(OS 系列)、product(OS 產品名稱)、version(OS 版本,__none__ 表示無版本號)、q(電腦名稱 / IP / 帳號 / 姓名 / 部門 / OS / 標記備註 / 事件單編號)、mark(marked / unmarked〔含已過期標記〕/ 標記種類)、flag(failed / agent-stale / inventory-stale / esu / attention〔需處理且沒有有效標記〕)、failed(近期失敗過的更新標題);排序 sort(預設 status:最需處理的在前)。' +
           '回 { items, total, page, pageSize, generatedAt, lastError }(lastError 非 null = SmartIT 重讀失敗、沿用舊資料)。資料快取 15 分鐘;標記即時反映。不改變資料。',
         tags: TAG,
         'x-permission': 'netops.endpoint.read',
@@ -237,7 +240,7 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
     async () => svc.refresh(),
   );
 
-  app.put<{ Params: { id: string }; Body: { kind: MarkKind; note?: string; until?: string | null } }>(
+  app.put<{ Params: { id: string }; Body: { kind: MarkKind; note?: string; until?: string | null; incidentId?: string | null } }>(
     '/v1/endpoint-marks/:id',
     {
       schema: {
@@ -245,7 +248,7 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
         summary: '標記電腦',
         description:
           '一台電腦一個標記(重複呼叫以最後一次為準,冪等)。kind:exception 例外(不需更新,例如產線機台)、tracking 追蹤處理中、notified 已通知使用者、replace 待汰換、done 已處理;' +
-          'note 備註(200 字內)、until 有效到哪天(YYYY-MM-DD,過期後畫面標示「已過期」、重新算入需處理)。標記人取登入者工號與姓名。另記一筆異動紀錄。' +
+          'note 備註(200 字內)、until 有效到哪天(YYYY-MM-DD,過期後畫面標示「已過期」、重新算入需處理)、incidentId 關聯事件單編號(選填,例 INC-2026-0001)。標記人取登入者工號與姓名。另記一筆異動紀錄。' +
           '電腦不存在回 404 NETOPS_ENDPOINT_NOT_FOUND。',
         tags: TAG,
         'x-permission': 'netops.endpoint-mark.write',
@@ -273,9 +276,10 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app,
             kind: { type: 'string', enum: [...MARK_KINDS] },
             note: { type: 'string', maxLength: 200 },
             until: { anyOf: [{ type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, { type: 'null' }] },
+            incidentId: { anyOf: [{ type: 'string', maxLength: 30 }, { type: 'null' }] },
           },
         },
-        response: { 200: looseObject('{ id, computerName, kind, note, until, by, at }') },
+        response: { 200: looseObject('{ id, computerName, kind, note, until, incidentId, by, at }') },
       },
     },
     async (req) => svc.setMark(req.params.id, req.body, author(req.identity)),

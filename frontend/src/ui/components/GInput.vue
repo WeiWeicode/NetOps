@@ -15,6 +15,8 @@ const props = withDefaults(
     size?: 'md' | 'lg';
     required?: boolean;
     clearable?: boolean;
+    min?: string | number;
+    max?: string | number;
   }>(),
   { type: 'text', size: 'md' },
 );
@@ -39,6 +41,8 @@ const inputType = computed(() => (props.type === 'password' && reveal.value ? 't
         :autocomplete="autocomplete"
         :aria-invalid="!!error || undefined"
         :required="required"
+        :min="min"
+        :max="max"
       />
       <button v-if="clearable && model" type="button" class="trail" aria-label="清除" @click="model = ''"><GIcon name="x" :size="15" /></button>
       <button v-if="type === 'password'" type="button" class="trail" :aria-label="reveal ? '隱藏密碼' : '顯示密碼'" @click="reveal = !reveal">

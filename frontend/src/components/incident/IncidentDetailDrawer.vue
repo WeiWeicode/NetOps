@@ -316,7 +316,7 @@ function jumpLink(link: string | null) {
               <dd>{{ evDigests.get(ev.id)!.source }}</dd>
               <dt>時間範圍</dt>
               <dd>{{ evDigests.get(ev.id)!.timeRange }}</dd>
-              <dt>查詢條件</dt>
+              <dt>{{ ev.source === 'endpoint' ? '電腦資訊' : '查詢條件' }}</dt>
               <dd>
                 <template v-if="evDigests.get(ev.id)!.conditions.length">
                   <span v-for="c in evDigests.get(ev.id)!.conditions" :key="c.key" class="ev-cond">{{ c.key }}={{ c.value }}</span>

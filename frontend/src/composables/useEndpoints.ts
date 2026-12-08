@@ -12,7 +12,7 @@ import { toast } from '@/ui/feedback';
 export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQuery } = {}) {
   const canMark = computed(() => can(UI.winUpdateMark) && can(API.endpointMarkWrite));
 
-  const defaults: EndpointQuery = { status: '', family: '', q: '', mark: '', flag: '', failed: '', sort: 'status', page: 1, pageSize: 50, ...opts.defaults };
+  const defaults: EndpointQuery = { status: '', family: '', product: '', version: '', q: '', mark: '', flag: '', failed: '', sort: 'status', page: 1, pageSize: 50, ...opts.defaults };
   const filters = reactive<EndpointQuery>({ ...defaults });
 
   const items = ref<EndpointItem[]>([]);
@@ -92,7 +92,7 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
 
   /** 從摘要卡片 / 表格快速套用篩選 */
   function quickFilter(patch: EndpointQuery) {
-    Object.assign(filters, { status: '', family: '', mark: '', flag: '', failed: '', q: '', sort: defaults.sort }, patch, { page: 1 });
+    Object.assign(filters, { status: '', family: '', product: '', version: '', mark: '', flag: '', failed: '', q: '', sort: defaults.sort }, patch, { page: 1 });
     void loadList();
   }
 
@@ -141,7 +141,7 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
   }
 
   /** 標記;成功回 true(失敗時已顯示錯誤) */
-  async function saveMark(id: string, body: { kind: MarkKind; note?: string; until?: string | null }): Promise<boolean> {
+  async function saveMark(id: string, body: { kind: MarkKind; note?: string; until?: string | null; incidentId?: string | null }): Promise<boolean> {
     saving.value = true;
     try {
       await endpointApi.setMark(id, body);
@@ -154,6 +154,24 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
     } finally {
       saving.value = false;
     }
+  }
+
+  /**
+   * 建立或併入事件單後的標記連動(MR !246 M1 方案 b):
+   *   - 沒有端點標記權限:不呼叫標記 API,回傳 'noop'
+   *   - 已有有效標記(有標記且未過期):只回寫 incidentId,標記種類 / 備註 / 有效日期都維持原值,回傳 'linked'
+   *   - 沒有標記或標記已過期:不呼叫標記 API、不自動建立或改動標記,回傳 'open-modal' 由畫面開標記對話框並預填 INC 編號
+   */
+  async function linkIncident(item: EndpointItem, incidentId: string): Promise<'linked' | 'open-modal' | 'noop'> {
+    if (!canMark.value) return 'noop';
+    if (!item.mark || item.mark.expired) return 'open-modal';
+    const ok = await saveMark(item.id, {
+      kind: item.mark.kind,
+      note: item.mark.note,
+      until: item.mark.until,
+      incidentId,
+    });
+    return ok ? 'linked' : 'noop';
   }
 
   async function clearMark(id: string): Promise<boolean> {
@@ -204,6 +222,7 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
     openDetail,
     exportCsv,
     saveMark,
+    linkIncident,
     clearMark,
   };
 }

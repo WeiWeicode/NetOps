@@ -16,24 +16,12 @@ import {
   SOURCE_LABELS,
   STATUS_META,
   type IncidentCategory,
-  type IncidentKeyType,
   type IncidentRecord,
   type IncidentSeverity,
+  type MarkEvidenceDraft,
 } from '@/api/incident';
 
-export interface MarkEvidenceDraft {
-  source: 'pa' | 'ad';
-  kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat';
-  summary: string;
-  data: Record<string, unknown>;
-  eventFrom?: string | null;
-  eventTo?: string | null;
-  link?: string | null;
-  defaultTitle?: string;
-  defaultSeverity?: IncidentSeverity;
-  defaultCategory?: IncidentCategory;
-  lookupKey?: { type: IncidentKeyType; value: string } | null;
-}
+export type { MarkEvidenceDraft };
 
 const props = defineProps<{
   open: boolean;
@@ -120,7 +108,7 @@ watch(
     doneId.value = null;
     form.title = (d.defaultTitle ?? d.summary).slice(0, 100);
     form.severity = d.defaultSeverity ?? 'medium';
-    form.category = d.defaultCategory ?? (d.source === 'ad' ? 'bruteforce' : 'threat');
+    form.category = d.defaultCategory ?? (d.source === 'ad' ? 'bruteforce' : d.source === 'endpoint' ? 'other' : 'threat');
     form.note = '';
     void loadExisting(d);
   },
@@ -172,7 +160,7 @@ async function submit() {
 
 function gotoIncidents() {
   emit('update:open', false);
-  void router.push('/ops/incidents');
+  void router.push(doneId.value ? { path: '/ops/incidents', query: { id: doneId.value } } : '/ops/incidents');
 }
 </script>
 

@@ -526,4 +526,95 @@ describe('事件處理紀錄 API(IR-1 §3.8)', () => {
     assert.equal(badSrcFilter.statusCode, 400);
     assert.equal(badSrcFilter.json().code, 'NETOPS_INCIDENT_SOURCE_UNKNOWN');
   });
+
+  it('SI-5 方案 B:endpoint 來源白名單清理、serial 鍵抽取與 open-by-key?type=serial 查詢', async () => {
+    // 1. 白名單只保留電腦與更新合規資訊,移除敏感 / 非白名單欄位
+    const prep = prepareEvidencePayload({
+      source: 'endpoint',
+      kind: 'winupdate',
+      data: {
+        serial: '00000000-0000-4000-8000-000000000001',
+        computerName: 'IT-PC01',
+        ip: '10.10.112.15',
+        account: 'S112009',
+        employeeId: 'S112009',
+        userName: '王網管',
+        department: '資訊部',
+        osProduct: 'Windows 10 Pro',
+        osVersion: '22H2',
+        osBuild: '19045.6456',
+        supportEnd: '2025-10-14',
+        lastOsUpdate: '2025-11-11',
+        status: 'eol',
+        statusLabel: '停止支援',
+        os_product_key: 'XXXXX-SECRET-KEY',
+        password: 'secret',
+        message: '不應存的原始訊息',
+        logs: [{ raw: 'should-drop' }],
+      },
+    });
+    assert.equal(prep.sanitizedData.computerName, 'IT-PC01');
+    assert.equal(prep.sanitizedData.osProduct, 'Windows 10 Pro');
+    assert.equal('os_product_key' in prep.sanitizedData, false);
+    assert.equal('password' in prep.sanitizedData, false);
+    assert.equal('message' in prep.sanitizedData, false);
+    assert.equal('logs' in prep.sanitizedData, false);
+    assert.deepEqual(prep.keys, [
+      { type: 'serial', value: '00000000-0000-4000-8000-000000000001' },
+      { type: 'host', value: 'IT-PC01' },
+    ]);
+
+    // 2. 透過 API 建單與 open-by-key?type=serial 查詢未結案事件單
+    const token = await sign({ sub: '1', emp: 'S112009', name: '王網管' });
+    const headers = { 'x-internal-token': token };
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/incidents',
+      headers,
+      payload: {
+        title: 'IT-PC01 停止支援需汰換',
+        severity: 'high',
+        category: 'other',
+        evidence: [
+          {
+            source: 'endpoint',
+            kind: 'winupdate',
+            summary: 'IT-PC01 · Windows 10 Pro 22H2 · 停止支援',
+            link: '/smartit/winupdate?q=IT-PC01',
+            data: {
+              serial: '00000000-0000-4000-8000-000000000001',
+              computerName: 'IT-PC01',
+              ip: '10.10.112.15',
+              userName: '王網管',
+              department: '資訊部',
+              osProduct: 'Windows 10 Pro',
+              osVersion: '22H2',
+              osBuild: '19045.6456',
+              supportEnd: '2025-10-14',
+              lastOsUpdate: '2025-11-11',
+              status: 'eol',
+              statusLabel: '停止支援',
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const inc = created.json();
+    assert.deepEqual(inc.sources, ['endpoint']);
+
+    const openRes = await app.inject({
+      method: 'GET',
+      url: '/v1/incidents/open-by-key?type=serial&value=00000000-0000-4000-8000-000000000001',
+      headers,
+    });
+    assert.equal(openRes.statusCode, 200, openRes.body);
+    assert.equal(openRes.json().items.length, 1);
+    assert.equal(openRes.json().items[0].id, inc.id);
+
+    // 依 source=endpoint 篩選清單
+    const listRes = await app.inject({ method: 'GET', url: '/v1/incidents?source=endpoint', headers });
+    assert.equal(listRes.statusCode, 200);
+    assert.equal(listRes.json().items.some((x: { id: string }) => x.id === inc.id), true);
+  });
 });

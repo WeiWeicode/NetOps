@@ -64,7 +64,7 @@
 | C | 只進 ClickHouse,連線紀錄查詢時才算 | 只改 D27 | 超過 TTL 就沒了;人資要的長期保存要另外歸檔 |
 
 - **FTP 補漏**:FTP `/globalprotect` 只留 10 天,且 11 月驗收時 PA 匯出 GlobalProtect 到 FTP 沒有執行紀錄(HANDOFF「網管修 PA 匯出到 FTP 失敗」)。V0 要確認即時轉送與 FTP 匯出是否都正常;補漏比照威脅類(依 `seqno` 去重要先確認 GlobalProtect log 有沒有 `seqno`,沒有就以 `time + user + machine + eventId + publicIp` 去重)。
-- **上線前的歷史拿不到**:開工前的資料只剩 FTP 10 天內與 Redis 2 天內。**若人資需要較早的紀錄,建議把 V1(開始保存)提前做**,畫面與報告等 SmartIT 完成後再做(Q10)。
+- **上線前的歷史拿不到**:開工前的資料只剩 FTP 10 天內與 Redis 2 天內。**若人資需要較早的紀錄,需求方 2026-12-08 決定照原計畫,SmartIT 完成後才開始保存**(Q10)。
 
 ## 5. 畫面:防火牆 PA-560 › VPN 使用紀錄
 
@@ -161,4 +161,4 @@ netops.group.firewall
 | Q7 | 管理報告要不要列人名 | 不列(RP 原則)/ 列使用時數前 5 | **不列**,個人明細在 VPN 頁 |
 | Q8 | 人資要的格式 | 畫面查詢 + CSV / 每月固定格式報表 | 先**畫面 + CSV**,人資提出格式後再加 |
 | Q9 | 實作分工 | Claude / Gemini | 比照 IR / RP:**Gemini 實作、Claude 審查**;或後端 Claude、畫面 Gemini |
-| Q10 | 保存要不要提前 | SmartIT 後一起做 / **VP-0、VP-1 先做** | **VP-0、VP-1 先做**:資料只留 10 天,越晚開始保存,人資能查的歷史越短 |
+| Q10 | 保存要不要提前 | SmartIT 後一起做 / VP-0、VP-1 先做 | ✅ **SmartIT 後一起做**(需求方 2026-12-08);開工前的歷史只剩 FTP 10 天內與 Redis 2 天內 |

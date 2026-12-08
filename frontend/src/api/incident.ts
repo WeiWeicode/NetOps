@@ -9,7 +9,7 @@ export type IncidentCategory = 'threat' | 'scan' | 'bruteforce' | 'lockout' | 'p
 export type IncidentStatus = 'open' | 'investigating' | 'resolved' | 'false-positive';
 export type IncidentRootCause = 'external-attack' | 'internal-device' | 'user-action' | 'misconfiguration' | 'false-positive' | 'other';
 export type IncidentEntryType = 'note' | 'action' | 'status' | 'assign' | 'evidence' | 'reopen';
-export type IncidentKeyType = 'ip' | 'account' | 'threat' | 'host';
+export type IncidentKeyType = 'ip' | 'account' | 'threat' | 'host' | 'serial';
 
 export interface IncidentActor {
   emp: string;
@@ -218,6 +218,7 @@ export const ENTRY_TYPE_META: Record<IncidentEntryType, { label: string; tone: s
 export const SOURCE_LABELS: Record<string, string> = {
   pa: 'PA-560',
   ad: 'AD 網域',
+  endpoint: 'SmartIT 端點電腦',
 };
 
 const TAIPEI_FMT = new Intl.DateTimeFormat('zh-TW', {
@@ -263,6 +264,8 @@ export function isEvidenceLinkExpired(
   nowMs = Date.now(),
   retention?: IncidentRetentionDays,
 ): boolean {
+  // SmartIT 端點電腦非 ClickHouse 原始 log,沒有 30/90 天保留期限
+  if (ev.source === 'endpoint') return false;
   const refIso = ev.eventTo ?? ev.eventFrom ?? ev.capturedAt;
   const refMs = Date.parse(refIso);
   if (!Number.isFinite(refMs)) return false;
@@ -303,12 +306,30 @@ export function evidenceDigest(
   const timeRange = from && to ? (from === to ? from : `${from} ~ ${to}`) : (from ?? to ?? '—');
 
   const query = data.query;
-  const conditions =
+  let conditions =
     query && typeof query === 'object' && !Array.isArray(query)
       ? Object.entries(query as Record<string, unknown>)
           .filter(([, v]) => v !== null && v !== undefined && v !== '')
           .map(([key, v]) => ({ key, value: digestValue(v) }))
       : [];
+  if (!conditions.length && ev.source === 'endpoint') {
+    const endpointFields: [string, string][] = [
+      ['computerName', '電腦'],
+      ['ip', 'IP'],
+      ['userName', '使用者'],
+      ['account', '帳號'],
+      ['department', '部門'],
+      ['osProduct', '作業系統'],
+      ['osVersion', '版本'],
+      ['osBuild', '組建'],
+      ['supportEnd', '支援期限'],
+      ['lastOsUpdate', '最後 OS 更新'],
+      ['statusLabel', '更新狀態'],
+    ];
+    conditions = endpointFields
+      .filter(([k]) => data[k] !== null && data[k] !== undefined && data[k] !== '')
+      .map(([k, label]) => ({ key: label, value: digestValue(data[k]) }));
+  }
   return { source, timeRange, conditions };
 }
 

@@ -22,8 +22,8 @@ import {
 } from '@/api/incident';
 
 export interface MarkEvidenceDraft {
-  source: 'pa' | 'ad';
-  kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat';
+  source: 'pa' | 'ad' | 'endpoint';
+  kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat' | 'endpoint' | 'winupdate';
   summary: string;
   data: Record<string, unknown>;
   eventFrom?: string | null;
@@ -120,7 +120,7 @@ watch(
     doneId.value = null;
     form.title = (d.defaultTitle ?? d.summary).slice(0, 100);
     form.severity = d.defaultSeverity ?? 'medium';
-    form.category = d.defaultCategory ?? (d.source === 'ad' ? 'bruteforce' : 'threat');
+    form.category = d.defaultCategory ?? (d.source === 'ad' ? 'bruteforce' : d.source === 'endpoint' ? 'other' : 'threat');
     form.note = '';
     void loadExisting(d);
   },
@@ -172,7 +172,7 @@ async function submit() {
 
 function gotoIncidents() {
   emit('update:open', false);
-  void router.push('/ops/incidents');
+  void router.push(doneId.value ? { path: '/ops/incidents', query: { id: doneId.value } } : '/ops/incidents');
 }
 </script>
 

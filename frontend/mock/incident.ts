@@ -283,14 +283,35 @@ export function handleIncident(ctx: MockCtx): boolean {
     const b = (ctx.body ?? {}) as Record<string, unknown>;
     const now = new Date().toISOString();
     seq++;
+    const rawEvidence = Array.isArray(b.evidence) ? (b.evidence as Record<string, unknown>[]) : [];
+    const evidence: MockEvidence[] = rawEvidence.map((ev) => ({
+      id: ++evSeq,
+      source: String(ev.source ?? 'pa'),
+      kind: String(ev.kind ?? 'log'),
+      eventFrom: (ev.eventFrom as string | null) ?? null,
+      eventTo: (ev.eventTo as string | null) ?? null,
+      summary: String(ev.summary ?? ''),
+      data: (ev.data as Record<string, unknown>) ?? {},
+      link: (ev.link as string | null) ?? null,
+      capturedAt: now,
+      capturedBy: actor,
+    }));
+    const sources = [...new Set(evidence.map((e) => e.source))].sort();
+    const keys: { type: string; value: string }[] = Array.isArray(b.keys) ? (b.keys as { type: string; value: string }[]).slice() : [];
+    for (const ev of evidence) {
+      if (ev.source === 'endpoint') {
+        if (typeof ev.data.serial === 'string' && ev.data.serial) keys.push({ type: 'serial', value: ev.data.serial });
+        if (typeof ev.data.computerName === 'string' && ev.data.computerName) keys.push({ type: 'host', value: ev.data.computerName });
+      }
+    }
     const rec: MockIncident = {
       id: `INC-2026-${String(seq).padStart(4, '0')}`,
       title: String(b.title ?? ''),
       severity: String(b.severity ?? 'medium'),
       category: String(b.category ?? 'other'),
       status: 'open',
-      sources: [],
-      keys: [],
+      sources,
+      keys,
       occurredFrom: (b.occurredFrom as string | null) ?? null,
       occurredTo: (b.occurredTo as string | null) ?? null,
       assignee: (b.assignee as { emp: string; name: string } | null) ?? null,
@@ -302,7 +323,7 @@ export function handleIncident(ctx: MockCtx): boolean {
       updatedAt: now,
       updatedByEmp: actor.emp,
       version: nextVer(),
-      evidence: [],
+      evidence,
       entries: [
         { id: ++enSeq, at: now, by: actor, type: 'status', text: '建立事件單', meta: { to: 'open' } },
         ...(b.note ? [{ id: ++enSeq, at: now, by: actor, type: 'note', text: String(b.note), meta: null }] : []),
@@ -393,6 +414,14 @@ export function handleIncident(ctx: MockCtx): boolean {
     };
     target.evidence.push(ev);
     if (!target.sources.includes(ev.source)) target.sources.push(ev.source);
+    if (ev.source === 'endpoint') {
+      if (typeof ev.data.serial === 'string' && ev.data.serial && !target.keys.some((k) => k.type === 'serial' && k.value === ev.data.serial)) {
+        target.keys.push({ type: 'serial', value: ev.data.serial });
+      }
+      if (typeof ev.data.computerName === 'string' && ev.data.computerName && !target.keys.some((k) => k.type === 'host' && k.value === ev.data.computerName)) {
+        target.keys.push({ type: 'host', value: ev.data.computerName });
+      }
+    }
     target.entries.push({ id: ++enSeq, at: now, by: actor, type: 'evidence', text: `新增 ${ev.source.toUpperCase()} 證據:${ev.summary}`, meta: null });
     target.updatedAt = now;
     target.version = nextVer();

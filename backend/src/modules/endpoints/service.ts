@@ -164,7 +164,7 @@ export interface KnownIssueSummaryItem {
   kbs: string[];
   resolvedByKbs: string[];
   lastUpdated: string | null;
-  sourceUrl: string;
+  sourceUrl: string | null;
   affectedPcs: number;
   /** 僅列出受影響電腦名稱(不含個人資料) */
   affectedComputers: string[];
@@ -180,7 +180,7 @@ export interface KnownIssuesSummaryBlock {
   matchedPcs: number;
   items: KnownIssueSummaryItem[];
   /** KB 編號 → 已知問題簡要清單(供失敗排行與抽屜標示) */
-  byKb: Record<string, { id: string; title: string; status: KnownIssueStatus; sourceUrl: string }[]>;
+  byKb: Record<string, { id: string; title: string; status: KnownIssueStatus; sourceUrl: string | null }[]>;
 }
 
 export interface WinUpdateSummary {
@@ -528,10 +528,32 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     }
   }
 
+  /** M2: 防禦讀取已知問題快照,任何異常退成空資料並標 error,絕不讓端點頁回 5xx */
+  function safeKnownIssuesSnapshot() {
+    if (!deps.knownIssues) return null;
+    try {
+      const snap = deps.knownIssues.getSnapshot();
+      if (!snap || !Array.isArray(snap.issues)) throw new Error('invalid snapshot');
+      return snap;
+    } catch (err) {
+      deps.log?.warn({ err: String(err) }, '讀取微軟已知問題快照失敗，降級為空資料');
+      return {
+        state: 'error' as const,
+        fetchedAt: null,
+        lastError: '微軟已知問題資料異常，已暫時停用比對',
+        lastErrorAt: new Date(now()).toISOString(),
+        sourcesTotal: 0,
+        sourcesOk: 0,
+        skippedRows: 0,
+        issues: [],
+      };
+    }
+  }
+
   /** 快照的項目加上目前的標記與最新微軟已知問題比對(兩者皆即時生效,不等快照過期) */
   function withMarks(s: Snapshot): EndpointItem[] {
     const mm = markMap(taipeiDay(now()));
-    const kiSnap = deps.knownIssues?.getSnapshot();
+    const kiSnap = safeKnownIssuesSnapshot();
     const kiList = kiSnap?.issues ?? [];
     return s.items.map((i) => {
       const kbSet = s.kbsBySerial.get(i.id);
@@ -541,7 +563,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
   }
 
   function buildKnownIssuesSummary(items: EndpointItem[]): KnownIssuesSummaryBlock {
-    const kiSnap = deps.knownIssues?.getSnapshot();
+    const kiSnap = safeKnownIssuesSnapshot();
     if (!kiSnap) {
       return {
         state: 'disabled',

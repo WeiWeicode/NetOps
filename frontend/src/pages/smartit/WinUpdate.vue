@@ -16,6 +16,7 @@ import {
   fmtTime,
   KNOWN_ISSUE_STATUS_META,
   MARK_META,
+  safeMsUrl,
   STATUS_META,
   type EndpointItem,
   type EndpointQuery,
@@ -157,7 +158,7 @@ function titleKnownIssues(title: string) {
   if (!byKb) return [];
   const kbs = extractKbs(title);
   const seen = new Set<string>();
-  const hits: { id: string; title: string; status: string; sourceUrl: string }[] = [];
+  const hits: { id: string; title: string; status: string; sourceUrl: string | null }[] = [];
   for (const kb of kbs) {
     for (const item of byKb[kb] ?? []) {
       if (seen.has(item.id)) continue;
@@ -301,7 +302,8 @@ onMounted(() => {
                 <td class="mono xs">{{ ki.kbs.length ? ki.kbs.join('、') : '—' }}</td>
                 <td class="r" :class="{ danger: ki.affectedPcs > 0 && ki.status !== 'resolved' }">{{ ki.affectedPcs }}</td>
                 <td class="nowrap" @click.stop>
-                  <a :href="ki.sourceUrl" target="_blank" rel="noopener noreferrer" class="inc-link">微軟說明</a>
+                  <a v-if="safeMsUrl(ki.sourceUrl)" :href="safeMsUrl(ki.sourceUrl)!" target="_blank" rel="noopener noreferrer" class="inc-link">微軟說明</a>
+                  <span v-else class="faint">—</span>
                 </td>
               </tr>
             </tbody>

@@ -738,5 +738,34 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     await hfTab!.trigger('click');
     await flushPromises();
     expect(wDrawer.text()).toContain('有已知問題(已確認)');
+
+    // M3: 非微軟網址 / javascript: 不渲染 <a> 連結
+    const unsafeDetail: EndpointDetail = {
+      ...sampleItem({
+        knownIssues: [
+          {
+            id: 'ms-bad',
+            title: 'Untrusted Link Issue',
+            status: 'confirmed',
+            kbs: ['KB5132061'],
+            sourceUrl: 'javascript:alert(1)',
+          },
+        ],
+      }),
+      disks: [],
+      hotfixes: [{ product: 'Microsoft Windows', hotfix: 'Security Update(KB5132061)', installOn: '20261125' }],
+      logs: [{ type: 1, category: 'os-quality', result: 'Failed', title: '2026-11 安全性修補程式 (KB5132061)', installDate: '2026/12/01 01:00:00' }],
+      history: [],
+    };
+    const wUnsafe = mount(EndpointDetailDrawer, {
+      props: { modelValue: true, detail: unsafeDetail, loading: false, error: null, canMark: true },
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    const unsafeLogsTab = wUnsafe.findAll('button').find((b) => b.text().includes('安裝紀錄'));
+    await unsafeLogsTab!.trigger('click');
+    await flushPromises();
+    expect(wUnsafe.text()).toContain('Untrusted Link Issue');
+    expect(wUnsafe.find('a[href^="javascript:"]').exists()).toBe(false);
   });
 });

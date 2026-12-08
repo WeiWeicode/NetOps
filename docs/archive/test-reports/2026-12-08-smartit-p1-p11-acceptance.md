@@ -14,7 +14,7 @@
 
 ## 2. 結果
 
-合計:**通過 10、失敗 2(項 7、8)、略過 1(項 13)**;項 12 的 USB 90 天冷讀取因項 7 失敗而無法量測。
+合計(2026-12-08 15:xx 補驗後):**通過 13、失敗 0、略過 1(項 13)**。第一輪(14:4x)為通過 10、失敗 2(項 7、8)、略過 1;F1 經 MR !254(commit 86b05d4,pipeline 1590,14:57 部署)修正後,項 7、8、12 重驗通過。
 
 | # | 項目 | 結果 | 證據 |
 | --- | --- | --- | --- |
@@ -24,26 +24,24 @@
 | 4 | P4/P5/P6 卡片、篩選、抽屜、CSV | 通過(有數字差異,見 §4 O1) | 點每張卡後清單筆數與卡片一致:沒有防毒 2、非標準防毒 8、硬碟快滿 6、記憶體不足 25、SSD 健康度低 10、Agent 舊版 129、沒套政策 64;Agent 版本分布 4 列,點列可篩選(0429_20260506 → 10 台,最新 → 154 台);抽屜顯示防毒、硬體健康、Agent 舊版、政策、最後開機、機齡旗標;`GET /api/netops/endpoints/export` 200、`text/csv; charset=utf-8`、BOM `EF BB BF`、標頭含專區、防毒、系統碟剩餘%、記憶體、SSD、Agent版本、政策、上次開機天數、BIOS日期、汰換評估、離線但有PA流量 等新欄 |
 | 5 | P1 微軟已知問題 | 通過 | 區塊顯示「資料時間 2026-12-08 14:21 · 公司命中 48 台」,5 個問題含狀態、影響版本、KB、受影響台數;點「Remote Desktop…0xC000000D」篩選清單得 4 台(與該列 4 一致);5 個「微軟說明」連結皆 `https://learn.microsoft.com/en-us/windows/release-health/...`,`target=_blank rel=noopener noreferrer`;失敗更新表也標出「有已知問題(建議先暫緩)」 |
 | 6 | P2 AI 更新建議 | 通過 | 按一次「產生建議」→ 顯示「產生中…」(操作者、開始時間)→ 輪詢 → **約 40 秒**完成;顯示內容、「最近產生時間 2026-12-08 14:25 · 產生者 S112009 · AI 產生,僅供參考」,頁面並註明「僅送出彙總統計,不含電腦名稱、姓名、部門、IP 與帳號」。(開頁前已有 14:23 的一筆舊結果,不是我按的。) |
-| 7 | P7 USB / 軟體異動 | **失敗** | 見 §3 F1;90 天上限檢查通過(130 天、91 天都回 400 `NETOPS_AUDIT_RANGE_TOO_LONG`「查詢期間最長 90 天」);資料、關鍵字篩選、CSV 匯出無法驗(查詢先失敗,未按匯出) |
-| 8 | P8 外傳檔案統計 | **失敗(資料無法驗)** | 畫面設計通過:說明「本頁僅統計…不顯示任何檔名、網址、檔案路徑或備份路徑」,表格欄只有 日期 / IM 筆數 / IM 容量 / 網頁筆數 / 網頁容量 / 總筆數 / 總容量,人、電腦排行欄為 使用者(部門)、筆數、總容量、最大單日、標記,沒有檔名、網址、路徑欄;但 API 同樣 424,沒有資料可核對,CSV 也無法驗 |
+| 7 | P7 USB / 軟體異動 | 通過(補驗) | F1 修正後:USB 分頁 近 7 天 插入次數 332、涉及電腦 32、隨身碟/手機事件 390,有電腦 / 使用者排行與明細(含姓名、部門、類型、裝置名稱、volserial、USB 政策);軟體異動 安裝 407、移除 401、涉及電腦 37,Top 20 與明細(動作、軟體名稱、發行者);關鍵字:`q=iPhone` 筆數 661→216,全為 Apple iPhone(關鍵字參數名是 `q`);USB CSV 近 7 天 200、`attachment; filename*=…endpoint-audit-usb-2026-12-02_2026-12-08.csv`、BOM `EF BB BF`、661 筆(與畫面總數一致)、標頭 時間,電腦名稱,使用者帳號,姓名,部門,類型,裝置名稱,序號(volserial),USB政策;期間超過 90 天回 400 `NETOPS_AUDIT_RANGE_TOO_LONG` |
+| 8 | P8 外傳檔案統計 | 通過(補驗) | 近 7 天:外傳總筆數 1,534、容量 1.5 MB、涉及 62 人、單日大量 0;每日趨勢 7 天、排行 Top 50 依人 / 依電腦。API 欄位只有 day、imCount/imBytes、webCount/webBytes、channels(`source`、`channel`、`count`、`bytes`)、topUsers(account、name、department、count、bytes、imCount、webCount、maxDayBytes、maxDay、bulkDays、isBulk)、topComputers(serial、computerName 與同類統計);遞迴掃描 90 天 API 回應所有字串值,沒有 `http(s):`、`\`、`/`、常見副檔名;三份 CSV(users 50 列、computers 50 列、daily)BOM 正確,逐列掃描無網址 / 路徑 / 副檔名 / 磁碟機代號;CSV 標頭:users=使用者帳號,姓名,部門,總筆數,IM筆數,網頁筆數,總容量(MB),最大單日(MB),最大單日日期,單日大量天數,單日大量;computers=電腦名稱,總筆數,…同上;daily=日期,IM筆數,IM容量(MB),網頁筆數,網頁容量(MB),總筆數,總容量(MB)。`channel` 值是應用程式名(chrome.exe、msedge.exe、WeChat、LINE),不是檔名 |
 | 9 | P9 軟體授權 | 通過 | 「授權軟體(已歸類虛擬軟體)」96 列、「未歸類軟體」50 列;授權數 0 / 未填顯示「未維護」;點列開抽屜「安裝電腦」,含電腦、使用者 / 部門、版本、安裝日期;快照時間 14:25(獨立快取 15 分鐘) |
 | 10 | P10 久未重開機、汰換評估 | 通過 | 卡片 29、92,點後清單 29、92;清單有「上次開機」(天數)、「機齡」(年與 BIOS 日期)欄,旗標「久未重開機」「汰換評估」;抽屜附「Windows 快速啟動可能使上次開機時間較實際早」提示 |
 | 11 | P11 離線但有流量 | 通過 | 卡片 15,點後清單 15;列內顯示「離線有流量(需確認)· N 連線 · 流量」;「查 PA 明細」連到 `/netops/firewall/search?src=<IP>&from=…&to=…`,時間為前 24 小時,頁面自動送出 `POST /pa/log-searches` 202 並載入結果(2000 筆) |
-| 12 | 冷讀取耗時 | 部分 | 端點頁「重新整理」一次:**2.0 秒**(`POST /endpoint-refreshes` 200,讀取時間更新 14:28);稽核頁 USB 查 90 天:**無法量測**(0.2 秒即回 424,同 F1) |
+| 12 | 冷讀取耗時 | 通過(補驗) | 端點頁「重新整理」一次 **2.0 秒**;稽核頁 USB 查 90 天(2026-09-10~12-08,含 history)**0.4 秒**(5,230 次插入、95 台);軟體異動近 7 天 0.2 秒;外傳統計近 7 天 0.3 秒、90 天約 0.4 秒;USB 90 天匯出 400 `NETOPS_EXPORT_TOO_LARGE`「符合條件的紀錄超過 10,000 筆匯出上限,請縮小查詢期間…」(0.8 秒,requestId `6c811213c375…`),符合預期 |
 | 13 | 非網管帳號 403 | 略過,待需求方 | 沒有一般帳號;未建帳號、未輸入密碼 |
 
 ## 3. 失敗項目
 
-### F1(高):端點稽核 USB / 軟體異動 / 外傳統計三支 API 全部回 424 `NETOPS_SMARTIT_UNAVAILABLE`
+無(第一輪的 F1 已修正並重驗,見下)。
 
-- 現象:`/netops/smartit/audit` 開頁即顯示「SmartIT 資料庫查詢失敗」;三個分頁指標都是「—」。
-- 重現:登入後開端點稽核頁;或瀏覽器內 GET `/api/netops/endpoint-audit/usb?from=2026-12-08&to=2026-12-08&page=1&pageSize=5`(單日也一樣)。
-- requestId:`bf5d2932ac99…`(頁面)、`51df61bddf65…`、`861a89f09f77…`(單日 USB)、`95affd7b7b3d…`(software-changes)、`c4d8df38f17a…`(uploads)、`83c4754fc2f3`(外傳分頁)、`1dc66c0297b7`(軟體異動分頁)。
-- 容器 log:`{"level":40,"reason":"query","msg":"SmartIT 端點稽核查詢失敗"}`,從請求到失敗僅 70–120 ms,不是逾時、連線或登入失敗(那三種有各自 reason)。
-- 對照:同一 SmartIT 連線的 `licenses`(`virtual_software`、`software` 等)與端點頁都正常。失敗的都是讀日誌表的查詢:`dbo.system_change(+_history)`、`dbo.software_change(+_history)`、`dbo.im_trans_log(+_history)`、`dbo.web_upload_backup_log(+_history)`。
-- 推測原因(未驗證,因 log 沒有 SQL 錯誤內容):(a) 唯讀帳號對這些日誌表(尤其 `_history`)沒有 SELECT 權限;(b) SQL 與測試區 SmartIT 實際欄位 / 型別不一致(例如 `audit_date` 的比較型別、`UNION ALL` 兩段欄位型別不同);(c) 單測用假資料沒涵蓋。
-- 檔案:`backend/src/modules/endpoints/audit-service.ts` 約 L205–L214(`wrap` 只記 `reason`,丟掉 `err.cause`);`backend/src/infra/mssql/smartit.ts` L77(`classify` 把所有 SQL 錯誤變成 `'query'`);SQL 在 `backend/src/infra/mssql/smartit-audit.ts`(`USB_SRC_*` 約 L120–L130、`P8_*` 約 L286–L316)。
-- 影響:P7、P8 全部功能與 CSV 無法使用,P12 USB 90 天耗時無法量;P9 不受影響。
+### F1(已修正 MR !254 並重驗):端點稽核三支 API 回 424
+
+- 第一輪現象:USB / 軟體異動 / 外傳統計三支 API 全回 424 `NETOPS_SMARTIT_UNAVAILABLE`,容量 log 只有 `reason:"query"`、70–120 ms 即失敗,授權與端點頁正常。
+- 原因(需求方端確認):日誌表的電腦名稱欄位是 `computer_name`,SQL 寫成 `computername`(不是權限問題,原先推測 (a) 權限不準確)。
+- 修正:MR !254(86b05d4),pipeline 1590 於 14:57 部署;重驗見 §2 項 7、8、12。
+- 殘留建議:`audit-service.ts` `wrap`(約 L205–L214)仍只記 `reason`,未記 `err.cause` 的 SQL 錯誤訊息,下次同類問題仍要翻程式找原因;建議加記錯誤訊息與 SQL Server error number(遮罩參數)。
 
 ## 4. 觀察與可能問題(不影響通過判定)
 
@@ -53,14 +51,16 @@
 | O2 | 低 | 稽核頁範圍檢查以「含頭尾天數」計:`from=09-09,to=12-08`(相差 90 天)被擋,「目前 91 天」 | 預設「最長 90 天」使用者可能預期含 90 天;文案與實際邊界一致即可,建議說明「含起訖共 90 天」 |
 | O3 | 低 | P1 篩選「Windows 11 24H2」問題(KB5124010)的清單列出的是 25H2 / 26H2 電腦 | 比對是依電腦已裝 KB,不是依問題影響版本欄位;4 台與列上受影響台數一致,但使用者可能對「影響版本」與清單不符感到疑惑 |
 | O4 | 低 | P2 建議內容含 Agent 舊版 129、機齡汰換 92 等,與端點頁數字一致;但第一次產生的內容(14:23)與第二次(14:25)結構不同,AI 輸出不穩定 | 預期行為,「AI 產生,僅供參考」已標示 |
+| O6 | 低 | 軟體異動分頁指標卡副標直接顯示英文常數 `SOFTWARE_CHANGE_TYPE_ADD` / `SOFTWARE_CHANGE_TYPE_REMOVE`,USB 分頁的副標則是中文說明 | 前端稽核頁軟體異動卡片文案 |
+| O7 | 低 | 外傳 Top 50 使用者 / 部門欄在姓名之外會顯示共用帳號(如 `S6110-QC`)的部門為「—」 | 共用帳號無對照屬預期 |
 | O5 | 低 | P9 抽屜「安裝電腦」同一台電腦重複多列(每個版本一列) | 設計取捨,可考慮合併顯示版本 |
 
 ## 5. 建議的處理項目
 
-1. **先修 F1**:在 `audit-service.ts` `wrap` 加記 `err.cause?.message` / SQL Server error number(遮罩參數),重新部署後即可從 log 看出是權限還是 SQL;若是權限,請需求方請 SmartIT 管理者對唯讀帳號補 `system_change`、`software_change`、`im_trans_log`、`web_upload_backup_log` 與各 `_history` 的 SELECT;補好後重驗項 7、8、12 與 CSV(確認 P8 CSV 無檔名、網址、路徑)。
+1. `audit-service.ts` `wrap` 加記底層錯誤訊息(遮罩參數),下次同類問題可直接看 log。
 2. O1 請需求方確認 Agent 舊版、硬碟快滿的定義與「沒趨勢」卡片。
 3. 項 13:需求方用非網管帳號打 `/api/netops/endpoint-audit/usb` 與 `/api/netops/endpoints`,回報狀態碼(應為 403)。
-4. F1 修好後,Claude 再補驗 P7、P8、冷讀取秒數。
+4. O6 軟體異動指標卡副標改中文。
 
 ## 6. 補驗 !256(趨勢卡片、S18 專區)
 

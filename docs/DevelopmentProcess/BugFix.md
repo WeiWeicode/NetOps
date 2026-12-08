@@ -2,6 +2,12 @@
 
 > Bug 修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-08 端點稽核 USB / 軟體異動 / 外傳統計全部回 424(驗收 F1)
+- 工作項目:P7、P8(MR !254)
+- 內容:測試區驗收時三支稽核 API 都回 424 `NETOPS_SMARTIT_UNAVAILABLE`。根因:`system_change`、`software_change`、`im_trans_log`、`web_upload_backup_log` 及各 `_history` 的電腦名稱欄位叫 `computer_name`,只有主表 `smartit` 是 `computername`,SQL 寫錯造成 Invalid column name;唯讀帳號對這些表有 SELECT 權限,不是權限問題。單元測試用假資料,兩輪審查也沒抓到。同時查詢失敗的 log 補上 SQL 錯誤編號與訊息(單引號內的資料值遮成 `'…'`,避免個資進 log)。
+- 檔案:`backend/src/infra/mssql/smartit-audit.ts`、`backend/src/modules/endpoints/audit-service.ts`、`backend/test/unit/endpoint-audit.test.ts`
+- 驗證:`npm run typecheck`、`npm test` 804 通過;測試區容器內以唯讀連線實跑 USB、軟體異動、外傳統計與匯出(1 天、90 天)共 12 個查詢全部成功。
+
 ## 2026-12-03 netops-ingest FTP 補漏 heap OOM
 - 工作項目:C3
 - 內容:正式區大缺口的自動補漏(2026/11/24 等)讓 `netops-ingest` 反覆 heap out of memory。原因(假資料重現):`seqno` 是整行 CSV 的子字串,放進 Set 後整行無法回收;一個 FTP 檔的待補列以字串暫存在 heap。改為複製 seqno、待補列存成 Buffer(heap 外);`--max-old-space-size` 160 → 256,容器上限預設 256m → 512m。

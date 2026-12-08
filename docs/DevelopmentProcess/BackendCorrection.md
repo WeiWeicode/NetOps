@@ -2,11 +2,22 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-08 SmartIT 端點資訊後端(P1–P11、F1)與 CI 加速
+- 工作項目:P1 ~ P11、F1、SI-6;MR !248–!251、!254、!255、!256;!258 待審
+- 內容:
+  - **端點資訊 P1–P11**:`modules/endpoints/` 新增 `health.ts`(專區、防毒、硬體、Agent、重開機與機齡、PA 流量交叉的純函式與門檻)、`known-issues.ts` + `infra/ms-release-health.ts`(微軟 release health 抓取與 KB 對照,結果存 `endpoints/known-issues.json`)、`advice.ts`(AI 更新建議,存 `endpoints/advice.json`,保留 10 次)、`audit-{routes,service,utils}.ts` + `infra/mssql/smartit-audit.ts`(端點稽核 8 支 API,權限 `netops.endpoint-audit.read`);`infra/clickhouse/reader.ts` 新增 `recentSrcActivity`(P11 批次查 PA 流量);新環境變數 `NETOPS_ENDPOINT_*`、`NETOPS_KNOWN_ISSUES_*`、`NETOPS_AUDIT_BULK_UPLOAD_MB`;`deploy/gateway-rbac.yaml` 新增選單節點 `netops.endpoint-audit-page.read`。API 見 `docs/API.md` §17。
+  - **F1(!254)**:稽核日誌表電腦名稱欄位 `computer_name`,見 BugFix.md。
+  - **趨勢 / S18(!256)**:`av=no-standard` 篩選與 `antivirus.noStandard`;專區部門代碼支援結尾 `*` 前綴比對,預設 `S18*`,設 `-` 關閉。
+  - **CI 加速(!255,Gemini 審查)**:`.gitlab-ci.yml` 改為 check 依變更目錄執行(develop、main、tag 一律全跑);4 個 check 加 `interruptible: true`;`deploy-api-test`、`deploy-web-test`、`rbac-test` 加 `resource_group: netops-test`;`check:ingest-int` 縮小觸發範圍;Gemini 審查後新增 `workflow` 規則擋掉 MR pipeline。`netops-test` resource group 的 `process_mode = oldest_first` 已由需求方設定。
+  - 已知限制:`deploy/docker-compose.yml` 沒把 `NETOPS_ENDPOINT_*` 傳進容器,門檻改不了(SMARTIT-PLAN §11)。
+- 檔案:`backend/src/modules/endpoints/*`、`backend/src/infra/{ms-release-health.ts,mssql/smartit-audit.ts,mssql/smartit-endpoints.ts,clickhouse/reader.ts,store/endpoints.ts}`、`backend/src/{app,config,openapi}.ts`、`deploy/gateway-rbac.yaml`、`.gitlab-ci.yml`
+- 驗證:`npm test` 805 通過(!256);測試區驗收報告 `docs/archive/test-reports/2026-12-08-smartit-p1-p11-acceptance.md`。pipeline 1585(!248–!251)、1599(!256)。
+
 ## 2026-12-08 SmartIT 端點資訊後端(SI-1 ~ SI-3)
 - 工作項目:SI-1 ~ SI-3
 - 內容:新增 `modules/endpoints/`(OS 生命週期、Windows 更新分類與合規狀態、15 分鐘快取、清單 / 摘要 / 明細 / 匯出 / 重新整理 / 標記 8 支 API,權限 `netops.endpoint.read`、`netops.endpoint-mark.write`)、`infra/mssql/smartit-endpoints.ts`(沿用 `netops_reader` 與 `SMARTIT_DB_*`,不新增設定)、`infra/store/endpoints.ts`(標記與異動紀錄);`infra/mssql/smartit.ts` 抽出 `createSmartItQuery`、`fetchNanaPeople` 共用(AV-1 行為不變);`deploy/gateway-rbac.yaml` 新增群組 `netops.group.smartit` 與 3 個節點(只給 netops-admin)。
 - 檔案:`backend/src/modules/endpoints/*`、`backend/src/infra/mssql/{smartit,smartit-endpoints}.ts`、`backend/src/infra/store/{endpoints,index}.ts`、`backend/src/app.ts`、`backend/test/{helpers.ts,unit/endpoints.test.ts}`、`deploy/gateway-rbac.yaml`
-- 驗證:見 `docs/test-reports/2026-12-08-smartit-si.md`
+- 驗證:見 `docs/archive/test-reports/2026-12-08-smartit-si.md`
 
 ## 2026-12-07 IR / RP 正式區上線後改善(P3 / P4):每日統計新增 nodata 狀態、R5 排除私有網段 IP 範圍
 - 工作項目:IR / RP 正式區上線後改善(P3、P4,`docs/test-reports/2026-12-07-ir-rp-prod-verify.md` §3–§4)

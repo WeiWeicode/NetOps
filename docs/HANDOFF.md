@@ -4,6 +4,22 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-08 SmartIT P1–P11 收工
+
+- **已完成**(全部在測試區,develop):
+  - SmartIT P1–P11:!248(P3–P6)、!249(P1)、!250(P7–P10)、!251(P2、P11);Gemini 開發、Claude 審查兩輪。
+  - 驗收 F1(稽核日誌表電腦名稱欄位 `computer_name`,三支稽核 API 回 424)!254 已修;CI 加速 !255;「沒有趨勢科技」卡片與網通 / IT 專區預設 `S18*` !256。
+  - 文件:API.md §17、`docs/SMARTIT-PLAN.md` §7–§11、PROJECT-MAP、DevelopmentProcess 四份;一次性文件(提示詞、RBAC 審查、三份驗收報告)已封存到 `docs/archive/`。
+- **測試區驗收結果**(2026-12-08,Claude 瀏覽器只讀驗收;報告 `docs/archive/test-reports/2026-12-08-smartit-p1-p11-acceptance.md`):初驗通過 10、失敗 2(F1)、略過 1;!254 修正後 P7、P8、冷讀取補驗通過,合計 13 / 0 / 1(略過 = 一般帳號 403,待需求方);!256 補驗 5 項通過(專區 10 台、「沒有趨勢科技」10 台)。
+- **下一步(依序)**:
+  1. **!258**(標記與 AI 建議加入 NAS 每日備份,`deploy/kb-backup/backup.sh`)待 Gemini 審查後合併;合併後確認隔天 NAS `giga-netops/test/` 的 `netops-kb-test-*.tar.gz` 內有 `endpoints/`。
+  2. **正式區上架**(develop → main):`deploy/gateway-rbac.yaml` 新增選單節點 `netops.endpoint-audit-page.read`,待新映像啟動後跑 `rbac-prod`,並在 GigaItApp 發布新路由;主機 3 容器已確認連得到微軟 release health(!249 實測);SmartIT 密碼檔主機 3 已有。
+  3. **一般帳號 403**:需求方用非網管帳號打 `/api/netops/endpoint-audit/usb`、`/api/netops/endpoints`,應為 403。
+  4. **後續待辦**:`docs/SMARTIT-PLAN.md` §11(compose 沒傳 `NETOPS_ENDPOINT_*`、驗收觀察 O2 / O3 / O5 / O6、匯出超限 400 與 AD 的 422 不一致、授權 429 缺 `details.retryAfter`)。
+- **注意**:
+  - `NETOPS_ENDPOINT_*` 目前改不了(compose 沒傳入),專區預設 `S18*` 寫在程式裡。
+  - P2 AI 建議在主機未設定 `LLM_URL` 時 POST 回 409 `NETOPS_AI_DISABLED`;兩區 AI 主機設定上架前再確認。
+
 ## 2026-12-07 收工:IR/RP 已上正式區
 
 - **已完成**:

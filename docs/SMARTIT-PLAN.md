@@ -1,6 +1,6 @@
 # SmartIT 端點資訊企劃(SI)
 
-> 狀態:**SI-0 ~ SI-4 開發完成**(工作分支 `feature/smartit-winupdate`,待合併上測試區);§9 為規劃中功能,未實作。
+> 狀態:**SI-0 ~ SI-5 與 P1 ~ P11 已在測試區完成並驗收(2026-12-08)**;待辦:標記備份 MR !258(待 Gemini 審查)、正式區上架(見 §8、§11、`docs/HANDOFF.md`)。
 > 需求來源:需求方 2026-12-08;主管來信「監控 Windows 11 更新是否有異常問題」(用 SmartIT 資料對微軟更新給建議,解決微軟更新造成的系統狀況,並找出網通電腦常沒更新的)。
 > 資料表關聯細節:[`docs/smartit/SCHEMA-ASSETS.md`](smartit/SCHEMA-ASSETS.md)(電腦、硬體、人員組織、Agent、資產)、[`docs/smartit/SCHEMA-POLICY.md`](smartit/SCHEMA-POLICY.md)(政策、日誌、軟體、資安、派送)。
 > SmartIT 之後由 RustIt 取代(2026-10-30 決定,`RustIt/docs/SMARTIT-FEATURE-BACKLOG.md`):本功能的資料來源只放在 `infra/mssql/smartit-endpoints.ts`,判斷規則是純函式,換成 RustIt 時只換資料來源。
@@ -107,8 +107,9 @@ erDiagram
 | `netops.winupdate-page.read` Windows 更新合規 | menu(sort 10) | `netops.endpoint.read` | admin |
 | `netops.winupdate-page.mark` 標記電腦 | button | `netops.endpoint-mark.write`、`netops.endpoint.read` | admin |
 | `netops.endpoint-page.read` 端點電腦 | menu(sort 20) | `netops.endpoint.read` | admin |
+| `netops.endpoint-audit-page.read` 端點稽核(P7–P9) | menu(sort 30) | `netops.endpoint-audit.read` | admin(不給 viewer;K1 獨立權限) |
 
-API(`docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-audit-level: meta`):
+API(完整清單、查詢參數與回傳欄位見 `docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-audit-level: meta`)。SI 階段的 API:
 
 | 方法 | 路徑 | 權限 |
 | --- | --- | --- |
@@ -120,7 +121,9 @@ API(`docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-aud
 | GET | `/endpoint-mark-history` | `netops.endpoint.read` |
 | PUT / DELETE | `/endpoint-marks/{id}` | `netops.endpoint-mark.write` |
 
-錯誤代碼:`NETOPS_SMARTIT_DISABLED`(503,沿用)、`NETOPS_SMARTIT_UNAVAILABLE`(424)、`NETOPS_ENDPOINT_NOT_FOUND`(404)、`NETOPS_ENDPOINT_TOO_SOON`(429)、`NETOPS_ENDPOINT_AUTHOR_UNKNOWN`(403)。
+P1–P11 新增:`GET /endpoint-known-issues`、`GET` / `POST /endpoint-advice`(POST 沿用 `netops.ai.use`)、`/endpoint-audit/*` 8 支(`netops.endpoint-audit.read`),以及清單 / 摘要的新篩選與欄位(§17.1)。API 權限登記在 `backend/src/openapi.ts`、選單節點登記在 `deploy/gateway-rbac.yaml`(避免 Gateway 把選單節點誤建為 api)。
+
+錯誤代碼:`NETOPS_SMARTIT_DISABLED`(503,沿用)、`NETOPS_SMARTIT_UNAVAILABLE`(424)、`NETOPS_ENDPOINT_NOT_FOUND`(404)、`NETOPS_ENDPOINT_TOO_SOON`(429)、`NETOPS_ENDPOINT_AUTHOR_UNKNOWN`(403);P1–P11 新增 `NETOPS_AUDIT_RANGE_TOO_LONG`(400)、`NETOPS_EXPORT_TOO_LARGE`(400)、`NETOPS_AI_DISABLED`(409)。
 
 ## 8. 工作項目
 
@@ -131,38 +134,70 @@ API(`docs/API.md` §17;後端 `/v1/*`,對外 `/api/netops/*`,稽核一律 `x-aud
 | SI-2 | 後端:生命週期與 Windows 更新判斷規則 | 完成(單元測試 + 正式資料離線試算) |
 | SI-3 | 後端:標記與異動紀錄 | 完成(單元測試) |
 | SI-4 | 前端:SmartIT 端點資訊群組、兩頁、明細抽屜、標記對話框;權限登記(`deploy/gateway-rbac.yaml`) | 完成(mock 畫面檢查) |
-| SI-5 | 測試區驗收(真實 SmartIT、admin / viewer 兩帳號實測,viewer 呼叫 `/api/netops/endpoints` 要 403;標記、匯出);新路由是 Gateway 草稿,要在 GigaItApp 發布;`rbac-test` 若早於新映像啟動,`includes` 會略過,要重跑一次。正式區上架(主機 3 已有 SmartIT 密碼檔則不需新設定) | 待辦 |
-| SI-6 | 標記資料加入 NAS 每日備份(`endpoints/`) | 待決(Q2) |
+| SI-5 | 測試區驗收(真實 SmartIT、admin / viewer 兩帳號實測;標記、匯出),驗收後的待修 F1–F6 與標記綁定事件單(方案 B:有效標記才回寫 INC,否則開標記對話框預填)已修(驗收報告 !245、修正 !246);新路由是 Gateway 草稿,要在 GigaItApp 發布;`rbac-test` 若早於新映像啟動,`includes` 會略過,要重跑一次。報告 `docs/archive/test-reports/2026-12-08-smartit-si5-acceptance.md` | 測試區完成(2026-12-08);**正式區上架待辦**(主機 3 已有 SmartIT 密碼檔則不需新設定) |
+| SI-6 | 標記資料(`endpoints/`)加入 NAS 每日備份 | 需求方 2026-12-08 決定要(Q2);**MR !258 待 Gemini 審查** |
+| P3–P6 | 網通 / IT 專區、防毒、硬碟 / 記憶體 / SSD、Agent 版本與沒套政策(`modules/endpoints/health.ts`) | 完成,MR !248 |
+| P1 | 微軟已知問題對照(`infra/ms-release-health.ts`、`modules/endpoints/known-issues.ts`) | 完成,MR !249 |
+| P7–P10 | 端點稽核頁(USB、軟體異動、外傳統計、軟體授權;獨立權限)、久未重開機與機齡 | 完成,MR !250 |
+| P2、P11 | AI 更新建議(`modules/endpoints/advice.ts`)、Agent 離線但 PA 仍有流量 | 完成,MR !251 |
+| F1 | 驗收發現:稽核日誌表電腦名稱欄位是 `computer_name`,三支稽核 API 回 424 | 修正完成,MR !254 |
+| CI | `.gitlab-ci.yml` 加速(檢查依變更目錄執行、可中斷、部署排隊) | 完成,MR !255(Gemini 審查) |
+| 趨勢 / S18 | 「沒有趨勢科技」卡片、網通 / IT 專區預設 S18 開頭部門 | 完成,MR !256 |
 
-## 9. 規劃中(未實作,依價值排序)
+## 9. P1–P11 功能(已完成,測試區驗收 2026-12-08)
 
-資料可用性以 2026-12-08 抽樣為準;「可用」= 有資料且持續更新。
+資料可用性以 2026-12-08 抽樣為準。總提示詞與審查過程已封存在 `docs/archive/`(`GEMINI-PROMPT-SMARTIT-*.md`、`test-reports/2026-12-08-smartit-p1-p11-acceptance.md`、`reviews/2026-12-08-smartit-rbac.md`)。
 
-> 2026-12-08 需求方:P1–P11 交 Gemini 開發、Claude 驗收與修正,總提示詞 `docs/GEMINI-PROMPT-SMARTIT-P1-P11.md`(分 4 批:P3–P6 → P1 → P7–P10 → P2、P11)。同日決定:P7、P8 另開「端點稽核」頁與獨立權限(只給網管);P8 只出統計排行,不顯示檔名與網址;P2 按按鈕產生並保留結果;P1 連不到微軟時先停下回報。
-
-| # | 功能 | 資料 | 可用性 |
+| # | 功能 | 資料 | 狀態 |
 | --- | --- | --- | --- |
-| P1 | **微軟已知問題對照**:抓微軟 Windows release health(已知問題 / 暫停推送的 KB),對照公司內已裝或失敗的 KB,提示「這個 KB 有已知問題,建議先暫緩」(主管信中「針對微軟更新給建議」;PatchLight 類工具的做法) | 外部:Microsoft release health;內部:`hotfixlog`、`hotfix` | 外部來源待確認可連線(Q5)。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-KNOWN-ISSUES.md`)** |
-| P2 | **AI 更新建議**:把合規摘要、失敗排行、已知問題交給 AI 主機,產出「本週建議處理清單」(不送個資) | 本功能摘要 + AI 主機 | 可做 |
-| P3 | **網通 / IT 電腦專區**:以部門(NaNa)或電腦名稱篩出網通人員電腦,列沒更新的(主管信「網通電腦常沒更新」) | `smartit` + NaNa 部門 | 可用。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-HEALTH.md`)** |
-| P4 | 未裝防毒 / 防毒非公司標準(趨勢科技 / Defender) | `software.is_antivirus`、`antivirus_sort` | 可用(實測沒有防毒 2 台、沒有趨勢 10 台)。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-HEALTH.md`)** |
-| P5 | 硬碟快滿、記憶體不足、SSD 健康度 | `logical_disk`、`smartit.memory_*`、`physical_disk.ssdhealth` | 可用(剩餘 <10% 2 台、<4GB 25 台)。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-HEALTH.md`)** |
-| P6 | Agent 版本分布與待升級、沒套政策的電腦(`_policy_unassigned` 64 台) | `smartit.version`、`client_policy_name`、`policy_apply` | 可用。**已排入(Gemini,需求方 2026-12-08;見 `GEMINI-PROMPT-SMARTIT-HEALTH.md`)** |
-| P7 | USB / 隨身碟插拔稽核、軟體安裝 / 移除稽核 | `system_change`、`software_change` | 可用(每天約 180 / 95 筆) |
-| P8 | 大量外傳檔案(IM 傳檔、網頁上傳)排行 | `im_trans_log`、`web_upload_backup_log` | 可用;內容敏感,只出統計 |
-| P9 | 非授權軟體、軟體授權數 | `software`、`virtual_software*` | 部分(授權數是否有維護待確認) |
-| P10 | 久未重開機、機齡(BIOS 日期)汰換評估 | `systemlastboottime`、`bios_date` | 可用 |
-| P11 | 與 AD / PA 交叉:IP 對照表已用 SmartIT;可加「Agent 離線但 PA 仍看到流量的 IP」 | `smartit.ip` + ClickHouse | 可做 |
+| P1 | **微軟已知問題對照**:抓微軟 Windows release health(已知問題),依 KB 精準對照公司內已裝或失敗的更新,提示「這個 KB 有已知問題,建議先暫緩」(PatchLight 類工具的做法) | 外部:Microsoft release health(7 個頁面);內部:`hotfixlog`、`hotfix` | 完成(測試區驗收 2026-12-08);主機 2、3 容器內都連得到(Q5) |
+| P2 | **AI 更新建議**:把合規摘要、失敗排行、已知問題彙總交給 AI 主機,按按鈕產生「本週建議處理清單」並保留結果(K3);不送個資 | 本功能摘要 + AI 主機 | 完成(測試區驗收 2026-12-08) |
+| P3 | **網通 / IT 電腦專區**:以 NaNa 部門代碼(預設 `S18*`)或電腦名稱規則篩出專區,列沒更新的 | `smartit` + NaNa 部門 | 完成(測試區驗收 2026-12-08;專區 10 台) |
+| P4 | 未裝防毒 / 防毒非公司標準(趨勢科技 / Defender);「沒有趨勢科技」卡片 | `software.is_antivirus`、`antivirus_sort` | 完成(測試區驗收 2026-12-08) |
+| P5 | 硬碟快滿、記憶體不足、SSD 健康度 | `logical_disk`、`smartit.memory_*`、`physical_disk.ssdhealth` | 完成(測試區驗收 2026-12-08) |
+| P6 | Agent 版本分布與待升級、沒套政策的電腦 | `smartit.version`、`client_policy_name`、`policy_apply` | 完成(測試區驗收 2026-12-08) |
+| P7 | USB / 隨身碟插拔稽核、軟體安裝 / 移除稽核(端點稽核頁) | `system_change`、`software_change` | 完成(F1 修正後驗收 2026-12-08) |
+| P8 | 大量外傳檔案(IM 傳檔、網頁上傳)統計排行;只出統計,不顯示檔名與網址(K2) | `im_trans_log`、`web_upload_backup_log` | 完成(F1 修正後驗收 2026-12-08) |
+| P9 | 軟體授權數與未歸類軟體(授權數 0 / 空值顯示「未維護」,不判超用) | `software`、`virtual_software*` | 完成(測試區驗收 2026-12-08) |
+| P10 | 久未重開機(預設 30 天)、機齡(BIOS 日期,預設 5 年)汰換評估 | `systemlastboottime`、`bios_date` | 完成(測試區驗收 2026-12-08) |
+| P11 | 與 PA 交叉:「Agent 離線但 PA 近 24 小時仍有流量的 IP」(已排除 DHCP 改配) | `smartit.ip` + ClickHouse | 完成(測試區驗收 2026-12-08) |
 | — | URL / 列印 / 應用程式使用 / 檔案稽核、CVE、派送、保固折舊 | 對應表全空 | **SmartIT 主控台要先開稽核**,或等 RustIt |
+
+可調門檻(環境變數,預設值見 `docs/PROJECT-MAP.md`):`NETOPS_ENDPOINT_*`(專區、防毒標準、硬碟 / 記憶體 / SSD、重開機天數、機齡)、`NETOPS_KNOWN_ISSUES_*`、`NETOPS_AUDIT_BULK_UPLOAD_MB`。**目前 `deploy/docker-compose.yml` 沒把 `NETOPS_ENDPOINT_*` 傳進容器,門檻實際上用程式預設值**(見 §11)。
 
 ## 10. 待決事項
 
 | # | 問題 | 建議(目前實作) |
 | --- | --- | --- |
 | Q1 | 標記存哪裡 | `infra/store` 檔案(量小、不需 migration、不動資料庫);若要報表或跨系統查詢再搬 SQL Server `netops` schema |
-| Q2 | 標記要不要加進 NAS 每日備份 | 建議加(`endpoints/` 兩個檔),要改部署腳本,另開 MR |
+| Q2 | 標記要不要加進 NAS 每日備份 | **需要(需求方 2026-12-08),MR !258**(待 Gemini 審查):`endpoints/` 目錄(`marks.json`、`mark-history.json`、`advice.json`)加入每日備份,排除可重抓的 `known-issues.json` |
 | Q3 | 落後 45 天、即將到期 180 天、逾期 30 天的門檻 | 照主管截圖;要調整時改 `DEFAULT_RULES` 或做成設定 |
 | Q4 | Windows 11 26H2 支援期限 | 先推估 2028-10-10(Pro)/ 2029-10-09(Enterprise),微軟公告後更新 `lifecycle.ts` |
-| Q5 | 微軟 release health 能否從主機 2、3 連線 | 未確認;P1 開工前測 |
+| Q5 | 微軟 release health 能否從主機 2、3 連線 | **主機 2、3 容器內都連得到(!249 實測)**:7 個 release health 頁面與 MSRC API 皆 200,不需 Proxy |
 | Q6 | 只給網管還是也給主管檢視 | 目前只給 `netops-admin`;主管要看可另建角色或指派兩個選單節點。注意:`netops.endpoint.read` 也包含「重新整理」與匯出含個資的 CSV,開唯讀主管角色時視需要拆權限(Gemini 審查 2026-12-08 提醒 3) |
 | Q7 | 標記要不要綁定事件處理 | **需求方 2026-12-08 選 B**:保留現有 5 種標記,另加「建立 / 加到事件單」並互相連結(標記存 INC 編號、事件單證據存電腦資訊;`lookupKey` 用 SmartIT `serial`、事件來源 `endpoint`;「需處理未標記」照舊;不動資料庫 schema)。手冊 `GEMINI-PROMPT-SMARTIT-SI5-FIX.md` |
+
+### 需求方 2026-12-08 決定(P1–P11 開發與驗收)
+
+| # | 決定 |
+| --- | --- |
+| K1 | 端點稽核頁(P7、P8、P9)獨立權限 `netops.endpoint-audit.read`,只給 `netops-admin` |
+| K2 | P8 外傳檔案只出統計排行,不顯示檔名、網址、路徑 |
+| K3 | P2 AI 更新建議按按鈕產生並保留結果,不做排程 |
+| K4 | P1 連不到微軟時先停下回報(實測兩區都通,已實作) |
+| — | Agent 舊版維持「非最新版本都算」(測試區 129 台),不改判斷基準 |
+| — | 防毒新增「沒有趨勢科技」卡片(= 沒裝防毒 + 非標準防毒,篩選 `av=no-standard`) |
+| — | 網通 / IT 專區 = NaNa 部門代碼 **S18 開頭**(S1800 資訊服務部、S1810 網路通訊課、S1820 資訊應用課);程式預設 `S18*`,`NETOPS_ENDPOINT_ZONE_DEPT_CODES` 有設定時以設定為準,設 `-` 關閉 |
+
+## 11. 後續待辦(未排)
+
+| # | 項目 | 說明 |
+| --- | --- | --- |
+| 1 | compose 傳入 `NETOPS_ENDPOINT_*` | `deploy/docker-compose.yml` 沒把任何 `NETOPS_ENDPOINT_*` 設定傳進容器,P3–P6、P10 的門檻在測試區、正式區都改不了(目前靠程式預設值,專區預設 `S18*` 也是為此寫在程式裡)。改 compose 屬敏感變更,需另一個 AI 審查紀錄 |
+| 2 | 驗收觀察 O2 | 稽核頁 90 天上限以「含起訖」計(相差 90 天會被擋成 91 天);文案寫明「含起訖共 90 天」 |
+| 3 | 驗收觀察 O3 | 已知問題篩選依電腦已裝 KB 比對,不是依問題的影響版本欄位;清單可能出現與「影響版本」不同版本的電腦,畫面可加說明 |
+| 4 | 驗收觀察 O5 | 軟體授權抽屜「安裝電腦」同一台電腦每個版本一列,可合併顯示版本 |
+| 5 | 驗收觀察 O6 | 軟體異動卡片副標是英文常數,改成中文(驗收報告內沒有 O6 的詳細記錄) |
+| 6 | 匯出超限狀態碼不一致 | 稽核匯出超過 10,000 筆回 400 `NETOPS_EXPORT_TOO_LARGE`,AD 同類匯出回 422;統一 |
+| 7 | 授權 429 沒帶 `details.retryAfter` | `POST /endpoint-refreshes` 冷卻中回 `NETOPS_ENDPOINT_TOO_SOON` 時沒有剩餘秒數,前端無法顯示倒數 |
+| 8 | 一般帳號 403 驗證 | 用非網管帳號打 `/api/netops/endpoint-audit/usb` 與 `/api/netops/endpoints`,應為 403;待需求方驗 |

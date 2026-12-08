@@ -85,7 +85,38 @@ export function isZoneConfigured(zone: EndpointZoneConfig): boolean {
   return zone.deptCodes.length > 0 || zone.namePatterns.length > 0;
 }
 
-/** 編譯電腦名稱規則:支援 /regex/ 或含 * 萬用字元的規則(無 * 時當作前綴 / 子字串比對),大小寫不敏感 */
+/**
+ * 驗證並過濾電腦名稱規則:有效規則留用,無效 /regex/ 列入 invalid(供啟動警告,不讓服務啟動失敗)。
+ * 規則語法(大小寫不敏感):
+ *   - `/regex/` 正規表示式
+ *   - 含 `*` 萬用字元(如 `IT-*`、`*IT*`)
+ *   - 不含 `*` 且非 `/regex/` 時為「完整比對」(避免 `IT` 誤中 `WAIT-PC`)
+ */
+export function validateNamePatterns(patterns: readonly string[]): { valid: string[]; invalid: string[] } {
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  for (const raw of patterns) {
+    const p = raw.trim();
+    if (!p) continue;
+    if (p.startsWith('/') && p.endsWith('/') && p.length >= 2) {
+      if (p.length < 3) {
+        invalid.push(p);
+        continue;
+      }
+      try {
+        new RegExp(p.slice(1, -1), 'i');
+        valid.push(p);
+      } catch {
+        invalid.push(p);
+      }
+      continue;
+    }
+    valid.push(p);
+  }
+  return { valid, invalid };
+}
+
+/** 編譯電腦名稱規則:支援 /regex/、含 * 萬用字元,無 * 時為完整比對(大小寫不敏感) */
 function matchNamePattern(computerName: string, rawPattern: string): boolean {
   const p = rawPattern.trim();
   if (!p) return false;
@@ -97,8 +128,7 @@ function matchNamePattern(computerName: string, rawPattern: string): boolean {
     }
   }
   const escaped = p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-  const re = p.includes('*') ? new RegExp(`^${escaped}$`, 'i') : new RegExp(escaped, 'i');
-  return re.test(computerName);
+  return new RegExp(`^${escaped}$`, 'i').test(computerName);
 }
 
 /** P3: 判斷電腦是否屬於網通 / IT 專區(未設定一律回 false) */
@@ -163,19 +193,19 @@ export function evaluateHardwareHealth(
         sysDiskDrive = d.drive || null;
       }
     }
-  } else if (computer.diskMb !== null && computer.diskMb > 0 && computer.diskMb < REMOTE_DISK_CAP_MB && computer.diskFreeMb !== null && computer.diskFreeMb >= 0) {
+  } else if (sysDisks.length === 0 && computer.diskMb !== null && computer.diskMb > 0 && computer.diskMb < REMOTE_DISK_CAP_MB && computer.diskFreeMb !== null && computer.diskFreeMb >= 0) {
+    // 只在沒有任何 logical_disk 系統碟列時才退回 smartit.hdd / hdd_free(若系統碟列存在但全為異常/Remote,不誤用全實體碟總和)
     sysDiskFreePct = Math.round(((computer.diskFreeMb / computer.diskMb) * 1000)) / 10;
   }
 
   const diskLow = sysDiskFreePct !== null && sysDiskFreePct < rules.diskLowPct;
   const memoryLow = computer.memoryMb !== null && computer.memoryMb > 0 && computer.memoryMb < rules.memoryLowMb;
 
-  // 多顆磁碟取最低 ssdhealth(有效範圍 0–100)
+  // 多顆 SSD 取最低 ssdhealth(有效範圍 0–100;只採計明確標示 isSsd = 'Y',避免非 SSD 的 ssdhealth=0 誤判)
   let minSsdHealth: number | null = null;
   for (const p of physicalDisks) {
+    if (String(p.isSsd ?? '').trim().toUpperCase() !== 'Y') continue;
     if (p.ssdHealth === null || !Number.isFinite(p.ssdHealth) || p.ssdHealth < 0 || p.ssdHealth > 100) continue;
-    // 只採計標示為 SSD 或明確有 ssdHealth 數值的磁碟
-    if (p.isSsd && p.isSsd.toUpperCase() === 'N') continue;
     if (minSsdHealth === null || p.ssdHealth < minSsdHealth) minSsdHealth = p.ssdHealth;
   }
   const ssdLow = minSsdHealth !== null && minSsdHealth < rules.ssdLowHealth;

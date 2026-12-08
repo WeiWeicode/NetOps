@@ -4,7 +4,7 @@
  */
 import { computed, ref } from 'vue';
 import { describeError } from '@/api/gateway';
-import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, extractKbs, fmtMb, fmtTime, KNOWN_ISSUE_STATUS_META, MARK_META, STATUS_META, type EndpointDetail, type MatchedKnownIssueRef, type UpdateCategory } from '@/api/endpoints';
+import { AV_META, buildEndpointIncidentDraft, CATEGORY_LABEL, extractKbs, fmtMb, fmtTime, KNOWN_ISSUE_STATUS_META, MARK_META, safeMsUrl, STATUS_META, type EndpointDetail, type MatchedKnownIssueRef, type UpdateCategory } from '@/api/endpoints';
 import MarkButton from '@/components/incident/MarkButton.vue';
 
 const open = defineModel<boolean>({ default: false });
@@ -205,7 +205,8 @@ function issuesForText(text: string | null): MatchedKnownIssueRef[] {
                 <div>{{ l.title ?? '—' }}</div>
                 <div v-for="ki in issuesForText(l.title)" :key="ki.id" class="ki-note">
                   <GBadge :tone="KNOWN_ISSUE_STATUS_META[ki.status].tone">有已知問題({{ KNOWN_ISSUE_STATUS_META[ki.status].label }})</GBadge>
-                  <a :href="ki.sourceUrl" target="_blank" rel="noopener noreferrer" class="inc-link ml">{{ ki.title }}</a>
+                  <a v-if="safeMsUrl(ki.sourceUrl)" :href="safeMsUrl(ki.sourceUrl)!" target="_blank" rel="noopener noreferrer" class="inc-link ml">{{ ki.title }}</a>
+                  <span v-else class="faint ml">{{ ki.title }}</span>
                 </div>
               </td>
             </tr>
@@ -225,7 +226,8 @@ function issuesForText(text: string | null): MatchedKnownIssueRef[] {
                 <div>{{ h.hotfix ?? '—' }}</div>
                 <div v-for="ki in issuesForText(h.hotfix)" :key="ki.id" class="ki-note">
                   <GBadge :tone="KNOWN_ISSUE_STATUS_META[ki.status].tone">有已知問題({{ KNOWN_ISSUE_STATUS_META[ki.status].label }})</GBadge>
-                  <a :href="ki.sourceUrl" target="_blank" rel="noopener noreferrer" class="inc-link ml">{{ ki.title }}</a>
+                  <a v-if="safeMsUrl(ki.sourceUrl)" :href="safeMsUrl(ki.sourceUrl)!" target="_blank" rel="noopener noreferrer" class="inc-link ml">{{ ki.title }}</a>
+                  <span v-else class="faint ml">{{ ki.title }}</span>
                 </div>
               </td>
             </tr>

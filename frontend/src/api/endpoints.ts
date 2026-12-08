@@ -17,7 +17,7 @@ export interface MatchedKnownIssueRef {
   title: string;
   status: KnownIssueStatus;
   kbs: string[];
-  sourceUrl: string;
+  sourceUrl: string | null;
 }
 
 export interface KnownIssueSummaryItem {
@@ -30,7 +30,7 @@ export interface KnownIssueSummaryItem {
   kbs: string[];
   resolvedByKbs: string[];
   lastUpdated: string | null;
-  sourceUrl: string;
+  sourceUrl: string | null;
   affectedPcs: number;
   affectedComputers: string[];
 }
@@ -44,7 +44,7 @@ export interface KnownIssuesSummaryBlock {
   sourcesOk: number;
   matchedPcs: number;
   items: KnownIssueSummaryItem[];
-  byKb: Record<string, { id: string; title: string; status: KnownIssueStatus; sourceUrl: string }[]>;
+  byKb: Record<string, { id: string; title: string; status: KnownIssueStatus; sourceUrl: string | null }[]>;
 }
 
 export interface AntivirusProduct {
@@ -285,6 +285,22 @@ export function extractKbs(text: string | null | undefined): string[] {
   const s = String(text ?? '');
   if (!s) return [];
   return [...new Set([...s.matchAll(/\bKB\d{6,8}\b/gi)].map((m) => m[0].toUpperCase()))];
+}
+
+/** M3 外部連結白名單:只接受 https: 且主機為 microsoft.com 或 *.microsoft.com */
+export function safeMsUrl(raw: string | null | undefined): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  const host = u.hostname.toLowerCase();
+  if (host !== 'microsoft.com' && !host.endsWith('.microsoft.com')) return null;
+  return u.toString();
 }
 
 export const FAMILY_LABEL: Record<OsFamily, string> = {

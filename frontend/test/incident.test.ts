@@ -51,4 +51,43 @@ describe('evidenceDigest:證據快照摘要(B4)', () => {
     const none = evidenceDigest({ source: 'pa', kind: 'traffic', eventFrom: null, eventTo: null, data: {} });
     expect(none.timeRange).toBe('—');
   });
+
+  it('endpoint 來源:連結不因天數過期,摘要抽出電腦與更新合規資訊', () => {
+    const now = Date.parse('2026-12-08T00:00:00.000Z');
+    const old = new Date(now - 200 * 86_400_000).toISOString();
+    expect(isEvidenceLinkExpired({ source: 'endpoint', kind: 'winupdate', eventFrom: old, eventTo: old, capturedAt: old }, now)).toBe(false);
+
+    const d = evidenceDigest({
+      source: 'endpoint',
+      kind: 'winupdate',
+      eventFrom: null,
+      eventTo: null,
+      data: {
+        serial: 'ser-1',
+        computerName: 'IT-PC01',
+        ip: '10.10.112.15',
+        userName: '王小明',
+        department: '資訊部',
+        osProduct: 'Windows 10 Pro',
+        osVersion: '22H2',
+        osBuild: '19045.6456',
+        supportEnd: '2025-10-14',
+        lastOsUpdate: '2025-11-11',
+        statusLabel: '停止支援',
+      },
+    });
+    expect(d.source).toBe('SmartIT 端點電腦 · winupdate');
+    expect(d.conditions).toEqual([
+      { key: '電腦', value: 'IT-PC01' },
+      { key: 'IP', value: '10.10.112.15' },
+      { key: '使用者', value: '王小明' },
+      { key: '部門', value: '資訊部' },
+      { key: '作業系統', value: 'Windows 10 Pro' },
+      { key: '版本', value: '22H2' },
+      { key: '組建', value: '19045.6456' },
+      { key: '支援期限', value: '2025-10-14' },
+      { key: '最後 OS 更新', value: '2025-11-11' },
+      { key: '更新狀態', value: '停止支援' },
+    ]);
+  });
 });

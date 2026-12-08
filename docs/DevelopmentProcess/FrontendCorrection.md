@@ -2,6 +2,18 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-08 SmartIT 端點資訊前端(P1–P11、趨勢卡片、S18)
+- 工作項目:P1 ~ P11;MR !248–!251、!256
+- 內容:新增「端點稽核」頁 `/smartit/audit`(USB、軟體異動、外傳統計、軟體授權四個分頁,選單節點 `netops.endpoint-audit-page.read`);端點電腦頁新增專區、防毒、硬碟 / 記憶體 / SSD、Agent 版本與政策、久未重開機、機齡、離線但有流量等指標卡與篩選、可點擊的 Agent 版本分布表,抽屜與 CSV 補齊欄位,離線有流量可連到 `/firewall/search?src=<IP>`;Windows 更新合規頁新增「專區未更新」卡片、微軟已知問題區塊(連結只開微軟官方網址,`rel=noopener noreferrer`)與 AI 更新建議區塊(輪詢、`AiMarkdown` 安全渲染);「沒有趨勢科技」卡片與防毒下拉新選項(!256)。
+- 檔案:`frontend/src/pages/smartit/{Audit,WinUpdate,Endpoints}.vue`、`frontend/src/api/{endpointAudit,endpoints,perms}.ts`、`frontend/src/composables/useEndpoints.ts`、`frontend/src/components/endpoints/{EndpointDetailDrawer,EndpointMarkModal}.vue`、`frontend/src/router.ts`
+- 驗證:`vue-tsc` 通過、vitest 476 通過、`npm run build` 成功(!256);測試區驗收見 `docs/archive/test-reports/2026-12-08-smartit-p1-p11-acceptance.md`。
+
+## 2026-12-08 SmartIT 端點資訊前端(SI-4)
+- 工作項目:SI-4
+- 內容:新增側欄群組「SmartIT 端點資訊」(`smartit`)與兩頁:Windows 更新合規(8 張可點指標卡、OS 版本分布、近期失敗更新排行、電腦清單、匯出 CSV)、端點電腦(基本資訊清單);共用明細抽屜(基本資訊、磁碟、安裝紀錄、已安裝更新、標記紀錄)與標記對話框;權限 `netops.winupdate-page.read|mark`、`netops.endpoint-page.read`;mock `mock/endpoints.ts`。
+- 檔案:`frontend/src/{api/endpoints.ts,api/perms.ts,router.ts,composables/useEndpoints.ts,pages/smartit/*,components/endpoints/*}`、`frontend/mock/{endpoints,gateway}.ts`
+- 驗證:見 `docs/archive/test-reports/2026-12-08-smartit-si.md`
+
 ## 2026-12-07 IR / RP 正式區上線後改善(P1 / P2 / P3):管理報告週期下拉選單、對照前期日期範圍與每日統計無資料中性顯示
 - 工作項目:IR / RP 正式區上線後改善(P1–P3,`docs/test-reports/2026-12-07-ir-rp-prod-verify.md` §4、§6)
 - 內容:

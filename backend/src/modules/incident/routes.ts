@@ -89,7 +89,7 @@ const incidentRoutes: FastifyPluginAsync<{ svc: IncidentService }> = async (app,
         operationId: 'netops.incident.open-by-key',
         summary: '查詢同來源未結案事件單',
         description:
-          '依關鍵對象 type(ip / account / threat / host)與 value 查詢目前 open 或 investigating 的事件單,供各頁「標記」對話框提示加入既有單或另開新單。',
+          '依關鍵對象 type(ip / account / threat / host / serial)與 value 查詢目前 open 或 investigating 的事件單,供各頁「標記」對話框提示加入既有單或另開新單。',
         tags: ['事件處理紀錄'],
         'x-permission': 'netops.incident.read',
         'x-gherkin': [

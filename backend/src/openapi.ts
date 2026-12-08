@@ -63,6 +63,11 @@ export const PERMISSIONS = [
   // RP-1 / RP-2:管理報告(讀:admin、viewer;寫:只給 admin,INCIDENT-REPORT-PLAN §4.6、§5)
   { code: 'netops.report.read', name: 'NetOps 管理報告:查詢' },
   { code: 'netops.report.write', name: 'NetOps 管理報告:編輯、發布與每日統計回補' },
+  // SI-1 ~ SI-3:SmartIT 端點資訊(只給 admin;含姓名、部門,docs/SMARTIT-PLAN.md §7)
+  { code: 'netops.endpoint.read', name: 'NetOps SmartIT 端點資訊:查詢與匯出' },
+  { code: 'netops.endpoint-mark.write', name: 'NetOps SmartIT 端點資訊:標記電腦' },
+  // P7 ~ P9:SmartIT 端點稽核(K1 獨立權限,只給 admin)
+  { code: 'netops.endpoint-audit.read', name: 'NetOps SmartIT 端點稽核:查詢與匯出' },
 ];
 
 /** project:開發專案(package.json gateway.project,由 SDK loadGatewayEnv 讀取) */

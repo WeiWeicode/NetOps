@@ -879,6 +879,7 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 404 | `NETOPS_AD_NO_DATA` | AI 解析的帳號在期間內沒有登入失敗或鎖定(§10.5) |
 | 503 / 429 | `NETOPS_SMARTIT_DISABLED` / `NETOPS_SMARTIT_TOO_SOON` | SmartIT 比對未設定 / 剛比對完(§11) |
 | 404 / 409 | `NETOPS_SMARTIT_PENDING_NOT_FOUND` / `NETOPS_SMARTIT_STALE` | 沒有待確認結果 / 比對後對照表被改過(§11) |
+| 424 / 404 / 429 / 403 | `NETOPS_SMARTIT_UNAVAILABLE` / `NETOPS_ENDPOINT_NOT_FOUND` / `NETOPS_ENDPOINT_TOO_SOON` / `NETOPS_ENDPOINT_AUTHOR_UNKNOWN` | SmartIT 連不上 / 找不到這台電腦 / 剛重新讀取過 / 無法識別標記人(§17) |
 | 404 | `NETOPS_JOB_NOT_FOUND` | 工作不存在、不是本人的、已逾期或服務重新啟動後失效 |
 | 404 | `NETOPS_PA_NO_DATA` | 期間內沒有已分析的 PA log 檔 |
 | 404 | `NETOPS_KB_NOTE_NOT_FOUND` | 找不到筆記 |
@@ -1413,6 +1414,116 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | POST | `/api/netops/reports/{type}/{periodKey}/ai-draft` | `netops.report.ai-draft` | `netops.report.write` | 啟動 AI 擬定 R8 摘要背景工作(202 `{ jobId }`,經 `infra/llm` 僅送統計數字,完成後於 `/reports/jobs/{id}` 取 `{ draft }`;`x-audit-level: meta`) |
 | GET | `/api/netops/reports/jobs/{id}` | `netops.report.job-get` | `netops.report.write` | 查詢每日統計回補或 AI 擬稿工作狀態與結果(僅建立者本人可查,D6) |
 
+- **每日統計狀態 `nodata`**(P3):`daily_rollup_status.status` 為 `ok` / `failed` / `nodata`。某天某來源**超過該來源原始資料保留期**(`today − (保留天數 − 1)` 以前),或**早於該來源最早的資料**(例:AD 彙總最早一天之前)時記 `nodata`,原因寫在 `error` 欄(不寫 0)。`nodata` **不重試**(每小時失敗重試只處理 `failed`)、**不算 `lastError`**,但報告仍把該日算缺漏(顯示「資料不足」)。P3 之前記成 `failed` 的舊紀錄不會自動轉換,要用 `force` 回補才會變成 `nodata`。
+- **`GET .../rollups/status` 回應**:`{ sources, coverage: { from, to }, okCount, failedCount, nodataCount, failedDays[{ day, source, error, computedAt }], nodataDays[{ day, source, reason, computedAt }], missingDays, lastError }`。`failedCount`、`nodataCount` 為全部筆數;`failedDays`、`nodataDays` 各最多回 50 筆;`lastError` 只取自 `failed`;`missingDays` 為 `ok` 涵蓋範圍內任一來源不是 `ok` 的日子(最多 90 筆)。
+- **回補工作結果**:`GET /reports/jobs/{id}` 的回補結果含 `okCount`、`skippedCount`、`nodataCount`、`failedCount`。回補上限天數 = `max(PA 威脅保留天數, AD 保留天數)`(正式區 90)。
 - **回補參數**:`POST .../rollups/backfill` body 為 `{ from?, to?, days?, force?, sources? }`。`from` / `to` 為 `YYYY-MM-DD`(`to` 最晚為昨天);沒給時用 `days`(預設 30,最多 90)。`force: true` 連已 `ok` 的日子一併重算(預設跳過);`sources` 為 `["pa"]`、`["ad"]` 或兩者(預設全部)。範圍會依各來源資料保留期縮短,不寫 0。要帶 `X-CSRF-Token`。
 - **報告缺漏欄位**:報告 `content.meta` 的 `missingDays` / `prevMissingDays` 為 PA 或 AD 任一缺每日統計(狀態非 `ok`)的日子;`missingBySource` / `prevMissingBySource` 為 `{ pa: string[], ad: string[] }`,各來源缺漏的日子(舊版已發布報告沒有這兩個欄位)。缺漏日不計為 0。
 - **錯誤代碼**:400 `NETOPS_REPORT_PERIOD_INVALID`、`VALIDATION_FAILED`;403 `NETOPS_JOB_OWNER_UNKNOWN`、`NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_REPORT_NOT_FOUND`;409 `NETOPS_REPORT_PUBLISHED`、`NETOPS_REPORT_VERSION_CONFLICT`、`NETOPS_AI_DISABLED`;424 `NETOPS_DB_UNAVAILABLE`。
+
+## 17. SmartIT 端點資訊 — SI-1 ~ SI-5、P1 ~ P11(SMARTIT-PLAN)
+
+資料來源 SmartIT(唯讀,`SMARTIT_DB_*` 同 §11);netops-api 記憶體快取 15 分鐘(端點稽核的 `licenses` 另有獨立 15 分鐘快取,不進端點快照)。全部 `x-audit-level: meta`(含使用者帳號、姓名、部門)。SmartIT 未設定回 503 `NETOPS_SMARTIT_DISABLED`,連不上回 424 `NETOPS_SMARTIT_UNAVAILABLE`(不回 5xx)。判斷規則見 `docs/SMARTIT-PLAN.md` §5.1。
+
+### 17.1 端點電腦與 Windows 更新合規(`netops.endpoint.read`)
+
+| 方法 | 路徑(對外 `/api/netops`) | 權限 | 說明 |
+| --- | --- | --- | --- |
+| GET | `/endpoint-winupdate-summary` | `netops.endpoint.read` | 摘要,欄位見下表 |
+| GET | `/endpoints` | `netops.endpoint.read` | 分頁 `{ items, total, page, pageSize, generatedAt }`;查詢參數見下表;`pageSize` ≤ 100 |
+| GET | `/endpoints/export` | `netops.endpoint.read` | 同清單條件(不分頁)匯出 CSV(UTF-8 BOM);P4–P6、P10、P11 新增健康欄位(防毒、系統碟剩餘 %、記憶體、SSD、Agent 版本、政策、上次開機天數、BIOS 日期、汰換評估、離線但有 PA 流量等) |
+| GET | `/endpoints/{id}` | `netops.endpoint.read` | 清單欄位 + `disks`、`hotfixes`(500)、`logs`(500,含 `category`)、`history`(50);404 `NETOPS_ENDPOINT_NOT_FOUND` |
+| POST | `/endpoint-refreshes` | `netops.endpoint.read` | 立即重讀 SmartIT,回 `{ generatedAt, total }`;上一次成功讀取 60 秒內回 429 `NETOPS_ENDPOINT_TOO_SOON`(**目前回應未帶 `details.retryAfter`**,見 SMARTIT-PLAN §11) |
+| GET | `/endpoint-mark-history` | `netops.endpoint.read` | 最近 200 筆標記異動 `{ items[{ id, computerName, action, kind, note, until, by, at }] }` |
+| PUT | `/endpoint-marks/{id}` | `netops.endpoint-mark.write` | body `{ kind, note?, until? }`;`kind`:exception / tracking / notified / replace / done;冪等(以最後一次為準) |
+| DELETE | `/endpoint-marks/{id}` | `netops.endpoint-mark.write` | 取消標記,沒有標記也回 204 |
+
+**`GET /endpoints`、`/endpoints/export` 查詢參數**(空字串 = 不篩選):
+
+| 參數 | 值 | 來源 |
+| --- | --- | --- |
+| `status` | `eol` / `expiring` / `behind` / `ok` / `unknown` | SI |
+| `family` | `win11` / `win10` / `win10-ltsc` / `server` / `legacy` / `unknown` | SI |
+| `product`、`version` | OS 版本分布點選帶入(`version=__none__` = 沒有版本號) | SI |
+| `q` | 名稱 / IP / 帳號 / 姓名 / 部門 / OS / 標記備註 | SI |
+| `mark` | `marked` / `unmarked` / `exception` / `tracking` / `notified` / `replace` / `done` | SI |
+| `flag` | `failed` / `agent-stale` / `inventory-stale` / `esu` / `attention` / **`offline-with-traffic`**(P11:Agent 逾時但 PA 近 24 小時仍有流量,已排除 IP 改配) | SI、P11 |
+| `failed` | 近 30 天失敗過的更新標題(失敗排行點進來) | SI |
+| `sort` | `name` / `status` / `lastUpdate` / `supportEnd` / `agent`(預設 `status`) | SI |
+| `zone` | `it` = 網通 / IT 專區(P3) | P3 |
+| `av` | `none` / `nonstandard` / `ok` / **`no-standard`**(= `none` + `nonstandard`,「沒有趨勢科技」卡片) | P4 |
+| `hw` | `disk-low` / `memory-low` / `ssd-low` | P5 |
+| `agentHealth` | `outdated`(比公司內最新版本舊,**非最新版本都算**)/ `no-policy`(`_policy_unassigned`、空值或 `policy_apply_switch = N`) | P6 |
+| `agentVersion` | 完整 Agent 版本字串(版本分布點選;`__none__` = 無版本) | P6 |
+| `lifecycle` | `long-uptime`(久未重開機)/ `replace-age`(機齡汰換評估) | P10 |
+| `knownIssue` | 微軟已知問題識別碼(命中該問題的電腦) | P1 |
+
+**摘要 `GET /endpoint-winupdate-summary`**:
+
+| 欄位 | 內容 |
+| --- | --- |
+| 既有(SI) | `{ generatedAt, lastError, today, rules, total, byStatus{eol,expiring,behind,ok,unknown}, osFailedPcs, failedPcsByCategory, agentStale, inventoryStale, esuLikely, marked, unmarkedAttention, osRows[], topFailed[] }` |
+| `zone` | `{ configured, total, needsAttention, deptCodes[], namePatterns[] }`(P3;`needsAttention` = 專區內停止支援 / 即將到期 / 落後) |
+| `healthRules` | 目前採用的門檻 `{ diskLowPct, memoryLowMb, ssdLowHealth, antivirusStandardSorts[], rebootDays, machineAgeYears }` |
+| `antivirus` | `{ ok, nonstandard, none, defender, noStandard }`(P4;`noStandard` = `none` + `nonstandard`) |
+| `hardwareHealth` | `{ diskLow, memoryLow, ssdLow }`(P5) |
+| `agentHealth` | `{ latestVersion, outdated, unknownVersion, noPolicy, versions[{ version, count, outdated }] }`(P6) |
+| `lifecycle` | `{ longUptime, replaceAge }`(P10) |
+| `paTraffic` | `{ state: ready \| error \| disabled, error, hitCount, reassignedCount }`(P11;ClickHouse 不可用時 `state` 為 `error` / `disabled`,摘要與清單照常 200) |
+| `knownIssues` | `{ state: ready \| empty \| error \| disabled, fetchedAt, lastError, lastErrorAt, sourcesTotal, sourcesOk, matchedPcs, items[], byKb }`(P1) |
+
+**清單每台**:`{ id, computerName, ip, mac, domain, user{ account, employeeId, name, deptCode, department }, inZone, os{ family, product, version, build, revision, supportEnd, estimated, esuEnd, buildText }, status, lastOsUpdate, daysSinceUpdate, daysToEnd, osFailed, failedTitles, esuLikely, antivirus{ status, hasDefender, items[{ name, version, sort, standard, defender }] }, health{ diskLow, sysDiskFreePct, sysDiskDrive, memoryLow, ssdLow, minSsdHealth }, lifecycle{ uptimeDays, longUptime, biosDate, machineAgeYears, replaceAge }, paTraffic{ status: none \| hit \| ip-reassigned \| unknown, sessions, bytes, lastSeenAt }, agent{ online, lastCheckAt, stale, version, outdated, policy, policyApplySwitch, noPolicy }, inventory{ auditAt, stale, firstSeenAt }, hardware{ cpu, cores, memoryMb, diskMb, diskFreeMb, manufacturer, model, serialNumber }, lastBootAt, knownIssues[{ id, title, status, kbs[], sourceUrl }], mark{ kind, note, until, by, at, expired } | null }`。
+
+- 新增欄位(`inZone`、`user.deptCode`、`antivirus`、`health`、`lifecycle`、`paTraffic`、`agent.outdated` / `policyApplySwitch` / `noPolicy`、`knownIssues`)不影響既有 `status` 判斷與「需處理未標記」定義。
+- `agent.outdated` 為 `null` = 版本字串無法解析,不當舊版。
+- `paTraffic.status = ip-reassigned`:同 IP 已出現在另一台 Agent 正常的電腦(DHCP 改配),不計入命中。
+- 專區(P3):`NETOPS_ENDPOINT_ZONE_DEPT_CODES` 支援結尾 `*` 前綴比對,**程式預設 `S18*`**(S1800 / S1810 / S1820);設 `-` 關閉。
+
+### 17.2 微軟已知問題(P1,`netops.endpoint.read`)
+
+| 方法 | 路徑 | 權限 | 說明 |
+| --- | --- | --- | --- |
+| GET | `/endpoint-known-issues` | `netops.endpoint.read` | 微軟 Windows Release Health 已知問題與公司受影響電腦統計。後端定期(預設 6 小時)抓取微軟公開頁面,結果存 `endpoints/known-issues.json`;抓取失敗保留舊快取並標 `lastError`,不回 5xx。比對只依 KB 精準比對,不送任何公司資料。`sourceUrl` 只接受 `https://*.microsoft.com` |
+
+### 17.3 AI 更新建議(P2)
+
+| 方法 | 路徑 | 權限 | 說明 |
+| --- | --- | --- | --- |
+| GET | `/endpoint-advice` | `netops.endpoint.read` | `{ enabled, state: idle \| running \| error, runningBy, runningStartedAt, lastError{ code, message, at }, latest, history[] }`;`history` 保留最近 10 次 |
+| POST | `/endpoint-advice` | `netops.ai.use`(沿用,不新增節點) | 按按鈕觸發背景產生,立即回 **202**(前端輪詢 GET);同時只允許一個產生中工作;送 AI 的內容只有彙總統計,不含電腦名稱、姓名、部門、IP、帳號。未設定 `LLM_URL` 回 409 `NETOPS_AI_DISABLED`;失敗保留上次結果並記 `NETOPS_ENDPOINT_ADVICE_FAILED` / `NETOPS_AI_UNAVAILABLE`;重啟時偵測到上次仍為 running 標 `NETOPS_AI_INTERRUPTED` |
+
+### 17.4 端點稽核(P7 ~ P9,`netops.endpoint-audit.read`)
+
+選單節點 `netops.endpoint-audit-page.read`(只給 `netops-admin`),API 權限 `netops.endpoint-audit.read`(K1 獨立權限,登記於 `backend/src/openapi.ts`)。不進端點快照;`from` / `to` 為 `YYYY-MM-DD`,預設近 7 天,**最長 90 天(含起訖)**,超過回 400 `NETOPS_AUDIT_RANGE_TOO_LONG`;跨 30 天才併入 `*_history` 表。內容含個資,匯出為 UTF-8 BOM CSV。
+
+| 方法 | 路徑 | 說明 |
+| --- | --- | --- |
+| GET | `/endpoint-audit/usb` | USB / 周邊異動(`system_change`)。參數 `from`、`to`、`changeType`(`USB ADD` / `USB Remove` / `Portable ADD` / `Portable Remove` / `Portable Initial`)、`q`、`page`、`pageSize`(≤ 100)。回 `{ from, to, includeHistory, cards{ insertCount, computerCount, portableCount }, items[{ time, serial, computerName, user, changeType, deviceName, volSerial, usbPolicy }], total, page, pageSize, topComputers[], topUsers[] }`;`usbPolicy`:readonly / deny / allow / unknown |
+| GET | `/endpoint-audit/usb/export` | 同條件匯出 CSV,最多 10,000 筆 |
+| GET | `/endpoint-audit/software-changes` | 軟體安裝 / 移除(`software_change`)。參數 `from`、`to`、`changeType`(`SOFTWARE_CHANGE_TYPE_ADD` / `SOFTWARE_CHANGE_TYPE_REMOVE`)、`q`、`page`、`pageSize`。回 `{ cards{ addCount, removeCount, computerCount }, items[{ time, serial, computerName, user, action, changeType, softwareName, publisher }], total, page, pageSize, topInstalled[] }` |
+| GET | `/endpoint-audit/software-changes/export` | 同條件匯出 CSV,最多 10,000 筆 |
+| GET | `/endpoint-audit/uploads` | 外傳檔案**統計**(IM + 網頁上傳;K2:只出統計,SQL 不 SELECT 檔名、網址、檔案路徑、視窗標題)。參數 `from`、`to`、`sort`(`bytes` / `count`)。回 `{ bulkThresholdMb, cards{ totalCount, totalBytes, userCount, bulkUserCount }, dailyTrend[], channels[], topUsers[], topComputers[] }`(Top 50;單日大量 ≥ `NETOPS_AUDIT_BULK_UPLOAD_MB`,預設 100 MB 標 `isBulk`) |
+| GET | `/endpoint-audit/uploads/export` | 純統計 CSV;`scope`:`users` / `computers` / `daily` |
+| GET | `/endpoint-audit/licenses` | 軟體授權(P9)。參數 `q`、`page`、`pageSize`、`refresh`。回 `{ generatedAt, authorized[{ key, name, authorizeType, installedPcs, assignedLicenses, licenseCount, licenseUnmaintained, overused }], uncategorized{ items[], total, page, pageSize } }`;授權數 0 或空值 = 未維護,不判超用 |
+| GET | `/endpoint-audit/licenses/computers` | 安裝指定軟體的電腦;參數 `kind`(`authorized` / `uncategorized`)、`key` |
+
+### 17.5 錯誤代碼與權限
+
+| 代碼 | HTTP | 說明 |
+| --- | --- | --- |
+| `NETOPS_SMARTIT_DISABLED` | 503 | SmartIT 未設定 |
+| `NETOPS_SMARTIT_UNAVAILABLE` | 424 | SmartIT 連不上或查詢失敗(沿用,不觸發 BFF 斷路器) |
+| `NETOPS_ENDPOINT_NOT_FOUND` | 404 | 找不到這台電腦 |
+| `NETOPS_ENDPOINT_TOO_SOON` | 429 | 重新整理(授權快照)冷卻中 |
+| `NETOPS_ENDPOINT_AUTHOR_UNKNOWN` | 403 | 登入者沒有工號,無法標記 |
+| `NETOPS_AUDIT_RANGE_TOO_LONG` | 400 | 稽核查詢期間超過 90 天 |
+| `NETOPS_EXPORT_TOO_LARGE` | 400 | 稽核匯出超過 10,000 筆,請縮小期間或條件(不靜默截斷;AD 同類回 422,見 SMARTIT-PLAN §11) |
+| `NETOPS_AI_DISABLED` | 409 | `POST /endpoint-advice` 時未設定 LLM |
+| `NETOPS_AI_UNAVAILABLE` / `NETOPS_AI_INTERRUPTED` / `NETOPS_ENDPOINT_ADVICE_FAILED` | — | 出現在 `GET /endpoint-advice` 的 `lastError.code`(不是 HTTP 錯誤) |
+
+| 權限 | 用途 |
+| --- | --- |
+| `netops.endpoint.read` | 端點電腦、Windows 更新合規、已知問題、AI 建議讀取 |
+| `netops.endpoint-mark.write` | 標記 / 取消標記 |
+| `netops.endpoint-audit.read` | 端點稽核全部 API(P7–P9,獨立權限,只給 `netops-admin`) |
+| `netops.ai.use` | 觸發 AI 更新建議(既有) |

@@ -4,7 +4,43 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-12-07:IR/RP 測試區驗收完成,準備上正式區
+## 2026-12-08 SmartIT P1–P11 收工
+
+- **已完成**(全部在測試區,develop):
+  - SmartIT P1–P11:!248(P3–P6)、!249(P1)、!250(P7–P10)、!251(P2、P11);Gemini 開發、Claude 審查兩輪。
+  - 驗收 F1(稽核日誌表電腦名稱欄位 `computer_name`,三支稽核 API 回 424)!254 已修;CI 加速 !255;「沒有趨勢科技」卡片與網通 / IT 專區預設 `S18*` !256。
+  - 文件:API.md §17、`docs/SMARTIT-PLAN.md` §7–§11、PROJECT-MAP、DevelopmentProcess 四份;一次性文件(提示詞、RBAC 審查、三份驗收報告)已封存到 `docs/archive/`。
+- **測試區驗收結果**(2026-12-08,Claude 瀏覽器只讀驗收;報告 `docs/archive/test-reports/2026-12-08-smartit-p1-p11-acceptance.md`):初驗通過 10、失敗 2(F1)、略過 1;!254 修正後 P7、P8、冷讀取補驗通過,合計 13 / 0 / 1(略過 = 一般帳號 403,待需求方);!256 補驗 5 項通過(專區 10 台、「沒有趨勢科技」10 台)。
+- **下一步(依序)**:
+  1. **!258**(標記與 AI 建議加入 NAS 每日備份,`deploy/kb-backup/backup.sh`)待 Gemini 審查後合併;合併後確認隔天 NAS `giga-netops/test/` 的 `netops-kb-test-*.tar.gz` 內有 `endpoints/`。
+  2. **正式區上架**(develop → main):`deploy/gateway-rbac.yaml` 新增選單節點 `netops.endpoint-audit-page.read`,待新映像啟動後跑 `rbac-prod`,並在 GigaItApp 發布新路由;主機 3 容器已確認連得到微軟 release health(!249 實測);SmartIT 密碼檔主機 3 已有。
+  3. **一般帳號 403**:需求方用非網管帳號打 `/api/netops/endpoint-audit/usb`、`/api/netops/endpoints`,應為 403。
+  4. **後續待辦**:`docs/SMARTIT-PLAN.md` §11(compose 沒傳 `NETOPS_ENDPOINT_*`、驗收觀察 O2 / O3 / O5 / O6、匯出超限 400 與 AD 的 422 不一致、授權 429 缺 `details.retryAfter`)。
+- **注意**:
+  - `NETOPS_ENDPOINT_*` 目前改不了(compose 沒傳入),專區預設 `S18*` 寫在程式裡。
+  - P2 AI 建議在主機未設定 `LLM_URL` 時 POST 回 409 `NETOPS_AI_DISABLED`;兩區 AI 主機設定上架前再確認。
+
+## 2026-12-07 收工:IR/RP 已上正式區
+
+- **已完成**:
+  - NetOps !234–!241:驗收修正 B1–B11、N2–N6(!234–!237)、驗收收尾文件(!238)、IR/RP 上正式區(!239)、上線後改善 P1–P5(!240)、改善上正式區(!241)。
+  - Gateway !41(放寬 `gw-super-admin` 防提權檢查)與 !42(`develop` → `main`),已部署正式區。
+  - 上線紀錄在 `docs/PROD-RELEASE-IR-RP.md` §3.1(main #1533、#1538);唯讀驗證結果 `docs/test-reports/2026-12-07-ir-rp-prod-verify.md`。
+- **正式區待需求方操作**:
+  1. 強制回補近 89 天:`POST /api/netops/reports/rollups/backfill` body `{"days":89,"force":true}`(帶 `X-CSRF-Token`);做完確認 AD 11-07 ~ 11-23 變成 `nodata`。
+  2. 重新產生 W49 草稿,確認 R5 沒有私有網段(IP 範圍)。
+  3. 建一張測試事件單,驗證 R7 點擊開抽屜。
+  4. 產生 11 月月報、Q3 季報草稿。
+  5. 用 Chrome 另存 PDF 檢查列印(亮色與暗色)。
+  6. 用 viewer 帳號驗證權限(只看已發布、無標記 / 編輯按鈕)。
+  7. 確認隔日 03:30 每日統計與週一 04:00 週報草稿排程有跑。
+- **未決事項**:
+  - 測試區 AD 沒有資料,原因待查。
+  - Gateway 有 3 個既有的防提權缺口(指派規則可授予 `gw-super-admin`、公司預設角色可授予 `gw-super-admin`、整批替換角色權限時沒有檢查),待需求方決定。
+  - AD 收集若全面中斷,所有日子都會記成 `nodata`(不重試、不進 `lastError`),不會有失敗訊號;建議另加監控告警。
+- **測試區留下的資料**:事件單 INC-2026-0007;報告草稿 W47 / W48 / W49、2026-11、2026-Q3。
+
+## 2026-12-07(紀錄):IR/RP 測試區驗收完成,當時準備上正式區(已上線,留作紀錄)
 
 - **已完成**:
   - 測試區四輪瀏覽器驗收(含需求方 2026-12-07 自行驗收),紀錄 `docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`;修正報告 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix{,-2,-3,-4}.md`。

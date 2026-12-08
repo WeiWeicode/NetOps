@@ -40,6 +40,8 @@ declare module 'vue-router' {
 export const MENU_GROUPS: readonly MenuGroupDef[] = [
   { key: 'firewall', code: 'netops.group.firewall', title: '防火牆 PA-560', icon: 'shield' },
   { key: 'ad', code: 'netops.group.ad', title: 'AD 網域', icon: 'gateway' },
+  // SI-4:SmartIT 端點資訊(AD 網域與事件與報告之間;需求方 2026-12-08)
+  { key: 'smartit', code: 'netops.group.smartit', title: 'SmartIT 端點資訊', icon: 'monitor' },
   { key: 'ops', code: 'netops.group.ops', title: '事件與報告', icon: 'ticket' },
   { key: 'knowledge', code: 'netops.group.knowledge', title: '網通設定', icon: 'book-open' },
   // 只放一般連結,不在 BFF 登記(沒有可授予的節點;有應用權限即可看到)
@@ -206,6 +208,48 @@ const PAGES: PageDef[] = [
       description: 'AD 登入失敗、帳號鎖定、特權異動圖表與活動熱力圖;點擊圖表下鑽或檢視時段明細',
     },
     view: page(() => import('./pages/ad/Insight.vue')),
+  },
+  {
+    // SI-4:Windows 更新合規(SmartIT;主管要求的停止支援 / 落後 / 失敗統計與標記)
+    path: 'smartit/winupdate',
+    meta: {
+      permission: NETOPS.winUpdatePage,
+      requires: [API.endpointRead],
+      title: 'Windows 更新合規',
+      subtitle: 'Windows Update',
+      icon: 'shield-check',
+      group: 'smartit',
+      description: 'SmartIT 電腦的 OS 支援期限、Windows 更新落後與失敗;可標記處理狀態',
+    },
+    view: page(() => import('./pages/smartit/WinUpdate.vue')),
+  },
+  {
+    // SI-4:端點電腦基本資訊(SmartIT)
+    path: 'smartit/endpoints',
+    meta: {
+      permission: NETOPS.endpointPage,
+      requires: [API.endpointRead],
+      title: '端點電腦',
+      subtitle: 'Endpoints',
+      icon: 'monitor',
+      group: 'smartit',
+      description: 'SmartIT 電腦的使用者、部門、OS、硬體、磁碟、Agent 回報與盤點時間',
+    },
+    view: page(() => import('./pages/smartit/Endpoints.vue')),
+  },
+  {
+    // P7–P9:端點稽核(K1 獨立頁面與權限,只給網管)
+    path: 'smartit/audit',
+    meta: {
+      permission: NETOPS.endpointAuditPage,
+      requires: [API.endpointAuditRead],
+      title: '端點稽核',
+      subtitle: 'Endpoint Audit',
+      icon: 'shield-alert',
+      group: 'smartit',
+      description: 'SmartIT USB / 周邊異動、軟體安裝與移除、外傳檔案統計排行(不含內容)、軟體授權盤點',
+    },
+    view: page(() => import('./pages/smartit/Audit.vue')),
   },
   {
     path: 'ad/events',

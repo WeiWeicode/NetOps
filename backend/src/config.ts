@@ -10,6 +10,23 @@ import path from 'node:path';
 import { GatewayEnvError, isGatewayPort, loadGatewayEnv, loadMonitorEnv, type GatewayEnv, type GwEnv, type MonitorEnv } from '@giganexus/backend-sdk';
 import type { NetOpsDbConfig } from './infra/db/client.js';
 import type { SmartItDbConfig } from './infra/mssql/smartit.js';
+import {
+  DEFAULT_HEALTH_RULES,
+  DEFAULT_ZONE_DEPT_CODES,
+  DEFAULT_MACHINE_AGE_YEARS,
+  DEFAULT_REBOOT_DAYS,
+  validateNamePatterns,
+  type EndpointHealthRules,
+  type EndpointZoneConfig,
+} from './modules/endpoints/health.js';
+import { DEFAULT_BULK_UPLOAD_MB_PER_DAY } from './modules/endpoints/audit-utils.js';
+import {
+  DEFAULT_KNOWN_ISSUES_INTERVAL_MS,
+  DEFAULT_KNOWN_ISSUES_MAX_BYTES,
+  DEFAULT_KNOWN_ISSUES_TIMEOUT_MS,
+  DEFAULT_KNOWN_ISSUES_URLS,
+  type KnownIssuesConfig,
+} from './infra/ms-release-health.js';
 
 /** 服務代碼與 port(ARCHITECTURE D1、Gateway BACKEND-GUIDE §3.3) */
 export const SERVICE_CODE = 'netops-api';
@@ -150,6 +167,18 @@ export interface Config {
    * 正式區只接受 NETOPS_DB_PASSWORD_FILE,設定明文 NETOPS_DB_PASSWORD 啟動失敗(AGENT.md §6)。
    */
   db: NetOpsDbConfig | null;
+  /**
+   * SmartIT 端點健康、網通 / IT 專區與微軟已知問題設定(P1 / P3–P6):
+   *   - zone: 網通 / IT 部門代碼(NETOPS_ENDPOINT_ZONE_DEPT_CODES)與電腦名稱規則(NETOPS_ENDPOINT_ZONE_NAME_PATTERNS),預設空陣列(未設定)
+   *   - health: 硬碟 / 記憶體 / SSD 門檻與公司標準防毒 antivirus_sort 清單,皆有預設值
+   *   - knownIssues: 微軟 Release Health 已知問題來源 URL、抓取間隔、逾時、回應大小上限
+   */
+  endpoints: {
+    zone: EndpointZoneConfig;
+    health: EndpointHealthRules;
+    knownIssues: KnownIssuesConfig;
+    audit: { bulkUploadMbPerDay: number };
+  };
   /** 啟動時要寫進服務日誌的設定提醒(例:不再使用的設定);不含機密 */
   startupWarnings?: string[];
 }
@@ -445,6 +474,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
     ad: loadAd(env, gateway.gwEnv, Boolean(clickhouse)),
     smartit: loadSmartIt(env, gateway.gwEnv, startupWarnings),
     db: loadNetOpsDb(env, gateway.gwEnv, startupWarnings),
+    endpoints: loadEndpointsConfig(env, startupWarnings),
     startupWarnings,
   };
 }
@@ -510,6 +540,74 @@ export function archiveEnabled(env: NodeJS.ProcessEnv): boolean {
   const v = str(env, 'NETOPS_ARCHIVE_ENABLED', '0');
   if (v !== '0' && v !== '1') throw new GatewayEnvError(`NETOPS_ARCHIVE_ENABLED 只能是 0 或 1:${v}`);
   return v === '1';
+}
+
+/**
+ * SmartIT 端點專區與健康門檻設定(P3–P6;皆為非機密、可選設定,未設則用預設值):
+ *   - NETOPS_ENDPOINT_ZONE_DEPT_CODES: 逗號 `,` 分隔,結尾 `*` 為前綴比對;未設定用 DEFAULT_ZONE_DEPT_CODES(S18*),設 `-` = 不用部門代碼
+ *   - NETOPS_ENDPOINT_ZONE_NAME_PATTERNS: 分號 `;` 分隔(避免正規表示式量詞如 `{1,3}` 內的逗號被切斷);
+ *     無效 /regex/ 會在啟動警告列出並略過,不影響服務啟動
+ */
+const zoneDeptCodes = (raw: string[]): string[] => (raw.length === 0 ? [...DEFAULT_ZONE_DEPT_CODES] : raw.length === 1 && raw[0] === '-' ? [] : raw);
+
+export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] = []): Config['endpoints'] {
+  const splitBy = (key: string, sep: string): string[] =>
+    str(env, key)
+      .split(sep)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const rawSorts = splitBy('NETOPS_ENDPOINT_AV_STANDARD_SORTS', ',');
+  let antivirusStandardSorts: readonly number[] = DEFAULT_HEALTH_RULES.antivirusStandardSorts;
+  if (rawSorts.length) {
+    const parsed = rawSorts.map((x) => Number(x));
+    if (parsed.some((n) => !Number.isInteger(n) || n < 0)) {
+      throw new GatewayEnvError(`NETOPS_ENDPOINT_AV_STANDARD_SORTS 必須是逗號分隔的非負整數:${env.NETOPS_ENDPOINT_AV_STANDARD_SORTS}`);
+    }
+    antivirusStandardSorts = parsed;
+  }
+  const { valid: namePatterns, invalid: invalidPatterns } = validateNamePatterns(splitBy('NETOPS_ENDPOINT_ZONE_NAME_PATTERNS', ';'));
+  if (invalidPatterns.length) {
+    warnings.push(`NETOPS_ENDPOINT_ZONE_NAME_PATTERNS 含無效正規表示式,已略過:${invalidPatterns.join('、')}`);
+  }
+  const rawUrls = splitBy('NETOPS_KNOWN_ISSUES_URLS', ',');
+  const urls = rawUrls.length ? rawUrls : [...DEFAULT_KNOWN_ISSUES_URLS];
+  for (const u of urls) {
+    let parsed: URL;
+    try {
+      parsed = new URL(u);
+    } catch {
+      throw new GatewayEnvError(`NETOPS_KNOWN_ISSUES_URLS 含無效網址:${u}`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new GatewayEnvError(`NETOPS_KNOWN_ISSUES_URLS 只接受 http / https:${u}`);
+    }
+  }
+  const kiEnabledRaw = str(env, 'NETOPS_KNOWN_ISSUES_ENABLED');
+  const kiEnabled = kiEnabledRaw ? bool(env, 'NETOPS_KNOWN_ISSUES_ENABLED') : true;
+  return {
+    zone: {
+      deptCodes: zoneDeptCodes(splitBy('NETOPS_ENDPOINT_ZONE_DEPT_CODES', ',')),
+      namePatterns,
+    },
+    health: {
+      diskLowPct: int(env, 'NETOPS_ENDPOINT_DISK_LOW_PCT', DEFAULT_HEALTH_RULES.diskLowPct, 1, 90),
+      memoryLowMb: int(env, 'NETOPS_ENDPOINT_MEMORY_LOW_MB', DEFAULT_HEALTH_RULES.memoryLowMb, 256, 131072),
+      ssdLowHealth: int(env, 'NETOPS_ENDPOINT_SSD_LOW_HEALTH', DEFAULT_HEALTH_RULES.ssdLowHealth, 1, 100),
+      antivirusStandardSorts,
+      rebootDays: int(env, 'NETOPS_ENDPOINT_REBOOT_DAYS', DEFAULT_REBOOT_DAYS, 1, 3650),
+      machineAgeYears: int(env, 'NETOPS_ENDPOINT_MACHINE_AGE_YEARS', DEFAULT_MACHINE_AGE_YEARS, 1, 30),
+    },
+    knownIssues: {
+      enabled: kiEnabled,
+      urls,
+      intervalMs: int(env, 'NETOPS_KNOWN_ISSUES_INTERVAL_MS', DEFAULT_KNOWN_ISSUES_INTERVAL_MS, 60_000, 7 * 86_400_000),
+      timeoutMs: int(env, 'NETOPS_KNOWN_ISSUES_TIMEOUT_MS', DEFAULT_KNOWN_ISSUES_TIMEOUT_MS, 1000, 30_000),
+      maxBytes: int(env, 'NETOPS_KNOWN_ISSUES_MAX_BYTES', DEFAULT_KNOWN_ISSUES_MAX_BYTES, 16_384, 10 * 1024 * 1024),
+    },
+    audit: {
+      bulkUploadMbPerDay: int(env, 'NETOPS_AUDIT_BULK_UPLOAD_MB', DEFAULT_BULK_UPLOAD_MB_PER_DAY, 1, 102400),
+    },
+  };
 }
 
 /**

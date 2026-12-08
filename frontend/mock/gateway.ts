@@ -13,6 +13,7 @@ import { handleAi } from './ai.ts';
 import { handleFtp } from './ftp.ts';
 import { handleKb } from './kb.ts';
 import { handleIncident } from './incident.ts';
+import { handleEndpoints } from './endpoints.ts';
 import { handleReport } from './report.ts';
 import { handleIpNames, withNames } from './ipNames.ts';
 import { handlePaLog } from './paLog.ts';
@@ -31,6 +32,7 @@ const MENUS = [
   { code: 'netops.app.access', name: '資訊網通管理系統使用權限', kind: 'app', parentCode: null, sort: 30, icon: null },
   { code: 'netops.group.firewall', name: '防火牆 PA-560', kind: 'group', parentCode: 'netops.app.access', sort: 10, icon: 'shield' },
   { code: 'netops.group.ad', name: 'AD 網域', kind: 'group', parentCode: 'netops.app.access', sort: 20, icon: 'gateway' },
+  { code: 'netops.group.smartit', name: 'SmartIT 端點資訊', kind: 'group', parentCode: 'netops.app.access', sort: 22, icon: 'monitor' },
   { code: 'netops.group.ops', name: '事件與報告', kind: 'group', parentCode: 'netops.app.access', sort: 25, icon: 'ticket' },
   { code: 'netops.group.knowledge', name: '網通知識', kind: 'group', parentCode: 'netops.app.access', sort: 30, icon: 'book-open' },
   { code: 'netops.pa-live.read', name: '即時監控', kind: 'menu', parentCode: 'netops.group.firewall', sort: 5, icon: null },
@@ -53,6 +55,10 @@ const MENUS = [
   { code: 'netops.ad-search.read', name: 'Log 明細查詢', kind: 'menu', parentCode: 'netops.group.ad', sort: 20, icon: null },
   { code: 'netops.ad-files.read', name: 'FTP Log 檔案', kind: 'menu', parentCode: 'netops.group.ad', sort: 30, icon: null },
   { code: 'netops.ad-files.manage', name: '管理', kind: 'button', parentCode: 'netops.ad-files.read', sort: 10, icon: null },
+  // SI-4:Windows 更新合規、端點電腦(只給 admin)
+  { code: 'netops.winupdate-page.read', name: 'Windows 更新合規', kind: 'menu', parentCode: 'netops.group.smartit', sort: 10, icon: null },
+  { code: 'netops.winupdate-page.mark', name: '標記電腦', kind: 'button', parentCode: 'netops.winupdate-page.read', sort: 10, icon: null },
+  { code: 'netops.endpoint-page.read', name: '端點電腦', kind: 'menu', parentCode: 'netops.group.smartit', sort: 20, icon: null },
   { code: 'netops.kb-page.read', name: '知識庫', kind: 'menu', parentCode: 'netops.group.knowledge', sort: 10, icon: null },
   { code: 'netops.kb-page.write', name: '編輯', kind: 'button', parentCode: 'netops.kb-page.read', sort: 10, icon: null },
   // AC3:IP 對照表(只給 admin;viewer 在 PA 畫面看得到名稱)
@@ -80,9 +86,9 @@ const MENUS = [
 const READ_API = ['netops.ping.read', 'netops.pa-realtime.read', 'netops.pa.read', 'netops.pa-log.read', 'netops.ftp.read', 'netops.ad.read', 'netops.ad-log.read', 'netops.kb.read', 'netops.ai.use', 'netops.pa-policy.read', 'netops.incident.read', 'netops.report.read'];
 /** viewer 也有的 AI 按鈕(netops.ai.use 給 admin 與 viewer,2026-11-05 決定) */
 const AI_BUTTONS = ['netops.pa-ask.use', 'netops.pa-dashboard.ai', 'netops.ad-ask.use', 'netops.pa-heatmap.ai', 'netops.pa-insight.ai', 'netops.pa-search.ai', 'netops.pa-events.ai', 'netops.pa-policy-page.ai'];
-const WRITE_API = ['netops.ftp.write', 'netops.kb.write', 'netops.pa-realtime.write', 'netops.pa-query.read', 'netops.ip-name.read', 'netops.ip-name.write', 'netops.pa-policy.refresh', 'netops.incident.write', 'netops.report.write'];
+const WRITE_API = ['netops.ftp.write', 'netops.kb.write', 'netops.pa-realtime.write', 'netops.pa-query.read', 'netops.ip-name.read', 'netops.ip-name.write', 'netops.pa-policy.refresh', 'netops.incident.write', 'netops.report.write', 'netops.endpoint.read', 'netops.endpoint-mark.write'];
 /** 只給 admin 的選單(viewer 沒有;AC3 IP 對照表) */
-const ADMIN_ONLY = new Set(['netops.ip-name-page.read']);
+const ADMIN_ONLY = new Set(['netops.ip-name-page.read', 'netops.winupdate-page.read', 'netops.endpoint-page.read']);
 const BUTTONS = MENUS.filter((m) => m.kind === 'button').map((m) => m.code);
 const PAGES = MENUS.filter((m) => m.kind === 'app' || m.kind === 'menu').map((m) => m.code);
 
@@ -126,7 +132,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 /** 各模組的假 API(依序嘗試,處理了就回 true) */
-const HANDLERS: ((ctx: MockCtx) => boolean)[] = [handleIncident, handleReport, handleViz, handlePaQuery, handleAi, handleFtp, handleAd, handlePaEvents, handlePa, handlePaLog, handleKb, handlePaPolicy, handleIpNames, handlePaLive];
+const HANDLERS: ((ctx: MockCtx) => boolean)[] = [handleEndpoints, handleIncident, handleReport, handleViz, handlePaQuery, handleAi, handleFtp, handleAd, handlePaEvents, handlePa, handlePaLog, handleKb, handlePaPolicy, handleIpNames, handlePaLive];
 const fail = (res: ServerResponse, status: number, code: string, message: string) => send(res, status, { code, message, requestId: rid() });
 
 export function mockGateway(role: string | undefined): Plugin | null {

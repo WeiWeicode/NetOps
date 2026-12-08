@@ -1,0 +1,193 @@
+/**
+ * 端點電腦 / Windows 更新合規假 API(SI-4;只在 dev MOCK=admin|viewer 啟用,不進建置輸出)。
+ * 資料是固定產生的假電腦,判斷規則只做簡化版(真正的規則在 backend modules/endpoints)。
+ */
+import type { MockCtx } from './types.ts';
+
+type Status = 'eol' | 'expiring' | 'behind' | 'ok' | 'unknown';
+interface Mark {
+  id: string;
+  computerName: string;
+  kind: string;
+  note: string;
+  until: string | null;
+  by: string;
+  at: string;
+  expired: boolean;
+}
+
+const OS = [
+  { product: 'Windows 10 Pro', version: '22H2', family: 'win10', build: '19045.6456', supportEnd: '2025-10-14', esuEnd: '2028-10-10', status: 'eol' as Status },
+  { product: 'Windows 11 Pro', version: '25H2', family: 'win11', build: '26200.9974', supportEnd: '2027-10-12', esuEnd: null, status: 'ok' as Status },
+  { product: 'Windows 11 Pro', version: '25H2', family: 'win11', build: '26200.8875', supportEnd: '2027-10-12', esuEnd: null, status: 'behind' as Status },
+  { product: 'Windows 7 Professional', version: null, family: 'legacy', build: '7601', supportEnd: '2020-01-14', esuEnd: null, status: 'eol' as Status },
+  { product: 'Windows Server 2016 Standard', version: null, family: 'server', build: '14393.9612', supportEnd: '2027-01-12', esuEnd: null, status: 'expiring' as Status },
+];
+const DEPTS = ['資訊部', '財務部', '製造一課', '品保課', '研發部'];
+
+const ITEMS = Array.from({ length: 64 }, (_, n) => {
+  const os = OS[n % OS.length]!;
+  const stale = n % 9 === 0;
+  return {
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    computerName: `${DEPTS[n % 5]!.slice(0, 2)}-PC${String(n + 1).padStart(3, '0')}`,
+    ip: `10.10.${110 + (n % 5)}.${20 + n}`,
+    mac: null,
+    domain: 'gsmc.com.tw',
+    user: { account: `S1${String(10000 + n)}`, employeeId: `S1${String(10000 + n)}`, name: `測試員${n + 1}`, department: DEPTS[n % 5]! },
+    os: { family: os.family, product: os.product, version: os.version, build: Number(os.build.split('.')[0]), revision: Number(os.build.split('.')[1] ?? 0) || null, supportEnd: os.supportEnd, estimated: false, esuEnd: os.esuEnd, buildText: os.build },
+    status: os.status,
+    lastOsUpdate: os.status === 'ok' ? '2026-11-25' : os.status === 'behind' ? '2026-08-12' : '2025-11-11',
+    daysSinceUpdate: os.status === 'ok' ? 13 : os.status === 'behind' ? 118 : 392,
+    daysToEnd: os.supportEnd ? Math.round((Date.parse(os.supportEnd) - Date.parse('2026-12-08')) / 86_400_000) : null,
+    osFailed: n % 7 === 0 ? 2 : 0,
+    failedTitles: n % 7 === 0 ? ['2026-11 安全性修補程式 (KB5132061) (26200.9974)'] : [],
+    esuLikely: n % 11 === 0 && os.status === 'eol',
+    agent: { online: !stale, lastCheckAt: stale ? '2026-09-30T08:00:00+08:00' : '2026-12-08T08:15:00+08:00', stale, version: '10.1(10.1.26.0508_20260720)', policy: '預設全集團USB RO Wifi Deny' },
+    inventory: { auditAt: n % 3 === 0 ? '2026-10-28T12:00:36+08:00' : '2026-12-07T12:01:23+08:00', stale: n % 3 === 0, firstSeenAt: '2024-11-18T09:29:16+08:00' },
+    hardware: { cpu: 'Intel(R) Core(TM) i5-11400 @ 2.60GHz', cores: 6, memoryMb: n % 10 === 0 ? 3968 : 15986, diskMb: 487701, diskFreeMb: n % 13 === 0 ? 30000 : 227934, manufacturer: 'ASUSTeK COMPUTER INC.', model: 'EXPERTBOOK B1403', serialNumber: `SN${n}` },
+    lastBootAt: '2026-12-07T08:34:38+08:00',
+  };
+});
+const MARKS = new Map<string, Mark>();
+const HISTORY: { id: string; computerName: string; action: 'set' | 'clear'; kind: string | null; note: string; until: string | null; by: string; at: string }[] = [];
+
+const withMark = () => ITEMS.map((i) => ({ ...i, mark: MARKS.get(i.id) ?? null }));
+const ORDER: Record<Status, number> = { eol: 0, expiring: 1, behind: 2, unknown: 3, ok: 4 };
+
+function filtered(sp: URLSearchParams) {
+  const st = sp.get('status') ?? '';
+  const fam = sp.get('family') ?? '';
+  const mark = sp.get('mark') ?? '';
+  const flag = sp.get('flag') ?? '';
+  const failed = sp.get('failed') ?? '';
+  const q = (sp.get('q') ?? '').trim().toLowerCase();
+  const sort = sp.get('sort') ?? 'status';
+  return withMark()
+    .filter((i) => !st || i.status === st)
+    .filter((i) => !fam || i.os.family === fam)
+    .filter((i) => !mark || (mark === 'marked' ? i.mark : mark === 'unmarked' ? !i.mark : i.mark?.kind === mark))
+    .filter((i) => !failed || i.failedTitles.includes(failed))
+    .filter((i) => flag !== 'attention' || (i.status !== 'ok' && !i.mark))
+    .filter((i) => !flag || flag === 'attention' || (flag === 'failed' ? i.osFailed > 0 : flag === 'agent-stale' ? i.agent.stale : flag === 'inventory-stale' ? i.inventory.stale : i.esuLikely))
+    .filter((i) => !q || [i.computerName, i.ip, i.user.name, i.user.department, i.os.product, i.mark?.note].join(' ').toLowerCase().includes(q))
+    .sort((a, b) => (sort === 'name' ? a.computerName.localeCompare(b.computerName) : ORDER[a.status] - ORDER[b.status] || a.computerName.localeCompare(b.computerName)));
+}
+
+function summary() {
+  const items = withMark();
+  const byStatus = { eol: 0, expiring: 0, behind: 0, ok: 0, unknown: 0 };
+  const marked = { exception: 0, tracking: 0, notified: 0, replace: 0, done: 0, expired: 0 };
+  for (const i of items) {
+    byStatus[i.status]++;
+    if (i.mark) marked[i.mark.kind as keyof typeof marked]++;
+  }
+  const osRows = OS.filter((o, idx, arr) => arr.findIndex((x) => x.product === o.product && x.version === o.version) === idx).map((o) => {
+    const rows = items.filter((i) => i.os.product === o.product && i.os.version === o.version);
+    const bs = { eol: 0, expiring: 0, behind: 0, ok: 0, unknown: 0 };
+    const builds = new Map<string, number>();
+    for (const r of rows) {
+      bs[r.status]++;
+      builds.set(r.os.buildText, (builds.get(r.os.buildText) ?? 0) + 1);
+    }
+    const b = [...builds.entries()].map(([build, count]) => ({ build, count }));
+    const latest = [...builds.keys()].sort((x, y) => y.localeCompare(x, undefined, { numeric: true }))[0] ?? null;
+    return { product: o.product, version: o.version, family: o.family, count: rows.length, supportEnd: o.supportEnd, estimated: false, esuEnd: o.esuEnd, byStatus: bs, builds: b, latestBuild: latest, olderBuild: b.filter((x) => x.build !== latest).reduce((n, x) => n + x.count, 0) };
+  });
+  return {
+    generatedAt: new Date().toISOString(),
+    lastError: null,
+    today: '2026-12-08',
+    rules: { behindDays: 45, expiringDays: 180, staleDays: 30, failedDays: 30 },
+    total: items.length,
+    byStatus,
+    osFailedPcs: items.filter((i) => i.osFailed).length,
+    failedPcsByCategory: { 'os-quality': items.filter((i) => i.osFailed).length, store: 40 },
+    agentStale: items.filter((i) => i.agent.stale).length,
+    inventoryStale: items.filter((i) => i.inventory.stale).length,
+    esuLikely: items.filter((i) => i.esuLikely).length,
+    marked,
+    unmarkedAttention: items.filter((i) => i.status !== 'ok' && !i.mark).length,
+    osRows: osRows.sort((a, b) => b.count - a.count),
+    topFailed: [
+      { title: '2026-11 安全性修補程式 (KB5132061) (26200.9974)', category: 'os-quality', pcs: 5 },
+      { title: '2024-01 適用於 x64 系統 Windows 10 Version 22H2 的安全性更新 (KB5034441)', category: 'os-quality', pcs: 3 },
+      { title: 'Microsoft Office 2013 (KB5002274) 32 位元版本 的更新', category: 'office', pcs: 2 },
+    ],
+  };
+}
+
+export function handleEndpoints(ctx: MockCtx): boolean {
+  const p = ctx.path;
+  if (!p.startsWith('/api/netops/endpoint')) return false;
+  if (ctx.method === 'GET' && p === '/api/netops/endpoint-winupdate-summary') {
+    if (ctx.need('netops.endpoint.read')) ctx.send(200, summary());
+    return true;
+  }
+  if (ctx.method === 'GET' && p === '/api/netops/endpoints') {
+    if (!ctx.need('netops.endpoint.read')) return true;
+    const list = filtered(ctx.url.searchParams);
+    const page = Math.max(1, Number(ctx.url.searchParams.get('page') ?? 1));
+    const pageSize = Math.min(100, Math.max(1, Number(ctx.url.searchParams.get('pageSize') ?? 50)));
+    ctx.send(200, { items: list.slice((page - 1) * pageSize, page * pageSize), total: list.length, page, pageSize, generatedAt: new Date().toISOString(), lastError: null });
+    return true;
+  }
+  if (ctx.method === 'GET' && p === '/api/netops/endpoints/export') {
+    if (!ctx.need('netops.endpoint.read')) return true;
+    const rows = filtered(ctx.url.searchParams).map((i) => [i.computerName, i.ip, i.user.name, i.os.product, i.status].join(','));
+    ctx.sendFile('text/csv; charset=utf-8', 'windows-update.csv', `\uFEFF電腦名稱,IP,姓名,作業系統,狀態\r\n${rows.join('\r\n')}\r\n`);
+    return true;
+  }
+  if (ctx.method === 'POST' && p === '/api/netops/endpoint-refreshes') {
+    if (ctx.need('netops.endpoint.read')) ctx.send(200, { generatedAt: new Date().toISOString(), total: ITEMS.length });
+    return true;
+  }
+  if (ctx.method === 'GET' && p === '/api/netops/endpoint-mark-history') {
+    if (ctx.need('netops.endpoint.read')) ctx.send(200, { items: HISTORY });
+    return true;
+  }
+  const detail = /^\/api\/netops\/endpoints\/([^/]+)$/.exec(p);
+  if (ctx.method === 'GET' && detail) {
+    if (!ctx.need('netops.endpoint.read')) return true;
+    const item = withMark().find((i) => i.id === detail[1]);
+    if (!item) return void ctx.fail(404, 'NETOPS_ENDPOINT_NOT_FOUND', '找不到這台電腦'), true;
+    ctx.send(200, {
+      ...item,
+      disks: [
+        { drive: 'C:\\', type: 'Fixed', fileSystem: 'NTFS', totalMb: item.hardware.diskMb, freeMb: item.hardware.diskFreeMb, system: true },
+        { drive: 'S:\\', type: 'Remote', fileSystem: 'NTFS', totalMb: 4194303, freeMb: 2863285, system: false },
+      ],
+      hotfixes: [
+        { product: 'Microsoft Windows', hotfix: 'Security Update(KB5132061)', installOn: '20261125' },
+        { product: 'Microsoft Office Professional Plus 2013', hotfix: 'Update for Microsoft Office 2013 (KB5002252) 32-Bit Edition', installOn: '20220915' },
+      ],
+      logs: [
+        { type: 1, category: 'os-quality', result: item.osFailed ? 'Failed' : 'Succeeded', title: '2026-11 安全性修補程式 (KB5132061) (26200.9974)', installDate: '2026/11/25 01:00:00' },
+        { type: 3, category: 'defender', result: 'Succeeded', title: '安全情報更新 Microsoft Defender Antivirus - KB2267602 (版本 1.463.642.0)', installDate: '2026/12/07 00:36:48' },
+        { type: 2, category: 'store', result: 'Failed', title: '9NBLGGH3FRZM-Microsoft.VCLibs.140.00', installDate: '2026/11/02 02:20:45' },
+      ],
+      history: HISTORY.filter((h) => h.id === item.id),
+    });
+    return true;
+  }
+  const mark = /^\/api\/netops\/endpoint-marks\/([^/]+)$/.exec(p);
+  if (mark && (ctx.method === 'PUT' || ctx.method === 'DELETE')) {
+    if (!ctx.need('netops.endpoint-mark.write')) return true;
+    const item = ITEMS.find((i) => i.id === mark[1]);
+    if (!item) return void ctx.fail(404, 'NETOPS_ENDPOINT_NOT_FOUND', '找不到這台電腦'), true;
+    const at = new Date().toISOString();
+    if (ctx.method === 'DELETE') {
+      if (MARKS.delete(item.id)) HISTORY.unshift({ id: item.id, computerName: item.computerName, action: 'clear', kind: null, note: '', until: null, by: ctx.user, at });
+      ctx.send(204, null);
+      return true;
+    }
+    const b = (ctx.body ?? {}) as { kind?: string; note?: string; until?: string | null };
+    if (!b.kind) return void ctx.fail(400, 'VALIDATION_FAILED', '缺少 kind'), true;
+    const m: Mark = { id: item.id, computerName: item.computerName, kind: b.kind, note: b.note ?? '', until: b.until ?? null, by: ctx.user, at, expired: false };
+    MARKS.set(item.id, m);
+    HISTORY.unshift({ id: item.id, computerName: item.computerName, action: 'set', kind: m.kind, note: m.note, until: m.until, by: ctx.user, at });
+    ctx.send(200, m);
+    return true;
+  }
+  return false;
+}

@@ -1,0 +1,32 @@
+/**
+ * 端點標記的存取(SI-3;docs/SMARTIT-PLAN.md §6):endpoints/marks.json 一份(整份寫入,含版本號),
+ * endpoints/mark-history.json 保留最近 MAX_HISTORY 筆異動紀錄(誰、何時、改成什麼)。
+ * 內容含電腦名稱與備註,不含姓名、部門;API 回應不帶檔名與路徑。
+ */
+import path from 'node:path';
+import { readJson, writeJson } from './files.js';
+
+export interface EndpointMarksFile<T> {
+  /** 每次寫入加 1 */
+  version: number;
+  marks: T[];
+}
+
+export interface EndpointMarkStore {
+  readMarks<T>(): EndpointMarksFile<T>;
+  saveMarks<T>(data: EndpointMarksFile<T>): void;
+  readHistory<T>(): T[];
+  saveHistory<T>(items: T[]): void;
+}
+
+export function createEndpointMarkStore(root: string): EndpointMarkStore {
+  const dir = path.join(root, 'endpoints');
+  const marks = path.join(dir, 'marks.json');
+  const history = path.join(dir, 'mark-history.json');
+  return {
+    readMarks: <T>() => readJson<EndpointMarksFile<T>>(marks) ?? { version: 0, marks: [] },
+    saveMarks: (data) => writeJson(marks, data),
+    readHistory: <T>() => readJson<T[]>(history) ?? [],
+    saveHistory: (items) => writeJson(history, items),
+  };
+}

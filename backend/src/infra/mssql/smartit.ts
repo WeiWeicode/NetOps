@@ -79,7 +79,10 @@ function classify(err: unknown): SmartItDbError {
 
 const text = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 
-export function createSmartItSource(cfg: SmartItDbConfig): SmartItSource {
+/** 每次查詢開一條連線、查完就關(SmartIT / NaNa 共用;端點頁 SI-1 也用) */
+export type SmartItQuery = <T>(database: string, run: (req: sql.Request) => Promise<sql.IResult<T>>) => Promise<T[]>;
+
+export function createSmartItQuery(cfg: SmartItDbConfig): SmartItQuery {
   const connect = (database: string) =>
     new sql.ConnectionPool({
       server: cfg.host,
@@ -99,7 +102,7 @@ export function createSmartItSource(cfg: SmartItDbConfig): SmartItSource {
       },
     }).connect();
 
-  async function query<T>(database: string, run: (req: sql.Request) => Promise<sql.IResult<T>>): Promise<T[]> {
+  return async function query<T>(database: string, run: (req: sql.Request) => Promise<sql.IResult<T>>): Promise<T[]> {
     let pool: sql.ConnectionPool | null = null;
     try {
       pool = await connect(database);
@@ -109,7 +112,32 @@ export function createSmartItSource(cfg: SmartItDbConfig): SmartItSource {
     } finally {
       await pool?.close().catch(() => undefined);
     }
+  };
+}
+
+/** 依工號查 NaNa 姓名與主要部門(工號只取英數;以參數傳遞,每批 BATCH 個) */
+export async function fetchNanaPeople(query: SmartItQuery, nanaDb: string, userIds: (string | null)[]): Promise<NanaPerson[]> {
+  const ids = [...new Set(userIds.map((u) => String(u ?? '').trim().toUpperCase().replace(/^.*\\/, '').replace(/@.*$/, '')).filter((s) => /^[A-Z0-9]{1,20}$/.test(s)))].slice(0, MAX_IDS);
+  const ppl: Record<string, unknown>[] = [];
+  for (let i = 0; i < ids.length; i += BATCH) {
+    const batch = ids.slice(i, i + BATCH);
+    ppl.push(
+      ...(await query<Record<string, unknown>>(nanaDb, (r) => {
+        batch.forEach((id, j) => r.input(`id${j}`, sql.NVarChar(20), id));
+        return r.query(NANA_SQL(batch.length));
+      })),
+    );
   }
+  return ppl.map((x) => ({
+    employeeId: String(x.employee_id ?? ''),
+    name: String(x.user_name ?? ''),
+    deptCode: String(x.dept_code ?? ''),
+    deptName: String(x.dept_name ?? ''),
+  }));
+}
+
+export function createSmartItSource(cfg: SmartItDbConfig): SmartItSource {
+  const query = createSmartItQuery(cfg);
 
   return {
     async fetch() {
@@ -122,26 +150,7 @@ export function createSmartItSource(cfg: SmartItDbConfig): SmartItSource {
         auditDate: text(x.audit_date),
         isdelete: text(x.isdelete),
       }));
-      // 工號只取英數(參數內容固定格式;仍以參數傳遞)
-      const ids = [...new Set(rows.map((r) => String(r.userid ?? '').trim().toUpperCase().replace(/^.*\\/, '').replace(/@.*$/, '')).filter((s) => /^[A-Z0-9]{1,20}$/.test(s)))].slice(0, MAX_IDS);
-      if (!ids.length) return { rows, people: [] };
-      const ppl: Record<string, unknown>[] = [];
-      for (let i = 0; i < ids.length; i += BATCH) {
-        const batch = ids.slice(i, i + BATCH);
-        ppl.push(
-          ...(await query<Record<string, unknown>>(cfg.nanaDb, (r) => {
-            batch.forEach((id, j) => r.input(`id${j}`, sql.NVarChar(20), id));
-            return r.query(NANA_SQL(batch.length));
-          })),
-        );
-      }
-      const people: NanaPerson[] = ppl.map((x) => ({
-        employeeId: String(x.employee_id ?? ''),
-        name: String(x.user_name ?? ''),
-        deptCode: String(x.dept_code ?? ''),
-        deptName: String(x.dept_name ?? ''),
-      }));
-      return { rows, people };
+      return { rows, people: await fetchNanaPeople(query, cfg.nanaDb, rows.map((r) => r.userid)) };
     },
   };
 }

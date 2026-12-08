@@ -1,0 +1,191 @@
+/**
+ * 端點電腦與 Windows 更新合規(SI-1 ~ SI-3;docs/SMARTIT-PLAN.md、docs/API.md §17)。
+ * 讀取 netops.endpoint.read,標記 netops.endpoint-mark.write(畫面節點只給網管;內容含姓名、部門)。
+ */
+import { download, http, type Query } from './gateway';
+
+export type WinUpdateStatus = 'eol' | 'expiring' | 'behind' | 'ok' | 'unknown';
+export type OsFamily = 'win11' | 'win10' | 'win10-ltsc' | 'server' | 'legacy' | 'unknown';
+export type MarkKind = 'exception' | 'tracking' | 'notified' | 'replace' | 'done';
+export type UpdateCategory = 'os-feature' | 'os-quality' | 'dotnet' | 'office' | 'defender' | 'msrt' | 'store' | 'other';
+
+export interface EndpointMark {
+  id: string;
+  computerName: string;
+  kind: MarkKind;
+  note: string;
+  until: string | null;
+  by: string;
+  at: string;
+  expired?: boolean;
+}
+
+export interface EndpointItem {
+  id: string;
+  computerName: string;
+  ip: string | null;
+  mac: string | null;
+  domain: string | null;
+  user: { account: string | null; employeeId: string | null; name: string | null; department: string | null };
+  os: { family: OsFamily; product: string; version: string | null; build: number | null; revision: number | null; supportEnd: string | null; estimated: boolean; esuEnd: string | null; buildText: string | null };
+  status: WinUpdateStatus;
+  lastOsUpdate: string | null;
+  daysSinceUpdate: number | null;
+  daysToEnd: number | null;
+  osFailed: number;
+  failedTitles: string[];
+  esuLikely: boolean;
+  agent: { online: boolean | null; lastCheckAt: string | null; stale: boolean; version: string | null; policy: string | null };
+  inventory: { auditAt: string | null; stale: boolean; firstSeenAt: string | null };
+  hardware: { cpu: string | null; cores: number | null; memoryMb: number | null; diskMb: number | null; diskFreeMb: number | null; manufacturer: string | null; model: string | null; serialNumber: string | null };
+  lastBootAt: string | null;
+  mark: EndpointMark | null;
+}
+
+export interface MarkHistoryItem {
+  id: string;
+  computerName: string;
+  action: 'set' | 'clear';
+  kind: MarkKind | null;
+  note: string;
+  until: string | null;
+  by: string;
+  at: string;
+}
+
+export interface EndpointDetail extends EndpointItem {
+  disks: { drive: string; type: string | null; fileSystem: string | null; totalMb: number | null; freeMb: number | null; system: boolean }[];
+  hotfixes: { product: string | null; hotfix: string | null; installOn: string | null }[];
+  logs: { type: number | null; category: UpdateCategory; result: string | null; title: string | null; installDate: string | null }[];
+  history: MarkHistoryItem[];
+}
+
+export type StatusCounts = Record<WinUpdateStatus, number>;
+
+export interface OsRow {
+  product: string;
+  version: string | null;
+  family: OsFamily;
+  count: number;
+  supportEnd: string | null;
+  estimated: boolean;
+  esuEnd: string | null;
+  byStatus: StatusCounts;
+  builds: { build: string; count: number }[];
+  latestBuild: string | null;
+  olderBuild: number;
+}
+
+/** SmartIT 重讀失敗、沿用舊資料時後端帶回 */
+export interface SourceError {
+  code: string;
+  message: string;
+  at: string;
+}
+
+export interface WinUpdateSummary {
+  generatedAt: string;
+  lastError: SourceError | null;
+  today: string;
+  rules: { behindDays: number; expiringDays: number; staleDays: number; failedDays: number };
+  total: number;
+  byStatus: StatusCounts;
+  osFailedPcs: number;
+  failedPcsByCategory: Partial<Record<UpdateCategory, number>>;
+  agentStale: number;
+  inventoryStale: number;
+  esuLikely: number;
+  marked: Record<MarkKind, number> & { expired: number };
+  unmarkedAttention: number;
+  osRows: OsRow[];
+  topFailed: { title: string; category: UpdateCategory; pcs: number }[];
+}
+
+export interface EndpointQuery {
+  status?: WinUpdateStatus | '';
+  family?: OsFamily | '';
+  q?: string;
+  mark?: string;
+  flag?: '' | 'failed' | 'agent-stale' | 'inventory-stale' | 'esu' | 'attention';
+  /** 近期失敗過這個更新(完整標題) */
+  failed?: string;
+  sort?: 'name' | 'status' | 'lastUpdate' | 'supportEnd' | 'agent';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface EndpointList {
+  items: EndpointItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  generatedAt: string;
+  lastError: SourceError | null;
+}
+
+export const STATUS_META: Record<WinUpdateStatus, { label: string; tone: string; hint: string }> = {
+  eol: { label: '停止支援', tone: 'danger', hint: 'OS 已過微軟支援期限,不再有安全性更新' },
+  expiring: { label: '即將停止支援', tone: 'warning', hint: '支援期限在 180 天內' },
+  behind: { label: '更新落後', tone: 'warning', hint: '仍有支援,但超過 45 天沒裝 Windows 更新' },
+  ok: { label: '正常', tone: 'success', hint: '仍有支援,45 天內裝過 Windows 更新' },
+  unknown: { label: '無法判斷', tone: 'neutral', hint: '認不出作業系統版本' },
+};
+
+export const MARK_META: Record<MarkKind, { label: string; tone: string }> = {
+  exception: { label: '例外(不需更新)', tone: 'neutral' },
+  tracking: { label: '追蹤處理中', tone: 'info' },
+  notified: { label: '已通知使用者', tone: 'primary' },
+  replace: { label: '待汰換', tone: 'warning' },
+  done: { label: '已處理', tone: 'success' },
+};
+
+export const FAMILY_LABEL: Record<OsFamily, string> = {
+  win11: 'Windows 11',
+  win10: 'Windows 10',
+  'win10-ltsc': 'Windows 10 LTSC',
+  server: 'Windows Server',
+  legacy: '舊版 Windows',
+  unknown: '未知',
+};
+
+export const CATEGORY_LABEL: Record<UpdateCategory, string> = {
+  'os-feature': 'OS 功能更新',
+  'os-quality': 'OS 累積 / 安全性更新',
+  dotnet: '.NET',
+  office: 'Office',
+  defender: 'Defender 定義檔',
+  msrt: '惡意軟體移除工具',
+  store: 'Store App',
+  other: '其他',
+};
+
+const toQuery = (q: EndpointQuery): Query => Object.fromEntries(Object.entries(q).filter(([, v]) => v !== '' && v !== undefined && v !== null)) as Query;
+
+export const endpointApi = {
+  summary: () => http.get<WinUpdateSummary>('/api/netops/endpoint-winupdate-summary'),
+  list: (q: EndpointQuery) => http.get<EndpointList>('/api/netops/endpoints', { query: toQuery(q) }),
+  get: (id: string) => http.get<EndpointDetail>(`/api/netops/endpoints/${encodeURIComponent(id)}`),
+  refresh: () => http.post<{ generatedAt: string; total: number }>('/api/netops/endpoint-refreshes', {}),
+  setMark: (id: string, body: { kind: MarkKind; note?: string; until?: string | null }) => http.put<EndpointMark>(`/api/netops/endpoint-marks/${encodeURIComponent(id)}`, body),
+  clearMark: (id: string) => http.delete<void>(`/api/netops/endpoint-marks/${encodeURIComponent(id)}`),
+  exportCsv: (q: EndpointQuery) => {
+    const { page: _p, pageSize: _ps, ...rest } = q;
+    return download('/api/netops/endpoints/export', toQuery(rest), 'windows-update.csv');
+  },
+};
+
+/** MB → 「15.6 GB」 */
+export function fmtMb(mb: number | null | undefined): string {
+  if (mb === null || mb === undefined || !Number.isFinite(mb)) return '—';
+  if (mb >= 1024 * 1024) return `${(mb / 1024 / 1024).toFixed(1)} TB`;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+  return `${Math.round(mb)} MB`;
+}
+
+/** ISO → 台灣時間「2026-12-08 08:15」 */
+export function fmtTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '—';
+  return new Date(t + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
+}

@@ -1,0 +1,332 @@
+/**
+ * 端點電腦與 Windows 更新合規 API(SI-1 ~ SI-3;docs/SMARTIT-PLAN.md §7、docs/API.md §17)
+ *   讀取(清單、摘要、明細、匯出、重新整理快取):netops.endpoint.read;標記 / 取消標記:netops.endpoint-mark.write(兩個都只給 netops-admin)
+ *   內容含使用者帳號、姓名、部門(個資):稽核一律 x-audit-level meta;這裡不寫含內容的日誌
+ *   資料來源 SmartIT(唯讀);未設定回 503 NETOPS_SMARTIT_DISABLED、連不上回 424 NETOPS_SMARTIT_UNAVAILABLE
+ */
+import type { FastifyPluginAsync } from 'fastify';
+import { AppError } from '../../errors.js';
+import { toCsv } from '../../shared/csv.js';
+import { looseObject, NO_CONTENT } from '../../shared/schemas.js';
+import { MARK_KINDS, type EndpointItem, type EndpointService, type ListQuery, type MarkKind } from './service.js';
+
+const TAG = ['端點電腦'];
+const ID = { type: 'object', required: ['id'], properties: { id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[0-9A-Za-z-]+$' } } } as const;
+const LIST_QUERY = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    status: { type: 'string', enum: ['', 'eol', 'expiring', 'behind', 'ok', 'unknown'] },
+    family: { type: 'string', enum: ['', 'win11', 'win10', 'win10-ltsc', 'server', 'legacy', 'unknown'] },
+    q: { type: 'string', maxLength: 100 },
+    mark: { type: 'string', enum: ['', 'marked', 'unmarked', ...MARK_KINDS] },
+    flag: { type: 'string', enum: ['', 'failed', 'agent-stale', 'inventory-stale', 'esu', 'attention'] },
+    failed: { type: 'string', maxLength: 300 },
+    sort: { type: 'string', enum: ['name', 'status', 'lastUpdate', 'supportEnd', 'agent'], default: 'status' },
+    page: { type: 'integer', minimum: 1, default: 1 },
+    pageSize: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+  },
+} as const;
+const { page: _p, pageSize: _ps, ...EXPORT_PROPS } = LIST_QUERY.properties;
+
+const STATUS_LABEL: Record<EndpointItem['status'], string> = { eol: '停止支援', expiring: '即將停止支援', behind: '更新落後', ok: '正常', unknown: '無法判斷' };
+const MARK_LABEL: Record<MarkKind, string> = { exception: '例外(不需更新)', tracking: '追蹤處理中', notified: '已通知使用者', replace: '待汰換', done: '已處理' };
+const EXPORT_COLUMNS = ['電腦名稱', 'IP', '使用者帳號', '工號', '姓名', '部門', '作業系統', '版本', '組建', '支援期限', '狀態', '最後 OS 更新', '距今天數', '近期 OS 更新失敗', 'Agent 最後回報', '完整盤點時間', '標記', '標記備註', '標記人', '標記時間'];
+
+const toRow = (i: EndpointItem) => [
+  i.computerName,
+  i.ip ?? '',
+  i.user.account ?? '',
+  i.user.employeeId ?? '',
+  i.user.name ?? '',
+  i.user.department ?? '',
+  i.os.product,
+  i.os.version ?? '',
+  i.os.buildText ?? '',
+  i.os.supportEnd ? `${i.os.supportEnd}${i.os.estimated ? '(推估)' : ''}` : '',
+  STATUS_LABEL[i.status] + (i.esuLikely ? '(可能已購 ESU)' : ''),
+  i.lastOsUpdate ?? '',
+  i.daysSinceUpdate ?? '',
+  i.osFailed,
+  i.agent.lastCheckAt ?? '',
+  i.inventory.auditAt ?? '',
+  i.mark ? MARK_LABEL[i.mark.kind] + (i.mark.expired ? '(已過期)' : '') : '',
+  i.mark?.note ?? '',
+  i.mark?.by ?? '',
+  i.mark?.at ?? '',
+];
+
+const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService }> = async (app, { svc }) => {
+  const author = (identity: { emp?: string; name?: string } | null) => {
+    const who = [identity?.emp, identity?.name].filter(Boolean).join(' ');
+    if (!who) throw new AppError(403, 'NETOPS_ENDPOINT_AUTHOR_UNKNOWN', '無法識別操作者(沒有工號與姓名),不能標記');
+    return who;
+  };
+
+  app.get(
+    '/v1/endpoint-winupdate-summary',
+    {
+      schema: {
+        operationId: 'netops.endpoint-winupdate.summary',
+        summary: '查詢 Windows 更新合規摘要',
+        description:
+          'SmartIT 在用電腦(isdelete = 0)的 Windows 更新合規統計:total、byStatus(eol 停止支援 / expiring 即將停止支援 / behind 更新落後 / ok 正常 / unknown 無法判斷,互斥)、' +
+          'osFailedPcs(近 rules.failedDays 天 OS 更新失敗且未補裝的台數)、failedPcsByCategory、agentStale(Agent 逾 rules.staleDays 天未回報)、inventoryStale(完整盤點逾期)、esuLikely(過期後仍在裝更新)、' +
+          'marked(各標記種類台數與已過期標記)、unmarkedAttention(需處理且未標記)、osRows(OS 版本分布:支援期限、各狀態台數、組建分布、公司內最新組建與較舊台數)、topFailed(近期失敗更新排行,依台數)、generatedAt(SmartIT 讀取時間)、rules。' +
+          '資料快取 15 分鐘。SmartIT 未設定回 503 NETOPS_SMARTIT_DISABLED;連不上回 424 NETOPS_SMARTIT_UNAVAILABLE。不改變資料。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint.read',
+        // 快取過期時要重讀 SmartIT(數秒;最長 SMARTIT_DB_REQUEST_TIMEOUT_MS)
+        'x-timeout-ms': 60000,
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 查詢合規摘要',
+          '  假如 使用者擁有 netops.endpoint.read',
+          '  當 呼叫 GET /api/netops/endpoint-winupdate-summary',
+          '  那麼 回應 200',
+          '  而且 byStatus 的 eol、expiring、behind、ok、unknown 相加等於 total',
+          '',
+          '場景: SmartIT 未設定',
+          '  假如 netops-api 沒有 SMARTIT_DB_HOST',
+          '  當 呼叫 GET /api/netops/endpoint-winupdate-summary',
+          '  那麼 回應 503 NETOPS_SMARTIT_DISABLED',
+          '',
+          '場景: SmartIT 連不上',
+          '  假如 SmartIT 資料庫連線逾時',
+          '  當 呼叫 GET /api/netops/endpoint-winupdate-summary',
+          '  那麼 回應 424 NETOPS_SMARTIT_UNAVAILABLE',
+        ].join('\n'),
+        response: { 200: looseObject('{ generatedAt, today, rules, total, byStatus, osFailedPcs, failedPcsByCategory, agentStale, inventoryStale, esuLikely, marked, unmarkedAttention, osRows, topFailed }') },
+      },
+    },
+    async () => svc.summary(),
+  );
+
+  app.get<{ Querystring: ListQuery }>(
+    '/v1/endpoints',
+    {
+      schema: {
+        operationId: 'netops.endpoint.list',
+        summary: '查詢端點電腦清單',
+        description:
+          'SmartIT 在用電腦清單並分頁(pageSize 上限 100):每台含電腦名稱、IP、使用者(帳號 / 工號 / NaNa 姓名與部門)、OS(產品、版本、組建、支援期限、是否推估)、Windows 更新狀態與最後 OS 更新日、' +
+          '近期 OS 更新失敗、Agent 最後回報、完整盤點時間、硬體摘要(CPU、記憶體 MB、硬碟 MB)與標記。' +
+          '篩選:status、family(OS 系列)、q(電腦名稱 / IP / 帳號 / 姓名 / 部門 / OS / 標記備註)、mark(marked / unmarked〔含已過期標記〕/ 標記種類)、flag(failed / agent-stale / inventory-stale / esu / attention〔需處理且沒有有效標記〕)、failed(近期失敗過的更新完整標題);排序 sort(預設 status:最需處理的在前)。' +
+          '回 { items, total, page, pageSize, generatedAt, lastError }(lastError 非 null = SmartIT 重讀失敗、沿用舊資料)。資料快取 15 分鐘;標記即時反映。不改變資料。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint.read',
+        // 快取過期時要重讀 SmartIT(數秒;最長 SMARTIT_DB_REQUEST_TIMEOUT_MS)
+        'x-timeout-ms': 60000,
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 查詢停止支援的電腦',
+          '  假如 使用者擁有 netops.endpoint.read',
+          '  當 呼叫 GET /api/netops/endpoints?status=eol&page=1&pageSize=50',
+          '  那麼 回應 200',
+          '  而且 items 每一筆的 status 都是 eol',
+          '',
+          '場景: 只看尚未標記的電腦',
+          '  當 呼叫 GET /api/netops/endpoints?mark=unmarked',
+          '  那麼 items 每一筆的 mark 都是 null',
+          '',
+          '場景: 檢視者不能看',
+          '  假如 使用者只有 netops-viewer 角色',
+          '  當 呼叫 GET /api/netops/endpoints',
+          '  那麼 回應 403',
+        ].join('\n'),
+        querystring: LIST_QUERY,
+        response: { 200: looseObject('{ items, total, page, pageSize, generatedAt }') },
+      },
+    },
+    async (req) => svc.list(req.query),
+  );
+
+  app.get<{ Querystring: Omit<ListQuery, 'page' | 'pageSize'> }>(
+    '/v1/endpoints/export',
+    {
+      schema: {
+        operationId: 'netops.endpoint.export',
+        summary: '匯出端點電腦清單(CSV)',
+        description: '依清單相同的篩選條件(不分頁)匯出 CSV(UTF-8 含 BOM):電腦名稱、IP、使用者、工號、姓名、部門、OS、版本、組建、支援期限、狀態、最後 OS 更新、失敗次數、Agent 回報、盤點時間、標記。內容含個資。',
+        tags: TAG,
+        produces: ['text/csv'],
+        'x-permission': 'netops.endpoint.read',
+        // 快取過期時要重讀 SmartIT(數秒;最長 SMARTIT_DB_REQUEST_TIMEOUT_MS)
+        'x-timeout-ms': 60000,
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 匯出更新落後的電腦',
+          '  假如 使用者擁有 netops.endpoint.read',
+          '  當 呼叫 GET /api/netops/endpoints/export?status=behind',
+          '  那麼 回應 200 且 content-type 為 text/csv',
+          '  而且 第一列是欄位名稱',
+        ].join('\n'),
+        querystring: { type: 'object', additionalProperties: false, properties: EXPORT_PROPS },
+      },
+    },
+    async (req, reply) => {
+      const { items, generatedAt } = await svc.all(req.query);
+      const name = `windows-update-${generatedAt.slice(0, 10)}.csv`;
+      return reply
+        .header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`)
+        .header('x-content-type-options', 'nosniff')
+        .header('cache-control', 'no-store')
+        .header('content-type', 'text/csv; charset=utf-8')
+        .send(toCsv(EXPORT_COLUMNS, items.map(toRow)));
+    },
+  );
+
+  app.get<{ Params: { id: string } }>(
+    '/v1/endpoints/:id',
+    {
+      schema: {
+        operationId: 'netops.endpoint.get',
+        summary: '查詢單台電腦明細',
+        description:
+          '清單欄位 + 磁碟(logical_disk:磁碟機、類型、檔案系統、總量 / 剩餘 MB、是否系統碟)、已安裝更新清單(hotfix,最多 500 筆,新到舊)、Windows Update 安裝紀錄(hotfixlog,最多 500 筆,含分類 category)、標記異動紀錄(最多 50 筆)。' +
+          'id 是 SmartIT 主表 serial;找不到回 404 NETOPS_ENDPOINT_NOT_FOUND。不改變資料。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint.read',
+        // 快取過期時要重讀 SmartIT(數秒;最長 SMARTIT_DB_REQUEST_TIMEOUT_MS)
+        'x-timeout-ms': 60000,
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 查看一台電腦的更新紀錄',
+          '  假如 使用者擁有 netops.endpoint.read',
+          '  當 呼叫 GET /api/netops/endpoints/{id}',
+          '  那麼 回應 200',
+          '  而且 回應含 disks、hotfixes、logs、history',
+          '',
+          '場景: 電腦不存在',
+          '  當 呼叫 GET /api/netops/endpoints/not-exist',
+          '  那麼 回應 404 NETOPS_ENDPOINT_NOT_FOUND',
+        ].join('\n'),
+        params: ID,
+        response: { 200: looseObject('EndpointItem + { disks, hotfixes, logs, history }') },
+      },
+    },
+    async (req) => svc.detail(req.params.id),
+  );
+
+  app.post(
+    '/v1/endpoint-refreshes',
+    {
+      schema: {
+        operationId: 'netops.endpoint-refresh.create',
+        summary: '重新讀取 SmartIT 資料',
+        description:
+          '不等 15 分鐘快取過期,立即重新讀 SmartIT(約數秒);回 { generatedAt, total }。上一次讀取結束 60 秒內回 429 NETOPS_ENDPOINT_TOO_SOON(details.retryAfter 秒)。只更新 netops-api 記憶體中的快取,不寫入任何資料。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint.read',
+        // 快取過期時要重讀 SmartIT(數秒;最長 SMARTIT_DB_REQUEST_TIMEOUT_MS)
+        'x-timeout-ms': 60000,
+        'x-gherkin': [
+          '場景: 重新整理',
+          '  假如 使用者擁有 netops.endpoint.read',
+          '  當 呼叫 POST /api/netops/endpoint-refreshes',
+          '  那麼 回應 200 且含 generatedAt、total',
+          '',
+          '場景: 剛重新整理過',
+          '  假如 上一次讀取在 60 秒內結束',
+          '  當 呼叫 POST /api/netops/endpoint-refreshes',
+          '  那麼 回應 429 NETOPS_ENDPOINT_TOO_SOON',
+        ].join('\n'),
+        response: { 200: looseObject('{ generatedAt, total }') },
+      },
+    },
+    async () => svc.refresh(),
+  );
+
+  app.put<{ Params: { id: string }; Body: { kind: MarkKind; note?: string; until?: string | null } }>(
+    '/v1/endpoint-marks/:id',
+    {
+      schema: {
+        operationId: 'netops.endpoint-mark.put',
+        summary: '標記電腦',
+        description:
+          '一台電腦一個標記(重複呼叫以最後一次為準,冪等)。kind:exception 例外(不需更新,例如產線機台)、tracking 追蹤處理中、notified 已通知使用者、replace 待汰換、done 已處理;' +
+          'note 備註(200 字內)、until 有效到哪天(YYYY-MM-DD,過期後畫面標示「已過期」、重新算入需處理)。標記人取登入者工號與姓名。另記一筆異動紀錄。' +
+          '電腦不存在回 404 NETOPS_ENDPOINT_NOT_FOUND。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint-mark.write',
+        'x-timeout-ms': 60000,
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 標記產線電腦為例外',
+          '  假如 使用者擁有 netops.endpoint-mark.write',
+          '  當 呼叫 PUT /api/netops/endpoint-marks/{id},kind = exception,note = 產線機台不可重開機',
+          '  那麼 回應 200',
+          '  而且 GET /api/netops/endpoints 這台電腦的 mark.kind 為 exception',
+          '  而且 合規摘要的 unmarkedAttention 不再算這台',
+          '',
+          '場景: 檢視者不能標記',
+          '  假如 使用者只有 netops.endpoint.read',
+          '  當 呼叫 PUT /api/netops/endpoint-marks/{id}',
+          '  那麼 回應 403',
+        ].join('\n'),
+        params: ID,
+        body: {
+          type: 'object',
+          required: ['kind'],
+          additionalProperties: false,
+          properties: {
+            kind: { type: 'string', enum: [...MARK_KINDS] },
+            note: { type: 'string', maxLength: 200 },
+            until: { anyOf: [{ type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, { type: 'null' }] },
+          },
+        },
+        response: { 200: looseObject('{ id, computerName, kind, note, until, by, at }') },
+      },
+    },
+    async (req) => svc.setMark(req.params.id, req.body, author(req.identity)),
+  );
+
+  app.delete<{ Params: { id: string } }>(
+    '/v1/endpoint-marks/:id',
+    {
+      schema: {
+        operationId: 'netops.endpoint-mark.delete',
+        summary: '取消電腦標記',
+        description: '刪除這台電腦的標記並記一筆異動紀錄;本來就沒有標記也回 204(冪等)。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint-mark.write',
+        'x-timeout-ms': 60000,
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 取消標記',
+          '  假如 這台電腦有標記',
+          '  當 呼叫 DELETE /api/netops/endpoint-marks/{id}',
+          '  那麼 回應 204',
+          '  而且 這台電腦的 mark 為 null',
+        ].join('\n'),
+        params: ID,
+        response: NO_CONTENT,
+      },
+    },
+    async (req, reply) => {
+      await svc.clearMark(req.params.id, author(req.identity));
+      return reply.status(204).send();
+    },
+  );
+
+  app.get(
+    '/v1/endpoint-mark-history',
+    {
+      schema: {
+        operationId: 'netops.endpoint-mark-history.list',
+        summary: '查詢標記異動紀錄',
+        description: '最近 200 筆標記異動(新到舊):{ items: [{ id, computerName, action(set / clear), kind, note, until, by, at }] }。不改變資料。',
+        tags: TAG,
+        'x-permission': 'netops.endpoint.read',
+        // 快取過期時要重讀 SmartIT(數秒;最長 SMARTIT_DB_REQUEST_TIMEOUT_MS)
+        'x-timeout-ms': 60000,
+        'x-audit-level': 'meta',
+        'x-gherkin': ['場景: 查詢異動紀錄', '  假如 使用者擁有 netops.endpoint.read', '  當 呼叫 GET /api/netops/endpoint-mark-history', '  那麼 回應 200 且含 items'].join('\n'),
+        response: { 200: looseObject('{ items }') },
+      },
+    },
+    async () => ({ items: svc.history() }),
+  );
+};
+
+export default endpointRoutes;

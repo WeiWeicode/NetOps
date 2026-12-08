@@ -1,0 +1,214 @@
+/**
+ * SmartIT 端點資料唯讀查詢(SI-1;docs/SMARTIT-PLAN.md §4):與 IP 對照表比對同一個唯讀帳號 netops_reader、同一組連線設定。
+ *   - 只查需要的欄位;SQL 是程式內常數,條件一律用參數;每次查詢開一條連線、查完就關
+ *   - 主表 dbo.smartit(一台電腦一列,isdelete = 0 才算在用);明細表以 smartit_serial 對主表 serial(SmartIT 已宣告 FK)
+ *   - Windows 更新:dbo.hotfix(已安裝更新清單)、dbo.hotfixlog(Windows Update 安裝紀錄,SmartIT 每天更新)
+ *   - Agent 狀態:dbo.agent_status(last_check_time yyyyMMddHHmmss)
+ * 個資(使用者帳號、姓名、部門)不寫日誌。
+ */
+import sql from 'mssql';
+import type { NanaPerson } from '../../modules/ip-names/smartit.js';
+import { createSmartItQuery, fetchNanaPeople, SmartItDbError, type SmartItDbConfig } from './smartit.js';
+
+/** 主表一列(只取需要的欄位;數值為 SmartIT 原單位:記憶體、硬碟 MB) */
+export interface SmartItComputerRow {
+  serial: string;
+  computerName: string | null;
+  userId: string | null;
+  lastUserId: string | null;
+  ip: string | null;
+  mac: string | null;
+  domain: string | null;
+  os: string | null;
+  osDisplayVersion: string | null;
+  osBuild: string | null;
+  cpu: string | null;
+  cpuCores: number | null;
+  memoryMb: number | null;
+  diskMb: number | null;
+  diskFreeMb: number | null;
+  manufacturer: string | null;
+  model: string | null;
+  serialNumber: string | null;
+  /** yyyyMMddHHmmss(fff) 台灣時間 */
+  lastBoot: string | null;
+  /** 完整盤點時間 yyyyMMddHHmmss */
+  auditDate: string | null;
+  firstSeen: string | null;
+  agentVersion: string | null;
+  policyName: string | null;
+  /** Agent:Y 線上、L 離線(其他值原樣) */
+  agentOnline: string | null;
+  agentLastCheck: string | null;
+}
+
+export interface SmartItUpdateLog {
+  serial: string;
+  type: number | null;
+  result: string | null;
+  title: string | null;
+  installDate: string | null;
+}
+
+export interface SmartItEndpointSnapshot {
+  computers: SmartItComputerRow[];
+  /** 每台電腦 hotfix 清單中 Microsoft Windows 最近的安裝日(installon,YYYYMMDD) */
+  lastHotfix: Map<string, string>;
+  /** 近 logDays 天的 Windows Update 安裝紀錄 */
+  logs: SmartItUpdateLog[];
+  people: NanaPerson[];
+}
+
+export interface SmartItLogicalDisk {
+  drive: string;
+  type: string | null;
+  fileSystem: string | null;
+  totalMb: number | null;
+  freeMb: number | null;
+  system: boolean;
+}
+
+export interface SmartItHotfix {
+  product: string | null;
+  hotfix: string | null;
+  installOn: string | null;
+}
+
+export interface SmartItEndpointDetail {
+  disks: SmartItLogicalDisk[];
+  hotfixes: SmartItHotfix[];
+  logs: SmartItUpdateLog[];
+}
+
+export interface SmartItEndpointSource {
+  /** 全部在用的電腦 + 更新資料(約 300 台;安裝紀錄只取近 logDays 天) */
+  snapshot(logDays: number, now: Date): Promise<SmartItEndpointSnapshot>;
+  /** 單台明細(磁碟、已安裝更新、安裝紀錄);serial 不存在時回空陣列 */
+  detail(serial: string): Promise<SmartItEndpointDetail>;
+}
+
+/** 超過視為異常,不顯示(約 400 台) */
+export const MAX_COMPUTERS = 20_000;
+/** 安裝紀錄上限(近一年約 3 萬筆) */
+export const MAX_LOGS = 200_000;
+
+const COMPUTERS_SQL = `SELECT TOP (${MAX_COMPUTERS + 1})
+  CAST(s.serial AS NVARCHAR(100)) AS serial, s.computername, s.userid, s.last_userid, CAST(s.ip AS NVARCHAR(200)) AS ip, s.mac,
+  s.nt_domain, s.os, s.os_display_version, s.os_build, s.cpu_processor, s.cpu_corecount, s.memory_physical_total, s.hdd, s.hdd_free,
+  s.smbios_manufacturer, s.smbios_model, s.smbios_serialnumber, s.systemlastboottime, s.audit_date, s.first_write_date, s.version, s.client_policy_name,
+  a.is_online, a.last_check_time
+FROM dbo.smartit s
+OUTER APPLY (SELECT TOP 1 x.is_online, x.last_check_time FROM dbo.agent_status x WHERE x.smartit_serial = s.serial ORDER BY x.last_check_time DESC) a
+WHERE s.isdelete = 0`;
+
+const LAST_HOTFIX_SQL = `SELECT CAST(smartit_serial AS NVARCHAR(100)) AS serial, MAX(installon) AS last_day
+FROM dbo.hotfix WHERE product = N'Microsoft Windows' GROUP BY smartit_serial`;
+
+/** installdate 是 'YYYY/MM/DD HH:mm:ss' 字串,以字串比較取近期 */
+const LOGS_SQL = `SELECT TOP (${MAX_LOGS + 1}) CAST(h.smartit_serial AS NVARCHAR(100)) AS serial, h.type, h.result, LEFT(h.title, 300) AS title, h.installdate
+FROM dbo.hotfixlog h WHERE h.installdate >= @from`;
+
+const DISK_SQL = `SELECT TOP 50 mapping_drive, disk_type, file_system, total_space, free_space, issysdisk
+FROM dbo.logical_disk WHERE smartit_serial = @serial ORDER BY mapping_drive`;
+
+const HOTFIX_SQL = `SELECT TOP 500 product, hotfix, installon FROM dbo.hotfix WHERE smartit_serial = @serial ORDER BY installon DESC`;
+
+const DETAIL_LOGS_SQL = `SELECT TOP 500 CAST(smartit_serial AS NVARCHAR(100)) AS serial, type, result, LEFT(title, 300) AS title, installdate
+FROM dbo.hotfixlog WHERE smartit_serial = @serial ORDER BY installdate DESC`;
+
+const text = (v: unknown): string | null => {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  return s === '' ? null : s;
+};
+const num = (v: unknown): number | null => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/** YYYY/MM/DD(installdate 的格式) */
+const slashDay = (d: Date) => {
+  const t = new Date(d.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+  return t.replaceAll('-', '/');
+};
+
+export function createSmartItEndpointSource(cfg: SmartItDbConfig): SmartItEndpointSource {
+  const query = createSmartItQuery(cfg);
+  const db = cfg.smartitDb;
+
+  const toLog = (x: Record<string, unknown>): SmartItUpdateLog => ({
+    serial: String(x.serial ?? ''),
+    type: num(x.type),
+    result: text(x.result),
+    title: text(x.title),
+    installDate: text(x.installdate),
+  });
+
+  return {
+    async snapshot(logDays, now) {
+      const raw = await query<Record<string, unknown>>(db, (r) => r.query(COMPUTERS_SQL));
+      if (raw.length > MAX_COMPUTERS) throw new SmartItDbError('query', `SmartIT 電腦超過 ${MAX_COMPUTERS} 台,不顯示`);
+      const computers: SmartItComputerRow[] = raw.map((x) => ({
+        serial: String(x.serial ?? ''),
+        computerName: text(x.computername),
+        userId: text(x.userid),
+        lastUserId: text(x.last_userid),
+        ip: text(x.ip),
+        mac: text(x.mac),
+        domain: text(x.nt_domain),
+        os: text(x.os),
+        osDisplayVersion: text(x.os_display_version),
+        osBuild: text(x.os_build),
+        cpu: text(x.cpu_processor),
+        cpuCores: num(x.cpu_corecount),
+        memoryMb: num(x.memory_physical_total),
+        diskMb: num(x.hdd),
+        diskFreeMb: num(x.hdd_free),
+        manufacturer: text(x.smbios_manufacturer),
+        model: text(x.smbios_model),
+        serialNumber: text(x.smbios_serialnumber),
+        lastBoot: text(x.systemlastboottime),
+        auditDate: text(x.audit_date),
+        firstSeen: text(x.first_write_date),
+        agentVersion: text(x.version),
+        policyName: text(x.client_policy_name),
+        agentOnline: text(x.is_online),
+        agentLastCheck: text(x.last_check_time),
+      }));
+
+      const hf = await query<Record<string, unknown>>(db, (r) => r.query(LAST_HOTFIX_SQL));
+      const lastHotfix = new Map<string, string>();
+      for (const x of hf) if (x.serial && x.last_day) lastHotfix.set(String(x.serial), String(x.last_day));
+
+      const from = slashDay(new Date(now.getTime() - logDays * 86_400_000));
+      const lg = await query<Record<string, unknown>>(db, (r) => {
+        r.input('from', sql.VarChar(20), from);
+        return r.query(LOGS_SQL);
+      });
+      if (lg.length > MAX_LOGS) throw new SmartItDbError('query', `SmartIT 安裝紀錄超過 ${MAX_LOGS} 筆,不顯示`);
+
+      const people = await fetchNanaPeople(query, cfg.nanaDb, computers.map((c) => c.userId));
+      return { computers, lastHotfix, logs: lg.map(toLog), people };
+    },
+
+    async detail(serial) {
+      const bind = (r: sql.Request) => r.input('serial', sql.NVarChar(100), serial);
+      const disks = await query<Record<string, unknown>>(db, (r) => bind(r).query(DISK_SQL));
+      const hotfixes = await query<Record<string, unknown>>(db, (r) => bind(r).query(HOTFIX_SQL));
+      const logs = await query<Record<string, unknown>>(db, (r) => bind(r).query(DETAIL_LOGS_SQL));
+      return {
+        disks: disks.map((x) => ({
+          drive: String(x.mapping_drive ?? ''),
+          type: text(x.disk_type),
+          fileSystem: text(x.file_system),
+          totalMb: num(x.total_space),
+          freeMb: num(x.free_space),
+          system: String(x.issysdisk ?? '').toUpperCase() === 'Y',
+        })),
+        hotfixes: hotfixes.map((x) => ({ product: text(x.product), hotfix: text(x.hotfix), installOn: text(x.installon) })),
+        logs: logs.map(toLog),
+      };
+    },
+  };
+}

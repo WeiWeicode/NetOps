@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-08 SmartIT 端點資訊(SI-0 ~ SI-4):Windows 更新合規、端點電腦、標記
+- 工作項目:SI-0 ~ SI-4(`docs/SMARTIT-PLAN.md`)
+- 內容:需求方 2026-12-08 要求以 SmartIT(190)資料做基本資訊與主管要求的 Windows 更新合規,並可標記;新增側欄群組「SmartIT 端點資訊」(放在 AD 網域與事件與報告之間)。SmartIT 資料表關聯調查寫在 `docs/smartit/`;其他有用的功能寫在企劃 §9(規劃中,未做)。
+- 檔案:`docs/SMARTIT-PLAN.md`、`docs/smartit/SCHEMA-ASSETS.md`、`docs/smartit/SCHEMA-POLICY.md`、`docs/API.md` §17、`docs/PROJECT-MAP.md`
+- 驗證:見 `docs/test-reports/2026-12-08-smartit-si.md`(後端單元測試、正式 SmartIT 資料離線試算、前端 mock 畫面檢查)
+
 ## 2026-12-04 事件處理企劃定案:時間線甘特圖、寫 SQL Server
 - 工作項目:DB-0、DB-1、IR-1 ~ IR-5、RP-1 ~ RP-4(只改文件)
 - 內容:需求方 K1–K4:加時間線 / 日曆甘特圖;事件單、每日統計、報告改寫 SQL Server `giganexus_gw` schema `netops`(ARCHITECTURE D51,修改 D20;AGENT §2、§7.2 加例外);主管不另開角色;其他 Q 照建議。

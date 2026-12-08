@@ -1,0 +1,384 @@
+<script setup lang="ts">
+/**
+ * SmartIT 端點資訊 › Windows 更新合規(SI-4;docs/SMARTIT-PLAN.md §5、§8):
+ *   - 指標卡(點了套用篩選):電腦總數、停止支援、更新落後、即將停止支援、正常、近 30 天 OS 更新失敗、Agent 逾 30 天未回報、需處理未標記
+ *   - OS 版本分布(支援期限、各狀態台數、組建分布、較舊組建台數)、近期失敗更新排行
+ *   - 電腦清單(篩選、分頁、匯出 CSV)+ 明細抽屜 + 標記
+ */
+import { computed, onMounted, ref } from 'vue';
+import { describeError } from '@/api/gateway';
+import { CATEGORY_LABEL, FAMILY_LABEL, fmtTime, MARK_META, STATUS_META, type EndpointItem, type EndpointQuery, type MarkKind, type OsFamily, type WinUpdateStatus } from '@/api/endpoints';
+import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
+import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
+import { useEndpoints } from '@/composables/useEndpoints';
+
+const ep = useEndpoints({ withSummary: true });
+const s = computed(() => ep.summary.value);
+
+const markOpen = ref(false);
+const markTarget = ref<EndpointItem | null>(null);
+function openMark(item: EndpointItem) {
+  markTarget.value = item;
+  markOpen.value = true;
+}
+async function onSave(v: { id: string; kind: MarkKind; note: string; until: string | null }) {
+  if (await ep.saveMark(v.id, v)) markOpen.value = false;
+}
+async function onClear(id: string) {
+  if (await ep.clearMark(id)) markOpen.value = false;
+}
+
+interface Kpi {
+  key: string;
+  label: string;
+  value: number | string;
+  hint: string;
+  tone: string;
+  icon: string;
+  filter: EndpointQuery;
+}
+const kpis = computed<Kpi[]>(() => {
+  const x = s.value;
+  const v = (n: number | undefined) => (x ? (n ?? 0) : '—');
+  const r = x?.rules;
+  return [
+    { key: 'total', label: '電腦總數', value: v(x?.total), hint: 'SmartIT 在用的電腦', tone: 'primary', icon: 'monitor', filter: {} },
+    { key: 'eol', label: '停止支援', value: v(x?.byStatus.eol), hint: `OS 已過支援期限${x?.esuLikely ? `(其中 ${x.esuLikely} 台仍在裝更新,可能已購 ESU)` : ''}`, tone: 'danger', icon: 'shield-alert', filter: { status: 'eol' } },
+    { key: 'behind', label: '更新落後', value: v(x?.byStatus.behind), hint: `仍有支援,但超過 ${r?.behindDays ?? 45} 天沒裝 Windows 更新`, tone: 'warning', icon: 'clock', filter: { status: 'behind' } },
+    { key: 'expiring', label: '即將停止支援', value: v(x?.byStatus.expiring), hint: `${r?.expiringDays ?? 180} 天內到期`, tone: 'warning', icon: 'alert-triangle', filter: { status: 'expiring' } },
+    { key: 'ok', label: '正常', value: v(x?.byStatus.ok), hint: x?.total ? `${((x.byStatus.ok / x.total) * 100).toFixed(1)}%` : '', tone: 'success', icon: 'shield-check', filter: { status: 'ok' } },
+    { key: 'failed', label: `近 ${r?.failedDays ?? 30} 天 OS 更新失敗`, value: v(x?.osFailedPcs), hint: '累積 / 安全性 / 功能更新失敗且尚未補裝', tone: 'danger', icon: 'x', filter: { flag: 'failed' } },
+    { key: 'agent', label: `Agent 逾 ${r?.staleDays ?? 30} 天未回報`, value: v(x?.agentStale), hint: '可能長期關機、報廢或 Agent 故障', tone: 'neutral', icon: 'server-off', filter: { flag: 'agent-stale' } },
+    { key: 'unmarked', label: '需處理未標記', value: v(x?.unmarkedAttention), hint: '停止支援 / 即將到期 / 落後,且沒有有效標記', tone: 'info', icon: 'check-square', filter: { flag: 'attention' } },
+  ];
+});
+const activeKpi = ref('total');
+function pickKpi(k: Kpi) {
+  activeKpi.value = k.key;
+  ep.quickFilter(k.filter);
+}
+
+const statusOptions = [{ value: '', label: '全部狀態' }, ...(Object.keys(STATUS_META) as WinUpdateStatus[]).map((k) => ({ value: k, label: STATUS_META[k].label }))];
+const familyOptions = [{ value: '', label: '全部 OS' }, ...(Object.keys(FAMILY_LABEL) as OsFamily[]).map((k) => ({ value: k, label: FAMILY_LABEL[k] }))];
+const markOptions = [{ value: '', label: '全部標記' }, { value: 'unmarked', label: '未標記' }, { value: 'marked', label: '已標記' }, ...(Object.keys(MARK_META) as MarkKind[]).map((k) => ({ value: k, label: MARK_META[k].label }))];
+const flagOptions = [
+  { value: '', label: '其他條件' },
+  { value: 'failed', label: '近期 OS 更新失敗' },
+  { value: 'agent-stale', label: 'Agent 逾期未回報' },
+  { value: 'inventory-stale', label: '盤點逾期' },
+  { value: 'esu', label: '可能已購 ESU' },
+  { value: 'attention', label: '需處理未標記' },
+];
+const sortOptions = [
+  { value: 'status', label: '依狀態(需處理在前)' },
+  { value: 'name', label: '依電腦名稱' },
+  { value: 'lastUpdate', label: '依最後更新(舊到新)' },
+  { value: 'supportEnd', label: '依支援期限' },
+  { value: 'agent', label: '依 Agent 回報(舊到新)' },
+];
+
+function osFilter(row: { family: OsFamily }) {
+  activeKpi.value = '';
+  ep.quickFilter({ family: row.family });
+}
+function failedFilter(title: string) {
+  activeKpi.value = '';
+  ep.quickFilter({ failed: title });
+}
+
+onMounted(() => void ep.load());
+</script>
+
+<template>
+  <div class="wu stack">
+    <div class="toolbar">
+      <span class="faint">{{ `資料來源 SmartIT · 讀取時間 ${fmtTime(s?.generatedAt ?? ep.generatedAt.value)}` }}</span>
+      <span class="actions">
+        <GButton size="sm" variant="secondary" icon="refresh" :loading="ep.refreshing.value" @click="ep.refresh()">重新整理</GButton>
+        <GButton size="sm" variant="secondary" icon="download" @click="ep.exportCsv()">匯出 CSV</GButton>
+      </span>
+    </div>
+
+    <GAlert v-if="ep.summaryError.value" tone="danger">摘要載入失敗:{{ describeError(ep.summaryError.value) }}</GAlert>
+    <GAlert v-if="ep.error.value" tone="danger">{{ describeError(ep.error.value) }}</GAlert>
+    <GAlert v-if="ep.lastError.value" tone="warning" title="SmartIT 暫時讀不到,顯示的是上一次的資料">{{ ep.lastError.value.message }}(失敗時間 {{ fmtTime(ep.lastError.value.at) }})</GAlert>
+
+    <div class="kpis">
+      <button v-for="k in kpis" :key="k.key" type="button" class="kpi" :class="{ active: activeKpi === k.key }" :title="k.hint" @click="pickKpi(k)">
+        <GStatCard :label="k.label" :value="k.value" :tone="k.tone" :icon="k.icon" :hint="k.hint" />
+      </button>
+    </div>
+
+    <GAlert tone="info" icon="info">
+      OS 版本與組建來自 SmartIT 的完整盤點<template v-if="s?.inventoryStale">(<b>{{ s.inventoryStale }}</b> 台的盤點時間超過 {{ s.rules.staleDays }} 天,組建可能比實際舊)</template>;
+      「最後 OS 更新」取 SmartIT 已安裝更新清單與 Windows Update 安裝紀錄(每天更新)中較新的一筆,只算作業系統的每月安全性 / 累積更新與功能更新,不含 .NET、Office、Defender、Store。
+      支援期限依微軟產品生命週期,Windows 11 的 Pro 與 Enterprise / Education 期限不同;標「推估」的是微軟尚未公告的版本。
+    </GAlert>
+
+    <div class="two">
+      <GCard title="OS 版本分布" icon="layers" padding="none">
+        <div class="tw">
+          <table class="tbl">
+            <thead>
+              <tr><th>作業系統</th><th>版本</th><th class="r">台數</th><th>支援期限</th><th>停止支援 / 落後</th><th>組建分布</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in s?.osRows ?? []" :key="`${r.product}|${r.version}`" class="click" @click="osFilter(r)">
+                <td>{{ r.product }}</td>
+                <td>{{ r.version ?? '—' }}</td>
+                <td class="r">{{ r.count }}</td>
+                <td :class="{ danger: r.byStatus.eol > 0 }">
+                  {{ r.supportEnd ?? '—' }}<span v-if="r.estimated" class="faint">(推估)</span>
+                  <span v-if="r.byStatus.eol && r.esuEnd" class="faint xs">(可購 ESU)</span>
+                </td>
+                <td>
+                  <GBadge v-if="r.byStatus.eol" tone="danger">停止支援 {{ r.byStatus.eol }}</GBadge>
+                  <GBadge v-if="r.byStatus.expiring" tone="warning">即將到期 {{ r.byStatus.expiring }}</GBadge>
+                  <GBadge v-if="r.byStatus.behind" tone="warning">落後 {{ r.byStatus.behind }}</GBadge>
+                  <GBadge v-if="r.byStatus.ok" tone="success">正常 {{ r.byStatus.ok }}</GBadge>
+                </td>
+                <td class="mono xs">
+                  {{ r.builds.slice(0, 3).map((b) => `${b.build}(${b.count})`).join('、') }}{{ r.builds.length > 3 ? '…' : '' }}
+                  <div v-if="r.olderBuild" class="faint">比公司內最新 {{ r.latestBuild }} 舊:{{ r.olderBuild }} 台</div>
+                </td>
+              </tr>
+              <tr v-if="s && !s.osRows.length"><td colspan="6" class="faint">沒有資料</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </GCard>
+
+      <GCard :title="`近 ${s?.rules.failedDays ?? 30} 天失敗的更新`" icon="alert-triangle" padding="none">
+        <div class="tw">
+          <table class="tbl">
+            <thead><tr><th>更新</th><th>分類</th><th class="r">台數</th></tr></thead>
+            <tbody>
+              <tr v-for="f in s?.topFailed ?? []" :key="f.title" class="click" @click="failedFilter(f.title)">
+                <td>{{ f.title }}</td>
+                <td class="nowrap">{{ CATEGORY_LABEL[f.category] }}</td>
+                <td class="r">{{ f.pcs }}</td>
+              </tr>
+              <tr v-if="s && !s.topFailed.length"><td colspan="3" class="faint">沒有失敗紀錄</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <template #footer>
+          <span class="faint xs">不含 Store App(近期 {{ s?.failedPcsByCategory.store ?? 0 }} 台有 Store App 更新失敗);失敗後已成功補裝的不算</span>
+        </template>
+      </GCard>
+    </div>
+
+    <GCard padding="sm">
+      <div class="filters">
+        <GSelect v-model="ep.filters.status" :options="statusOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.family" :options="familyOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.mark" :options="markOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.flag" :options="flagOptions" @update:model-value="ep.applyFilter()" />
+        <GSelect v-model="ep.filters.sort" :options="sortOptions" @update:model-value="ep.applyFilter()" />
+        <GInput v-model="ep.filters.q" icon="search" placeholder="電腦名稱 / IP / 使用者 / 部門 / 備註" clearable @keyup.enter="ep.applyFilter()" />
+        <GButton size="sm" variant="primary" @click="ep.applyFilter()">查詢</GButton>
+        <GButton size="sm" variant="ghost" @click="(activeKpi = 'total'), ep.resetFilter()">重設</GButton>
+        <span v-if="ep.filters.failed" class="chip">
+          失敗過:{{ ep.filters.failed }}
+          <GButton size="sm" variant="ghost" icon="x" @click="ep.quickFilter({})">清除</GButton>
+        </span>
+      </div>
+    </GCard>
+
+    <GCard padding="none">
+      <div class="tw">
+        <table class="tbl list">
+          <thead>
+            <tr>
+              <th>電腦名稱</th><th>使用者 / 部門</th><th>作業系統</th><th>支援期限</th><th>狀態</th><th>最後 OS 更新</th><th>Agent 回報</th><th>標記</th><th />
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="i in ep.items.value" :key="i.id" class="click" @click="ep.openDetail(i.id)">
+              <td>
+                <div class="name">{{ i.computerName }}</div>
+                <div class="mono faint xs">{{ i.ip ?? '—' }}</div>
+              </td>
+              <td>
+                <div>{{ i.user.name ?? i.user.account ?? '—' }}</div>
+                <div class="faint xs">{{ i.user.department ?? '' }}</div>
+              </td>
+              <td>
+                <div>{{ i.os.product }} {{ i.os.version ?? '' }}</div>
+                <div class="mono faint xs">{{ i.os.buildText ?? '' }}</div>
+              </td>
+              <td class="nowrap">{{ i.os.supportEnd ?? '—' }}<span v-if="i.os.estimated" class="faint xs">(推估)</span></td>
+              <td>
+                <GBadge :tone="STATUS_META[i.status].tone">{{ STATUS_META[i.status].label }}</GBadge>
+                <GBadge v-if="i.esuLikely" tone="info" class="ml">ESU?</GBadge>
+                <GBadge v-if="i.osFailed" tone="danger" class="ml" :title="i.failedTitles.join('\n')">失敗 {{ i.osFailed }}</GBadge>
+              </td>
+              <td class="nowrap">
+                {{ i.lastOsUpdate ?? '沒有紀錄' }}
+                <div v-if="i.daysSinceUpdate !== null" class="faint xs">{{ i.daysSinceUpdate }} 天前</div>
+              </td>
+              <td class="nowrap" :class="{ warn: i.agent.stale }">{{ fmtTime(i.agent.lastCheckAt) }}</td>
+              <td>
+                <template v-if="i.mark">
+                  <GBadge :tone="i.mark.expired ? 'neutral' : MARK_META[i.mark.kind].tone">{{ MARK_META[i.mark.kind].label }}{{ i.mark.expired ? '(已過期)' : '' }}</GBadge>
+                  <div v-if="i.mark.note" class="faint xs note" :title="i.mark.note">{{ i.mark.note }}</div>
+                </template>
+                <span v-else class="faint">—</span>
+              </td>
+              <td class="nowrap" @click.stop>
+                <GButton v-if="ep.canMark.value" size="sm" variant="ghost" icon="check-square" @click="openMark(i)">標記</GButton>
+              </td>
+            </tr>
+            <tr v-if="!ep.loading.value && !ep.items.value.length"><td colspan="9"><GEmpty compact title="沒有符合條件的電腦" /></td></tr>
+            <tr v-if="ep.loading.value && !ep.items.value.length"><td colspan="9" class="faint">載入中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="ep.total.value" class="pager">
+        <span class="faint">共 {{ ep.total.value }} 台 · 第 {{ ep.filters.page }} / {{ ep.totalPages.value }} 頁</span>
+        <span>
+          <GButton size="sm" variant="ghost" :disabled="(ep.filters.page ?? 1) <= 1" @click="ep.gotoPage((ep.filters.page ?? 1) - 1)">上一頁</GButton>
+          <GButton size="sm" variant="ghost" :disabled="(ep.filters.page ?? 1) >= ep.totalPages.value" @click="ep.gotoPage((ep.filters.page ?? 1) + 1)">下一頁</GButton>
+        </span>
+      </div>
+    </GCard>
+
+    <EndpointDetailDrawer
+      v-model="ep.detailOpen.value"
+      :detail="ep.detail.value"
+      :loading="ep.detailLoading.value"
+      :error="ep.detailError.value"
+      :can-mark="ep.canMark.value"
+      @mark="openMark"
+    />
+    <EndpointMarkModal v-model:open="markOpen" :item="markTarget" :saving="ep.saving.value" @save="onSave" @clear="onClear" />
+  </div>
+</template>
+
+<style scoped>
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.toolbar .actions {
+  display: flex;
+  gap: 8px;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 1400px) {
+  .kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.kpi {
+  all: unset;
+  cursor: pointer;
+  border-radius: 14px;
+  outline: 2px solid transparent;
+  transition: outline-color 0.15s;
+}
+.kpi.active,
+.kpi:focus-visible {
+  outline-color: var(--c-primary);
+}
+.two {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 14px;
+}
+@media (max-width: 1200px) {
+  .two {
+    grid-template-columns: 1fr;
+  }
+}
+.tw {
+  overflow-x: auto;
+}
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.tbl th,
+.tbl td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+  text-align: left;
+  vertical-align: top;
+}
+.tbl th {
+  color: var(--text-3);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tbl :deep(.g-badge),
+.ml {
+  margin: 0 4px 2px 0;
+}
+.click {
+  cursor: pointer;
+}
+.click:hover {
+  background: var(--bg-hover, rgba(128, 128, 128, 0.08));
+}
+.r {
+  text-align: right !important;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.danger {
+  color: var(--c-danger);
+}
+.warn {
+  color: var(--c-warning);
+}
+.name {
+  font-weight: 600;
+}
+.note {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--bg-hover, rgba(128, 128, 128, 0.1));
+  max-width: 520px;
+}
+.pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+}
+</style>

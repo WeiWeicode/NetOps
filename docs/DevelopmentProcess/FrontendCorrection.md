@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-08 SmartIT 端點資訊前端(SI-4)
+- 工作項目:SI-4
+- 內容:新增側欄群組「SmartIT 端點資訊」(`smartit`)與兩頁:Windows 更新合規(8 張可點指標卡、OS 版本分布、近期失敗更新排行、電腦清單、匯出 CSV)、端點電腦(基本資訊清單);共用明細抽屜(基本資訊、磁碟、安裝紀錄、已安裝更新、標記紀錄)與標記對話框;權限 `netops.winupdate-page.read|mark`、`netops.endpoint-page.read`;mock `mock/endpoints.ts`。
+- 檔案:`frontend/src/{api/endpoints.ts,api/perms.ts,router.ts,composables/useEndpoints.ts,pages/smartit/*,components/endpoints/*}`、`frontend/mock/{endpoints,gateway}.ts`
+- 驗證:見 `docs/test-reports/2026-12-08-smartit-si.md`
+
 ## 2026-12-07 IR / RP 正式區上線後改善(P1 / P2 / P3):管理報告週期下拉選單、對照前期日期範圍與每日統計無資料中性顯示
 - 工作項目:IR / RP 正式區上線後改善(P1–P3,`docs/test-reports/2026-12-07-ir-rp-prod-verify.md` §4、§6)
 - 內容:

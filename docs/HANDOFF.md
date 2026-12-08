@@ -4,7 +4,18 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-12-08 SmartIT P1–P11 收工
+## 2026-12-08 SmartIT 端點資訊上正式區(收尾)
+
+- **已完成**:
+  - !258(端點標記與 AI 建議加入 NAS 每日備份,Gemini #1726)、!259(文件統一更新與封存)已合併。
+  - **正式區上架**:!260(develop → main),main pipeline 1606,deploy-prod、rbac-prod 16:31 成功,映像 9d838aa;需求方已在 GigaItApp 正式區發布路由;`netops-test` resource group 已設 `oldest_first`。
+  - **正式區驗收**(!261,Claude 瀏覽器只讀):5 項通過、0 失敗。數字與測試區一致(283 / 199 / 38 / 5 / 41、專區 10、沒有趨勢科技 10);稽核 4 分頁有資料、皆 < 0.4 秒;微軟已知問題 7/7 來源、5 個問題;所有 API 200。報告 `docs/archive/test-reports/2026-12-08-smartit-prod-acceptance.md`。
+- **下一步**:
+  1. 隔天確認 NAS 測試區、正式區的 `netops-kb-*-YYYYMMDD.tar.gz` 內有 `endpoints/`(有存過標記才會有)。
+  2. 一般帳號 403(需求方用非網管帳號驗)。
+  3. 後續待辦見 `docs/SMARTIT-PLAN.md` §11(compose 傳 `NETOPS_ENDPOINT_*`、O2 / O3 / O5 / O6、匯出狀態碼統一、授權 429 `retryAfter`、授權數未維護)。
+
+## 2026-12-08 SmartIT P1–P11 收工(測試區)
 
 - **已完成**(全部在測試區,develop):
   - SmartIT P1–P11:!248(P3–P6)、!249(P1)、!250(P7–P10)、!251(P2、P11);Gemini 開發、Claude 審查兩輪。

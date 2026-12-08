@@ -1,6 +1,7 @@
 # NetOps Pipeline(Runner:主機 2 WSL shell executor,tag windows-runner;與 Gateway 同一台主機;IMPL-PLAN B0)
-#   check            所有分支:netops-api、netops-web(frontend/)型別檢查、單元測試、建置;netops-pa(pa-collector/)ruff 與 pytest;
-#                    netops-ingest 整合測試(check:ingest-int:一次性 Redis + ClickHouse 容器,只在 backend/ 或 deploy/clickhouse/ 有變更時)
+#   check            netops-api、netops-web(frontend/)型別檢查、單元測試、建置;netops-pa(pa-collector/)ruff 與 pytest;
+#                    netops-ingest 整合測試(check:ingest-int:一次性 Redis + ClickHouse 容器)。develop / main / tag 一律跑,
+#                    其他分支依變更目錄(compare_to develop)決定,見下方「CI 加速」;不產生 MR pipeline(workflow)
 #   check:ad-agent   AD Agent(ad-agent/,Rust Windows 服務,AD-2):主機 2 的 Windows 本機 Runner(tag windows)跑 clippy、cargo test、安裝腳本測試、
 #                    release 建置;ad-agent/ 有變更時手動,不產出 artifact
 #   build:ad-agent   同上並輸出未簽章的發佈資料夾與 SHA256SUMS.txt;只在 tag netops-ad-v*(要設為 Protected tag)自動執行
@@ -18,6 +19,15 @@
 # 舊版 IIS 程式(根目錄 server/、src/)不在 Pipeline 內;上架前在 main 打標籤保留舊版(deploy/RUNBOOK-prod.md),舊版 IIS 上架期間照常運作。
 # 主機需有:${NETOPS_SECRETS_DIR} 機密與 ${NETOPS_ENV_FILE}(主機 2:deploy/host2-set-secrets.sh;主機 3:deploy/host3-set-secrets.sh 產生);
 #           Gateway 已部署(giganexus-gw_default 網路、giganexus-gw_gw_www volume、Nginx /netops/ location);npm Registry Token 同其他專案(${NPM_TOKEN_FILE})
+# 只跑分支 / tag pipeline,不跑 MR pipeline(MR !255 Gemini 審查 M1):check 用 rules + changes 後,開 MR 時同一個 commit 會再跑一條
+#   merge_request_event pipeline(ref 不同,Auto-cancel 不會互相取消),Runner 時間翻倍;MR 頁面仍顯示分支 pipeline。
+#   也避免日後 develop → main 的 MR 開著時 develop 的 push pipeline 被跳過(deploy-*-test 只認 CI_COMMIT_BRANCH)
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: always
+
 stages: [check, deploy-test, rbac-test, build-prod, deploy-prod, rbac-prod]
 
 variables:
@@ -32,9 +42,29 @@ variables:
 .runner: &runner
   tags: [windows-runner]
 
+# ---------- CI 加速(2026-12-08,需求方同意 1–3 項)----------
+#   1. check 依變更目錄決定:develop / main / tag 一律全跑(develop 會自動取消舊 pipeline,只比上一次推送會漏掉被取消那次的變更);
+#      其他分支用 compare_to: refs/heads/develop 和 develop 比,只改 docs/ 的分支不跑任何 check
+#   2. check 設 interruptible: true:同一分支有新 pipeline 時,舊的 check 會被取消(要在專案設定開「Auto-cancel redundant pipelines」);
+#      測試區部署 job 不中斷,並以 resource_group: netops-test 排隊,避免兩次部署同時進行。
+#      ※ Maintainer 必辦:合併後第一次 develop pipeline 建立 netops-test 後,把它設成 oldest_first(預設 unordered 可能讓
+#        新 pipeline 的 deploy-api-test 插在舊 pipeline 的 deploy-web-test / rbac-test 之前,測試區變成新 API + 舊 SPA + 舊 RBAC):
+#        curl --request PUT --header "PRIVATE-TOKEN: <Maintainer Token>" --data "process_mode=oldest_first" \
+#          "http://10.10.130.123/api/v4/projects/giganexus%2FNetOps/resource_groups/netops-test"
+#   3. check:ingest-int 只在整合測試涵蓋的程式(ingest、infra/clickhouse|redis|db|store、ad-receiver、ad、pa、pa-events、pa-heat、incident、shared、config.ts)變更時跑
+.always-on-main-branches: &always-on-main-branches
+  if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG
+
 check:backend:
   <<: *runner
   stage: check
+  interruptible: true
+  rules:
+    - *always-on-main-branches
+    - changes:
+        # server/lib:backend 單元測試比對舊版 server/lib/ 逐字一致(Gemini 審查 2c)
+        paths: [backend/**/*, server/lib/**/*, deploy/**/*, .gitlab-ci.yml, .gitattributes]
+        compare_to: refs/heads/develop
   script:
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
     - cd backend
@@ -47,6 +77,12 @@ check:backend:
 check:frontend:
   <<: *runner
   stage: check
+  interruptible: true
+  rules:
+    - *always-on-main-branches
+    - changes:
+        paths: [frontend/**/*, deploy/**/*, .gitlab-ci.yml, .gitattributes]
+        compare_to: refs/heads/develop
   script:
     - export GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")"
     - cd frontend
@@ -61,6 +97,12 @@ check:frontend:
 check:pa-collector:
   <<: *runner
   stage: check
+  interruptible: true
+  rules:
+    - *always-on-main-branches
+    - changes:
+        paths: [pa-collector/**/*, deploy/**/*, .gitlab-ci.yml, .gitattributes]
+        compare_to: refs/heads/develop
   script:
     # --pull:同 deploy-api-test(主機上的基底映像可能被其他專案覆寫)
     - docker build --pull --target test -t "netops-pa-test:$CI_COMMIT_SHORT_SHA" pa-collector
@@ -71,8 +113,39 @@ check:pa-collector:
 check:ingest-int:
   <<: *runner
   stage: check
+  interruptible: true
+  # 只看整合測試(backend/test/integration/*.int.test.ts)實際 import 的程式;develop / main / tag 一律跑
   rules:
-    - changes: [backend/**/*, deploy/clickhouse/**/*, deploy/host2-set-clickhouse-secrets.sh, .gitlab-ci.yml]
+    - *always-on-main-branches
+    - changes:
+        paths:
+          - backend/src/ingest/**/*
+          - backend/src/infra/clickhouse/**/*
+          - backend/src/infra/redis/**/*
+          - backend/src/infra/db/**/*
+          - backend/src/infra/store/**/*
+          - backend/src/ad-receiver/**/*
+          - backend/src/shared/**/*
+          - backend/src/errors.ts
+          - backend/src/modules/ad/**/*
+          - backend/src/modules/pa/**/*
+          - backend/src/modules/pa-heat/**/*
+          - backend/src/modules/incident/**/*
+          # Gemini 審查 M2:pa/ch-summary、ch-overview 引用 pa-events;infra/store 引用 config.ts
+          - backend/src/modules/pa-events/**/*
+          - backend/src/config.ts
+          - backend/test/integration/**/*
+          - backend/test/fixtures/**/*
+          - backend/package.json
+          - backend/package-lock.json
+          - backend/tsconfig.json
+          - backend/.npmrc
+          - backend/db/migrations/**/*
+          - .gitattributes
+          - deploy/clickhouse/**/*
+          - deploy/host2-set-clickhouse-secrets.sh
+          - .gitlab-ci.yml
+        compare_to: refs/heads/develop
   variables:
     CH_IMAGE: clickhouse/clickhouse-server:26.3.62.3
   script:
@@ -177,6 +250,7 @@ deploy-api-test:
   stage: deploy-test
   rules:
     - if: $CI_COMMIT_BRANCH == "develop"
+  resource_group: netops-test
   environment: { name: test-api }
   variables:
     # 測試區 FTP 的 TRAFFIC log 在 /my-data(根目錄沒有;D1 驗收 2026-11-05 §3.1,需求方決定寫進部署設定)。
@@ -290,6 +364,7 @@ deploy-web-test:
   stage: deploy-test
   rules:
     - if: $CI_COMMIT_BRANCH == "develop"
+  resource_group: netops-test
   # 同一個 compose project:等後端部署完才發佈,不與 deploy-api-test 同時執行;後端失敗時不發佈前端
   needs: [deploy-api-test]
   environment: { name: test, url: https://giganexus-test.gigasolar.com.tw/netops/ }
@@ -321,6 +396,7 @@ rbac-test:
   stage: rbac-test
   rules:
     - if: $CI_COMMIT_BRANCH == "develop"
+  resource_group: netops-test
   script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     # 與測試區 Gateway 相同的映像(Gateway deploy-test 記錄);GATEWAY_DIR 為 Gateway 共用目錄(含 deploy/)

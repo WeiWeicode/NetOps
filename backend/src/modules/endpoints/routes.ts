@@ -23,7 +23,7 @@ const LIST_QUERY = {
     product: { type: 'string', maxLength: 100 },
     version: { type: 'string', maxLength: 50 },
     zone: { type: 'string', enum: ['', 'it'] },
-    av: { type: 'string', enum: ['', 'none', 'nonstandard', 'ok'] },
+    av: { type: 'string', enum: ['', 'none', 'nonstandard', 'ok', 'no-standard'] },
     hw: { type: 'string', enum: ['', 'disk-low', 'memory-low', 'ssd-low'] },
     lifecycle: { type: 'string', enum: ['', 'long-uptime', 'replace-age'] },
     agentHealth: { type: 'string', enum: ['', 'outdated', 'no-policy'] },
@@ -235,7 +235,7 @@ const endpointRoutes: FastifyPluginAsync<{ svc: EndpointService; advice?: Endpoi
         summary: '查詢端點電腦清單',
         description:
           'SmartIT 在用電腦清單(pageSize 上限 100):每台含電腦名稱、IP、user(含 deptCode/姓名/部門)、inZone(網通/IT 專區)、OS、更新狀態、antivirus(防毒)、health(系統碟%/記憶體/SSD)、agent(含 outdated/noPolicy/policyApplySwitch)、盤點、硬體與標記。' +
-          '篩選:status、family、product、version(__none__ 表無版本)、zone(it)、av(none/nonstandard/ok)、hw(disk-low/memory-low/ssd-low)、agentHealth(outdated/no-policy)、agentVersion、q、mark、flag(failed/agent-stale/inventory-stale/esu/attention)、failed、sort。' +
+          '篩選:status、family、product、version(__none__ 表無版本)、zone(it)、av(none/nonstandard/ok/no-standard〔沒有公司標準防毒 = none + nonstandard〕)、hw(disk-low/memory-low/ssd-low)、agentHealth(outdated/no-policy)、agentVersion、q、mark、flag(failed/agent-stale/inventory-stale/esu/attention)、failed、sort。' +
           '回 { items, total, page, pageSize, generatedAt, lastError }。快取 15 分鐘;標記即時反映。',
         tags: TAG,
         'x-permission': 'netops.endpoint.read',

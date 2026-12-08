@@ -133,11 +133,28 @@ function matchNamePattern(computerName: string, rawPattern: string): boolean {
   return new RegExp(`^${escaped}$`, 'i').test(computerName);
 }
 
+/**
+ * P3 網通 / IT 專區預設部門代碼(需求方 2026-12-08:「S18開頭為資訊/IT部門」)。
+ * 結尾 `*` 為前綴比對;NETOPS_ENDPOINT_ZONE_DEPT_CODES 有設定時以設定為準(設 `-` = 關閉部門代碼比對)。
+ */
+export const DEFAULT_ZONE_DEPT_CODES: readonly string[] = ['S18*'];
+
+/** 部門代碼比對:完整比對,或結尾 `*` 的前綴比對(大小寫不敏感) */
+function matchDeptCode(deptCode: string, rule: string): boolean {
+  const r = rule.trim().toUpperCase();
+  if (!r) return false;
+  if (r.endsWith('*')) {
+    const prefix = r.slice(0, -1);
+    return prefix.length > 0 && deptCode.startsWith(prefix);
+  }
+  return deptCode === r;
+}
+
 /** P3: 判斷電腦是否屬於網通 / IT 專區(未設定一律回 false) */
 export function isInZone(deptCode: string | null | undefined, computerName: string | null | undefined, zone: EndpointZoneConfig): boolean {
   if (!isZoneConfigured(zone)) return false;
   const dc = String(deptCode ?? '').trim().toUpperCase();
-  if (dc && zone.deptCodes.some((c) => c.trim().toUpperCase() === dc)) return true;
+  if (dc && zone.deptCodes.some((c) => matchDeptCode(dc, c))) return true;
   const name = String(computerName ?? '').trim();
   if (name && zone.namePatterns.some((pat) => matchNamePattern(name, pat))) return true;
   return false;

@@ -229,8 +229,13 @@ export function createSmartItEndpointSource(cfg: SmartItDbConfig): SmartItEndpoi
       }));
 
       const from = slashDay(new Date(now.getTime() - logDays * 86_400_000));
-      // 並行查詢更新紀錄、防毒、系統碟、SSD 與 NaNa 人員(降低冷快取耗時;userid=SYSTEM 改用 last_userid,SCHEMA-ASSETS §7)
-      const effectiveUsers = computers.map((c) => (c.userId && c.userId.trim().toUpperCase() !== 'SYSTEM' ? c.userId : c.lastUserId));
+      // 並行查詢更新紀錄、防毒、系統碟、SSD 與 NaNa 人員(降低冷快取耗時;userid=SYSTEM 改用 last_userid,兩者皆空/SYSTEM 時不查 NaNa)
+      const effectiveUsers = computers.map((c) => {
+        const u = c.userId?.trim();
+        if (u && u.toUpperCase() !== 'SYSTEM') return u;
+        const lu = c.lastUserId?.trim();
+        return lu && lu.toUpperCase() !== 'SYSTEM' ? lu : null;
+      });
       const [hf, lg, avRaw, sdRaw, pdRaw, people] = await Promise.all([
         query<Record<string, unknown>>(db, (r) => r.query(LAST_HOTFIX_SQL)),
         query<Record<string, unknown>>(db, (r) => {

@@ -3,10 +3,31 @@
  *   - 表是 ReplacingMergeTree,查詢一律加 FINAL(即時與 FTP 補漏的同一事件只算一次)
  *   - 表名只用常數;條件一律 query_params(AGENT.md §7.2);時間參數 Unix 秒,回傳時間 UTC 毫秒
  *   - IP 去掉 IPv4-mapped 前綴(::ffff:),空 IP(::)回 ''
+ *   - description 只回配對要用的兩種登出說明(其他一律空字串):原文最長 1 KB、可由用戶端控制,不整段讀回(資安審查 M1)
  */
-import type { GpEvent } from '../../modules/vpn/core/pairing.js';
 import { queryRunner } from './heat.js';
 import { ClickHouseError, type ClickHouseConfig } from './index.js';
+
+/* 型別放在 infra(modules 依賴 infra,不反向;VP-2 審查) */
+/** ClickHouse pa_globalprotect 的一筆(只需要成功事件) */
+export interface GpEvent {
+  /** event_time(UTC 毫秒) */
+  time: number;
+  /** 正規化帳號 */
+  account: string;
+  accountRaw: string;
+  machine: string;
+  eventId: string;
+  stage: string;
+  status: string;
+  description: string;
+  /** 已去掉 ::ffff:;空值為 '' */
+  publicIp: string;
+  privateIp: string;
+  region: string;
+  clientVer: string;
+  os: string;
+}
 
 export const GP_READ_TABLE = 'netops.pa_globalprotect';
 /** 一次讀取的上限(一天的成功事件平常數百筆;超過視為異常,這一天失敗,不撐爆記憶體) */
@@ -29,7 +50,7 @@ export function createGpReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch = 
     async sessionEvents(fromMs, toMs, signal) {
       const res = await rows<Record<string, unknown>>(
         `SELECT toUnixTimestamp(event_time) AS t, user AS acc, user_raw AS acc_raw, machine AS mach, event_id AS eid, stage AS stg, status AS st,
-                description AS descr, ${ipText('public_ip')} AS pub, ${ipText('private_ip')} AS priv, region AS reg, client_ver AS cver, os AS cos
+                multiIf(lower(trimBoth(description)) = 'user session expired', 'user session expired', lower(trimBoth(description)) = 'remove previous login', 'remove previous login', '') AS descr, ${ipText('public_ip')} AS pub, ${ipText('private_ip')} AS priv, region AS reg, client_ver AS cver, os AS cos
            FROM ${GP_READ_TABLE} FINAL
           WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32}) AND status = 'success' AND user != ''
           ORDER BY event_time

@@ -1,7 +1,7 @@
 {
   "version": "2",
   "dialect": "mssql",
-  "id": "b8a62c23-204c-424d-a1c2-ddc95496797f",
+  "id": "817b99f0-b8e1-41d2-9809-f6b90166c360",
   "prevIds": [
     "62c7d048-3250-4f5e-b2a2-577fa8e325ce"
   ],
@@ -905,7 +905,7 @@
       "table": "vpn_session"
     },
     {
-      "type": "nvarchar(64)",
+      "type": "nvarchar(256)",
       "notNull": true,
       "generated": null,
       "identity": null,

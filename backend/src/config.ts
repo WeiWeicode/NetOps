@@ -158,7 +158,7 @@ export interface Config {
   /**
    * VPN 連線紀錄(VP-2;docs/VPN-REPORT-PLAN.md §4):
    *   gpTtlDays:pa_globalprotect 保留天數(只重算保留期內的日子;NETOPS_TTL_GP_DAYS,同 apply-schema.sh TTL_GP:正式區 365、其他 3)
-   *   keepDays:vpn_session 保留天數(NETOPS_VPN_SESSION_KEEP_DAYS,預設 1096 ≈ 3 年,需求方 2026-12-09 Q2)
+   *   keepDays:vpn_session 保留天數(NETOPS_VPN_SESSION_KEEP_DAYS,預設與下限 1096 ≈ 3 年,需求方 2026-12-09 Q2;gpTtlDays 必須小於它)
    */
   vpn: { gpTtlDays: number; keepDays: number };
   /**
@@ -438,6 +438,17 @@ export function loadSmartIt(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: stri
   };
 }
 
+/**
+ * VPN 連線紀錄(VP-2):keepDays 至少 1096(3 年,Q2;設錯會在當天刪掉人資紀錄,資安審查 M2),
+ * 且 ClickHouse 保留天數要小於 keepDays(否則已刪的日子會從 ClickHouse 重算寫回)
+ */
+function loadVpn(env: NodeJS.ProcessEnv, gwEnv: string): Config['vpn'] {
+  const gpTtlDays = int(env, 'NETOPS_TTL_GP_DAYS', gwEnv === 'prod' ? 365 : 3, 1, 3650);
+  const keepDays = int(env, 'NETOPS_VPN_SESSION_KEEP_DAYS', 1096, 1096, 3650);
+  if (gpTtlDays >= keepDays) throw new Error(`NETOPS_TTL_GP_DAYS(${gpTtlDays})必須小於 NETOPS_VPN_SESSION_KEEP_DAYS(${keepDays})`);
+  return { gpTtlDays, keepDays };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): Config {
   const gateway = loadGatewayEnv(env, cwd);
   // 服務代碼同時是內部 Token 的 aud;設錯會讓所有請求 401,啟動時就擋下
@@ -478,7 +489,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
     paTtlDays: loadPaTtlDays(env, gateway.gwEnv),
     clickhouseCold: loadClickHouseCold(env, gateway.gwEnv),
     ad: loadAd(env, gateway.gwEnv, Boolean(clickhouse)),
-    vpn: { gpTtlDays: int(env, 'NETOPS_TTL_GP_DAYS', gateway.gwEnv === 'prod' ? 365 : 3, 1, 3650), keepDays: int(env, 'NETOPS_VPN_SESSION_KEEP_DAYS', 1096, 366, 3650) },
+    vpn: loadVpn(env, gateway.gwEnv),
     smartit: loadSmartIt(env, gateway.gwEnv, startupWarnings),
     db: loadNetOpsDb(env, gateway.gwEnv, startupWarnings),
     endpoints: loadEndpointsConfig(env, startupWarnings),

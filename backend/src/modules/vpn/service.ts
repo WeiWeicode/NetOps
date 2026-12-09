@@ -3,9 +3,10 @@
  *   - 每小時整點檢查一次(catchUp);台灣時間 03:00 起才算前一天(RP 每日統計 03:30 之前,rollupDay 才讀得到前一天的連線紀錄)
  *   - 一天 D 的連線 = 登入時間在 D 的連線。讀 ClickHouse [D 00:00, min(D+1 00:00 + 24 小時, 現在)) 的成功事件配對(pairing.ts),
  *     同一交易刪除 D 的舊紀錄再寫入(冪等:重算同一天結果相同)
- *   - 還有 open(未滿 24 小時的未結束連線),或離 D 結束還不到 FINAL_AFTER_MS(等 FTP 補漏補上漏收的事件)→ partial,之後每小時重算;
+ *   - 還有 open(未滿 24 小時的未結束連線),或離 D 結束還不到 FINAL_AFTER_MS(32 小時,等 FTP 補漏補上漏收的事件)→ partial,之後每小時重算;
+ *     第一天上線時 ClickHouse 最早資料在 D 中間,D 以不完整資料定稿(上線前的歷史本來就不保存,Q10)
  *     否則 final,不再重算(除非配對規則版本 PAIR_VERSION 變了)
- *   - 失敗 → failed,下一小時重試;中斷(服務重啟)時那一天不是 final,下一次自動續跑 = 可中斷續跑的回補
+ *   - 失敗 → failed,3 小時後重試(新的日子先算);中斷(服務重啟)時那一天不是 final,下一次自動續跑 = 可中斷續跑的回補
  *   - 只處理 ClickHouse 保留期限內的日子(TTL 刪掉一部分的日子重算會少算);早於表內最早資料的日子不處理
  *   - 每天刪除超過保留年限(keepDays,預設 1096 天 ≈ 3 年,Q2)的連線紀錄
  */
@@ -15,8 +16,13 @@ import { MAX_OPEN_MS, PAIR_VERSION, pairSessions, taipeiDay, taipeiDayStart, typ
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
-/** D 結束後多久才定稿:24 小時(unknown 的判斷)+ 2 小時(FTP 前一天的檔約 06:00 匯出、每小時補漏;D+1 的 FTP 補到 D+1 07:00 左右) */
-export const FINAL_AFTER_MS = 26 * HOUR_MS;
+/**
+ * D 結束後多久才定稿:D 的連線要讀到 D+1 24:00 的事件;D+1 的 FTP 檔在 D+2 約 06:00 匯出、每小時補漏(約 07:00 寫進 ClickHouse),
+ * 所以等到 D+2 08:00(D 結束後 32 小時)才定稿,漏收的登出補進來後還會重算(VP-2 審查)
+ */
+export const FINAL_AFTER_MS = 32 * HOUR_MS;
+/** failed 的日子多久重試一次(一直失敗的日子不每小時重讀;資安審查 M1) */
+export const FAILED_RETRY_MS = 3 * HOUR_MS;
 /** 每天幾點(台灣時間)開始算前一天 */
 export const DAILY_HOUR = 3;
 /** 一次檢查最多處理幾天(第一次上線或停機很久後,分多個小時補完) */
@@ -33,6 +39,8 @@ export interface VpnSessionService {
   catchUp(signal?: AbortSignal): Promise<{ day: string; status: string }[]>;
   /** 刪除超過保留年限的紀錄;回傳刪除筆數 */
   purge(): Promise<number>;
+  /** 排程的一次檢查(同一小時只做一次;測試直接呼叫) */
+  runOnce(): Promise<void>;
   start(): void;
   stop(): void;
 }
@@ -88,6 +96,8 @@ export function createVpnSessionService(deps: {
       await deps.store.replaceDay(day, sessions, status, PAIR_VERSION, new Date(t));
       return { day, status, sessions: sessions.length, open };
     } catch (e) {
+      // 服務停止造成的中斷:不記 failed(下次啟動這一天仍不是 final,會續跑),不寫資料庫(連線可能已關)
+      if (signal?.aborted) throw e;
       const error = vpnErrText(e);
       await deps.store.recordDay(day, 'failed', PAIR_VERSION, error, new Date(now())).catch(() => undefined);
       deps.log?.warn({ day, error }, 'VPN 連線紀錄日結失敗,下一小時重試');
@@ -105,7 +115,8 @@ export function createVpnSessionService(deps: {
     if (firstStart < t - deps.ttlDays * DAY_MS + TTL_MARGIN_MS) firstStart += DAY_MS;
     const earliest = await deps.reader.earliest(signal);
     if (earliest === null) return [];
-    firstStart = Math.max(firstStart, taipeiDayStart(taipeiDay(earliest)));
+    // 不早於表內最早資料,也不早於保留年限(已刪的日子不重算寫回;資安審查 M2)
+    firstStart = Math.max(firstStart, taipeiDayStart(taipeiDay(earliest)), taipeiDayStart(today) - deps.keepDays * DAY_MS);
     const firstDay = taipeiDay(firstStart);
     if (firstDay > lastDay) return [];
     const done = new Map((await deps.store.readDays(firstDay, lastDay)).map((r) => [r.day, r]));
@@ -114,8 +125,11 @@ export function createVpnSessionService(deps: {
       const d = taipeiDay(s);
       const r = done.get(d);
       if (r && (r.status === 'final' || r.status === 'nodata') && r.pairVersion >= PAIR_VERSION) continue;
+      if (r && r.status === 'failed' && t - Date.parse(r.computedAt) < FAILED_RETRY_MS) continue;
       todo.push(d);
     }
+    // 新的日子先算:一直失敗的舊日子或第一次回補很多天時,昨天的紀錄不會被擋住(VP-2 審查)
+    todo.reverse();
     const out: { day: string; status: string }[] = [];
     for (const d of todo.slice(0, DAYS_PER_RUN)) {
       if (signal?.aborted) break;
@@ -142,15 +156,22 @@ export function createVpnSessionService(deps: {
     lastHour = hourKey;
     running = true;
     try {
-      await catchUp(stopCtl.signal);
-      const today = taipeiDay(t);
-      if (lastPurgeDay !== today) {
-        await purge();
-        lastPurgeDay = today;
+      try {
+        await catchUp(stopCtl.signal);
+      } catch (e) {
+        // ClickHouse / 資料庫暫時無法使用:下一小時再試
+        if (!stopCtl.signal.aborted) deps.log?.warn({ error: vpnErrText(e) }, 'VPN 連線紀錄日結檢查失敗,下一小時重試');
       }
-    } catch (e) {
-      // ClickHouse / 資料庫暫時無法使用:下一小時再試
-      deps.log?.warn({ error: vpnErrText(e) }, 'VPN 連線紀錄日結檢查失敗,下一小時重試');
+      // 保留年限刪除和 ClickHouse 無關:ClickHouse 長期無法使用時也照刪(資安審查 M3)
+      const today = taipeiDay(t);
+      if (lastPurgeDay !== today && !stopCtl.signal.aborted) {
+        try {
+          await purge();
+          lastPurgeDay = today;
+        } catch (e) {
+          deps.log?.warn({ error: vpnErrText(e) }, 'VPN 連線紀錄保留年限刪除失敗,下一小時重試');
+        }
+      }
     } finally {
       running = false;
     }
@@ -160,6 +181,7 @@ export function createVpnSessionService(deps: {
     runDay,
     catchUp,
     purge,
+    runOnce: tick,
     start() {
       if (deps.scheduleEnabled === false || timer) return;
       timer = setInterval(() => void tick(), 60_000);

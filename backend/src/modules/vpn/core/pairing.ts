@@ -14,50 +14,16 @@
  *      其餘欄位再排序,結果與輸入順序無關(重算同一天結果相同)。
  *   7. 跨日:連線紀錄保留完整起迄;每日統計用 splitByDay 依實際在線時間切到各天(台灣日期)。
  */
+import type { GpEvent } from '../../../infra/clickhouse/gp-reader.js';
+import type { EndReason, VpnSession } from '../../../infra/db/vpn-sessions.js';
 
 /** 配對規則版本:規則改了要加 1,已定稿的日子會重算(保留期限內) */
 export const PAIR_VERSION = 1;
 /** 登入後多久沒有登出算 unknown(企劃 §3 第 3 點) */
 export const MAX_OPEN_MS = 24 * 3_600_000;
 
-export type EndReason = 'logout' | 'expired' | 'relogin' | 'unknown' | 'open';
-
-/** ClickHouse pa_globalprotect 的一筆(只需要成功事件) */
-export interface GpEvent {
-  /** event_time(UTC 毫秒) */
-  time: number;
-  /** 正規化帳號 */
-  account: string;
-  accountRaw: string;
-  machine: string;
-  eventId: string;
-  stage: string;
-  status: string;
-  description: string;
-  /** 已去掉 ::ffff:;空值為 '' */
-  publicIp: string;
-  privateIp: string;
-  region: string;
-  clientVer: string;
-  os: string;
-}
-
-export interface VpnSession {
-  account: string;
-  accountRaw: string;
-  machine: string;
-  loginAt: number;
-  /** unknown、open 為 null */
-  logoutAt: number | null;
-  /** 秒;unknown、open 為 null */
-  durationSec: number | null;
-  endReason: EndReason;
-  publicIp: string;
-  privateIp: string;
-  region: string;
-  clientVer: string;
-  os: string;
-}
+export type { GpEvent } from '../../../infra/clickhouse/gp-reader.js';
+export type { EndReason, VpnSession } from '../../../infra/db/vpn-sessions.js';
 
 const isLogin = (e: GpEvent) => e.status === 'success' && e.stage === 'login' && e.eventId === 'gateway-register';
 const isLogout = (e: GpEvent) => e.status === 'success' && e.stage === 'logout' && e.eventId === 'gateway-logout';

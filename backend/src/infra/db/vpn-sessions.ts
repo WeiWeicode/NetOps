@@ -4,7 +4,26 @@
  */
 import sql from 'mssql';
 import type { NetOpsDbClient } from './client.js';
-import type { VpnSession } from '../../modules/vpn/core/pairing.js';
+
+/* 連線紀錄的型別放在 infra(配對在 modules/vpn/core/pairing.ts;modules 依賴 infra,不反向) */
+export type EndReason = 'logout' | 'expired' | 'relogin' | 'unknown' | 'open';
+
+export interface VpnSession {
+  account: string;
+  accountRaw: string;
+  machine: string;
+  loginAt: number;
+  /** unknown、open 為 null */
+  logoutAt: number | null;
+  /** 秒;unknown、open 為 null */
+  durationSec: number | null;
+  endReason: EndReason;
+  publicIp: string;
+  privateIp: string;
+  region: string;
+  clientVer: string;
+  os: string;
+}
 
 export type VpnDayStatus = 'final' | 'partial' | 'failed' | 'nodata';
 
@@ -86,7 +105,7 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionStore
         for (const s of sessions) {
           const ins = new sql.Request(tx);
           ins.input('day', sql.Date, day);
-          ins.input('account', sql.NVarChar(64), cut(s.account, 64));
+          ins.input('account', sql.NVarChar(256), cut(s.account, 256));
           ins.input('accountRaw', sql.NVarChar(256), cut(s.accountRaw, 256));
           ins.input('machine', sql.NVarChar(256), cut(s.machine, 256));
           ins.input('loginAt', sql.DateTime2(3), new Date(s.loginAt));

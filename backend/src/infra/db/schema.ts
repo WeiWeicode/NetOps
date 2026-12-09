@@ -229,7 +229,7 @@ export const vpnSession = netopsSchema.table(
     /** 登入日(台灣日期):每日日結以這一欄整批取代 */
     loginDay: date('login_day', { mode: 'string' }).notNull(),
     /** 正規化帳號(去網域前綴與 @ 後網域、去空白、大寫),例 S000001;欄名不用 user(T-SQL 保留字) */
-    account: nvarchar('account', { length: 64 }).notNull(),
+    account: nvarchar('account', { length: 256 }).notNull(),
     accountRaw: nvarchar('account_raw', { length: 256 }).notNull(),
     machine: nvarchar('machine', { length: 256 }).notNull(),
     loginAt: ts('login_at').notNull(),

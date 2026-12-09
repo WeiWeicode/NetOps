@@ -26,8 +26,11 @@ const TAIPEI_OFFSET_MS = 8 * 3_600_000;
 const FUTURE_SLACK_MS = 5 * 60_000;
 /** 一個檔最多幾列(平常每天 1–2 萬列;超過視為異常檔,這個檔失敗,不撐爆記憶體) */
 export const GP_ROWS_MAX = 200_000;
-/** 一個檔待寫的資料最多幾 bytes(列數上限之外再限大小:單列欄位截斷後最大約 5 KB;資安審查 M2) */
-export const GP_BYTES_MAX = 200 * 1024 * 1024;
+/**
+ * 一個檔待寫的資料最多幾 bytes(列數上限之外再限大小:單列欄位截斷後最大約 5 KB;資安審查 M2)。
+ * netops-ingest 容器 512m、沒有 swap,還要容納 gpKeys 的鍵集合與 PA / AD / GP 三個 Writer 的批次:平常一天 5–12 MB,上限 64 MB(Gemini 審查 !265 #1)
+ */
+export const GP_BYTES_MAX = 64 * 1024 * 1024;
 /** 一個檔內範圍內的列,最早到最晚最多差多久(PA 匯出檔只含一天;超過視為異常檔,也避免 gpKeys 一次讀回整個保留期的鍵) */
 export const GP_SPAN_MAX_MS = 2 * DAY_MS;
 /** 一輪最多處理幾個檔(FTP 只留 10 天,正常一天一個) */
@@ -86,8 +89,12 @@ export async function backfillGpFile(
   entry: FtpEntry,
   range: { from: number; to: number },
   deps: Pick<GpBackfillDeps, 'ch' | 'ftp' | 'signal'>,
+  /** 測試用:覆寫列數與大小上限(預設 GP_ROWS_MAX、GP_BYTES_MAX) */
+  limits: { rows?: number; bytes?: number } = {},
 ): Promise<Omit<GpFileResult, 'size' | 'modified' | 'state' | 'at' | 'error'>> {
   const { ch, ftp, signal } = deps;
+  const rowsMax = limits.rows ?? GP_ROWS_MAX;
+  const bytesMax = limits.bytes ?? GP_BYTES_MAX;
   const c = { read: 0, inserted: 0, skipped: 0, outOfRange: 0, badTime: 0 };
   const aborted = () => fail('NETOPS_BACKFILL_ABORTED', 'netops-ingest 停止,補漏中斷;下一輪重做(只補缺的列)');
   // 先序列化成 JSON 再存成 Buffer(放在 V8 heap 外),同 backfill.ts
@@ -114,7 +121,7 @@ export async function backfillGpFile(
           c.outOfRange++;
           return;
         }
-        if (pending.length >= GP_ROWS_MAX) throw fail('NETOPS_BACKFILL_TOO_MANY', `一個 FTP 檔超過 ${GP_ROWS_MAX} 列,視為異常檔`);
+        if (pending.length >= rowsMax) throw fail('NETOPS_BACKFILL_TOO_MANY', `一個 FTP 檔超過 ${rowsMax} 列,視為異常檔`);
         const row = toGpRecordRow(r, null, 'ftp', { badTime: false });
         if (!row) {
           c.badTime++;
@@ -125,7 +132,7 @@ export async function backfillGpFile(
         if (maxMs - minMs > GP_SPAN_MAX_MS) throw fail('NETOPS_BACKFILL_SPAN', 'FTP 檔內的時間跨度超過 2 天,視為異常檔');
         const buf = Buffer.from(JSON.stringify(row));
         pendingBytes += buf.length;
-        if (pendingBytes > GP_BYTES_MAX) throw fail('NETOPS_BACKFILL_TOO_LARGE', 'FTP 檔待補的資料超過上限,視為異常檔');
+        if (pendingBytes > bytesMax) throw fail('NETOPS_BACKFILL_TOO_LARGE', 'FTP 檔待補的資料超過上限,視為異常檔');
         pending.push(buf);
       },
       // 全部欄位當字串(repeat 由 gp-rows.ts 轉數字)
@@ -165,7 +172,7 @@ export async function backfillGpFile(
 }
 
 /** 一輪:列目錄 → 逐檔補漏;回傳這一輪的統計 */
-export async function runGpBackfill(deps: GpBackfillDeps): Promise<{ files: number; inserted: number; failed: number }> {
+export async function runGpBackfill(deps: GpBackfillDeps): Promise<{ files: number; inserted: number; failed: number; lastFileError: string | null }> {
   const { ftp, state, log, signal, rules } = deps;
   const now = (deps.now ?? Date.now)();
   // Q10:第一次執行的那天 00:00 起算;之後固定
@@ -181,7 +188,7 @@ export async function runGpBackfill(deps: GpBackfillDeps): Promise<{ files: numb
   const entries = (await ftp.withSession((s) => s.list(rules.dir), { signal })).filter((e) => !e.dir && GP_FILE_RE.test(e.name));
   await state.prune(new Set(entries.map((e) => e.path)));
   const done = await state.results();
-  const out = { files: 0, inserted: 0, failed: 0 };
+  const out = { files: 0, inserted: 0, failed: 0, lastFileError: null as string | null };
   for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (signal.aborted) break;
     const modified = modifiedText(e);
@@ -203,6 +210,7 @@ export async function runGpBackfill(deps: GpBackfillDeps): Promise<{ files: numb
     } catch (err) {
       out.failed++;
       const error = gpErrText(err);
+      out.lastFileError = error;
       await state.save(e.path, { ...base, state: 'failed', read: 0, inserted: 0, skipped: 0, outOfRange: 0, badTime: 0, error }).catch(() => undefined);
       log('warn', 'GlobalProtect FTP 補漏失敗(下一輪重做)', { file: e.name, error });
     }
@@ -227,7 +235,8 @@ export async function gpBackfillLoop(deps: GpBackfillDeps & { status: GpBackfill
   while (!deps.signal.aborted) {
     try {
       const r = await runGpBackfill(deps);
-      Object.assign(deps.status, { lastRunAt: new Date().toISOString(), lastFiles: r.files, lastInserted: r.inserted, lastFailed: r.failed, lastError: null });
+      // 有單檔失敗時 lastError 留最後一個檔的失敗分類(心跳 gpBackfillError 不會因整輪沒拋錯而清空;Gemini 審查 !265 #4)
+      Object.assign(deps.status, { lastRunAt: new Date().toISOString(), lastFiles: r.files, lastInserted: r.inserted, lastFailed: r.failed, lastError: r.failed > 0 ? r.lastFileError : null });
     } catch (e) {
       deps.status.lastRunAt = new Date().toISOString();
       deps.status.lastError = gpErrText(e);

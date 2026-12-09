@@ -10,7 +10,7 @@ import { gpKey, TABLES } from '../../src/infra/clickhouse/index.js';
 import { createGpBackfillState, GP_BACKFILL_KEYS, type GpBackfillClient } from '../../src/infra/redis/gp-backfill.js';
 import { GP_TYPES, INGEST_KEYS, INGEST_TYPES } from '../../src/infra/redis/ingest.js';
 import { loadIngestConfig } from '../../src/ingest/config.js';
-import { backfillGpFile, GpBackfillStatus, gpErrText, runGpBackfill, taipeiDayStartMs, type GpBackfillDeps } from '../../src/ingest/gp-backfill.js';
+import { backfillGpFile, GP_BYTES_MAX, gpBackfillLoop, GpBackfillStatus, gpErrText, runGpBackfill, taipeiDayStartMs, type GpBackfillDeps } from '../../src/ingest/gp-backfill.js';
 import { gpRowKey, normalizeGpUser, toGpRecordRow, toGpRow } from '../../src/ingest/gp-rows.js';
 import { gpHeartbeatFields } from '../../src/ingest/main.js';
 import { toRow } from '../../src/ingest/rows.js';
@@ -263,7 +263,7 @@ describe('VP-1 FTP 補漏:只補缺的列', () => {
     ch.tables.gp.push(toGpRow(JSON.stringify(LOGIN), RECV, { badTime: false })!);
     ftp.put(FILE_1208, csv([{ ...LOGIN, user: 'CORP\\S000001' }, FAIL, FAIL, LOGOUT]), new Date(Date.UTC(2026, 11, 8, 22, 0)));
     const r = await runGpBackfill(deps);
-    assert.deepEqual(r, { files: 1, inserted: 2, failed: 0 });
+    assert.deepEqual(r, { files: 1, inserted: 2, failed: 0, lastFileError: null });
     assert.deepEqual(ch.tables.gp.map((x) => [x.event_id, x.source]), [['gateway-register', 'http'], ['portal-auth', 'ftp'], ['gateway-logout', 'ftp']]);
     const saved = JSON.parse(client.h.get(FILE_1208)!);
     assert.equal(saved.state, 'done');
@@ -281,10 +281,10 @@ describe('VP-1 FTP 補漏:只補缺的列', () => {
     ftp.put(FILE_1208, csv([LOGIN, LOGOUT]), new Date(Date.UTC(2026, 11, 8, 22, 0)));
     await runGpBackfill(deps);
     const opened = ftp.opened;
-    assert.deepEqual(await runGpBackfill(deps), { files: 0, inserted: 0, failed: 0 });
+    assert.deepEqual(await runGpBackfill(deps), { files: 0, inserted: 0, failed: 0, lastFileError: null });
     assert.equal(ftp.opened, opened);
     ftp.put(FILE_1208, csv([LOGIN, LOGOUT, FAIL]), new Date(Date.UTC(2026, 11, 8, 23, 0)));
-    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 1, failed: 0 });
+    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 1, failed: 0, lastFileError: null });
     assert.equal(ch.tables.gp.length, 3);
   });
 
@@ -360,13 +360,13 @@ describe('VP-1 FTP 補漏:失敗要明確(AGENT §5)', () => {
     const { ftp, ch, deps, client, logs } = setupBackfill({ since: Date.UTC(2026, 11, 7, 16) });
     ftp.put(FILE_1208, csv([LOGIN]), new Date(Date.UTC(2026, 11, 8, 22)));
     ch.failWith = new ClickHouseError('Code: 241. Memory limit (for query) exceeded: S000001', 241, 500);
-    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 0, failed: 1 });
+    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 0, failed: 1, lastFileError: 'ClickHouse 錯誤(code 241)' });
     const saved = JSON.parse(client.h.get(FILE_1208)!);
     assert.equal(saved.state, 'failed');
     assert.equal(saved.error, 'ClickHouse 錯誤(code 241)');
     assert.ok(!JSON.stringify(logs).includes('S000001'));
     ch.failWith = null;
-    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 1, failed: 0 });
+    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 1, failed: 0, lastFileError: null });
   });
 
   it('FTP 讀到一半斷線:標 failed,不寫入半個檔', async () => {
@@ -437,6 +437,69 @@ describe('VP-1 審查修正(資安 M2、M3、L1、L4;程式碼審查 5)', () => 
   it('gpErrText:只有 ClickHouseError 才標 ClickHouse;FTP 的數字 code 不誤標', () => {
     assert.equal(gpErrText(Object.assign(new Error('550 /globalprotect/x'), { code: 550, name: 'FTPError' })), '補漏失敗(FTPError)');
     assert.equal(gpErrText(new ClickHouseError('x', 241, 500)), 'ClickHouse 錯誤(code 241)');
+  });
+});
+
+describe('VP-1 Gemini 審查修正(!265)', () => {
+  it('#1 GP_BYTES_MAX 是 64 MB(netops-ingest 容器 512m 無 swap)', () => {
+    assert.equal(GP_BYTES_MAX, 64 * 1024 * 1024);
+  });
+
+  it('#1 單檔待寫資料超過大小上限:拋 NETOPS_BACKFILL_TOO_LARGE,不寫入', async () => {
+    const { ftp, ch, deps } = setupBackfill();
+    ftp.put(FILE_1208, csv([LOGIN, LOGOUT, FAIL]), new Date(Date.UTC(2026, 11, 8, 22)));
+    const entry = (await ftp.listDir(DIR))[0]!;
+    await assert.rejects(backfillGpFile(entry, { from: 0, to: NOW + DAY }, deps, { bytes: 600 }), (e: { code?: string }) => e.code === 'NETOPS_BACKFILL_TOO_LARGE');
+    assert.equal(ch.tables.gp.length, 0);
+  });
+});
+
+describe('VP-1 Gemini 審查修正(!265)#3 邊界測試', () => {
+  it('normalizeGpUser:只有網域前綴、只有 @ 網域都是空帳號;同時有 \ 與 @ 取中間', () => {
+    assert.equal(normalizeGpUser('corp\\'), '');
+    assert.equal(normalizeGpUser('@corp.example.com'), '');
+    assert.equal(normalizeGpUser('corp\\s000001@corp.example.com'), 'S000001');
+  });
+
+  it('FTP 列目錄失敗:這一輪拋錯、不清除既有的檔案紀錄;補漏迴圈把錯誤分類記在 lastError', async () => {
+    const { ftp, deps, client } = setupBackfill({ since: Date.UTC(2026, 11, 7, 16) });
+    client.h.set(FILE_1208, JSON.stringify({ state: 'done', size: 1, modified: 'x' }));
+    ftp.withSession = async () => {
+      throw Object.assign(new Error('530 Login incorrect /globalprotect'), { code: 'NETOPS_FTP_UNAVAILABLE' });
+    };
+    await assert.rejects(runGpBackfill(deps), /530/);
+    assert.ok(client.h.has(FILE_1208), '不 prune');
+    const ctl = new AbortController();
+    const status = new GpBackfillStatus();
+    await gpBackfillLoop({ ...deps, signal: ctl.signal, status, firstDelayMs: 0, intervalMs: 60_000, log: (level) => void (level === 'warn' && ctl.abort()) });
+    assert.equal(status.lastError, 'FTP 讀取失敗');
+    assert.ok(client.h.has(FILE_1208));
+  });
+
+  it('單檔超過列數上限:這個檔標 failed(NETOPS_BACKFILL_TOO_MANY),不寫入', async () => {
+    const { ftp, ch, deps } = setupBackfill();
+    ftp.put(FILE_1208, csv([LOGIN, LOGOUT, FAIL]), new Date(Date.UTC(2026, 11, 8, 22)));
+    const entry = (await ftp.listDir(DIR))[0]!;
+    await assert.rejects(backfillGpFile(entry, { from: 0, to: NOW + DAY }, deps, { rows: 2 }), (e: { code?: string }) => e.code === 'NETOPS_BACKFILL_TOO_MANY');
+    assert.equal(ch.tables.gp.length, 0);
+  });
+});
+
+describe('VP-1 Gemini 審查修正(!265)#4 單檔失敗留在 lastError', () => {
+  it('整輪沒拋錯但有檔案失敗:lastError = 最後一個檔的失敗分類;之後全部成功才清空', async () => {
+    const { ftp, deps } = setupBackfill({ since: Date.UTC(2026, 11, 7, 16) });
+    ftp.put(FILE_1208, 'a,b,c\n1,2,3\n', new Date(Date.UTC(2026, 11, 8, 22)));
+    const status = new GpBackfillStatus();
+    let ctl = new AbortController();
+    const once = () => gpBackfillLoop({ ...deps, signal: ctl.signal, status, firstDelayMs: 0, intervalMs: 60_000, log: () => ctl.abort() });
+    await once();
+    assert.equal(status.lastFailed, 1);
+    assert.equal(status.lastError, '補漏失敗(Error)'); // 格式錯誤的 CSV:錯誤只留分類
+    ftp.put(FILE_1208, csv([LOGIN]), new Date(Date.UTC(2026, 11, 8, 23)));
+    ctl = new AbortController();
+    await once();
+    assert.equal(status.lastFailed, 0);
+    assert.equal(status.lastError, null);
   });
 });
 

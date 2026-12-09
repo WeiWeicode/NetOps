@@ -92,7 +92,7 @@
     - 已涵蓋：http + ftp 去重（單元 + 真 ClickHouse 整合）、帳號正規化主要寫法、TTL 外與 `since` 前不補、FTP 讀檔斷線與 ClickHouse 失敗、表不存在（code 60）重試與恢復、INSERT 後 XACK 前重啟去重、`gpKeys` 與 `gpRowKey` 一致性。
     - 建議補充的 3 項邊界測試見問題清單 #3。
 
-13. **`docs/test-reports/2026-12-09-vpn-vp0.md` 審查** — **通過**
+13. **`docs/archive/test-reports/2026-12-09-vpn-vp0.md` 審查** — **通過**
     - **遮罩**：全文無完整工號（皆為 `S1120**` 等）與完整來源 IP（僅寫網段 `172.16.3.0/24`）。
     - **資料支持度**：登出原因在 `description`（33 筆分布）、`time` 精度到秒（13,740 筆 + 28/28 跨來源比對）、即時與 FTP 差 0.1% 僅在失敗/prelogin（15 小時對照表，登入/登出 14/14 零差異；註：對照表精簡列出主要類型差額 1+2+4=7 筆，總差額 9 筆，其餘 2 筆為其他未展開類型，不影響結論）皆有明確數據支持。
     - **企劃 §3 修正建議**：補 UPN 正規化、同秒 `remove previous login` 先登出後登入、新增 `endReason = expired` 區分 `unknown`、失敗圖表改依 `eventId` 分色，均直接對應實測發現且合理。

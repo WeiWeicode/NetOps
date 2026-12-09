@@ -3,7 +3,7 @@
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
 ## 2026-12-09 VPN 測試區驗收後端資料與 Excel 匯出修正(MR !274 驗收報告 §4)
-- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/test-reports/2026-12-09-vpn-test-acceptance.md` §4-3、§4-4、§4-6)
+- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/archive/test-reports/2026-12-09-vpn-test-acceptance.md` §4-3、§4-4、§4-6)
 - 內容:
   - **§4-6 G4 同時在線缺漏與收集前不補 0**:`analytics.ts` 的 `buildDayStatuses` 新增可選參數 `todayHasData`（預設 `true`）、`compute15MinConcurrency` 新增可選參數 `minValidMs`；`query-service.ts` 在 ClickHouse 尚無任何 GlobalProtect 紀錄時將今日標記為 `nodata` 不入 `validDays`，且若系統最早資料落在今日且過去無有效日結，則今日資料起點以前的 15 分鐘桶維持 `null` 不補 0，避免缺漏邊界畫出 0 短線。
   - **§4-3 Excel 摘要說明欄截斷**:`core/excel.ts` 將工作表 ① 摘要欄寬調整為 `[34, 64, 22, 22]`，並於第 4、5 列（統計規則、在線連線提醒）與失敗/完整度提醒列啟用 `wrapText: true`。

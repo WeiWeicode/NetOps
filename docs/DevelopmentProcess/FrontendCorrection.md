@@ -9,7 +9,7 @@
 - 驗證:`npx vitest run test/vpn`(23 通過)、`npm run typecheck` 通過
 
 ## 2026-12-09 VPN 測試區驗收畫面與列印修正(MR !274 驗收報告 §4)
-- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/test-reports/2026-12-09-vpn-test-acceptance.md` §4-1~§4-4、§4-6)
+- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/archive/test-reports/2026-12-09-vpn-test-acceptance.md` §4-1~§4-4、§4-6)
 - 內容:
   - **§4-1 資料不完整提醒與 G10 錯誤無說明文字**:`Vpn.vue`（`vpn-incomplete-alert`）與 `VpnOverviewTab.vue`（`vpn-g10-error`）原誤傳 `GAlert` 不存在的 `:description` prop，改用預設 slot `<GAlert ...>{{ ... }}</GAlert>`（不改共用元件 `GAlert.vue`；全專案掃描其他模組無此問題）。
   - **§4-2 PDF 列印縮為 A4 橫式 1~2 頁**:`Vpn.vue` 與 `VpnOverviewTab.vue` 於 `@media print` 改為 block 流（含 `.tabbed:has(.vpn-page)` 隱藏外框重複頁首與取消 flex column），緊縮卡片內距與圖表高度（`185px` / 甜甜圈 `160px`，沿用 `ui/print.ts` 列印前 `resize`），G10 表格改逐列避免切斷；Chrome 列印預覽實測 7 天含 G10 Top 10 資料為 **2 頁**。

@@ -5,7 +5,7 @@
 - **審查者**：Gemini
 - **審查日期**：2026-12-09
 - **審查方式**：唯讀檢視（`git diff origin/feature/vpn-vp1-gp-store...origin/feature/vpn-vp2-sessions`、`git show`、GitLab Pipeline API 唯讀查詢；未切換本機分支、未修改 !267 分支、未連資料庫或套用 migration）
-- **依據**：`docs/VPN-REPORT-PLAN.md`（§3、§4 選項 A ②、§8 VP-2、§10 Q1–Q4）、VP-0 報告 `docs/test-reports/2026-12-09-vpn-vp0.md` §3、`deploy/db/01-netops-schema.sql`、`AGENT.md` §5 / §7.2 / §7.5
+- **依據**：`docs/VPN-REPORT-PLAN.md`（§3、§4 選項 A ②、§8 VP-2、§10 Q1–Q4）、VP-0 報告 `docs/archive/test-reports/2026-12-09-vpn-vp0.md` §3、`deploy/db/01-netops-schema.sql`、`AGENT.md` §5 / §7.2 / §7.5
 
 ---
 

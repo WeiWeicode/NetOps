@@ -16,8 +16,11 @@ import {
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
 import {
   buildG3TrendOption,
+  buildG4ConcurrentOption,
+  buildG5HeatmapOption,
   buildG6TopUsersOption,
   buildG8RegionsOption,
+  buildG9SuccessFailOption,
   buildVpnTimelineOption,
 } from '@/components/vpn/vpnCharts';
 
@@ -167,5 +170,87 @@ describe('VP-4 圖表建構與 XSS 跳脫', () => {
     const tlHtml = (tl.option.tooltip as { formatter: (raw: unknown) => string }).formatter({ data: barDatum });
     expect(tlHtml).not.toContain('<script>');
     expect(tlHtml).toContain('&lt;script&gt;');
+  });
+
+  it('驗收 §4-3/§4-6: G5 無資料時回純文字空狀態不畫格子;有資料時預留 bottom 空間避免 visualMap 蓋到 X 軸', () => {
+    const emptyData = {
+      heatmap: Array.from({ length: 168 }, (_, i) => ({
+        weekday: Math.floor(i / 24),
+        hour: i % 24,
+        avgOnline: 0,
+        sampleDays: 0,
+      })),
+      meta: { hasData: false },
+    } as unknown as VpnOverviewData;
+    const emptyOpt = buildG5HeatmapOption(emptyData, TOKENS);
+    expect(emptyOpt.series).toEqual([]);
+    expect(emptyOpt.xAxis).toBeUndefined();
+    expect(emptyOpt.visualMap).toBeUndefined();
+    const graphic = emptyOpt.graphic as { style?: { text?: string } }[];
+    expect(graphic[0]?.style?.text).toBe('所選期間沒有資料');
+
+    const withData = {
+      heatmap: [
+        { weekday: 1, hour: 9, avgOnline: 3.5, sampleDays: 2 },
+        { weekday: 2, hour: 10, avgOnline: 0, sampleDays: 0 },
+      ],
+      meta: { hasData: true },
+    } as unknown as VpnOverviewData;
+    const opt = buildG5HeatmapOption(withData, TOKENS);
+    const grid = opt.grid as { bottom: number };
+    const vm = opt.visualMap as { bottom: number };
+    expect(grid.bottom).toBeGreaterThanOrEqual(52);
+    expect(grid.bottom - vm.bottom).toBeGreaterThanOrEqual(50);
+    const cells = ((opt.series as { data: unknown[] }[])[0]!).data;
+    // 未取樣(sampleDays === 0)格子不寫入，避免顯示假 0
+    expect(cells).toEqual([[9, 1, 3.5]]);
+  });
+
+  it('驗收 §4-6: G4 缺漏日資料點強制為 null 且 connectNulls=false，全缺漏時顯示空狀態不畫 0', () => {
+    const partialData = {
+      dailyTrend: [
+        { day: '2026-12-08', users: null, sessions: null, hours: null, peakConcurrent: null, status: 'missing' },
+        { day: '2026-12-09', users: 3, sessions: 5, hours: 4.5, peakConcurrent: 2, status: 'live' },
+      ],
+      concurrentStepMin: 15,
+      concurrent: [
+        { t: '2026-12-08T23:30:00+08:00', count: 0 },
+        { t: '2026-12-08T23:45:00+08:00', count: 0 },
+        { t: '2026-12-09T00:00:00+08:00', count: 1 },
+        { t: '2026-12-09T00:15:00+08:00', count: 2 },
+      ],
+      prevConcurrent: null,
+      meta: { hasData: true },
+    } as unknown as VpnOverviewData;
+    const opt = buildG4ConcurrentOption(partialData, TOKENS);
+    const s0 = (opt.series as { data: (number | null)[]; connectNulls: boolean }[])[0]!;
+    expect(s0.connectNulls).toBe(false);
+    expect(s0.data).toEqual([null, null, 1, 2]);
+
+    const emptyData = {
+      dailyTrend: [{ day: '2026-12-09', users: null, sessions: null, hours: null, peakConcurrent: null, status: 'nodata' }],
+      concurrentStepMin: 15,
+      concurrent: [{ t: '2026-12-09T00:00:00+08:00', count: null }],
+      prevConcurrent: null,
+      meta: { hasData: false },
+    } as unknown as VpnOverviewData;
+    const emptyOpt = buildG4ConcurrentOption(emptyData, TOKENS);
+    expect(emptyOpt.series).toEqual([]);
+    const graphic = emptyOpt.graphic as { style?: { text?: string } }[];
+    expect(graphic[0]?.style?.text).toBe('所選期間沒有資料');
+  });
+
+  it('驗收 §4-3: G9 圖例設為可換行、足夠間距與 grid.top 避免「失敗(Portal)」被截斷', () => {
+    const opt = buildG9SuccessFailOption(
+      [{ day: '2026-12-09', success: 5, portalAuth: 1200, gatewayAuth: 640, otherFail: 25 }],
+      TOKENS,
+    );
+    const legend = opt.legend as { type: string; itemGap: number; left: number; right: number };
+    const grid = opt.grid as { top: number };
+    expect(legend.type).toBe('plain');
+    expect(legend.itemGap).toBeGreaterThanOrEqual(16);
+    expect(legend.left).toBeDefined();
+    expect(legend.right).toBeDefined();
+    expect(grid.top).toBeGreaterThanOrEqual(42);
   });
 });

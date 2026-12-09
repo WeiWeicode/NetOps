@@ -905,4 +905,53 @@ describe('VP-3 總覽、個人明細、時間軸、失敗與 Excel 匯出', () =
     assert.equal(rFinal.statusCode, 200);
     assert.equal(rFinal.json().meta.openNotCountedNote, null);
   });
+
+  it('驗收 §4-6: ClickHouse 尚無紀錄或今日才開始收集時，G4 缺漏與收集前時段回 null 不補 0', async () => {
+    const emptyStore = new FakeVpnStore();
+    const emptyReader = new FakeGpReader();
+    emptyReader.earliestMs = null;
+    emptyReader.liveEvents = [];
+    const svcEmpty = createVpnQueryService({ store: emptyStore, reader: emptyReader, now: () => NOW_MS });
+    const ovEmpty = await svcEmpty.overview({ from: '2026-12-07', to: '2026-12-09' });
+    assert.equal(ovEmpty.meta.hasData, false);
+    assert.ok(
+      ovEmpty.concurrent.every((p) => p.count === null),
+      '尚無任何 GlobalProtect 資料時 G4 不可補 0',
+    );
+    assert.ok(
+      ovEmpty.heatmap.every((h) => h.sampleDays === 0),
+      '尚無任何 GlobalProtect 資料時 G5 sampleDays 應全為 0',
+    );
+
+    // 模擬今日 14:05 才開啟轉送(過去無有效日結):14:00 以前的 15 分鐘桶皆為 null，14:00 起才開始計數
+    const midDayReader = new FakeGpReader();
+    midDayReader.earliestMs = tw('2026-12-09 14:05:00');
+    midDayReader.liveEvents = [
+      {
+        time: tw('2026-12-09 14:05:00'),
+        account: 'S000099',
+        accountRaw: 'corp\\S000099',
+        machine: 'NB099',
+        eventId: 'gateway-register',
+        stage: 'login',
+        status: 'success',
+        description: '',
+        publicIp: '203.0.113.99',
+        privateIp: '172.16.3.99',
+        region: 'TW',
+        clientVer: '6.2.1',
+        os: 'Windows',
+      },
+    ];
+    const svcMid = createVpnQueryService({ store: emptyStore, reader: midDayReader, now: () => NOW_MS });
+    const ovMid = await svcMid.overview({ from: '2026-12-08', to: '2026-12-09' });
+    const beforeStart = ovMid.concurrent.filter((p) => p.t < '2026-12-09T14:00:00+08:00');
+    assert.ok(beforeStart.length > 0);
+    assert.ok(
+      beforeStart.every((p) => p.count === null),
+      '12-08 缺漏日與今日資料起點之前皆應為 null，不可畫出 0 短線',
+    );
+    const at1415 = ovMid.concurrent.find((p) => p.t === '2026-12-09T14:15:00+08:00');
+    assert.equal(at1415?.count, 1);
+  });
 });

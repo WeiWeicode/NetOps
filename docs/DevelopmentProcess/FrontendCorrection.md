@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-09 VPN G5 熱力圖未取樣格子顯示棋盤格(驗收複查)
+- 工作項目:VPN 使用紀錄測試區驗收複查(!275 上測試區後)
+- 內容:!275 只處理「整期沒資料」的空狀態;有部分資料時,`buildG5HeatmapOption` 兩軸的 `splitArea`(ECharts 預設淺灰 / 白交錯底色)讓未取樣格子在深色主題下成為刺眼的棋盤格。改為關閉 `splitArea`、以主題色 `tokens.line` 的 `splitLine` 畫格線。
+- 檔案:`frontend/src/components/vpn/vpnCharts.ts`、`frontend/test/vpn.test.ts`
+- 驗證:`npx vitest run test/vpn`(23 通過)、`npm run typecheck` 通過
+
 ## 2026-12-09 VPN 測試區驗收畫面與列印修正(MR !274 驗收報告 §4)
 - 工作項目:VPN 使用紀錄測試區驗收修正(`docs/test-reports/2026-12-09-vpn-test-acceptance.md` §4-1~§4-4、§4-6)
 - 內容:

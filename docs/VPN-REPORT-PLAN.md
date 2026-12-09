@@ -40,18 +40,18 @@
 | 事件 | 條件 |
 | --- | --- |
 | 登入 | `status = success` 且 `stage = login` 且 `eventId = gateway-register` |
-| 登出 | `status = success` 且 `stage = logout` 且 `eventId = gateway-logout` |
+| 登出 | `status = success` 且 `stage = logout` 且 `eventId = gateway-logout`;登出種類看 `description`:`client logout` → `endReason = logout`、`user session expired` → `expired`(逾時)、`remove previous login` → `relogin`(VP-0 核對) |
 
-**配對規則**(建議,Q3 確認):
+**配對規則**(VP-0 核對後定稿,2026-12-09;報告 `docs/test-reports/2026-12-09-vpn-vp0.md`):
 
 1. 以 **帳號 + 主機名稱**(`user` + `machine`)為一組;同組內依時間,一筆登入配**之後最近的一筆登出**。
 2. 同一組在登出前又出現登入(斷線重連、換網路)→ 前一段記為**未正常登出**,結束時間 = 下一次登入時間,標記 `endReason = relogin`。
 3. 登入後一直沒有登出 → 到**每天日結時**(次日 03:00,要排在 RP 每日統計 03:30 之前,`rollupDay` 才讀得到前一天的連線紀錄)仍沒有登出且超過 24 小時,標記 `endReason = unknown`,時數**不計入統計**,畫面列出讓網管查(PA 逾時登出的事件格式要先用實際 log 核對,V0)。
 4. 跨日的連線:列表顯示完整起迄;**每日統計依實際在線時間切到各天**(例 23:00–01:00 算前一天 1 小時、當天 1 小時)。
 5. 同一人同時兩台電腦:各自算一筆連線;「使用人數」以帳號去重。
-6. 帳號正規化:去掉網域前綴、去空白、**轉大寫**(`gsmctw\s112009` → `S112009`),和 Gateway `gw.user.employee_no` 的儲存格式一致,再比對姓名(Q5)。
+6. 帳號正規化:去掉網域前綴(`網域\`)與 `@` 之後的網域(UPN 寫法 `工號@網域`)、去空白、**轉大寫**(`gsmctw\s112009`、`s112009@gsmctw…` → `S112009`),和 Gateway `gw.user.employee_no` 一致;原始字串另存 `user_raw`(需求方 2026-12-09 接受 UPN 正規化)。
 
-**失敗事件**(不配對,另外統計):`status = failure` 的 `portal-prelogin`、`portal-auth`、`gateway-auth` 等,依來源 IP、地區、帳號統計。
+**失敗事件**(不配對,另外統計):`status = failure`;VP-0 測試區實際只出現 `portal-auth`、`gateway-auth`(stage `login`),沒有 `portal-prelogin` 失敗。依來源 IP、地區、帳號統計。
 
 ## 4. 資料保存(要需求方決定,Q1、Q2)
 
@@ -66,6 +66,7 @@
 - **FTP 補漏**:FTP `/globalprotect` 只留 10 天,且 11 月驗收時 PA 匯出 GlobalProtect 到 FTP 沒有執行紀錄(HANDOFF「網管修 PA 匯出到 FTP 失敗」)。VP-0 要確認即時轉送與 FTP 匯出是否都正常。
 - **去重**(需求方 2026-12-09 決定):GlobalProtect 轉送格式沒有 `seqno`,**不請網管加欄位**(AGENT §7.2:轉送欄位不新增,`seqno` 只是 TRAFFIC 與威脅類的例外),即時轉送與 FTP 補漏一律以 **`time + user + machine + eventId + stage + status + publicIp`** 組合欄位去重(`user` 先依 §3 第 6 點正規化;ClickHouse 用 `ReplacingMergeTree` 以這組欄位為排序鍵,查詢加 `FINAL` 或在寫入前比對)。同一秒內完全相同的事件視為同一筆;VP-0 用實際 log 確認 FTP CSV 與即時轉送的 `time` 精度一致(都到秒),不一致時改以秒為單位截斷後比對。
 - **上線前的歷史拿不到**:開工前的資料只剩 FTP 10 天內與 Redis 2 天內。需求方 2026-12-08 決定照原計畫,**SmartIT 完成後才開始保存**(Q10),所以 VPN 紀錄從 VP-1 上線那天起算。
+- **上線當下 Redis 內的資料**(需求方 2026-12-09 接受):`netops-ingest` 第一次啟動會把 Stream 裡已有的約 2 天一起寫入,所以紀錄可能比 VP-1 上線日早最多 2 天;FTP 補漏仍從上線日 00:00 起。
 
 ## 5. 畫面:防火牆 PA-560 › VPN 使用紀錄
 

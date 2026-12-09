@@ -208,7 +208,7 @@ export function buildG6TopUsersOption(people: VpnPeopleData, tokens: ChartThemeT
         return [
           `<div style="font-weight:600">${escapeHtml(u.account)}</div>`,
           `<div>總時數：${u.hours.toFixed(2)} 小時</div>`,
-          `<div>連線次數：${u.sessions} 次（平均 ${u.avgDurationMin} 分）</div>`,
+          `<div>連線次數：${u.sessions} 次（平均 ${u.avgDurationMin} 分，不含目前在線）</div>`,
           `<div style="font-size:11px;opacity:0.75;margin-top:2px">點擊查看此人連線紀錄</div>`,
         ].join('');
       },

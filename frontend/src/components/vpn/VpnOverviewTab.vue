@@ -144,7 +144,7 @@ function buildBruteDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
           <div class="vpn-kpi-sub">{{ deltaText(overview.metrics.totalHours, overview.prev?.totalHours, ' 小時', 2) }}</div>
         </GCard>
         <GCard class="vpn-kpi-card">
-          <div class="vpn-kpi-label">平均每次時長</div>
+          <div class="vpn-kpi-label">平均每次時長（不含目前在線）</div>
           <div class="vpn-kpi-val">{{ overview.meta.hasData ? `${overview.metrics.avgDurationMin} 分` : '—' }}</div>
           <div class="vpn-kpi-sub">{{ deltaText(overview.metrics.avgDurationMin, overview.prev?.avgDurationMin, ' 分', 1) }}</div>
         </GCard>

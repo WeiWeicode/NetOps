@@ -141,6 +141,7 @@ describe('VP-4 圖表建構與 XSS 跳脫', () => {
     const g6Html = (g6.tooltip as { formatter: (raw: unknown) => string }).formatter({ dataIndex: 0 });
     expect(g6Html).not.toContain('<b>S000001');
     expect(g6Html).toContain('&lt;b&gt;S000001');
+    expect(g6Html).toContain('不含目前在線');
 
     const tlPeople: VpnTimelinePerson[] = [
       {

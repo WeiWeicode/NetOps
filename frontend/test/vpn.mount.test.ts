@@ -389,4 +389,10 @@ describe('VP-4 VPN 使用紀錄頁元件測試', () => {
     expect(w.find('.vpn-toolbar').classes()).toContain('no-print');
     expect(w.find('[data-testid="vpn-g6-card"]').classes()).toContain('no-print');
   });
+
+  it('驗收 §4-4: 總覽平均每次時長指標卡標註「不含目前在線」', async () => {
+    const w = mountPage();
+    await flushPromises();
+    expect(w.text()).toContain('平均每次時長（不含目前在線）');
+  });
 });

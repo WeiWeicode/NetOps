@@ -966,4 +966,20 @@ describe('VP-3 總覽、個人明細、時間軸、失敗與 Excel 匯出', () =
     assert.equal(summary.getRow(4).getCell(2).alignment?.wrapText, true, '第 4 列統計規則應啟用 wrapText');
     assert.equal(summary.getRow(5).getCell(2).alignment?.wrapText, true, '第 5 列在線連線提醒應啟用 wrapText');
   });
+
+  it('驗收 §4-4: Excel 摘要與每人統計「平均每次時長」欄名標註不含目前在線，計算規則不變', async () => {
+    const res = await reqGet('/v1/vpn/export.xlsx?from=2026-12-07&to=2026-12-09');
+    assert.equal(res.statusCode, 200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(res.rawPayload as unknown as ArrayBuffer);
+
+    const summary = wb.getWorksheet('摘要')!;
+    const summaryLabels: string[] = [];
+    summary.eachRow((row) => summaryLabels.push(String(row.getCell(1).value ?? '')));
+    assert.ok(summaryLabels.includes('平均每次時長(小時，不含目前在線)'), '摘要指標應標註不含目前在線');
+
+    const perUser = wb.getWorksheet('每人統計')!;
+    assert.equal(String(perUser.getRow(1).getCell(6).value), '平均每次時長(小時，不含目前在線)');
+    assert.ok((perUser.getColumn(6).width ?? 0) >= 28, '每人統計平均每次時長欄寬應足以容納標註');
+  });
 });

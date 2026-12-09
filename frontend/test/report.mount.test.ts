@@ -286,6 +286,7 @@ describe('VP-5 年報切換、R9/R10 顯示與舊報告相容', () => {
           users: 15,
           prevUsers: 12,
           usersDeltaPct: 25,
+          usersApproximate: true,
           sessions: 40,
           prevSessions: 32,
           totalHours: 120.5,
@@ -317,6 +318,8 @@ describe('VP-5 年報切換、R9/R10 顯示與舊報告相容', () => {
     await flushPromises();
     expect(wNew.find('[data-testid="rp-r9"]').exists()).toBe(true);
     expect(wNew.find('[data-testid="rp-r10"]').exists()).toBe(true);
+    expect(wNew.text()).toContain('使用人數（約）');
+    expect(wNew.text()).toContain('失敗來源 IP 數（約）');
     expect(wNew.text()).toContain('120.50');
     expect(wNew.text()).toContain('320');
     wNew.unmount();

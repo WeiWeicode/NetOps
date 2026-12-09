@@ -82,6 +82,8 @@ export interface ReportContent {
     users: number | null;
     prevUsers: number | null;
     usersDeltaPct: number | null;
+    /** V5-L2:退回以日最大使用人數近似時為 true */
+    usersApproximate?: boolean;
     sessions: number | null;
     prevSessions: number | null;
     totalHours: number | null;
@@ -196,8 +198,9 @@ const SOURCE_NOTICE_LABEL = { pa: '防火牆 PA', ad: 'AD', vpn: 'VPN' } as cons
  * 舊版報告沒有 missingBySource 或沒有 vpn 時照常顯示。沒有缺漏回 null。
  */
 export function reportMissingNotice(meta: ReportContent['meta']): string | null {
-  if (!meta.missingDays.length) return null;
   const by = meta.missingBySource;
+  const hasAnyMissing = meta.missingDays.length > 0 || (by?.vpn?.length ?? 0) > 0;
+  if (!hasAnyMissing) return null;
   const fmt = (days: string[]) => days.slice(0, 5).join('、') + (days.length > 5 ? ` 等 ${days.length} 天` : '');
   if (!by) return `本期共有 ${meta.missingDays.length} 天缺少每日統計資料（${fmt(meta.missingDays)}），缺漏項目已標示「資料不足」且不計為 0。`;
   const parts: string[] = [];

@@ -2,6 +2,16 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-09 管理報告 R9 / R10 與年報審查修正(VP-5;!271 Claude 審查)
+- 工作項目:VP-5 Claude 審查修正(配合 V5-M1、V5-L1–V5-L3)
+- 內容:
+  - **V5-M1**:`api/report.ts` 的 `reportMissingNotice` 改為同時檢查 `meta.missingDays` 與 `meta.missingBySource?.vpn`,確保僅 VPN 缺漏時仍顯示 R9/R10 資料不足提示。
+  - **V5-L1**:`Reports.vue` R10 卡片標籤改為「失敗來源 IP 數（約）」。
+  - **V5-L2**:`api/report.ts` 與 `Reports.vue` 支援 `r9VpnUsage.usersApproximate`,退回近似值時顯示「使用人數（約）」。
+  - **V5-L3**:`components/report/reportCharts.ts` 的 `buildR6AdOption` 年報 x 軸標籤統一格式化為 `N月`(與 R2、R9 一致)。
+- 檔案:`frontend/src/api/report.ts`、`frontend/src/components/report/reportCharts.ts`、`frontend/src/pages/ops/Reports.vue`、`frontend/test/{report.test.ts,report.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`（62 檔 / 494 通過 / 0 失敗 / 0 略過）、`npm run build` 通過。
+
 ## 2026-12-09 VPN 使用紀錄頁面審查修正(VP-4;!270 Claude 審查)
 - 工作項目:VP-4 Claude 審查修正(V4-M1–V4-M2、V4-L1–V4-L3,並配合 V3-M1 / V3-M2 / V3-M4)
 - 內容:

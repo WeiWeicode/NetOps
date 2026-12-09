@@ -12,7 +12,7 @@ import {
   type ReportSummaryItem,
 } from '@/api/report';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
-import { buildR10VpnCountriesOption, buildR2TrendOption, buildR4TopThreatsOption, buildR9VpnTrendOption } from '@/components/report/reportCharts';
+import { buildR10VpnCountriesOption, buildR2TrendOption, buildR4TopThreatsOption, buildR6AdOption, buildR9VpnTrendOption } from '@/components/report/reportCharts';
 
 const TOKENS: ChartThemeTokens = {
   critical: '#e0483e',
@@ -199,6 +199,7 @@ describe('P1 / P2 管理報告期間下拉與日期範圍格式', () => {
     const years = recentCompletedPeriods('yearly', new Date('2026-12-09T04:00:00Z'));
     expect(years.map((y) => y.periodKey)).toEqual(['2025', '2024', '2023', '2022', '2021']);
 
+    // V5-M1: missingDays 只含 PA/AD(為空)但 missingBySource.vpn 有缺漏時仍顯示 VPN 缺漏提示
     const notice = reportMissingNotice({
       type: 'monthly',
       periodKey: '2026-12',
@@ -207,13 +208,28 @@ describe('P1 / P2 管理報告期間下拉與日期範圍格式', () => {
       prevPeriodKey: '2026-11',
       prevFromDay: '2026-11-01',
       prevToDay: '2026-11-30',
-      missingDays: ['2026-12-01', '2026-12-02'],
+      missingDays: [],
       prevMissingDays: [],
       missingBySource: { pa: [], ad: [], vpn: ['2026-12-01', '2026-12-02'] },
       topApproximate: true,
     });
     expect(notice).toContain('VPN 缺 2 天');
     expect(notice).toContain('R9、R10');
+
+    // V5-L3: 年報 R6 x 軸標籤用「N月」(同時相容新版「1月」與舊版「2025-01」)
+    const r6Yearly = buildR6AdOption(
+      {
+        meta: { type: 'yearly' },
+        r6AdSecurity: {
+          trend: [
+            { day: '1月', authFail: 10, lockout: 1 },
+            { day: '2025-02', authFail: 20, lockout: 2 },
+          ],
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    expect((r6Yearly.xAxis as { data: string[] }).data).toEqual(['1月', '2月']);
 
     const monthOpt = buildR2TrendOption(
       {

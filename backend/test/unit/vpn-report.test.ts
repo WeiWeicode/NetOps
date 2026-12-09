@@ -10,11 +10,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { GpEvent, GpQueryReader } from '../../src/infra/clickhouse/gp-reader.js';
 import type { DailyMetricRow, DailyMetricStore, DailyRollupStatusRow, DailyTopRow } from '../../src/infra/db/daily-metrics.js';
+import type { IncidentStore } from '../../src/infra/db/incidents.js';
+import { parseMissingDays, serializeMissingDays, type ReportRecord, type ReportStore, type ReportSummaryItem } from '../../src/infra/db/reports.js';
 import type { VpnDayRow, VpnSessionQueryStore, VpnSessionRow } from '../../src/infra/db/vpn-sessions.js';
 import { JobRunner } from '../../src/infra/jobs/index.js';
 import { buildAiDraftPrompt, composeReportContent } from '../../src/modules/report/composer.js';
 import { isPeriodEnded, latestCompletedPeriodKey, parsePeriod, REPORT_TYPES } from '../../src/modules/report/period.js';
 import { createDailyRollupService } from '../../src/modules/report/rollup.js';
+import { createReportService } from '../../src/modules/report/service.js';
 import { createVpnReportSource, RollupNoDataError, TOP_DIMENSIONS, VPN_HOURS_SCALE, VPN_METRICS } from '../../src/modules/report/sources.js';
 import { createVpnSessionService } from '../../src/modules/vpn/service.js';
 
@@ -256,6 +259,8 @@ describe('VP-5 缺漏依來源分開判定、R9/R10 與年報', () => {
       timelineItems: [],
     });
     assert.deepEqual(c1.meta.missingBySource, { pa: [], ad: [], vpn: ['2026-11-30'] });
+    // V5-M1: missingDays 只含 PA / AD,VPN 缺漏不併入 missingDays
+    assert.deepEqual(c1.meta.missingDays, []);
     assert.equal(c1.r1Kpis.find((k) => k.key === 'paThreatTotal')?.insufficient, false);
     assert.equal(c1.r6AdSecurity.insufficient, false);
     assert.equal(c1.r9VpnUsage?.insufficient, true);
@@ -334,5 +339,254 @@ describe('VP-5 缺漏依來源分開判定、R9/R10 與年報', () => {
     assert.equal(c.r9VpnUsage?.trend.labels.length, 12);
     assert.equal(c.r9VpnUsage?.trend.current[0], 6);
     assert.equal(c.r9VpnUsage?.trend.current[1], null);
+    // V5-L3: 年報 R6 標籤與 R2 / R9 一致用「N月」
+    assert.equal(c.r6AdSecurity.trend[0]?.day, '1月');
+    assert.equal(c.r6AdSecurity.trend[11]?.day, '12月');
+  });
+
+  it('V5-M1: serializeMissingDays 遇年報 365 個缺漏日截斷到最後完整日期並加 "…",不超過 400 字元且可合法 JSON 解析', () => {
+    const startMs = Date.parse('2025-01-01T00:00:00Z');
+    const all365 = Array.from({ length: 365 }, (_, i) => new Date(startMs + i * 86_400_000).toISOString().slice(0, 10));
+    const raw = serializeMissingDays(all365, 400);
+    assert.ok(raw !== null);
+    assert.ok(raw.length <= 400, `長度應 <= 400,實際為 ${raw.length}`);
+    const parsed = JSON.parse(raw);
+    assert.ok(Array.isArray(parsed));
+    assert.equal(parsed[parsed.length - 1], '…');
+    assert.ok(parsed.length > 25, '應保留多筆完整日期');
+    for (const d of parsed.slice(0, -1)) {
+      assert.match(d, /^\d{4}-\d{2}-\d{2}$/);
+    }
+    assert.deepEqual(parseMissingDays(raw), parsed);
+    assert.equal(serializeMissingDays([]), null);
+  });
+
+  it('V5-M2: VPN 來源 retentionDays 對齊 gpTtlDays,回補超過保留期記 nodata 不寫 0 失敗', async () => {
+    let rollupCalled = false;
+    const fakeStore = {
+      async readDays() {
+        rollupCalled = true;
+        return [{ day: '2026-12-01', status: 'final', sessionCount: 1, openCount: 0, pairVersion: 1, error: null, computedAt: '2026-12-09T00:00:00Z' }];
+      },
+      async readSessions() {
+        return [];
+      },
+    } as unknown as VpnSessionQueryStore;
+    const fakeReader = {
+      async failureSummary() {
+        return { totalFailures: 0, uniqueIps: 0, companyFailures: 0, nonCompanyFailures: 0, topCountries: [] };
+      },
+      async failureTopIps() {
+        return [];
+      },
+    } as unknown as GpQueryReader;
+
+    const src = createVpnReportSource(fakeStore, fakeReader, 3); // 模擬測試區 gpTtlDays = 3
+    assert.equal(src.retentionDays, 3);
+    const dailyStore = makeMemDailyStore();
+    const jobs = new JobRunner();
+    const rollupSvc = createDailyRollupService({
+      store: dailyStore,
+      sources: [src],
+      jobs,
+      now: () => new Date(tw('2026-12-09 10:00:00')),
+      scheduleEnabled: false,
+    });
+
+    // 2026-12-01 距今 8 天 > gpTtlDays(3) → 應記 nodata 且不寫 0 指標
+    await rollupSvc.runDay('2026-12-01', { sources: ['vpn'], force: true });
+    assert.equal(rollupCalled, false);
+    const statuses = await dailyStore.readStatus('2026-12-01', '2026-12-01');
+    assert.equal(statuses[0]?.status, 'nodata');
+    const metrics = await dailyStore.readMetrics('2026-12-01', '2026-12-01', 'vpn');
+    assert.equal(metrics.length, 0);
+    jobs.close();
+  });
+
+  it('V5-M3 + V5-L2 + V5-L1: 定案後自動重新產生含該日的未發布草稿(週/月/季/年),已發布不動;countDistinctUsers 失敗記 warn 並標近似值', async () => {
+    const reports = new Map<string, ReportRecord>();
+    const makeRec = (type: ReportSummaryItem['type'], periodKey: string, status: 'draft' | 'published', marker: number): ReportRecord => ({
+      type,
+      periodKey,
+      status,
+      missingDays: [],
+      generatedAt: '2027-01-01T00:00:00.000Z',
+      publishedAt: status === 'published' ? '2027-01-02T00:00:00.000Z' : null,
+      publishedBy: status === 'published' ? { emp: 'S1', name: 'Admin' } : null,
+      version: '0000000000000001',
+      summary: null,
+      content: { marker },
+    });
+    // 2026-12-07 落在 2026-W50、2026-12、2026-Q4、2026;不在 2026-W49
+    reports.set('weekly|2026-W50', makeRec('weekly', '2026-W50', 'draft', 1));
+    reports.set('monthly|2026-12', makeRec('monthly', '2026-12', 'draft', 1));
+    reports.set('quarterly|2026-Q4', makeRec('quarterly', '2026-Q4', 'published', 999));
+    reports.set('yearly|2026', makeRec('yearly', '2026', 'draft', 1));
+    reports.set('weekly|2026-W49', makeRec('weekly', '2026-W49', 'draft', 777));
+
+    const reportStore: ReportStore = {
+      async list({ type, includeDrafts }) {
+        return [...reports.values()].filter((r) => (!type || r.type === type) && (includeDrafts || r.status === 'published'));
+      },
+      async get(type, pk) {
+        return reports.get(`${type}|${pk}`) ?? null;
+      },
+      async upsertDraft(input) {
+        const cur = reports.get(`${input.type}|${input.periodKey}`);
+        if (cur?.status === 'published') throw new Error('不可覆寫已發布報告');
+        const next: ReportRecord = {
+          type: input.type as ReportSummaryItem['type'],
+          periodKey: input.periodKey,
+          status: 'draft',
+          missingDays: input.missingDays,
+          generatedAt: input.generatedAt.toISOString(),
+          publishedAt: null,
+          publishedBy: null,
+          version: '0000000000000002',
+          summary: cur?.summary ?? null,
+          content: input.content,
+        };
+        reports.set(`${input.type}|${input.periodKey}`, next);
+        return next;
+      },
+      async updateSummary() {
+        return null;
+      },
+      async publish() {
+        return null;
+      },
+      async unpublish() {
+        return null;
+      },
+    };
+    const dailyStore = makeMemDailyStore();
+    // 為 2026-W50(12/07–12/13)寫入完整 VPN 每日統計以驗 V5-L2 近似值標示
+    for (let d = 7; d <= 13; d++) {
+      const day = `2026-12-${String(d).padStart(2, '0')}`;
+      await dailyStore.replaceDay(
+        day,
+        'vpn',
+        1,
+        {
+          metrics: { users: 9, sessions: 12, hours: 1800, peak_concurrent: 4, fail: 15, fail_ips: 3, foreign_success: 1 },
+          tops: {},
+        },
+        new Date('2027-01-03T00:00:00Z'),
+      );
+    }
+    const incidentStore = {
+      async stats() {
+        return zeroInc;
+      },
+      async timeline() {
+        return { items: [] };
+      },
+    } as unknown as IncidentStore;
+    const warns: string[] = [];
+    const failingVpnStore = {
+      async countDistinctUsers() {
+        throw new Error('sql timeout');
+      },
+    } as unknown as VpnSessionQueryStore;
+
+    const jobs = new JobRunner();
+    const svc = createReportService({
+      reportStore,
+      dailyStore,
+      incidentStore,
+      vpnStore: failingVpnStore,
+      jobs,
+      log: { warn: (_o, m) => warns.push(m) },
+      now: () => new Date('2027-01-05T05:00:00+08:00'),
+      scheduleEnabled: false,
+    });
+
+    const updated = await svc.regenerateDraftsContainingDay('2026-12-07');
+    assert.deepEqual(updated.sort(), ['monthly/2026-12', 'weekly/2026-W50', 'yearly/2026']);
+    // 已發布的季報與無關的 W49 一律不動
+    assert.deepEqual(reports.get('quarterly|2026-Q4')?.content, { marker: 999 });
+    assert.deepEqual(reports.get('weekly|2026-W49')?.content, { marker: 777 });
+    // V5-L2: countDistinctUsers 失敗記錄 warn 且標示 usersApproximate = true
+    assert.ok(warns.some((m) => m.includes('去重使用人數失敗')));
+    const w50 = reports.get('weekly|2026-W50')!.content as ReturnType<typeof composeReportContent>;
+    assert.equal(w50.r9VpnUsage?.users, 9);
+    assert.equal(w50.r9VpnUsage?.usersApproximate, true);
+    const prompt = buildAiDraftPrompt(w50);
+    assert.ok(prompt.includes('使用人數(約)'));
+    assert.ok(prompt.includes('失敗來源 IP 數(約)')); // V5-L1
+    jobs.close();
+  });
+
+  it('V5-M4: onDayFinalized 失敗後記錄待重試日並於下次 catchUp 補算,亦支援重啟後依 findUnfinalizedRollupDays 補算', async () => {
+    const savedDays = new Map<string, VpnDayRow>();
+    const vpnStore: VpnSessionQueryStore = {
+      async replaceDay(day, sessions, status, pairVersion, computedAt) {
+        savedDays.set(day, { day, status, sessionCount: sessions.length, openCount: 0, pairVersion, error: null, computedAt: computedAt.toISOString() });
+      },
+      async recordDay() {},
+      async readDays(f, t) {
+        return [...savedDays.values()].filter((d) => d.day >= f && d.day <= t);
+      },
+      async purgeBefore() {
+        return 0;
+      },
+      async readSessions() {
+        return [];
+      },
+      async querySessionsPage() {
+        return { items: [], total: 0 };
+      },
+    };
+    const gpReader = {
+      async earliest() {
+        return tw('2026-12-07 00:00:00');
+      },
+      async sessionEvents() {
+        return [];
+      },
+    } as unknown as GpQueryReader;
+
+    let attempts = 0;
+    const succeeded: string[] = [];
+    const vpnSvc = createVpnSessionService({
+      store: vpnStore,
+      reader: gpReader,
+      ttlDays: 365,
+      keepDays: 1096,
+      now: () => tw('2026-12-09 10:00:00'),
+      onDayFinalized: async (day) => {
+        attempts++;
+        if (attempts === 1) throw new Error('DB transient error');
+        succeeded.push(day);
+      },
+      scheduleEnabled: false,
+    });
+
+    // 第一次定案時 onDayFinalized 失敗 → 不中斷 runDay,進入待重試清單
+    const r = await vpnSvc.runDay('2026-12-07');
+    assert.equal(r.status, 'final');
+    assert.equal(attempts, 1);
+    assert.deepEqual(succeeded, []);
+
+    // 下次 catchUp 自動重試待補算日並成功(12/08 則是 partial)
+    await vpnSvc.catchUp();
+    assert.deepEqual(succeeded, ['2026-12-07']);
+
+    // 重啟模擬:新實例透過 findUnfinalizedRollupDays 偵測已 final 但尚未補算的 12/07
+    const recovered: string[] = [];
+    const restartedSvc = createVpnSessionService({
+      store: vpnStore,
+      reader: gpReader,
+      ttlDays: 365,
+      keepDays: 1096,
+      now: () => tw('2026-12-09 11:00:00'),
+      onDayFinalized: async (day) => {
+        recovered.push(day);
+      },
+      findUnfinalizedRollupDays: async (_f, _t, finals) => finals.map((d) => d.day),
+      scheduleEnabled: false,
+    });
+    await restartedSvc.catchUp();
+    assert.deepEqual(recovered, ['2026-12-07']);
   });
 });

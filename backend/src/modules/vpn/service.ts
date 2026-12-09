@@ -63,8 +63,10 @@ export function createVpnSessionService(deps: {
   ttlDays: number;
   /** vpn_session 保留天數(NETOPS_VPN_SESSION_KEEP_DAYS) */
   keepDays: number;
-  /** VP-5:該日從 partial 變為 final(32 小時定案)後通知重算 VPN 每日統計 */
+  /** VP-5:該日從 partial 變為 final(32 小時定案)後通知重算 VPN 每日統計與未發布草稿 */
   onDayFinalized?: (day: string) => Promise<void>;
+  /** V5-M4:重啟後比對已 final 但尚未於定案後重算每日統計的日子,由 catchUp 一併補算 */
+  findUnfinalizedRollupDays?: (fromDay: string, toDay: string, finalDays: readonly VpnDayRow[]) => Promise<string[]>;
   log?: Log;
   now?: () => number;
   scheduleEnabled?: boolean;
@@ -74,7 +76,22 @@ export function createVpnSessionService(deps: {
   let running = false;
   let lastHour = '';
   let lastPurgeDay = '';
+  /** V5-M4:記錄 onDayFinalized 失敗待重試的日子 */
+  const pendingFinalizeDays = new Set<string>();
   const stopCtl = new AbortController();
+
+  async function invokeOnDayFinalized(day: string): Promise<boolean> {
+    if (!deps.onDayFinalized) return true;
+    try {
+      await deps.onDayFinalized(day);
+      pendingFinalizeDays.delete(day);
+      return true;
+    } catch (e) {
+      pendingFinalizeDays.add(day);
+      deps.log?.warn({ day, error: vpnErrText(e) }, 'VPN 定案後重算每日統計與草稿失敗,將於下一小時重試');
+      return false;
+    }
+  }
 
   async function runDay(day: string, signal?: AbortSignal) {
     if (!DAY_RE.test(day)) throw new Error(`日期格式必須為 YYYY-MM-DD:${day}`);
@@ -96,10 +113,8 @@ export function createVpnSessionService(deps: {
       const open = sessions.filter((s) => s.endReason === 'open').length;
       const status: 'final' | 'partial' = open === 0 && t >= end + FINAL_AFTER_MS ? 'final' : 'partial';
       await deps.store.replaceDay(day, sessions, status, PAIR_VERSION, new Date(t));
-      if (status === 'final' && deps.onDayFinalized) {
-        await deps.onDayFinalized(day).catch((e) => {
-          deps.log?.warn({ day, error: vpnErrText(e) }, 'VPN 定案後重算每日統計失敗');
-        });
+      if (status === 'final') {
+        await invokeOnDayFinalized(day);
       }
       return { day, status, sessions: sessions.length, open };
     } catch (e) {
@@ -138,11 +153,35 @@ export function createVpnSessionService(deps: {
     // 新的日子先算:一直失敗的舊日子或第一次回補很多天時,昨天的紀錄不會被擋住(VP-2 審查)
     todo.reverse();
     const out: { day: string; status: string }[] = [];
+    const freshlyFinalized = new Set<string>();
     for (const d of todo.slice(0, DAYS_PER_RUN)) {
       if (signal?.aborted) break;
       const r = await runDay(d, signal);
       out.push({ day: d, status: r.status });
+      if (r.status === 'final' && !pendingFinalizeDays.has(d)) freshlyFinalized.add(d);
     }
+
+    // V5-M4:補算前次 onDayFinalized 失敗的日子,以及重啟後偵測到「已 final 但每日統計未於定案後重算」的日子
+    if (deps.onDayFinalized && !signal?.aborted) {
+      const retrySet = new Set<string>(pendingFinalizeDays);
+      if (deps.findUnfinalizedRollupDays) {
+        const finalRows = [...done.values()].filter((r) => r.status === 'final');
+        if (finalRows.length) {
+          try {
+            const stale = await deps.findUnfinalizedRollupDays(firstDay, lastDay, finalRows);
+            for (const d of stale) retrySet.add(d);
+          } catch (e) {
+            deps.log?.warn({ error: vpnErrText(e) }, '檢查 VPN 定案補算狀態失敗,下一小時重試');
+          }
+        }
+      }
+      const retryDays = [...retrySet].filter((d) => !freshlyFinalized.has(d)).sort().reverse();
+      for (const d of retryDays.slice(0, DAYS_PER_RUN)) {
+        if (signal?.aborted) break;
+        await invokeOnDayFinalized(d);
+      }
+    }
+
     if (out.length) deps.log?.info({ days: out }, 'VPN 連線紀錄日結');
     return out;
   }

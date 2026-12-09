@@ -176,13 +176,13 @@ export function createAdReportSource(adCharts: AdChartReader, retentionDays = 90
 /**
  * VP-5:VPN 每日統計來源(docs/VPN-REPORT-PLAN.md §6):
  *   - 讀 SQL Server netops.vpn_session / vpn_session_day(日結 03:00 之後,每日統計 03:30 執行;該日定案 final 後由 onDayFinalized 再重算一次)
- *   - 讀 ClickHouse pa_globalprotect 失敗事件統計與排行
+ *   - 讀 ClickHouse pa_globalprotect 失敗事件統計與排行,故 retentionDays 須對齊 ClickHouse gpTtlDays(V5-M2),避免回補超過 TTL 的日子寫入 0 失敗
  *   - VP-1 上線前 / vpn_session_day 為 nodata 或尚無日結紀錄 → 丟 RollupNoDataError(不寫 0,報告 R9/R10 標資料不足)
  */
 export function createVpnReportSource(
   vpnStore: VpnSessionQueryStore,
   gpReader: GpQueryReader,
-  retentionDays = 1096,
+  retentionDays = 365,
 ): ReportSource {
   return {
     code: 'vpn',

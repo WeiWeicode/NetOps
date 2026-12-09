@@ -92,13 +92,19 @@ export function buildR5CountriesOption(content: ReportContent, tokens: ChartThem
   };
 }
 
-/** R6:AD 帳號安全小型組合圖(登入失敗柱狀 + 鎖定折線) */
+/** R6:AD 帳號安全小型組合圖(登入失敗柱狀 + 鎖定折線;V5-L3 年報標籤用「N月」與 R2/R9 一致) */
 export function buildR6AdOption(content: ReportContent, tokens: ChartThemeTokens): Record<string, unknown> {
+  const isYearly = content.meta.type === 'yearly';
+  const labels = content.r6AdSecurity.trend.map((t) => {
+    if (/^\d+月$/.test(t.day)) return t.day;
+    if (isYearly && /^\d{4}-\d{2}$/.test(t.day)) return `${Number(t.day.slice(5))}月`;
+    return t.day.slice(5);
+  });
   return {
     tooltip: { trigger: 'axis' },
     legend: { top: 4, data: ['登入失敗', '帳號鎖定'] },
     grid: { top: 36, right: 40, bottom: 28, left: 48 },
-    xAxis: { type: 'category', data: content.r6AdSecurity.trend.map((t) => t.day.slice(5)) },
+    xAxis: { type: 'category', data: labels },
     yAxis: [
       { type: 'value', name: '失敗' },
       { type: 'value', name: '鎖定', splitLine: { show: false } },

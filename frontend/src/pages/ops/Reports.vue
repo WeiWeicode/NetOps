@@ -409,7 +409,7 @@ function printReport() {
           <template v-else>
             <div class="rp-vpn-kpis">
               <div class="rp-vpn-kpi">
-                <div class="kpi-label">使用人數</div>
+                <div class="kpi-label">使用人數{{ rp.detail.value.content.r9VpnUsage.usersApproximate ? '（約）' : '' }}</div>
                 <div class="rp-vpn-val">{{ rp.detail.value.content.r9VpnUsage.users ?? '—' }}<span class="kpi-unit">人</span></div>
                 <div class="kpi-prev">前期：{{ rp.detail.value.content.r9VpnUsage.prevUsers ?? '資料不足' }}</div>
               </div>
@@ -447,7 +447,7 @@ function printReport() {
                 <div class="kpi-prev">前期：{{ rp.detail.value.content.r10VpnSecurity.prevFailCount?.toLocaleString() ?? '資料不足' }}</div>
               </div>
               <div class="rp-vpn-kpi">
-                <div class="kpi-label">撞密碼來源 IP 數</div>
+                <div class="kpi-label">失敗來源 IP 數（約）</div>
                 <div class="rp-vpn-val">{{ rp.detail.value.content.r10VpnSecurity.failIps?.toLocaleString() ?? '—' }}</div>
                 <div class="kpi-prev">前期：{{ rp.detail.value.content.r10VpnSecurity.prevFailIps?.toLocaleString() ?? '資料不足' }}</div>
               </div>

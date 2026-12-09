@@ -656,7 +656,8 @@ export async function buildApp(
     [
       ...(heatReader ? [createPaReportSource(heatReader, config.paTtlDays.threat)] : []),
       ...(adCharts ? [createAdReportSource(adCharts, config.ad.ttlDays)] : []),
-      ...(vpnStore && gpReader ? [createVpnReportSource(vpnStore, gpReader, config.vpn.keepDays)] : []),
+      // V5-M2:VPN 來源保留期須對齊 ClickHouse gpTtlDays,避免回補超過 TTL 的日子寫入 0 失敗
+      ...(vpnStore && gpReader ? [createVpnReportSource(vpnStore, gpReader, config.vpn.gpTtlDays)] : []),
     ];
   const rollupSvc = createDailyRollupService({
     store: dailyMetricStore,
@@ -674,10 +675,11 @@ export async function buildApp(
     vpnStore,
     llm: reportLlm,
     jobs: app.jobs,
+    log: app.log,
     scheduleEnabled: deps.reportSchedule ?? Boolean(reportStore && dailyMetricStore && incidentStore),
   });
   await app.register(reportRoutes, { rollup: rollupSvc, report: reportSvc });
-  // VP-2 / VP-5:VPN 連線紀錄日結(03:00 起算前一天,在 RP 03:30 之前;32 小時後定案 final 時自動重算該日 VPN 每日統計)
+  // VP-2 / VP-5:VPN 連線紀錄日結(03:00 起算前一天,在 RP 03:30 之前;32 小時後定案 final 時自動重算該日 VPN 每日統計並更新未發布草稿)
   const vpnSvc =
     vpnStore && gpReader
       ? createVpnSessionService({
@@ -685,7 +687,33 @@ export async function buildApp(
           reader: gpReader,
           ttlDays: config.vpn.gpTtlDays,
           keepDays: config.vpn.keepDays,
-          onDayFinalized: dailyMetricStore ? (day) => rollupSvc.runDay(day, { sources: ['vpn'], force: true }).then(() => undefined) : undefined,
+          onDayFinalized: dailyMetricStore
+            ? async (day) => {
+                await rollupSvc.runDay(day, { sources: ['vpn'], force: true });
+                // V5-M3:重算後自動重新產生含該日的未發布草稿(週 / 月 / 季 / 年),已發布報告不動
+                if (reportStore && incidentStore) {
+                  await reportSvc.regenerateDraftsContainingDay(day);
+                }
+              }
+            : undefined,
+          // V5-M4:重啟後檢查已 final 但 VPN 每日統計尚未於定案後重算的日子,交由每小時排程補算
+          findUnfinalizedRollupDays: dailyMetricStore
+            ? async (fromDay, toDay, finalDays) => {
+                const statusRows = await dailyMetricStore.readStatus(fromDay, toDay);
+                const vpnOkAt = new Map<string, number>();
+                for (const r of statusRows) {
+                  if (r.source === 'vpn' && r.status === 'ok') {
+                    vpnOkAt.set(r.day, Date.parse(r.computedAt));
+                  }
+                }
+                return finalDays
+                  .filter((d) => {
+                    const okAt = vpnOkAt.get(d.day);
+                    return okAt === undefined || okAt < Date.parse(d.computedAt);
+                  })
+                  .map((d) => d.day);
+              }
+            : undefined,
           log: app.log,
           now: deps.vpn?.now,
           scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true,

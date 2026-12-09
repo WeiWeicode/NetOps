@@ -379,14 +379,18 @@ export function createVpnQueryService(deps: {
     }
   }
 
-  async function safeEarliestDay(): Promise<string | null> {
+  async function safeEarliestMs(): Promise<number | null> {
     if (!deps.reader) return null;
     try {
-      const ms = await deps.reader.earliest();
-      return ms !== null ? taipeiDay(ms) : null;
+      return await deps.reader.earliest();
     } catch {
       return null;
     }
+  }
+
+  async function safeEarliestDay(): Promise<string | null> {
+    const ms = await safeEarliestMs();
+    return ms !== null ? taipeiDay(ms) : null;
   }
 
   async function safeFailureDaily(fromMs: number, toEndMs: number): Promise<{ rows: GpFailureDailyRow[]; unavailable: boolean }> {
@@ -469,10 +473,23 @@ export function createVpnQueryService(deps: {
       }
     }
 
-    const earliestDay = await safeEarliestDay();
-    const { items: dayStatuses, validDays, meta } = buildDayStatuses(r.from, r.to, dbDays, today, todayLiveOk, earliestDay);
+    const earliestMs = await safeEarliestMs();
+    const earliestDay = earliestMs !== null ? taipeiDay(earliestMs) : null;
+    const todayHasData = earliestMs !== null || liveTodaySessions.length > 0 || (todayOpenSessions?.length ?? 0) > 0;
+    const { items: dayStatuses, validDays, meta } = buildDayStatuses(
+      r.from,
+      r.to,
+      dbDays,
+      today,
+      todayLiveOk,
+      earliestDay,
+      false,
+      todayHasData,
+    );
+    const hasPriorValidDay = dayStatuses.some((d) => d.day < today && (d.status === 'final' || d.status === 'partial'));
+    const minValidMs = !hasPriorValidDay && earliestMs !== null && earliestDay === today ? earliestMs : null;
     const sessions = [...dbSessions, ...liveTodaySessions];
-    return { nowMs, today, dayStatuses, validDays, meta, sessions, todayOpenSessions, dbHitMaxRows };
+    return { nowMs, today, dayStatuses, validDays, meta, sessions, todayOpenSessions, dbHitMaxRows, minValidMs };
   }
 
   /** 載入上一期資料(用於 G1 與 Excel 摘要比較) */
@@ -569,8 +586,9 @@ export function createVpnQueryService(deps: {
       const today = taipeiDay(nowMs);
       const needsPastDb = r.from < today;
       const dbDays = needsPastDb ? await needStore().readDays(r.from, r.to < today ? r.to : shiftDay(today, -1)) : [];
-      const earliestDay = await safeEarliestDay();
-      const { items, meta } = buildDayStatuses(r.from, r.to, dbDays, today, Boolean(deps.reader), earliestDay);
+      const earliestMs = await safeEarliestMs();
+      const earliestDay = earliestMs !== null ? taipeiDay(earliestMs) : null;
+      const { items, meta } = buildDayStatuses(r.from, r.to, dbDays, today, Boolean(deps.reader), earliestDay, false, earliestMs !== null);
       return { items, meta };
     },
 
@@ -595,6 +613,7 @@ export function createVpnQueryService(deps: {
         failureDaily: failRes.rows,
         failuresUnavailable: failRes.unavailable,
         todayOpenSessions: cur.todayOpenSessions,
+        minValidMs: cur.minValidMs,
         prev,
       });
     },
@@ -901,7 +920,7 @@ export function createVpnQueryService(deps: {
       }
       const prev = await loadPrevPeriod(r, cur.today);
       const meta = applyFailuresUnavailable(cur.meta, failRes.unavailable);
-      const conc = compute15MinConcurrency(cur.sessions, r.from, r.to, cur.nowMs, cur.validDays);
+      const conc = compute15MinConcurrency(cur.sessions, r.from, r.to, cur.nowMs, cur.validDays, cur.minValidMs);
       const totalFailures = failRes.unavailable ? null : failRes.rows.reduce((acc, row) => acc + row.totalFail, 0);
       const metrics = computeKpiBlock(cur.sessions, r.from, r.to, conc.peak, totalFailures, cur.validDays);
       let prevKpi = null;

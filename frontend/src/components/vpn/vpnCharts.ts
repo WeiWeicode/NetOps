@@ -9,6 +9,25 @@ import { escapeHtml, type ChartThemeTokens } from '@/components/incident/timelin
 const WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
 const HOURS = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}時`);
 
+/** 圖表無資料時的純文字空狀態(不畫格線與座標軸) */
+function emptyChartOption(tokens: ChartThemeTokens, message = '所選期間沒有資料'): Record<string, unknown> {
+  return {
+    graphic: [
+      {
+        type: 'text',
+        left: 'center',
+        top: 'middle',
+        style: {
+          text: message,
+          fill: tokens.text3,
+          fontSize: 13,
+        },
+      },
+    ],
+    series: [],
+  };
+}
+
 /** G3 每日使用趨勢(柱狀:使用人數 + 折線:總時數;缺漏日為 null 斷點,不補 0) */
 export function buildG3TrendOption(data: VpnOverviewData, tokens: ChartThemeTokens): Record<string, unknown> {
   const rows = data.dailyTrend;
@@ -30,7 +49,7 @@ export function buildG3TrendOption(data: VpnOverviewData, tokens: ChartThemeToke
         ].join('');
       },
     },
-    legend: { top: 4, data: ['使用人數', '總時數(小時)'], textStyle: { color: tokens.text2 } },
+    legend: { top: 2, itemGap: 18, data: ['使用人數', '總時數(小時)'], textStyle: { color: tokens.text2, fontSize: 11, padding: [0, 2, 0, 2] } },
     grid: { top: 38, right: 52, bottom: 28, left: 46 },
     xAxis: { type: 'category', data: rows.map((r) => r.day.slice(5)), axisLabel: { color: tokens.text2 } },
     yAxis: [
@@ -58,28 +77,49 @@ export function buildG3TrendOption(data: VpnOverviewData, tokens: ChartThemeToke
   };
 }
 
-/** G4 同時在線人數(每 15 分鐘 / 1 小時 / 1 天,可疊上一期) */
+/** G4 同時在線人數(每 15 分鐘 / 1 小時 / 1 天,可疊上一期;缺漏日以斷點顯示不補 0) */
 export function buildG4ConcurrentOption(data: VpnOverviewData, tokens: ChartThemeTokens): Record<string, unknown> {
+  const invalidDays = new Set<string>();
+  for (const r of data.dailyTrend ?? []) {
+    if (r.users === null || r.status === 'missing' || r.status === 'failed' || r.status === 'nodata') {
+      invalidDays.add(r.day);
+    }
+  }
+  const curValues = data.concurrent.map((p) => {
+    if (p.count === null || p.count === undefined) return null;
+    return invalidDays.has(p.t.slice(0, 10)) ? null : p.count;
+  });
+  const prevValues =
+    data.prevConcurrent && data.prevConcurrent.length
+      ? data.concurrent.map((_, i) => data.prevConcurrent?.[i]?.count ?? null)
+      : null;
+
+  const validCurCount = curValues.filter((v) => v !== null).length;
+  const hasPrevValid = prevValues ? prevValues.some((v) => v !== null) : false;
+  if (data.meta?.hasData === false || (validCurCount === 0 && !hasPrevValid)) {
+    return emptyChartOption(tokens);
+  }
+
   const labels = data.concurrent.map((p) => (data.concurrentStepMin === 1440 ? p.t.slice(5, 10) : p.t.slice(5, 16).replace('T', ' ')));
   const series: Record<string, unknown>[] = [
     {
       name: '本期',
       type: 'line',
-      showSymbol: false,
+      showSymbol: validCurCount === 1,
       connectNulls: false,
       areaStyle: { opacity: 0.14 },
-      data: data.concurrent.map((p) => p.count),
+      data: curValues,
       itemStyle: { color: tokens.primary },
       lineStyle: { width: 2 },
     },
   ];
-  if (data.prevConcurrent && data.prevConcurrent.length) {
+  if (prevValues && hasPrevValid) {
     series.push({
       name: '上一期',
       type: 'line',
       showSymbol: false,
       connectNulls: false,
-      data: data.concurrent.map((_, i) => data.prevConcurrent?.[i]?.count ?? null),
+      data: prevValues,
       itemStyle: { color: tokens.text3 },
       lineStyle: { type: 'dashed', width: 1.5 },
     });
@@ -103,13 +143,19 @@ export function buildG4ConcurrentOption(data: VpnOverviewData, tokens: ChartThem
   };
 }
 
-/** G5 星期 × 小時熱力圖(7 × 24,值 = 平均同時在線人數) */
+/** G5 星期 × 小時熱力圖(7 × 24,值 = 平均同時在線人數;無資料顯示純文字空狀態不畫棋盤) */
 export function buildG5HeatmapOption(data: VpnOverviewData, tokens: ChartThemeTokens): Record<string, unknown> {
   let maxVal = 0;
+  let hasSample = false;
   const cells: [number, number, number][] = [];
   for (const h of data.heatmap) {
+    if (h.sampleDays <= 0) continue;
+    hasSample = true;
     if (h.avgOnline > maxVal) maxVal = h.avgOnline;
     cells.push([h.hour, h.weekday, h.avgOnline]);
+  }
+  if (data.meta?.hasData === false || !hasSample || maxVal <= 0) {
+    return emptyChartOption(tokens);
   }
   return {
     tooltip: {
@@ -121,17 +167,18 @@ export function buildG5HeatmapOption(data: VpnOverviewData, tokens: ChartThemeTo
         return `<div><strong>${escapeHtml(WEEKDAYS[v[1]] ?? '')} ${String(v[0]).padStart(2, '0')}:00</strong></div><div>平均同時在線：${v[2].toFixed(2)} 人</div>`;
       },
     },
-    grid: { top: 16, right: 16, bottom: 38, left: 46 },
-    xAxis: { type: 'category', data: HOURS, axisLabel: { color: tokens.text2, fontSize: 10 }, splitArea: { show: true } },
-    yAxis: { type: 'category', data: WEEKDAYS, axisLabel: { color: tokens.text2 }, splitArea: { show: true } },
+    grid: { top: 8, right: 14, bottom: 56, left: 46 },
+    xAxis: { type: 'category', data: HOURS, axisLabel: { color: tokens.text2, fontSize: 10, margin: 6 }, splitArea: { show: true } },
+    yAxis: { type: 'category', data: WEEKDAYS, axisLabel: { color: tokens.text2, fontSize: 10 }, splitArea: { show: true } },
     visualMap: {
       min: 0,
       max: Math.max(1, maxVal),
       calculable: false,
       orient: 'horizontal',
       left: 'center',
-      bottom: 0,
-      itemHeight: 100,
+      bottom: 2,
+      padding: [2, 6],
+      itemHeight: 110,
       itemWidth: 10,
       inRange: { color: [tokens.heatLow, tokens.primary, tokens.high] },
       textStyle: { color: tokens.text2, fontSize: 10 },
@@ -161,7 +208,7 @@ export function buildG6TopUsersOption(people: VpnPeopleData, tokens: ChartThemeT
         return [
           `<div style="font-weight:600">${escapeHtml(u.account)}</div>`,
           `<div>總時數：${u.hours.toFixed(2)} 小時</div>`,
-          `<div>連線次數：${u.sessions} 次（平均 ${u.avgDurationMin} 分）</div>`,
+          `<div>連線次數：${u.sessions} 次（平均 ${u.avgDurationMin} 分，不含目前在線）</div>`,
           `<div style="font-size:11px;opacity:0.75;margin-top:2px">點擊查看此人連線紀錄</div>`,
         ].join('');
       },
@@ -234,8 +281,17 @@ export function buildG9SuccessFailOption(
         );
       },
     },
-    legend: { top: 4, textStyle: { color: tokens.text2 } },
-    grid: { top: 38, right: 16, bottom: 28, left: 48 },
+    legend: {
+      top: 2,
+      left: 4,
+      right: 4,
+      type: 'plain',
+      itemWidth: 14,
+      itemHeight: 10,
+      itemGap: 20,
+      textStyle: { color: tokens.text2, fontSize: 11, padding: [0, 4, 0, 2] },
+    },
+    grid: { top: 44, right: 16, bottom: 26, left: 48 },
     xAxis: { type: 'category', data: rows.map((r) => r.day.slice(5)), axisLabel: { color: tokens.text2 } },
     yAxis: { type: 'value', axisLabel: { color: tokens.text2 }, splitLine: { lineStyle: { color: tokens.line } } },
     series: [

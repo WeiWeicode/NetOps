@@ -201,6 +201,7 @@ export function buildDayStatuses(
   todayLiveOk: boolean,
   earliestDay: string | null,
   failuresUnavailable = false,
+  todayHasData = true,
 ): { items: VpnDayStatusItem[]; validDays: Set<string>; meta: VpnDataMeta } {
   const days = enumerateDays(from, to);
   const byDay = new Map(dbDays.map((r) => [r.day, r]));
@@ -215,10 +216,15 @@ export function buildDayStatuses(
   for (const d of days) {
     if (d === today) {
       if (todayLiveOk) {
-        todayLive = true;
-        validDays.add(d);
-        partialDays.push(d);
-        items.push({ day: d, status: 'live', sessionCount: null, openCount: null, error: null, computedAt: null });
+        if (todayHasData) {
+          todayLive = true;
+          validDays.add(d);
+          partialDays.push(d);
+          items.push({ day: d, status: 'live', sessionCount: null, openCount: null, error: null, computedAt: null });
+        } else {
+          nodataDays.push(d);
+          items.push({ day: d, status: 'nodata', sessionCount: null, openCount: null, error: '無原始資料', computedAt: null });
+        }
       } else {
         missingDays.push(d);
         items.push({ day: d, status: 'missing', sessionCount: null, openCount: null, error: '今日即時資料暫時無法讀取', computedAt: null });
@@ -295,10 +301,12 @@ export function compute15MinConcurrency(
   to: string,
   nowMs: number,
   validDays: ReadonlySet<string>,
+  minValidMs: number | null = null,
 ): { counts: (number | null)[]; bucketTimes: number[]; peak: number; peakByDay: Map<string, number> } {
   const fromMs = taipeiDayStart(from);
   const toEndMs = taipeiDayStart(to) + DAY_MS;
   const effectiveEnd = Math.min(toEndMs, Math.ceil(nowMs / BUCKET_15M_MS) * BUCKET_15M_MS);
+  const effectiveStart = minValidMs !== null ? Math.floor(minValidMs / BUCKET_15M_MS) * BUCKET_15M_MS : null;
   const totalBuckets = Math.max(0, Math.floor((toEndMs - fromMs) / BUCKET_15M_MS));
 
   const bucketTimes = new Array<number>(totalBuckets);
@@ -307,7 +315,7 @@ export function compute15MinConcurrency(
     const t = fromMs + i * BUCKET_15M_MS;
     bucketTimes[i] = t;
     const d = taipeiDay(t);
-    counts[i] = validDays.has(d) && t < effectiveEnd ? 0 : null;
+    counts[i] = validDays.has(d) && t < effectiveEnd && (effectiveStart === null || t >= effectiveStart) ? 0 : null;
   }
 
   // 依帳號收集有效時間區間 [start, end]
@@ -485,6 +493,8 @@ export function computeOverview(input: {
   failureDaily: readonly GpFailureDailyRow[];
   failuresUnavailable?: boolean;
   todayOpenSessions: readonly VpnSessionRow[] | null;
+  /** 若系統最早資料落在今日且過去無有效日結，早於此時點的 15 分鐘桶留 null 不補 0 */
+  minValidMs?: number | null;
   prev?: {
     from: string;
     to: string;
@@ -495,7 +505,7 @@ export function computeOverview(input: {
 }): VpnOverviewResult {
   const { from, to, nowMs, sessions, dayStatuses, validDays, meta, failureDaily, todayOpenSessions, prev } = input;
   const failuresUnavailable = input.failuresUnavailable ?? meta.failuresUnavailable;
-  const conc = compute15MinConcurrency(sessions, from, to, nowMs, validDays);
+  const conc = compute15MinConcurrency(sessions, from, to, nowMs, validDays, input.minValidMs ?? null);
   const failByDay = new Map(failureDaily.map((r) => [r.day, r]));
   const totalFailures = failuresUnavailable ? null : failureDaily.reduce((acc, r) => acc + r.totalFail, 0);
   const metrics = computeKpiBlock(sessions, from, to, conc.peak, totalFailures, validDays);

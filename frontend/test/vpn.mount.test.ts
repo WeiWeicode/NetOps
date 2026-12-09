@@ -177,7 +177,11 @@ describe('VP-4 VPN 使用紀錄頁元件測試', () => {
     expect(w.find('[data-testid="vpn-online-list-btn"]').exists()).toBe(true);
     expect(w.find('[data-testid="vpn-g6-card"]').exists()).toBe(true);
     expect(w.find('[data-testid="vpn-toolbar-export-btn"]').exists()).toBe(true);
-    expect(w.find('[data-testid="vpn-incomplete-alert"]').exists()).toBe(true);
+    const alertEl = w.find('[data-testid="vpn-incomplete-alert"]');
+    expect(alertEl.exists()).toBe(true);
+    expect(alertEl.text()).toContain('資料不完整提醒');
+    expect(alertEl.text()).toContain('未定案');
+    expect(alertEl.text()).toContain('無原始資料');
     expect(text).not.toContain('AI 判斷撞密碼');
     expect(apiMocks.people).toHaveBeenCalledTimes(1);
   });
@@ -305,8 +309,10 @@ describe('VP-4 VPN 使用紀錄頁元件測試', () => {
     const w = mountPage();
     await flushPromises();
 
-    expect(w.find('[data-testid="vpn-g10-error"]').exists()).toBe(true);
-    expect(w.find('[data-testid="vpn-g10-error"]').text()).toContain('失敗統計載入失敗');
+    const g10Err = w.find('[data-testid="vpn-g10-error"]');
+    expect(g10Err.exists()).toBe(true);
+    expect(g10Err.text()).toContain('失敗統計載入失敗');
+    expect(g10Err.text()).toContain('ClickHouse timeout');
     expect(w.find('[data-testid="vpn-kpi-failures"]').text()).toContain('暫時無法取得');
   });
 
@@ -349,5 +355,44 @@ describe('VP-4 VPN 使用紀錄頁元件測試', () => {
     await w.find('[data-testid="vpn-toolbar-export-btn"]').trigger('click');
     await flushPromises();
     expect(apiMocks.exportExcel).toHaveBeenCalledTimes(1);
+  });
+
+  it('驗收 §4-1: 資料不完整提醒透過 GAlert 預設 slot 顯示缺漏與未定案天數說明', async () => {
+    apiMocks.overview.mockResolvedValueOnce({
+      ...SAMPLE_OVERVIEW,
+      meta: {
+        ...SAMPLE_OVERVIEW.meta,
+        partialDays: ['2026-12-08', '2026-12-09'],
+        missingDays: ['2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'],
+        nodataDays: [],
+        incomplete: true,
+      },
+    });
+    const w = mountPage();
+    await flushPromises();
+
+    const alertText = w.find('[data-testid="vpn-incomplete-alert"]').text();
+    expect(alertText).toContain('資料不完整提醒');
+    expect(alertText).toContain('未定案 / 今日即時 2 天');
+    expect(alertText).toContain('缺漏 4 天');
+  });
+
+  it('驗收 §4-2: 列印抬頭含期間與無個資聲明，統計圖表區與 G10 表格可供列印且排除個人明細', async () => {
+    const w = mountPage();
+    await flushPromises();
+
+    const header = w.find('.vpn-print-header');
+    expect(header.exists()).toBe(true);
+    expect(header.text()).toContain('僅含彙整統計，不含個人明細');
+    expect(w.find('.vpn-chart-grid').exists()).toBe(true);
+    expect(w.find('.vpn-g10-card').exists()).toBe(true);
+    expect(w.find('.vpn-toolbar').classes()).toContain('no-print');
+    expect(w.find('[data-testid="vpn-g6-card"]').classes()).toContain('no-print');
+  });
+
+  it('驗收 §4-4: 總覽平均每次時長指標卡標註「不含目前在線」', async () => {
+    const w = mountPage();
+    await flushPromises();
+    expect(w.text()).toContain('平均每次時長（不含目前在線）');
   });
 });

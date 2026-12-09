@@ -179,6 +179,7 @@ netops.group.firewall
 
 - **Q1–Q8 照下表建議**(Q6、Q8 已由下方「人資不登入系統」修改):保存選項 A;逐筆 1 年、連線紀錄 3 年;配對照 §3(VP-0 核對後定稿);沒有登出的連線不計入統計;姓名部門經 BFF 查 Gateway(Gateway 尚無查詢 API,見 Q5);netops-admin + `netops-vpn-hr`,viewer 只看總覽;報告不列人名;先做畫面 + CSV。
 - **Q9 改為 Claude 實作**(需求方 2026-12-09 另外選定,取代表中建議):主討論串依序派 Claude 子任務做 VP-0 → VP-6;ClickHouse / SQL Server migration 與 `gateway-rbac.yaml` 合併前由 Gemini 審查(敏感變更規則)。
+- **分工再調整**(需求方 2026-12-09):VP-0~VP-2 由 Claude 子任務做;**VP-3~VP-5 交 Gemini**(依序堆疊分支,提示詞 `docs/GEMINI-PROMPT-VP3.md` 等),Claude 審查每個 MR;VP-6 與文件統一更新由 Claude 收尾。兩邊共用本機 NetOps 目錄,不同時寫程式。
 - **Q10**:SmartIT 後一起做(已完成,可開工)。
 - **Q11 個資用途 = 公司月、年度報告與人資的工作依據**;保存期限依 Q2(連線紀錄 3 年)。
 - **人資不登入系統,先做 Excel 統計資料與 PDF 圖表匯出**(需求方 2026-12-09 原話:「人資不會進到系統 先做excel統計資料跟PDF圖表匯出就好」):取代 Q6 的 `netops-vpn-hr` 角色與 Q8 的「畫面 + CSV」,見 §5.5、§7。

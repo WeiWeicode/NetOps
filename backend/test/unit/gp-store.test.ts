@@ -263,7 +263,7 @@ describe('VP-1 FTP 補漏:只補缺的列', () => {
     ch.tables.gp.push(toGpRow(JSON.stringify(LOGIN), RECV, { badTime: false })!);
     ftp.put(FILE_1208, csv([{ ...LOGIN, user: 'CORP\\S000001' }, FAIL, FAIL, LOGOUT]), new Date(Date.UTC(2026, 11, 8, 22, 0)));
     const r = await runGpBackfill(deps);
-    assert.deepEqual(r, { files: 1, inserted: 2, failed: 0 });
+    assert.deepEqual(r, { files: 1, inserted: 2, failed: 0, lastFileError: null });
     assert.deepEqual(ch.tables.gp.map((x) => [x.event_id, x.source]), [['gateway-register', 'http'], ['portal-auth', 'ftp'], ['gateway-logout', 'ftp']]);
     const saved = JSON.parse(client.h.get(FILE_1208)!);
     assert.equal(saved.state, 'done');
@@ -281,10 +281,10 @@ describe('VP-1 FTP 補漏:只補缺的列', () => {
     ftp.put(FILE_1208, csv([LOGIN, LOGOUT]), new Date(Date.UTC(2026, 11, 8, 22, 0)));
     await runGpBackfill(deps);
     const opened = ftp.opened;
-    assert.deepEqual(await runGpBackfill(deps), { files: 0, inserted: 0, failed: 0 });
+    assert.deepEqual(await runGpBackfill(deps), { files: 0, inserted: 0, failed: 0, lastFileError: null });
     assert.equal(ftp.opened, opened);
     ftp.put(FILE_1208, csv([LOGIN, LOGOUT, FAIL]), new Date(Date.UTC(2026, 11, 8, 23, 0)));
-    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 1, failed: 0 });
+    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 1, failed: 0, lastFileError: null });
     assert.equal(ch.tables.gp.length, 3);
   });
 
@@ -360,13 +360,13 @@ describe('VP-1 FTP 補漏:失敗要明確(AGENT §5)', () => {
     const { ftp, ch, deps, client, logs } = setupBackfill({ since: Date.UTC(2026, 11, 7, 16) });
     ftp.put(FILE_1208, csv([LOGIN]), new Date(Date.UTC(2026, 11, 8, 22)));
     ch.failWith = new ClickHouseError('Code: 241. Memory limit (for query) exceeded: S000001', 241, 500);
-    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 0, failed: 1 });
+    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 0, failed: 1, lastFileError: 'ClickHouse 錯誤(code 241)' });
     const saved = JSON.parse(client.h.get(FILE_1208)!);
     assert.equal(saved.state, 'failed');
     assert.equal(saved.error, 'ClickHouse 錯誤(code 241)');
     assert.ok(!JSON.stringify(logs).includes('S000001'));
     ch.failWith = null;
-    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 1, failed: 0 });
+    assert.deepEqual(await runGpBackfill(deps), { files: 1, inserted: 1, failed: 0, lastFileError: null });
   });
 
   it('FTP 讀到一半斷線:標 failed,不寫入半個檔', async () => {
@@ -482,6 +482,24 @@ describe('VP-1 Gemini 審查修正(!265)#3 邊界測試', () => {
     const entry = (await ftp.listDir(DIR))[0]!;
     await assert.rejects(backfillGpFile(entry, { from: 0, to: NOW + DAY }, deps, { rows: 2 }), (e: { code?: string }) => e.code === 'NETOPS_BACKFILL_TOO_MANY');
     assert.equal(ch.tables.gp.length, 0);
+  });
+});
+
+describe('VP-1 Gemini 審查修正(!265)#4 單檔失敗留在 lastError', () => {
+  it('整輪沒拋錯但有檔案失敗:lastError = 最後一個檔的失敗分類;之後全部成功才清空', async () => {
+    const { ftp, deps } = setupBackfill({ since: Date.UTC(2026, 11, 7, 16) });
+    ftp.put(FILE_1208, 'a,b,c\n1,2,3\n', new Date(Date.UTC(2026, 11, 8, 22)));
+    const status = new GpBackfillStatus();
+    let ctl = new AbortController();
+    const once = () => gpBackfillLoop({ ...deps, signal: ctl.signal, status, firstDelayMs: 0, intervalMs: 60_000, log: () => ctl.abort() });
+    await once();
+    assert.equal(status.lastFailed, 1);
+    assert.equal(status.lastError, '補漏失敗(Error)'); // 格式錯誤的 CSV:錯誤只留分類
+    ftp.put(FILE_1208, csv([LOGIN]), new Date(Date.UTC(2026, 11, 8, 23)));
+    ctl = new AbortController();
+    await once();
+    assert.equal(status.lastFailed, 0);
+    assert.equal(status.lastError, null);
   });
 });
 

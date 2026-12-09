@@ -172,7 +172,7 @@ export async function backfillGpFile(
 }
 
 /** 一輪:列目錄 → 逐檔補漏;回傳這一輪的統計 */
-export async function runGpBackfill(deps: GpBackfillDeps): Promise<{ files: number; inserted: number; failed: number }> {
+export async function runGpBackfill(deps: GpBackfillDeps): Promise<{ files: number; inserted: number; failed: number; lastFileError: string | null }> {
   const { ftp, state, log, signal, rules } = deps;
   const now = (deps.now ?? Date.now)();
   // Q10:第一次執行的那天 00:00 起算;之後固定
@@ -188,7 +188,7 @@ export async function runGpBackfill(deps: GpBackfillDeps): Promise<{ files: numb
   const entries = (await ftp.withSession((s) => s.list(rules.dir), { signal })).filter((e) => !e.dir && GP_FILE_RE.test(e.name));
   await state.prune(new Set(entries.map((e) => e.path)));
   const done = await state.results();
-  const out = { files: 0, inserted: 0, failed: 0 };
+  const out = { files: 0, inserted: 0, failed: 0, lastFileError: null as string | null };
   for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (signal.aborted) break;
     const modified = modifiedText(e);
@@ -210,6 +210,7 @@ export async function runGpBackfill(deps: GpBackfillDeps): Promise<{ files: numb
     } catch (err) {
       out.failed++;
       const error = gpErrText(err);
+      out.lastFileError = error;
       await state.save(e.path, { ...base, state: 'failed', read: 0, inserted: 0, skipped: 0, outOfRange: 0, badTime: 0, error }).catch(() => undefined);
       log('warn', 'GlobalProtect FTP 補漏失敗(下一輪重做)', { file: e.name, error });
     }
@@ -234,7 +235,8 @@ export async function gpBackfillLoop(deps: GpBackfillDeps & { status: GpBackfill
   while (!deps.signal.aborted) {
     try {
       const r = await runGpBackfill(deps);
-      Object.assign(deps.status, { lastRunAt: new Date().toISOString(), lastFiles: r.files, lastInserted: r.inserted, lastFailed: r.failed, lastError: null });
+      // 有單檔失敗時 lastError 留最後一個檔的失敗分類(心跳 gpBackfillError 不會因整輪沒拋錯而清空;Gemini 審查 !265 #4)
+      Object.assign(deps.status, { lastRunAt: new Date().toISOString(), lastFiles: r.files, lastInserted: r.inserted, lastFailed: r.failed, lastError: r.failed > 0 ? r.lastFileError : null });
     } catch (e) {
       deps.status.lastRunAt = new Date().toISOString();
       deps.status.lastError = gpErrText(e);

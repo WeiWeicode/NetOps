@@ -10,7 +10,7 @@ import { gpKey, TABLES } from '../../src/infra/clickhouse/index.js';
 import { createGpBackfillState, GP_BACKFILL_KEYS, type GpBackfillClient } from '../../src/infra/redis/gp-backfill.js';
 import { GP_TYPES, INGEST_KEYS, INGEST_TYPES } from '../../src/infra/redis/ingest.js';
 import { loadIngestConfig } from '../../src/ingest/config.js';
-import { backfillGpFile, GpBackfillStatus, gpErrText, runGpBackfill, taipeiDayStartMs, type GpBackfillDeps } from '../../src/ingest/gp-backfill.js';
+import { backfillGpFile, GP_BYTES_MAX, GpBackfillStatus, gpErrText, runGpBackfill, taipeiDayStartMs, type GpBackfillDeps } from '../../src/ingest/gp-backfill.js';
 import { gpRowKey, normalizeGpUser, toGpRecordRow, toGpRow } from '../../src/ingest/gp-rows.js';
 import { gpHeartbeatFields } from '../../src/ingest/main.js';
 import { toRow } from '../../src/ingest/rows.js';
@@ -437,6 +437,20 @@ describe('VP-1 審查修正(資安 M2、M3、L1、L4;程式碼審查 5)', () => 
   it('gpErrText:只有 ClickHouseError 才標 ClickHouse;FTP 的數字 code 不誤標', () => {
     assert.equal(gpErrText(Object.assign(new Error('550 /globalprotect/x'), { code: 550, name: 'FTPError' })), '補漏失敗(FTPError)');
     assert.equal(gpErrText(new ClickHouseError('x', 241, 500)), 'ClickHouse 錯誤(code 241)');
+  });
+});
+
+describe('VP-1 Gemini 審查修正(!265)', () => {
+  it('#1 GP_BYTES_MAX 是 64 MB(netops-ingest 容器 512m 無 swap)', () => {
+    assert.equal(GP_BYTES_MAX, 64 * 1024 * 1024);
+  });
+
+  it('#1 單檔待寫資料超過大小上限:拋 NETOPS_BACKFILL_TOO_LARGE,不寫入', async () => {
+    const { ftp, ch, deps } = setupBackfill();
+    ftp.put(FILE_1208, csv([LOGIN, LOGOUT, FAIL]), new Date(Date.UTC(2026, 11, 8, 22)));
+    const entry = (await ftp.listDir(DIR))[0]!;
+    await assert.rejects(backfillGpFile(entry, { from: 0, to: NOW + DAY }, deps, { bytes: 600 }), (e: { code?: string }) => e.code === 'NETOPS_BACKFILL_TOO_LARGE');
+    assert.equal(ch.tables.gp.length, 0);
   });
 });
 

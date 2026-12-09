@@ -1,6 +1,7 @@
 /**
- * 管理報告資料庫存取層(RP-2;docs/INCIDENT-REPORT-PLAN.md §4.5、docs/DATABASE.md §3)。
+ * 管理報告資料庫存取層(RP-2 / VP-5;docs/INCIDENT-REPORT-PLAN.md §4.5、docs/VPN-REPORT-PLAN.md §10、docs/DATABASE.md §3)。
  * 所有對 netops.report / netops.report_history 的 SQL 皆集中於此,僅用 SQL Server 2012 語法。
+ * type 支援 weekly / monthly / quarterly / yearly(VARCHAR(10) 無 CHECK,不需 migration;V5-L4)。
  */
 import sql from 'mssql';
 import { AppError } from '../../errors.js';
@@ -8,8 +9,9 @@ import type { NetOpsDbClient } from './client.js';
 
 export type ReportStatus = 'draft' | 'published';
 
+/** 報告種類:weekly / monthly / quarterly / yearly */
 export interface ReportSummaryItem {
-  type: 'weekly' | 'monthly' | 'quarterly';
+  type: 'weekly' | 'monthly' | 'quarterly' | 'yearly';
   periodKey: string;
   status: ReportStatus;
   missingDays: string[];
@@ -49,7 +51,25 @@ function toIso(v: Date | string): string {
   return v instanceof Date ? v.toISOString() : new Date(v).toISOString();
 }
 
-function parseMissingDays(raw: string | null): string[] {
+/**
+ * 將缺漏日期清單序列化為符合 NVARCHAR(400) 長度限制的合法 JSON 陣列(V5-M1):
+ * 超過 maxLen 時保留前段完整日期並在末尾加 "…",絕不切壞 JSON。
+ */
+export function serializeMissingDays(days: readonly string[], maxLen = 400): string | null {
+  if (!days.length) return null;
+  const full = JSON.stringify(days);
+  if (full.length <= maxLen) return full;
+  const out: string[] = [];
+  for (const d of days) {
+    const candidate = JSON.stringify([...out, d, '…']);
+    if (candidate.length > maxLen) break;
+    out.push(d);
+  }
+  out.push('…');
+  return JSON.stringify(out);
+}
+
+export function parseMissingDays(raw: string | null): string[] {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -76,7 +96,7 @@ interface RawReportRow {
 
 function mapSummary(r: RawReportRow): ReportSummaryItem {
   return {
-    type: r.type as 'weekly' | 'monthly' | 'quarterly',
+    type: r.type as ReportSummaryItem['type'],
     periodKey: r.period_key,
     status: r.status === 'published' ? 'published' : 'draft',
     missingDays: parseMissingDays(r.missing_days),
@@ -161,7 +181,7 @@ export function createReportDbStore(client: NetOpsDbClient): ReportStore {
           throw new AppError(409, 'NETOPS_REPORT_PUBLISHED', '報告已發布,請先撤回發布後再重新產生');
         }
         const contentJson = JSON.stringify(input.content);
-        const missingJson = input.missingDays.length ? JSON.stringify(input.missingDays).slice(0, 400) : null;
+        const missingJson = serializeMissingDays(input.missingDays, 400);
         if (cur) {
           const upd = new sql.Request(tx);
           upd.input('id', sql.BigInt, cur.id);

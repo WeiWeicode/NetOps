@@ -5,6 +5,7 @@ import { AppError } from '../../errors.js';
 import type { DailyMetricStore } from '../../infra/db/daily-metrics.js';
 import type { IncidentStore } from '../../infra/db/incidents.js';
 import type { ReportRecord, ReportStore, ReportSummaryItem } from '../../infra/db/reports.js';
+import type { VpnSessionQueryStore } from '../../infra/db/vpn-sessions.js';
 import type { JobRunner } from '../../infra/jobs/index.js';
 import type { Llm } from '../../infra/llm/index.js';
 import { buildAiDraftPrompt, composeReportContent, type ReportContent } from './composer.js';
@@ -19,6 +20,8 @@ export interface ReportService {
   getPublished(type: string, periodKey: string): Promise<ReportRecord>;
   getDraft(type: string, periodKey: string): Promise<ReportRecord>;
   regenerate(type: string, periodKey: string): Promise<ReportRecord>;
+  /** V5-M3:重新產生包含指定日期的「未發布草稿」(週 / 月 / 季 / 年),已發布報告一律不動 */
+  regenerateDraftsContainingDay(day: string): Promise<string[]>;
   updateSummary(type: string, periodKey: string, body: { version?: string; summary?: string | null }): Promise<ReportRecord>;
   publish(type: string, periodKey: string, actor: { emp: string; name: string }): Promise<ReportRecord>;
   unpublish(type: string, periodKey: string): Promise<ReportRecord>;
@@ -38,8 +41,10 @@ export function createReportService(deps: {
   reportStore: ReportStore | null;
   dailyStore: DailyMetricStore | null;
   incidentStore: IncidentStore | null;
+  vpnStore?: VpnSessionQueryStore | null;
   llm?: Llm | null;
   jobs: JobRunner;
+  log?: { warn(o: object, m: string): void };
   now?: () => Date;
   scheduleEnabled?: boolean;
 }): ReportService {
@@ -63,7 +68,19 @@ export function createReportService(deps: {
       throw new AppError(400, 'NETOPS_REPORT_PERIOD_INVALID', `期間 ${periodKey}(至 ${bounds.toDay})尚未結束,不可產生報告`);
     }
 
-    const [curMetricsAll, prevMetricsAll, yoyMetricsAll, curTopsAll, prevTopsAll, curIncStats, prevIncStats, tl, statusRows] = await Promise.all([
+    const [
+      curMetricsAll,
+      prevMetricsAll,
+      yoyMetricsAll,
+      curTopsAll,
+      prevTopsAll,
+      curIncStats,
+      prevIncStats,
+      tl,
+      statusRows,
+      vpnDistinctUsers,
+      prevVpnDistinctUsers,
+    ] = await Promise.all([
       dailyStore.readMetrics(bounds.fromDay, bounds.toDay),
       dailyStore.readMetrics(bounds.prevFromDay, bounds.prevToDay),
       bounds.yoyFromDay && bounds.yoyToDay ? dailyStore.readMetrics(bounds.yoyFromDay, bounds.yoyToDay) : Promise.resolve([]),
@@ -73,6 +90,24 @@ export function createReportService(deps: {
       incidentStore.stats(new Date(bounds.prevFromIso), new Date(bounds.prevToIso)),
       incidentStore.timeline({ from: new Date(bounds.fromIso), to: new Date(bounds.toIso) }),
       dailyStore.readStatus(bounds.yoyFromDay ?? bounds.prevFromDay, bounds.toDay),
+      deps.vpnStore?.countDistinctUsers
+        ? deps.vpnStore.countDistinctUsers(bounds.fromDay, bounds.toDay).catch((err) => {
+            deps.log?.warn(
+              { err: (err as Error)?.message, fromDay: bounds.fromDay, toDay: bounds.toDay },
+              '查詢 VPN 期間去重使用人數失敗,R9 改以日最大使用人數近似',
+            );
+            return null;
+          })
+        : Promise.resolve(null),
+      deps.vpnStore?.countDistinctUsers
+        ? deps.vpnStore.countDistinctUsers(bounds.prevFromDay, bounds.prevToDay).catch((err) => {
+            deps.log?.warn(
+              { err: (err as Error)?.message, fromDay: bounds.prevFromDay, toDay: bounds.prevToDay },
+              '查詢上期 VPN 去重使用人數失敗,R9 前期人數改以日最大使用人數近似',
+            );
+            return null;
+          })
+        : Promise.resolve(null),
     ]);
 
     // B6:只採用狀態為 ok 的日子與來源。之前算成 ok、後來重算失敗(例如超過保留期)的日子,
@@ -95,6 +130,8 @@ export function createReportService(deps: {
       curIncStats,
       prevIncStats,
       timelineItems: tl.items,
+      vpnDistinctUsers,
+      prevVpnDistinctUsers,
     });
 
     return reportStore.upsertDraft({
@@ -122,6 +159,7 @@ export function createReportService(deps: {
     if (dow === 0) dueTypes.push('weekly');
     if (dom === 1) dueTypes.push('monthly');
     if (dom === 1 && (mo === 1 || mo === 4 || mo === 7 || mo === 10)) dueTypes.push('quarterly');
+    if (dom === 1 && mo === 1) dueTypes.push('yearly');
 
     for (const tp of dueTypes) {
       const pk = latestCompletedPeriodKey(tp, now);
@@ -170,6 +208,26 @@ export function createReportService(deps: {
     },
 
     regenerate,
+
+    async regenerateDraftsContainingDay(day: string): Promise<string[]> {
+      if (!deps.reportStore || !deps.dailyStore || !deps.incidentStore) return [];
+      const all = await deps.reportStore.list({ includeDrafts: true });
+      const drafts = all.filter((item) => item.status === 'draft');
+      const updated: string[] = [];
+      for (const item of drafts) {
+        let bounds;
+        try {
+          bounds = parsePeriod(item.type, item.periodKey);
+        } catch {
+          continue;
+        }
+        if (bounds.fromDay <= day && day <= bounds.toDay) {
+          await regenerate(item.type, item.periodKey);
+          updated.push(`${item.type}/${item.periodKey}`);
+        }
+      }
+      return updated;
+    },
 
     async updateSummary(typeRaw, periodKey, body) {
       const { reportStore } = requireStores();

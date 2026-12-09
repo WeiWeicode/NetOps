@@ -12,7 +12,7 @@ import {
   type ReportSummaryItem,
 } from '@/api/report';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
-import { buildR2TrendOption, buildR4TopThreatsOption } from '@/components/report/reportCharts';
+import { buildR10VpnCountriesOption, buildR2TrendOption, buildR4TopThreatsOption, buildR6AdOption, buildR9VpnTrendOption } from '@/components/report/reportCharts';
 
 const TOKENS: ChartThemeTokens = {
   critical: '#e0483e',
@@ -190,5 +190,80 @@ describe('P1 / P2 管理報告期間下拉與日期範圍格式', () => {
   it('P2:formatMetaPeriod 顯示週期與日期範圍,舊報告無日期時僅顯示週期代碼', () => {
     expect(formatMetaPeriod('2026-W45', '2026-11-02', '2026-11-08')).toBe('2026-W45（2026-11-02 ~ 2026-11-08）');
     expect(formatMetaPeriod('2026-W45', undefined, undefined)).toBe('2026-W45');
+  });
+
+  it('VP-5:年報期間工具只列已結束年份,並支援 VPN 缺漏提示、R2 月粒度與 R9/R10 圖表 XSS 跳脫', () => {
+    expect(periodDateRange('yearly', '2025')).toEqual({ fromDay: '2025-01-01', toDay: '2025-12-31' });
+    expect(formatPeriodOptionLabel('yearly', '2025')).toBe('2025');
+    // 2026-12-09 當天 2026 年尚未結束,只列 2025..2021
+    const years = recentCompletedPeriods('yearly', new Date('2026-12-09T04:00:00Z'));
+    expect(years.map((y) => y.periodKey)).toEqual(['2025', '2024', '2023', '2022', '2021']);
+
+    // V5-M1: missingDays 只含 PA/AD(為空)但 missingBySource.vpn 有缺漏時仍顯示 VPN 缺漏提示
+    const notice = reportMissingNotice({
+      type: 'monthly',
+      periodKey: '2026-12',
+      fromDay: '2026-12-01',
+      toDay: '2026-12-31',
+      prevPeriodKey: '2026-11',
+      prevFromDay: '2026-11-01',
+      prevToDay: '2026-11-30',
+      missingDays: [],
+      prevMissingDays: [],
+      missingBySource: { pa: [], ad: [], vpn: ['2026-12-01', '2026-12-02'] },
+      topApproximate: true,
+    });
+    expect(notice).toContain('VPN 缺 2 天');
+    expect(notice).toContain('R9、R10');
+
+    // V5-L3: 年報 R6 x 軸標籤用「N月」(同時相容新版「1月」與舊版「2025-01」)
+    const r6Yearly = buildR6AdOption(
+      {
+        meta: { type: 'yearly' },
+        r6AdSecurity: {
+          trend: [
+            { day: '1月', authFail: 10, lockout: 1 },
+            { day: '2025-02', authFail: 20, lockout: 2 },
+          ],
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    expect((r6Yearly.xAxis as { data: string[] }).data).toEqual(['1月', '2月']);
+
+    const monthOpt = buildR2TrendOption(
+      {
+        r2Trend: {
+          granularity: 'month',
+          labels: Array.from({ length: 12 }, (_, i) => `${i + 1}月`),
+          current: Array(12).fill(50),
+          previous: Array(12).fill(40),
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    expect((monthOpt.xAxis as { axisLabel?: { interval?: number } }).axisLabel?.interval).toBe(0);
+
+    const r9 = buildR9VpnTrendOption(
+      {
+        r9VpnUsage: {
+          trend: { granularity: 'month', labels: ['1月', '2月'], current: [10, null], previous: [8, 9] },
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    expect((r9.series as { connectNulls: boolean }[])[0]!.connectNulls).toBe(false);
+
+    const r10 = buildR10VpnCountriesOption(
+      {
+        r10VpnSecurity: {
+          topFailCountries: [{ country: '<svg onload=alert(1)>', count: 55, prevCount: null, deltaPct: null }],
+        },
+      } as unknown as ReportContent,
+      TOKENS,
+    );
+    const html = (r10.tooltip as { formatter: (raw: unknown) => string }).formatter({ dataIndex: 0 });
+    expect(html).not.toContain('<svg');
+    expect(html).toContain('&lt;svg');
   });
 });

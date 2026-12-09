@@ -320,20 +320,34 @@ describe('B6 報告缺資料依來源判定(週 / 月 / 季一致)', () => {
       { day, source: 'ad', metric: 'privilege_change', value: 0 },
       { day, source: 'ad', metric: 'repeat_lockout_accounts', value: 0 },
     ]);
+  const vpnRows = (days: string[]) =>
+    days.flatMap((day) => [
+      { day, source: 'vpn', metric: 'users', value: 5 },
+      { day, source: 'vpn', metric: 'sessions', value: 8 },
+      { day, source: 'vpn', metric: 'hours', value: 1250 },
+      { day, source: 'vpn', metric: 'peak_concurrent', value: 3 },
+      { day, source: 'vpn', metric: 'fail', value: 10 },
+      { day, source: 'vpn', metric: 'fail_ips', value: 2 },
+      { day, source: 'vpn', metric: 'foreign_success', value: 0 },
+    ]);
   const topRows = (days: string[]) =>
     days.flatMap((day) => [
       { day, source: 'pa', dimension: 'threat_name', rankNo: 1, name: 'Scan', value: 9, extra: 'high' },
       { day, source: 'pa', dimension: 'src_country', rankNo: 1, name: 'US', value: 7, extra: null },
     ]);
 
-  function compose(type: 'weekly' | 'monthly' | 'quarterly', key: string, paSkip: string[], adSkip: string[]) {
+  function compose(type: 'weekly' | 'monthly' | 'quarterly', key: string, paSkip: string[], adSkip: string[], vpnSkip: string[] = []) {
     const bounds = parsePeriod(type, key);
     const cur = dayList(bounds.fromDay, bounds.toDay);
     const prev = dayList(bounds.prevFromDay, bounds.prevToDay);
     return composeReportContent({
       bounds,
-      curMetrics: [...paRows(cur.filter((d) => !paSkip.includes(d))), ...adRows(cur.filter((d) => !adSkip.includes(d)))],
-      prevMetrics: [...paRows(prev), ...adRows(prev)],
+      curMetrics: [
+        ...paRows(cur.filter((d) => !paSkip.includes(d))),
+        ...adRows(cur.filter((d) => !adSkip.includes(d))),
+        ...vpnRows(cur.filter((d) => !vpnSkip.includes(d))),
+      ],
+      prevMetrics: [...paRows(prev), ...adRows(prev), ...vpnRows(prev)],
       curTops: topRows(cur.filter((d) => !paSkip.includes(d))),
       prevTops: topRows(prev),
       curIncStats: zeroInc,
@@ -365,7 +379,7 @@ describe('B6 報告缺資料依來源判定(週 / 月 / 季一致)', () => {
       assert.equal(c.r45Insufficient, true);
       assert.equal(c.r6AdSecurity.insufficient, false);
       assert.deepEqual(c.meta.missingDays, [...gap]);
-      assert.deepEqual(c.meta.missingBySource, { pa: [...gap], ad: [] });
+      assert.deepEqual(c.meta.missingBySource, { pa: [...gap], ad: [], vpn: [] });
       // 趨勢:日報表該日為 null;季報該週為 null(不是部分加總或 0);比沒有缺漏時多出斷點
       const nulls = (x: ReturnType<typeof compose>) => x.r2Trend.current.filter((v) => v === null).length;
       assert.ok(nulls(c) > nulls(compose(type, key, [], [])));
@@ -389,7 +403,7 @@ describe('B6 報告缺資料依來源判定(週 / 月 / 季一致)', () => {
       // AD 缺不影響 PA 趨勢(斷點數與沒有缺漏時相同;月報長度依前期補齊的 null 不算)
       assert.deepEqual(c.r2Trend.current, compose(type, key, [], []).r2Trend.current);
       assert.deepEqual(c.meta.missingDays, [...gap]);
-      assert.deepEqual(c.meta.missingBySource, { pa: [], ad: [...gap] });
+      assert.deepEqual(c.meta.missingBySource, { pa: [], ad: [...gap], vpn: [] });
       const prompt = buildAiDraftPrompt(c);
       assert.ok(prompt.includes(`AD 缺 2 天:${gap[0]} ~ ${gap[1]}`), prompt);
       assert.ok(!prompt.includes('防火牆 PA 缺'));
@@ -422,7 +436,7 @@ describe('B6 報告缺資料依來源判定(週 / 月 / 季一致)', () => {
       const c = compose(type, key, [gap[0]], [gap[1]]);
       for (const k of [...PA_KEYS, ...AD_KEYS]) assert.equal(kpi(c, k).insufficient, true, k);
       assert.deepEqual(c.meta.missingDays, [...gap]);
-      assert.deepEqual(c.meta.missingBySource, { pa: [gap[0]], ad: [gap[1]] });
+      assert.deepEqual(c.meta.missingBySource, { pa: [gap[0]], ad: [gap[1]], vpn: [] });
       const prompt = buildAiDraftPrompt(c);
       assert.ok(prompt.includes(`防火牆 PA 缺 1 天:${gap[0]}`) && prompt.includes(`AD 缺 1 天:${gap[1]}`), prompt);
     });
@@ -435,6 +449,7 @@ describe('B6 重新產生報告只採用狀態 ok 的每日統計', () => {
     const metrics = days.flatMap((day) => [
       { day, source: 'pa', metric: 'threat_total', value: 10 },
       { day, source: 'ad', metric: 'auth_fail', value: 0 },
+      { day, source: 'vpn', metric: 'users', value: 2 },
     ]);
     const daily: DailyMetricStore = {
       async replaceDay() {},
@@ -458,6 +473,7 @@ describe('B6 重新產生報告只採用狀態 ok 的每日統計', () => {
             error: null,
             computedAt: '2026-12-07T00:00:00.000Z',
           },
+          { day, source: 'vpn', rollupVersion: 1, status: 'ok' as const, error: null, computedAt: '2026-12-07T00:00:00.000Z' },
         ]);
       },
     };
@@ -486,7 +502,7 @@ describe('B6 重新產生報告只採用狀態 ok 的每日統計', () => {
     await svc.regenerate('weekly', '2026-W49');
     const content = saved!.content as ReturnType<typeof composeReportContent>;
     assert.deepEqual(saved!.missingDays, ['2026-11-30', '2026-12-01', '2026-12-02']);
-    assert.deepEqual(content.meta.missingBySource, { pa: [], ad: ['2026-11-30', '2026-12-01', '2026-12-02'] });
+    assert.deepEqual(content.meta.missingBySource, { pa: [], ad: ['2026-11-30', '2026-12-01', '2026-12-02'], vpn: [] });
     const ad = content.r1Kpis.find((k) => k.key === 'adAuthFail')!;
     assert.equal(ad.insufficient, true);
     assert.equal(ad.value, null);

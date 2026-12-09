@@ -1,6 +1,6 @@
 # SmartIT 端點資訊企劃(SI)
 
-> 狀態:**SI-0 ~ SI-5 與 P1 ~ P11 已在測試區完成並驗收(2026-12-08)**;待辦:標記備份 MR !258(待 Gemini 審查)、正式區上架(見 §8、§11、`docs/HANDOFF.md`)。
+> 狀態:**SI-0 ~ SI-6 與 P1 ~ P11 已上正式區並驗收(2026-12-08,main pipeline 1606、MR !260;正式區驗收 5 / 0,報告 `docs/archive/test-reports/2026-12-08-smartit-prod-acceptance.md`)**;後續待辦見 §11。
 > 需求來源:需求方 2026-12-08;主管來信「監控 Windows 11 更新是否有異常問題」(用 SmartIT 資料對微軟更新給建議,解決微軟更新造成的系統狀況,並找出網通電腦常沒更新的)。
 > 資料表關聯細節:[`docs/smartit/SCHEMA-ASSETS.md`](smartit/SCHEMA-ASSETS.md)(電腦、硬體、人員組織、Agent、資產)、[`docs/smartit/SCHEMA-POLICY.md`](smartit/SCHEMA-POLICY.md)(政策、日誌、軟體、資安、派送)。
 > SmartIT 之後由 RustIt 取代(2026-10-30 決定,`RustIt/docs/SMARTIT-FEATURE-BACKLOG.md`):本功能的資料來源只放在 `infra/mssql/smartit-endpoints.ts`,判斷規則是純函式,換成 RustIt 時只換資料來源。
@@ -134,8 +134,8 @@ P1–P11 新增:`GET /endpoint-known-issues`、`GET` / `POST /endpoint-advice`(P
 | SI-2 | 後端:生命週期與 Windows 更新判斷規則 | 完成(單元測試 + 正式資料離線試算) |
 | SI-3 | 後端:標記與異動紀錄 | 完成(單元測試) |
 | SI-4 | 前端:SmartIT 端點資訊群組、兩頁、明細抽屜、標記對話框;權限登記(`deploy/gateway-rbac.yaml`) | 完成(mock 畫面檢查) |
-| SI-5 | 測試區驗收(真實 SmartIT、admin / viewer 兩帳號實測;標記、匯出),驗收後的待修 F1–F6 與標記綁定事件單(方案 B:有效標記才回寫 INC,否則開標記對話框預填)已修(驗收報告 !245、修正 !246);新路由是 Gateway 草稿,要在 GigaItApp 發布;`rbac-test` 若早於新映像啟動,`includes` 會略過,要重跑一次。報告 `docs/archive/test-reports/2026-12-08-smartit-si5-acceptance.md` | 測試區完成(2026-12-08);**正式區上架待辦**(主機 3 已有 SmartIT 密碼檔則不需新設定) |
-| SI-6 | 標記資料(`endpoints/`)加入 NAS 每日備份 | 需求方 2026-12-08 決定要(Q2);**MR !258 待 Gemini 審查** |
+| SI-5 | 測試區驗收(真實 SmartIT、admin / viewer 兩帳號實測;標記、匯出),驗收後的待修 F1–F6 與標記綁定事件單(方案 B:有效標記才回寫 INC,否則開標記對話框預填)已修(驗收報告 !245、修正 !246);新路由是 Gateway 草稿,要在 GigaItApp 發布;`rbac-test` 若早於新映像啟動,`includes` 會略過,要重跑一次。報告 `docs/archive/test-reports/2026-12-08-smartit-si5-acceptance.md` | 測試區完成;**正式區上線(2026-12-08,!260)** |
+| SI-6 | 標記資料(`endpoints/`)加入 NAS 每日備份 | 完成(需求方 2026-12-08 決定;!258,Gemini 審查 #1726;已上正式區) |
 | P3–P6 | 網通 / IT 專區、防毒、硬碟 / 記憶體 / SSD、Agent 版本與沒套政策(`modules/endpoints/health.ts`) | 完成,MR !248 |
 | P1 | 微軟已知問題對照(`infra/ms-release-health.ts`、`modules/endpoints/known-issues.ts`) | 完成,MR !249 |
 | P7–P10 | 端點稽核頁(USB、軟體異動、外傳統計、軟體授權;獨立權限)、久未重開機與機齡 | 完成,MR !250 |
@@ -170,7 +170,7 @@ P1–P11 新增:`GET /endpoint-known-issues`、`GET` / `POST /endpoint-advice`(P
 | # | 問題 | 建議(目前實作) |
 | --- | --- | --- |
 | Q1 | 標記存哪裡 | `infra/store` 檔案(量小、不需 migration、不動資料庫);若要報表或跨系統查詢再搬 SQL Server `netops` schema |
-| Q2 | 標記要不要加進 NAS 每日備份 | **需要(需求方 2026-12-08),MR !258**(待 Gemini 審查):`endpoints/` 目錄(`marks.json`、`mark-history.json`、`advice.json`)加入每日備份,排除可重抓的 `known-issues.json` |
+| Q2 | 標記要不要加進 NAS 每日備份 | **需要(需求方 2026-12-08),MR !258 已合併並上正式區**:`endpoints/` 目錄(`marks.json`、`mark-history.json`、`advice.json`)加入每日備份,排除可重抓的 `known-issues.json` |
 | Q3 | 落後 45 天、即將到期 180 天、逾期 30 天的門檻 | 照主管截圖;要調整時改 `DEFAULT_RULES` 或做成設定 |
 | Q4 | Windows 11 26H2 支援期限 | 先推估 2028-10-10(Pro)/ 2029-10-09(Enterprise),微軟公告後更新 `lifecycle.ts` |
 | Q5 | 微軟 release health 能否從主機 2、3 連線 | **主機 2、3 容器內都連得到(!249 實測)**:7 個 release health 頁面與 MSRC API 皆 200,不需 Proxy |
@@ -197,7 +197,9 @@ P1–P11 新增:`GET /endpoint-known-issues`、`GET` / `POST /endpoint-advice`(P
 | 2 | 驗收觀察 O2 | 稽核頁 90 天上限以「含起訖」計(相差 90 天會被擋成 91 天);文案寫明「含起訖共 90 天」 |
 | 3 | 驗收觀察 O3 | 已知問題篩選依電腦已裝 KB 比對,不是依問題的影響版本欄位;清單可能出現與「影響版本」不同版本的電腦,畫面可加說明 |
 | 4 | 驗收觀察 O5 | 軟體授權抽屜「安裝電腦」同一台電腦每個版本一列,可合併顯示版本 |
-| 5 | 驗收觀察 O6 | 軟體異動卡片副標是英文常數,改成中文(驗收報告內沒有 O6 的詳細記錄) |
+| 5 | 驗收觀察 O6 | 端點稽核「軟體異動」分頁指標卡副標直接顯示 `SOFTWARE_CHANGE_TYPE_ADD` / `SOFTWARE_CHANGE_TYPE_REMOVE`,改成中文 |
 | 6 | 匯出超限狀態碼不一致 | 稽核匯出超過 10,000 筆回 400 `NETOPS_EXPORT_TOO_LARGE`,AD 同類匯出回 422;統一 |
-| 7 | 授權 429 沒帶 `details.retryAfter` | `POST /endpoint-refreshes` 冷卻中回 `NETOPS_ENDPOINT_TOO_SOON` 時沒有剩餘秒數,前端無法顯示倒數 |
+| 7 | 授權 429 沒帶 `details.retryAfter` | 端點稽核軟體授權 `refresh=true` 在 60 秒冷卻內回 429 `NETOPS_ENDPOINT_TOO_SOON`,只把剩餘秒數寫在訊息,沒有像端點頁重新整理一樣帶 `details.retryAfter` |
 | 8 | 一般帳號 403 驗證 | 用非網管帳號打 `/api/netops/endpoint-audit/usb` 與 `/api/netops/endpoints`,應為 403;待需求方驗 |
+| 9 | 軟體授權數未維護 | 正式區驗收:軟體授權表「未維護」187 處,SmartIT 的授權數幾乎沒填;要判斷超用需先請 SmartIT 管理者維護授權數 |
+| 10 | NAS 備份確認 | !258 上線後隔天確認 `giga-netops/{test,prod}/netops-kb-*-YYYYMMDD.tar.gz` 內有 `endpoints/`(有存過標記才會有) |

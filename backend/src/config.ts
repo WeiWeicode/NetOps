@@ -156,6 +156,12 @@ export interface Config {
    */
   ad: { source: 'clickhouse' | 'ftp'; heartbeatStaleSec: number; heartbeatOfflineSec: number; ttlDays: number };
   /**
+   * VPN 連線紀錄(VP-2;docs/VPN-REPORT-PLAN.md §4):
+   *   gpTtlDays:pa_globalprotect 保留天數(只重算保留期內的日子;NETOPS_TTL_GP_DAYS,同 apply-schema.sh TTL_GP:正式區 365、其他 3)
+   *   keepDays:vpn_session 保留天數(NETOPS_VPN_SESSION_KEEP_DAYS,預設與下限 1096 ≈ 3 年,需求方 2026-12-09 Q2;gpTtlDays 必須小於它)
+   */
+  vpn: { gpTtlDays: number; keepDays: number };
+  /**
    * SmartIT / NaNa 比對(AV-1;AD-VIZ-PLAN §4.2):SMARTIT_DB_HOST 未設定時為 null(功能關閉,API 回 NETOPS_SMARTIT_DISABLED)。
    * 有主機但帳號或密碼(SMARTIT_DB_PASSWORD_FILE)缺少 / 讀不到時也關閉並寫啟動提醒,**不讓啟動失敗**(主機 3 尚未設定)。
    * syncHour:每天幾點(台灣時間)自動比對(SMARTIT_SYNC_HOUR,預設 7;-1 = 不自動,仍可手動)
@@ -432,6 +438,17 @@ export function loadSmartIt(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: stri
   };
 }
 
+/**
+ * VPN 連線紀錄(VP-2):keepDays 至少 1096(3 年,Q2;設錯會在當天刪掉人資紀錄,資安審查 M2),
+ * 且 ClickHouse 保留天數要小於 keepDays(否則已刪的日子會從 ClickHouse 重算寫回)
+ */
+function loadVpn(env: NodeJS.ProcessEnv, gwEnv: string): Config['vpn'] {
+  const gpTtlDays = int(env, 'NETOPS_TTL_GP_DAYS', gwEnv === 'prod' ? 365 : 3, 1, 3650);
+  const keepDays = int(env, 'NETOPS_VPN_SESSION_KEEP_DAYS', 1096, 1096, 3650);
+  if (gpTtlDays >= keepDays) throw new Error(`NETOPS_TTL_GP_DAYS(${gpTtlDays})必須小於 NETOPS_VPN_SESSION_KEEP_DAYS(${keepDays})`);
+  return { gpTtlDays, keepDays };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): Config {
   const gateway = loadGatewayEnv(env, cwd);
   // 服務代碼同時是內部 Token 的 aud;設錯會讓所有請求 401,啟動時就擋下
@@ -472,6 +489,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
     paTtlDays: loadPaTtlDays(env, gateway.gwEnv),
     clickhouseCold: loadClickHouseCold(env, gateway.gwEnv),
     ad: loadAd(env, gateway.gwEnv, Boolean(clickhouse)),
+    vpn: loadVpn(env, gateway.gwEnv),
     smartit: loadSmartIt(env, gateway.gwEnv, startupWarnings),
     db: loadNetOpsDb(env, gateway.gwEnv, startupWarnings),
     endpoints: loadEndpointsConfig(env, startupWarnings),

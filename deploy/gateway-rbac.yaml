@@ -61,6 +61,12 @@ permissions:
   - { code: netops.pa-files.read, name: FTP Log 檔案, kind: menu, parent: netops.group.firewall, sort: 40, includes: [netops.ftp.read] }
   # 同步 / 分析 / 刪除分析結果(FTP 唯讀,只刪本系統資料;AGENT.md §7.4)
   - { code: netops.pa-files.manage, name: 同步 / 分析 / 刪除分析結果, kind: button, parent: netops.pa-files.read, sort: 10, includes: [netops.ftp.write] }
+  # VP-4 VPN 使用紀錄(docs/VPN-REPORT-PLAN.md §7;人資不登入系統,不開人資角色):
+  #   選單只綁統計權限(netops.vpn.read),個人明細 / 匯出按鈕只給 netops-admin;AI 按鈕先登記(VP-6 才顯示)
+  - { code: netops.vpn-page.read, name: VPN 使用紀錄, kind: menu, parent: netops.group.firewall, sort: 60, includes: [netops.vpn.read] }
+  - { code: netops.vpn-page.personal, name: 查看個人連線紀錄與時間軸, kind: button, parent: netops.vpn-page.read, sort: 10, includes: [netops.vpn-session.read, netops.vpn.read] }
+  - { code: netops.vpn-page.export, name: 匯出 VPN Excel 統計資料, kind: button, parent: netops.vpn-page.read, sort: 20, includes: [netops.vpn-session.read] }
+  - { code: netops.vpn-page.ai, name: AI 判斷撞密碼, kind: button, parent: netops.vpn-page.read, sort: 30, includes: [netops.ai.use, netops.vpn.read] }
 
   # AD 網域
   # AV-4 AD 分析儀表板(儀表板 + 熱力圖):含姓名、部門個資(同 IP 對照表 AC3 規則),只給 netops-admin 網管,netops-viewer 不列;
@@ -189,6 +195,11 @@ roles:
       - netops.winupdate-page.mark
       - netops.endpoint-page.read
       - netops.endpoint-audit-page.read
+      # VP-4:VPN 使用紀錄(統計 + 個人明細 + Excel 匯出 + AI)
+      - netops.vpn-page.read
+      - netops.vpn-page.personal
+      - netops.vpn-page.export
+      - netops.vpn-page.ai
   - code: netops-viewer
     name: 資訊網通管理系統檢視者
     description: 資訊網通管理系統全部畫面唯讀(不含 FTP 同步 / 分析與知識庫編輯;含 AI 分析與問答)
@@ -229,3 +240,5 @@ roles:
       # IR-5:事件處理與管理報告(唯讀;K3 主管指派 netops-viewer,不能標記 / 寫紀錄 / 看報告草稿)
       - netops.incident-page.read
       - netops.report-page.read
+      # VP-4:VPN 使用紀錄(只看總覽統計與去識別化失敗統計,不含個人明細與匯出)
+      - netops.vpn-page.read

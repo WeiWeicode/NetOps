@@ -3,8 +3,12 @@
  * PA 與 AD 直接重用既有的 HeatReader / AdChartReader 查詢,確保數字與既有儀表板同期間一致。
  */
 import type { AdChartReader } from '../../infra/clickhouse/ad-charts.js';
+import type { GpQueryReader } from '../../infra/clickhouse/gp-reader.js';
 import type { HeatReader } from '../../infra/clickhouse/heat.js';
 import type { DailyRollupPayload } from '../../infra/db/daily-metrics.js';
+import type { VpnSessionQueryStore } from '../../infra/db/vpn-sessions.js';
+import { compute15MinConcurrency, isCountedSession } from '../vpn/core/analytics.js';
+import { splitByDay } from '../vpn/core/pairing.js';
 
 export const ROLLUP_VERSION = 1;
 
@@ -33,9 +37,24 @@ export const AD_METRICS = {
   repeatLockoutAccounts: 'repeat_lockout_accounts',
 } as const;
 
+export const VPN_METRICS = {
+  users: 'users',
+  sessions: 'sessions',
+  /** 存 0.01 小時整數(VPN_HOURS_SCALE = 100),配合 daily_metric.value BIGINT 保留小數 2 位精度 */
+  hours: 'hours',
+  peakConcurrent: 'peak_concurrent',
+  fail: 'fail',
+  failIps: 'fail_ips',
+  foreignSuccess: 'foreign_success',
+} as const;
+
+export const VPN_HOURS_SCALE = 100;
+
 export const TOP_DIMENSIONS = {
   threatName: 'threat_name',
   srcCountry: 'src_country',
+  failCountry: 'fail_country',
+  failIp: 'fail_ip',
 } as const;
 
 export interface ReportSource {
@@ -149,6 +168,94 @@ export function createAdReportSource(adCharts: AdChartReader, retentionDays = 90
           [AD_METRICS.repeatLockoutAccounts]: repeatLockoutAccounts,
         },
         tops: {},
+      };
+    },
+  };
+}
+
+/**
+ * VP-5:VPN 每日統計來源(docs/VPN-REPORT-PLAN.md §6):
+ *   - 讀 SQL Server netops.vpn_session / vpn_session_day(日結 03:00 之後,每日統計 03:30 執行;該日定案 final 後由 onDayFinalized 再重算一次)
+ *   - 讀 ClickHouse pa_globalprotect 失敗事件統計與排行,故 retentionDays 須對齊 ClickHouse gpTtlDays(V5-M2),避免回補超過 TTL 的日子寫入 0 失敗
+ *   - VP-1 上線前 / vpn_session_day 為 nodata 或尚無日結紀錄 → 丟 RollupNoDataError(不寫 0,報告 R9/R10 標資料不足)
+ */
+export function createVpnReportSource(
+  vpnStore: VpnSessionQueryStore,
+  gpReader: GpQueryReader,
+  retentionDays = 365,
+): ReportSource {
+  return {
+    code: 'vpn',
+    label: 'VPN(GlobalProtect)',
+    retentionDays,
+    async rollupDay(day, signal) {
+      const { fromMs, toMs } = taipeiDayBoundsMs(day);
+      const dayRows = await vpnStore.readDays(day, day);
+      const dayStatus = dayRows[0];
+      if (!dayStatus || dayStatus.status === 'nodata') {
+        const reason = dayStatus?.error ?? `VPN ${day} 尚無日結資料(可能早於 VP-1 上線日)`;
+        throw new RollupNoDataError(reason);
+      }
+      if (dayStatus.status === 'failed') {
+        throw new Error(`VPN ${day} 日結失敗(${dayStatus.error ?? '未知錯誤'}),稍後重試`);
+      }
+
+      const [sessions, failSummary, failTopIps] = await Promise.all([
+        vpnStore.readSessions({ fromDay: day, toDay: day, includePrevDay: true }),
+        gpReader.failureSummary(fromMs, toMs, undefined, signal),
+        gpReader.failureTopIps(fromMs, toMs, { limit: 50 }, signal),
+      ]);
+
+      const validDays = new Set([day]);
+      const users = new Set<string>();
+      let sessionCount = 0;
+      let totalSec = 0;
+      let foreignSuccess = 0;
+
+      for (const s of sessions) {
+        if (!isCountedSession(s)) continue;
+        if (s.loginDay === day) {
+          sessionCount++;
+          users.add(s.account);
+          const reg = s.region.trim().toUpperCase();
+          if (reg && reg !== 'TW') foreignSuccess++;
+        }
+        if (s.logoutAt !== null) {
+          for (const seg of splitByDay(s.loginAt, s.logoutAt)) {
+            if (seg.day === day) {
+              totalSec += seg.seconds;
+              users.add(s.account);
+            }
+          }
+        }
+      }
+
+      const conc = compute15MinConcurrency(sessions, day, day, toMs, validDays);
+      // 保留小數 2 位精度:totalSec / 3600 * 100 = totalSec / 36
+      const scaledHours = Math.round((totalSec / 3600) * VPN_HOURS_SCALE);
+
+      return {
+        metrics: {
+          [VPN_METRICS.users]: users.size,
+          [VPN_METRICS.sessions]: sessionCount,
+          [VPN_METRICS.hours]: scaledHours,
+          [VPN_METRICS.peakConcurrent]: conc.peak,
+          [VPN_METRICS.fail]: failSummary.totalFailures,
+          [VPN_METRICS.failIps]: failSummary.uniqueIps,
+          [VPN_METRICS.foreignSuccess]: foreignSuccess,
+        },
+        tops: {
+          [TOP_DIMENSIONS.failCountry]: failSummary.topCountries.slice(0, 50).map((c) => ({
+            name: c.region,
+            value: c.count,
+            extra: null,
+          })),
+          [TOP_DIMENSIONS.failIp]: failTopIps.slice(0, 50).map((ip) => ({
+            name: ip.publicIp,
+            value: ip.failCount,
+            extra: JSON.stringify({ region: ip.region, everSucceeded: ip.everSucceeded }),
+          })),
+        },
       };
     },
   };

@@ -24,12 +24,14 @@ import {
 } from '@/api/report';
 import { buildTimelineOption, pickTimelineIncidentId, type ChartThemeTokens } from '@/components/incident/timelineOption';
 import {
+  buildR10VpnCountriesOption,
   buildR2TrendOption,
   buildR3SeverityOption,
   buildR4TopThreatsOption,
   buildR5CountriesOption,
   buildR6AdOption,
   buildR7CategoryDonutOption,
+  buildR9VpnTrendOption,
 } from '@/components/report/reportCharts';
 import { useReports } from '@/composables/useReports';
 import GEChart from '@/ui/charts/GEChart.vue';
@@ -47,6 +49,7 @@ const typeOptions = [
   { value: 'weekly', label: '週報' },
   { value: 'monthly', label: '月報' },
   { value: 'quarterly', label: '季報' },
+  { value: 'yearly', label: '年報' },
 ];
 
 const periodOptions = computed(() =>
@@ -121,6 +124,8 @@ const r4Opt = computed(() => (rp.detail.value ? buildR4TopThreatsOption(rp.detai
 const r5Opt = computed(() => (rp.detail.value ? buildR5CountriesOption(rp.detail.value.content, tokens.value) : {}));
 const r6Opt = computed(() => (rp.detail.value ? buildR6AdOption(rp.detail.value.content, tokens.value) : {}));
 const r7DonutOpt = computed(() => (rp.detail.value ? buildR7CategoryDonutOption(rp.detail.value.content) : {}));
+const r9Opt = computed(() => (rp.detail.value?.content.r9VpnUsage ? buildR9VpnTrendOption(rp.detail.value.content, tokens.value) : {}));
+const r10Opt = computed(() => (rp.detail.value?.content.r10VpnSecurity ? buildR10VpnCountriesOption(rp.detail.value.content, tokens.value) : {}));
 const r7Gantt = computed(() => {
   const rec = rp.detail.value;
   if (!rec || !rec.content.r7Incidents.gantt.length) return null;
@@ -388,6 +393,77 @@ function printReport() {
           @pick="onPickR7Gantt"
         />
       </GCard>
+
+      <!-- R9 VPN 使用 + R10 VPN 安全(VP-5;舊版已發布報告無此欄位時隱藏,不重算) -->
+      <div
+        v-if="rp.detail.value.content.r9VpnUsage || rp.detail.value.content.r10VpnSecurity"
+        class="rp-grid2"
+        data-testid="rp-vpn-section"
+      >
+        <GCard v-if="rp.detail.value.content.r9VpnUsage" padding="md" class="rp-sec" data-testid="rp-r9">
+          <div class="sec-head">
+            <h3>VPN 使用（R9）</h3>
+            <span class="muted">依帳號去重，不含個人明細</span>
+          </div>
+          <div v-if="rp.detail.value.content.r9VpnUsage.insufficient" class="rp-insufficient">資料不足</div>
+          <template v-else>
+            <div class="rp-vpn-kpis">
+              <div class="rp-vpn-kpi">
+                <div class="kpi-label">使用人數{{ rp.detail.value.content.r9VpnUsage.usersApproximate ? '（約）' : '' }}</div>
+                <div class="rp-vpn-val">{{ rp.detail.value.content.r9VpnUsage.users ?? '—' }}<span class="kpi-unit">人</span></div>
+                <div class="kpi-prev">前期：{{ rp.detail.value.content.r9VpnUsage.prevUsers ?? '資料不足' }}</div>
+              </div>
+              <div class="rp-vpn-kpi">
+                <div class="kpi-label">總時數</div>
+                <div class="rp-vpn-val">{{ rp.detail.value.content.r9VpnUsage.totalHours?.toFixed(2) ?? '—' }}<span class="kpi-unit">時</span></div>
+                <div class="kpi-prev">前期：{{ rp.detail.value.content.r9VpnUsage.prevTotalHours?.toFixed(2) ?? '資料不足' }}</div>
+              </div>
+              <div class="rp-vpn-kpi">
+                <div class="kpi-label">平均每人時數</div>
+                <div class="rp-vpn-val">{{ rp.detail.value.content.r9VpnUsage.avgHoursPerUser?.toFixed(2) ?? '—' }}<span class="kpi-unit">時</span></div>
+                <div class="kpi-prev">前期：{{ rp.detail.value.content.r9VpnUsage.prevAvgHoursPerUser?.toFixed(2) ?? '資料不足' }}</div>
+              </div>
+              <div class="rp-vpn-kpi">
+                <div class="kpi-label">尖峰同時在線</div>
+                <div class="rp-vpn-val">{{ rp.detail.value.content.r9VpnUsage.peakConcurrent ?? '—' }}<span class="kpi-unit">人</span></div>
+                <div class="kpi-prev">前期：{{ rp.detail.value.content.r9VpnUsage.prevPeakConcurrent ?? '資料不足' }}</div>
+              </div>
+            </div>
+            <GEChart chart="rp-r9" :option="r9Opt" height="200px" ariaLabel="VPN 使用人數趨勢圖" />
+          </template>
+        </GCard>
+
+        <GCard v-if="rp.detail.value.content.r10VpnSecurity" padding="md" class="rp-sec" data-testid="rp-r10">
+          <div class="sec-head">
+            <h3>VPN 安全（R10）</h3>
+            <span class="muted">失敗來源國家 Top 5（不含 IP 明細）</span>
+          </div>
+          <div v-if="rp.detail.value.content.r10VpnSecurity.insufficient" class="rp-insufficient">資料不足</div>
+          <template v-else>
+            <div class="rp-vpn-kpis rp-vpn-kpis-3">
+              <div class="rp-vpn-kpi">
+                <div class="kpi-label">登入失敗次數</div>
+                <div class="rp-vpn-val c-danger">{{ rp.detail.value.content.r10VpnSecurity.failCount?.toLocaleString() ?? '—' }}</div>
+                <div class="kpi-prev">前期：{{ rp.detail.value.content.r10VpnSecurity.prevFailCount?.toLocaleString() ?? '資料不足' }}</div>
+              </div>
+              <div class="rp-vpn-kpi">
+                <div class="kpi-label">失敗來源 IP 數（約）</div>
+                <div class="rp-vpn-val">{{ rp.detail.value.content.r10VpnSecurity.failIps?.toLocaleString() ?? '—' }}</div>
+                <div class="kpi-prev">前期：{{ rp.detail.value.content.r10VpnSecurity.prevFailIps?.toLocaleString() ?? '資料不足' }}</div>
+              </div>
+              <div class="rp-vpn-kpi">
+                <div class="kpi-label">非台灣成功登入</div>
+                <div class="rp-vpn-val" :class="{ 'c-warning': (rp.detail.value.content.r10VpnSecurity.foreignSuccess ?? 0) > 0 }">
+                  {{ rp.detail.value.content.r10VpnSecurity.foreignSuccess?.toLocaleString() ?? '—' }}
+                </div>
+                <div class="kpi-prev">前期：{{ rp.detail.value.content.r10VpnSecurity.prevForeignSuccess?.toLocaleString() ?? '資料不足' }}</div>
+              </div>
+            </div>
+            <div v-if="!rp.detail.value.content.r10VpnSecurity.topFailCountries.length" class="rp-insufficient">本期無失敗來源國家紀錄</div>
+            <GEChart v-else chart="rp-r10" :option="r10Opt" height="200px" ariaLabel="VPN 登入失敗來源國家 Top 5" />
+          </template>
+        </GCard>
+      </div>
     </template>
 
     <!-- 每日統計狀態與回補對話框(網管限定) -->
@@ -457,6 +533,25 @@ function printReport() {
   align-items: flex-start;
   gap: 12px;
   flex-wrap: wrap;
+}
+.rp-vpn-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.rp-vpn-kpis-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.rp-vpn-kpi {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--glass-soft);
+}
+.rp-vpn-val {
+  font-size: 18px;
+  font-weight: 700;
+  margin-top: 2px;
 }
 .rp-title {
   margin: 0;

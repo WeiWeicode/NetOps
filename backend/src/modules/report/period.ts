@@ -5,7 +5,7 @@
  */
 import { AppError } from '../../errors.js';
 
-export const REPORT_TYPES = ['weekly', 'monthly', 'quarterly'] as const;
+export const REPORT_TYPES = ['weekly', 'monthly', 'quarterly', 'yearly'] as const;
 export type ReportType = (typeof REPORT_TYPES)[number];
 
 const TAIPEI_OFFSET_MS = 8 * 3_600_000;
@@ -165,6 +165,31 @@ export function parsePeriod(type: ReportType, periodKey: string): PeriodBounds {
     };
   }
 
+  if (type === 'yearly') {
+    const m = /^(\d{4})$/.exec(periodKey);
+    if (!m) throw new AppError(400, 'NETOPS_REPORT_PERIOD_INVALID', `年報期間格式錯誤(應為 YYYY):${periodKey}`);
+    const y = Number(m[1]);
+    if (y < 2000 || y > 2100) throw new AppError(400, 'NETOPS_REPORT_PERIOD_INVALID', `年報年份超出合理範圍:${periodKey}`);
+    const fromDay = `${y}-01-01`;
+    const toDay = `${y}-12-31`;
+    const prevY = y - 1;
+    const prevFromDay = `${prevY}-01-01`;
+    const prevToDay = `${prevY}-12-31`;
+    return {
+      type,
+      periodKey,
+      fromDay,
+      toDay,
+      fromIso: dayStartUtcIso(fromDay),
+      toIso: dayEndUtcIso(toDay),
+      prevPeriodKey: String(prevY),
+      prevFromDay,
+      prevToDay,
+      prevFromIso: dayStartUtcIso(prevFromDay),
+      prevToIso: dayEndUtcIso(prevToDay),
+    };
+  }
+
   throw new AppError(400, 'NETOPS_REPORT_PERIOD_INVALID', `不支援的報告種類:${type}`);
 }
 
@@ -187,6 +212,9 @@ export function latestCompletedPeriodKey(type: ReportType, now = new Date()): st
   if (type === 'monthly') {
     const prevMonth = new Date(Date.UTC(y, m - 1, 1));
     return `${prevMonth.getUTCFullYear()}-${String(prevMonth.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+  if (type === 'yearly') {
+    return String(y - 1);
   }
   const curQ = Math.floor(m / 3) + 1;
   const prevY = curQ === 1 ? y - 1 : y;

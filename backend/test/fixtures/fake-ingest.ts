@@ -2,7 +2,7 @@
  * netops-ingest 測試用的假 Redis Stream(consumer group 語意)與假 ClickHouse(去重 token、失敗注入)。
  * 只實作 IngestRedis / ClickHouseWriter 介面;真 Redis / ClickHouse 的行為在 test/integration/ 驗證。
  */
-import { ClickHouseError, type ClickHouseWriter, type TableKey } from '../../src/infra/clickhouse/index.js';
+import { ClickHouseError, gpKey, type ClickHouseWriter, type TableKey } from '../../src/infra/clickhouse/index.js';
 import { compareId, gapFrom, INGEST_TYPES, type Gap, type IngestRedis, type IngestType, type RawEntry } from '../../src/infra/redis/ingest.js';
 
 interface Stream {
@@ -108,7 +108,7 @@ export class FakeIngestRedis implements IngestRedis {
 }
 
 export class FakeClickHouse implements ClickHouseWriter {
-  tables: Record<TableKey, Record<string, unknown>[]> = { traffic: [], threat: [], ad: [] };
+  tables: Record<TableKey, Record<string, unknown>[]> = { traffic: [], threat: [], ad: [], gp: [] };
   tokens = new Set<string>();
   calls: { table: TableKey; rows: number; token: string }[] = [];
   /** 接下來幾次 insert 拋暫時性錯誤 */
@@ -139,5 +139,16 @@ export class FakeClickHouse implements ClickHouseWriter {
   async trafficSeqnos(fromMs: number, toMs: number) {
     const ms = (t: string) => Date.parse(`${t.replace(' ', 'T')}+08:00`);
     return new Set(this.tables.traffic.filter((r) => ms(String(r.event_time)) >= fromMs && ms(String(r.event_time)) < toMs && String(r.seqno) !== '0').map((r) => String(r.seqno)));
+  }
+  /** GlobalProtect FTP 補漏(VP-1):已寫入的去重鍵(event_time 是台灣時間字串;public_ip 同 ClickHouse 的 IPv6 字串) */
+  gpKeysCalls = 0;
+  async gpKeys(fromMs: number, toMs: number) {
+    this.gpKeysCalls++;
+    const ms = (t: string) => Date.parse(`${t.replace(' ', 'T')}+08:00`);
+    return new Set(
+      this.tables.gp
+        .filter((r) => ms(String(r.event_time)) >= fromMs && ms(String(r.event_time)) < toMs)
+        .map((r) => gpKey({ sec: ms(String(r.event_time)) / 1000, user: String(r.user), machine: String(r.machine), eventId: String(r.event_id), stage: String(r.stage), status: String(r.status), publicIp: String(r.public_ip) })),
+    );
   }
 }

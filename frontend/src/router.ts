@@ -196,6 +196,20 @@ const PAGES: PageDef[] = [
     view: page(() => import('./pages/ai/PaAsk.vue')),
   },
   {
+    // VP-4:VPN 使用紀錄(GlobalProtect 連線統計、明細、人員時間軸、登入失敗;權限分兩層,docs/VPN-REPORT-PLAN.md §5、§7)
+    path: 'firewall/vpn',
+    meta: {
+      permission: NETOPS.vpnPage,
+      requires: [API.vpnRead],
+      title: 'VPN 使用紀錄',
+      subtitle: 'PA-560 GlobalProtect VPN',
+      icon: 'globe',
+      group: 'firewall',
+      description: 'GlobalProtect VPN 使用人數、時數、同時在線、來源地區、個人連線紀錄、人員時間軸與登入失敗分析',
+    },
+    view: page(() => import('./pages/firewall/Vpn.vue')),
+  },
+  {
     // AV-4:AD 分析儀表板(儀表板 C1–C11 + 熱力圖;sort 5,含姓名、部門個資只給網管;ECharts 只在這頁動態載入,D40)
     path: 'ad/insight',
     meta: {

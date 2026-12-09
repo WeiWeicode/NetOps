@@ -39,6 +39,8 @@ export const NETOPS = {
   incidentPage: 'netops.incident-page.read',
   // RP-3:管理報告頁(群組 netops.group.ops;admin + viewer 皆可看,管理看 UI.reportManage)
   reportPage: 'netops.report-page.read',
+  // VP-4:VPN 使用紀錄頁(群組 netops.group.firewall;選單只綁統計權限,個人明細看 UI.vpnPersonal)
+  vpnPage: 'netops.vpn-page.read',
 } as const;
 
 export const UI = {
@@ -79,6 +81,10 @@ export const UI = {
   reportManage: 'netops.report-page.manage',
   // SI-4:標記 / 取消標記電腦(只給 netops-admin)
   winUpdateMark: 'netops.winupdate-page.mark',
+  // VP-4:VPN 個人連線紀錄與時間軸、Excel 匯出、AI 判斷撞密碼(AI 畫面留給 VP-6)
+  vpnPersonal: 'netops.vpn-page.personal',
+  vpnExport: 'netops.vpn-page.export',
+  vpnAi: 'netops.vpn-page.ai',
 } as const;
 
 export const API = {
@@ -110,4 +116,6 @@ export const API = {
   endpointRead: 'netops.endpoint.read',
   endpointMarkWrite: 'netops.endpoint-mark.write',
   endpointAuditRead: 'netops.endpoint-audit.read',
+  vpnRead: 'netops.vpn.read',
+  vpnSessionRead: 'netops.vpn-session.read',
 } as const;

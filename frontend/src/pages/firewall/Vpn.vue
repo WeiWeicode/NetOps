@@ -181,9 +181,10 @@ function onPrint() {
       v-if="incompleteNotice && !vpn.rangeError.value"
       tone="warning"
       title="資料不完整提醒"
-      :description="incompleteNotice"
       data-testid="vpn-incomplete-alert"
-    />
+    >
+      {{ incompleteNotice }}
+    </GAlert>
 
     <!-- 四個分頁 -->
     <VpnOverviewTab

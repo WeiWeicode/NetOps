@@ -281,7 +281,9 @@ function buildBruteDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
             <h3>撞密碼來源 Top 10（G10）</h3>
           </div>
         </template>
-        <GAlert tone="warning" title="失敗統計載入失敗" :description="failuresError" data-testid="vpn-g10-error" />
+        <GAlert tone="warning" title="失敗統計載入失敗" data-testid="vpn-g10-error">
+          {{ failuresError }}
+        </GAlert>
       </GCard>
       <GCard v-else-if="failures && failures.topIps.length > 0" class="vpn-chart-card">
         <template #header>

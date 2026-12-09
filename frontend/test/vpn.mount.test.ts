@@ -376,4 +376,17 @@ describe('VP-4 VPN 使用紀錄頁元件測試', () => {
     expect(alertText).toContain('未定案 / 今日即時 2 天');
     expect(alertText).toContain('缺漏 4 天');
   });
+
+  it('驗收 §4-2: 列印抬頭含期間與無個資聲明，統計圖表區與 G10 表格可供列印且排除個人明細', async () => {
+    const w = mountPage();
+    await flushPromises();
+
+    const header = w.find('.vpn-print-header');
+    expect(header.exists()).toBe(true);
+    expect(header.text()).toContain('僅含彙整統計，不含個人明細');
+    expect(w.find('.vpn-chart-grid').exists()).toBe(true);
+    expect(w.find('.vpn-g10-card').exists()).toBe(true);
+    expect(w.find('.vpn-toolbar').classes()).toContain('no-print');
+    expect(w.find('[data-testid="vpn-g6-card"]').classes()).toContain('no-print');
+  });
 });

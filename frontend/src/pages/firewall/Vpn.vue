@@ -295,23 +295,46 @@ function onPrint() {
 @media print {
   @page {
     size: A4 landscape;
-    margin: 10mm;
+    margin: 8mm 10mm;
+  }
+  .vpn-page {
+    display: block !important;
+  }
+  .vpn-page > :deep(.g-alert) {
+    padding: 6px 10px;
+    font-size: 11px;
+    line-height: 1.35;
+    margin-bottom: 6px;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
   .vpn-print-header {
     display: block !important;
     border-bottom: 1px solid #cbd5e1;
-    padding-bottom: 6px;
-    margin-bottom: 8px;
+    padding-bottom: 4px;
+    margin-bottom: 6px;
   }
   .vpn-print-header h1 {
-    margin: 0 0 4px 0;
-    font-size: 16px;
+    margin: 0 0 2px 0;
+    font-size: 15px;
   }
   .vpn-print-meta {
     display: flex;
     gap: 18px;
-    font-size: 11px;
+    font-size: 10.5px;
     color: #475d6e;
+  }
+}
+</style>
+
+<style>
+@media print {
+  /* 隱藏外框重複頁首，並改為 block 流避免 Chromium flex column 造成列印整塊跳頁 */
+  .tabbed:has(.vpn-page) {
+    display: block !important;
+  }
+  .tabbed:has(.vpn-page) > .g-page-header {
+    display: none !important;
   }
 }
 </style>

@@ -285,7 +285,7 @@ function buildBruteDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
           {{ failuresError }}
         </GAlert>
       </GCard>
-      <GCard v-else-if="failures && failures.topIps.length > 0" class="vpn-chart-card">
+      <GCard v-else-if="failures && failures.topIps.length > 0" class="vpn-chart-card vpn-g10-card">
         <template #header>
           <div class="vpn-card-head">
             <h3>撞密碼來源 Top 10（G10）</h3>
@@ -429,16 +429,89 @@ function buildBruteDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
 }
 
 @media print {
+  /* 列印時改用 block 流避免 Chromium flex column 把整個圖表網格推到下一頁造成空白頁 */
+  .vpn-overview {
+    display: block !important;
+  }
   .vpn-kpi-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
-    gap: 8px;
+    gap: 6px;
+    margin-bottom: 6px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .vpn-kpi-card {
+    padding: 0;
+  }
+  .vpn-kpi-card :deep(.body) {
+    padding: 6px 8px;
+  }
+  .vpn-kpi-label {
+    font-size: 10px;
+  }
+  .vpn-kpi-val {
+    font-size: 16px;
+    margin-top: 2px;
+  }
+  .vpn-kpi-sub {
+    font-size: 9.5px;
+    margin-top: 2px;
+  }
+  .vpn-online-banner {
+    padding: 0;
+    margin-bottom: 6px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .vpn-online-banner :deep(.body) {
+    padding: 5px 10px;
+  }
+  .vpn-online-num {
+    font-size: 14px;
   }
   .vpn-chart-grid {
+    display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-    gap: 10px;
+    gap: 6px 8px;
+    margin-bottom: 6px;
   }
-  .vpn-chart-card,
-  .vpn-kpi-card {
+  .vpn-chart-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .vpn-chart-card :deep(.head) {
+    padding: 6px 10px 0;
+    gap: 4px 8px;
+  }
+  .vpn-chart-card :deep(.body) {
+    padding: 4px 8px 6px;
+  }
+  .vpn-card-head h3 {
+    font-size: 12px;
+  }
+  .vpn-card-head .vpn-muted {
+    font-size: 10px;
+  }
+  .vpn-chart-card :deep(.g-echart) {
+    height: 185px !important;
+  }
+  .vpn-donut-pair :deep(.g-echart) {
+    height: 160px !important;
+  }
+  .vpn-donut-title {
+    font-size: 10.5px;
+    margin-bottom: 2px;
+  }
+  .vpn-g10-card {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+  .vpn-g10-card :deep(th),
+  .vpn-g10-card :deep(td) {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .vpn-g10-card :deep(tr) {
     break-inside: avoid;
     page-break-inside: avoid;
   }

@@ -81,7 +81,7 @@ export class WriterStatus {
   }
 }
 
-const TABLE: Record<IngestType, TableKey> = { traffic: 'traffic', threat: 'threat', url: 'threat', data: 'threat', wildfire: 'threat', ad: 'ad' };
+const TABLE: Record<IngestType, TableKey> = { traffic: 'traffic', threat: 'threat', url: 'threat', data: 'threat', wildfire: 'threat', ad: 'ad', globalprotect: 'gp' };
 
 /** 拆批後判定為結構性問題:整批改走重試(不 ACK) */
 class SchemaSuspectError extends Error {

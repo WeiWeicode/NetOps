@@ -22,6 +22,9 @@
  *   冷歸檔開啟時另一個 Archiver 每天匯出 ad_events_YYYY-MM-DD.parquet 到:
  *   INGEST_AD_ARCHIVE_DIR           NAS ad-archive 掛載點(預設 /archive-ad;同樣要有標記檔 .giga-netops-archive)
  *   NETOPS_TTL_AD_DAYS              ad_events 保留天數(重試範圍;正式區預設 90、其他 14,同 apply-schema.sh 的 TTL_AD_RAW)
+ * GlobalProtect 逐筆(VP-1,docs/VPN-REPORT-PLAN.md §4):Stream netops:pa:log:globalprotect 由另一個 Writer 寫 netops.pa_globalprotect(一律執行);
+ *   有設定 FTP 時每小時從 FTP_GLOBALPROTECT_DIR 自動補漏(ingest/gp-backfill.ts)。
+ *   NETOPS_TTL_GP_DAYS              pa_globalprotect 保留天數(補漏範圍;正式區預設 365、其他 3,同 apply-schema.sh 的 TTL_GP)
  */
 import type { GwEnv } from '@giganexus/backend-sdk';
 import { archiveEnabled, loadFtp, loadPaTtlDays, readSecret, type FtpConfig } from '../config.js';
@@ -39,6 +42,8 @@ export interface IngestConfig {
   ftp: FtpConfig | null;
   /** ad_events 保留天數(AD-3 FTP 補漏只補保留期內的日子;NETOPS_TTL_AD_DAYS,正式區 90、其他 14) */
   adTtlDays: number;
+  /** pa_globalprotect 保留天數(VP-1 FTP 補漏只補保留期內的列;NETOPS_TTL_GP_DAYS,正式區 365、其他 3) */
+  gpTtlDays: number;
   /** 冷歸檔(C4);null = 不執行 */
   archive: ArchiveConfig | null;
 }
@@ -92,6 +97,7 @@ export function loadIngestConfig(env: NodeJS.ProcessEnv = process.env): IngestCo
     release: str(env, 'RELEASE_SHA').slice(0, 40) || 'dev',
     ftp: loadIngestFtp(env, gwEnv),
     adTtlDays: int(env, 'NETOPS_TTL_AD_DAYS', gwEnv === 'prod' ? 90 : 14, 1, 3650),
+    gpTtlDays: int(env, 'NETOPS_TTL_GP_DAYS', gwEnv === 'prod' ? 365 : 3, 1, 3650),
     archive: loadArchive(env, gwEnv, url),
   };
 }

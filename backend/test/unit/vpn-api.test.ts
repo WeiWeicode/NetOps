@@ -30,7 +30,11 @@ import type {
   GpRawEvent,
 } from '../../src/infra/clickhouse/gp-reader.js';
 import type { VpnDayRow, VpnSessionQueryStore, VpnSessionRow } from '../../src/infra/db/vpn-sessions.js';
-import { cleanPaText, isCompanyAccount, safeExcelText } from '../../src/modules/vpn/core/sanitize.js';
+import { buildDayStatuses, compute15MinConcurrency } from '../../src/modules/vpn/core/analytics.js';
+import { buildVpnExcelWorkbook } from '../../src/modules/vpn/core/excel.js';
+import { taipeiDay, taipeiDayStart } from '../../src/modules/vpn/core/pairing.js';
+import { classifyFailureReason, cleanPaText, isCompanyAccount, safeExcelText } from '../../src/modules/vpn/core/sanitize.js';
+import { createVpnQueryService } from '../../src/modules/vpn/query-service.js';
 
 const tw = (s: string) => Date.parse(`${s.replace(' ', 'T')}+08:00`);
 const NOW_MS = tw('2026-12-09 14:30:00'); // 今天 = 2026-12-09
@@ -59,6 +63,8 @@ function makeSession(over: Partial<VpnSessionRow> = {}): VpnSessionRow {
 class FakeVpnStore implements VpnSessionQueryStore {
   sessions: VpnSessionRow[] = [];
   days: VpnDayRow[] = [];
+  readSessionsCalls = 0;
+  querySliceCalls = 0;
 
   async replaceDay(): Promise<void> {}
   async recordDay(): Promise<void> {}
@@ -77,10 +83,12 @@ class FakeVpnStore implements VpnSessionQueryStore {
     machine?: string;
     region?: string;
     endReason?: string;
+    maxRows?: number;
   }): Promise<VpnSessionRow[]> {
+    this.readSessionsCalls++;
     const prevStart = new Date(Date.parse(`${filter.fromDay}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
     const minDay = filter.includePrevDay ? prevStart : filter.fromDay;
-    return this.sessions.filter((s) => {
+    const rows = this.sessions.filter((s) => {
       if (s.loginDay < minDay || s.loginDay > filter.toDay) return false;
       if (filter.account && !s.account.toLowerCase().includes(filter.account.toLowerCase()) && !s.accountRaw.toLowerCase().includes(filter.account.toLowerCase()))
         return false;
@@ -90,6 +98,44 @@ class FakeVpnStore implements VpnSessionQueryStore {
       if (filter.endReason && s.endReason !== filter.endReason) return false;
       return true;
     });
+    return filter.maxRows !== undefined ? rows.slice(0, filter.maxRows) : rows;
+  }
+  async querySessionsSlice(
+    filter: {
+      fromDay: string;
+      toDay: string;
+      account?: string;
+      machine?: string;
+      region?: string;
+      endReason?: string;
+      sort?: string;
+    },
+    offset: number,
+    limit: number,
+  ) {
+    this.querySliceCalls++;
+    const prevCount = this.readSessionsCalls;
+    const all = await this.readSessions(filter);
+    this.readSessionsCalls = prevCount; // querySessionsSlice 本身模擬 SQL OFFSET/FETCH,不計入全表 readSessions
+    const sorted = [...all].sort((a, b) => {
+      if (filter.sort === 'loginAt:asc') return a.loginAt - b.loginAt;
+      if (filter.sort === 'durationSec:desc') {
+        if (a.durationSec === null && b.durationSec === null) return b.loginAt - a.loginAt;
+        if (a.durationSec === null) return 1;
+        if (b.durationSec === null) return -1;
+        return b.durationSec - a.durationSec || b.loginAt - a.loginAt;
+      }
+      if (filter.sort === 'durationSec:asc') {
+        if (a.durationSec === null && b.durationSec === null) return b.loginAt - a.loginAt;
+        if (a.durationSec === null) return 1;
+        if (b.durationSec === null) return -1;
+        return a.durationSec - b.durationSec || b.loginAt - a.loginAt;
+      }
+      if (filter.sort === 'account:asc') return a.account.localeCompare(b.account) || b.loginAt - a.loginAt;
+      if (filter.sort === 'account:desc') return b.account.localeCompare(a.account) || b.loginAt - a.loginAt;
+      return b.loginAt - a.loginAt;
+    });
+    return { items: sorted.slice(offset, offset + limit), total: sorted.length };
   }
   async querySessionsPage(filter: {
     fromDay: string;
@@ -102,15 +148,8 @@ class FakeVpnStore implements VpnSessionQueryStore {
     pageSize: number;
     sort?: string;
   }) {
-    const all = await this.readSessions(filter);
-    const sorted = [...all].sort((a, b) => {
-      if (filter.sort === 'loginAt:asc') return a.loginAt - b.loginAt;
-      if (filter.sort === 'durationSec:desc') return (b.durationSec ?? -1) - (a.durationSec ?? -1);
-      if (filter.sort === 'account:asc') return a.account.localeCompare(b.account);
-      return b.loginAt - a.loginAt;
-    });
     const start = (filter.page - 1) * filter.pageSize;
-    return { items: sorted.slice(start, start + filter.pageSize), total: sorted.length };
+    return this.querySessionsSlice(filter, start, filter.pageSize);
   }
 }
 
@@ -255,7 +294,7 @@ describe('VP-3 OpenAPI 權限分層與稽核宣告', () => {
 });
 
 describe('VP-3 期間驗證與分頁上限', () => {
-  it('from > to 與無效日期回 400;超過 1 年(366 天)回 422 NETOPS_VPN_RANGE_EXCEEDED', async () => {
+  it('from > to 與無效日期回 400;一般 API 上限 92 天、Excel 上限 366 天,超過回 422 NETOPS_VPN_RANGE_EXCEEDED(V3-M4)', async () => {
     const r1 = await reqGet('/v1/vpn/overview?from=2026-12-08&to=2026-12-07');
     assert.equal(r1.statusCode, 400);
     assert.equal(r1.json().code, 'NETOPS_VPN_INVALID_RANGE');
@@ -264,13 +303,27 @@ describe('VP-3 期間驗證與分頁上限', () => {
     assert.equal(r2.statusCode, 400);
     assert.equal(r2.json().code, 'NETOPS_VPN_INVALID_RANGE');
 
+    // Excel 上限 366 天:367 天被拒
     const r3 = await reqGet('/v1/vpn/export.xlsx?from=2025-01-01&to=2026-01-02');
     assert.equal(r3.statusCode, 422);
     assert.equal(r3.json().code, 'NETOPS_VPN_RANGE_EXCEEDED');
 
-    const r4 = await reqGet('/v1/vpn/overview?from=2025-01-01&to=2026-01-05');
+    // 一般 API 上限 92 天:93 天被拒,92 天允許
+    const r4 = await reqGet('/v1/vpn/overview?from=2026-09-01&to=2026-12-02'); // 93 天
     assert.equal(r4.statusCode, 422);
     assert.equal(r4.json().code, 'NETOPS_VPN_RANGE_EXCEEDED');
+    assert.equal(r4.json().details?.maxDays, 92);
+
+    const r5 = await reqGet('/v1/vpn/failures?from=2026-09-01&to=2026-12-02'); // 93 天
+    assert.equal(r5.statusCode, 422);
+    assert.equal(r5.json().code, 'NETOPS_VPN_RANGE_EXCEEDED');
+
+    const r6 = await reqGet('/v1/vpn/sessions?from=2026-09-01&to=2026-12-02'); // 93 天
+    assert.equal(r6.statusCode, 422);
+    assert.equal(r6.json().code, 'NETOPS_VPN_RANGE_EXCEEDED');
+
+    const r7 = await reqGet('/v1/vpn/overview?from=2026-09-01&to=2026-12-01'); // 剛好 92 天
+    assert.equal(r7.statusCode, 200);
   });
 
   it('分頁上限 100 超過被拒;時間軸超過 20 人回 400 NETOPS_VPN_TOO_MANY_ACCOUNTS', async () => {
@@ -603,5 +656,253 @@ describe('VP-3 總覽、個人明細、時間軸、失敗與 Excel 匯出', () =
     } finally {
       reader.failNext = false;
     }
+  });
+
+  it('V3-M1: 匿名 /failures 不回傳 description/error/auth 原文,含帳號假資料絕不外洩,僅回白名單分類碼 reason', async () => {
+    const prevItems = reader.failureItems;
+    reader.failureItems = [
+      {
+        time: tw('2026-12-07 15:10:00'),
+        account: 'S999888',
+        accountRaw: 'corp\\S999888',
+        machine: 'NB999',
+        publicIp: '198.51.100.77',
+        region: 'TW',
+        stage: 'login',
+        eventId: 'portal-auth',
+        auth: 'LDAP-S999888',
+        error: 'Invalid password for S999888',
+        description: 'Client message mentioning S999888 and secret-info',
+        portal: 'GP',
+      },
+      {
+        time: tw('2026-12-07 15:15:00'),
+        account: 'UNKNOWN_USER',
+        accountRaw: 'unknown_user',
+        machine: '',
+        publicIp: '198.51.100.88',
+        region: 'DE',
+        stage: 'before-login',
+        eventId: 'gateway-config',
+        auth: '',
+        error: 'Completely unrecognized vendor text',
+        description: 'raw payload S999888',
+        portal: 'GP',
+      },
+    ];
+    try {
+      const anon = await reqGet('/v1/vpn/failures?from=2026-12-07&to=2026-12-08');
+      assert.equal(anon.statusCode, 200);
+      const rawJson = anon.body;
+      assert.ok(!rawJson.includes('S999888'), '匿名 /failures 回應 JSON 絕不可出現帳號');
+      assert.ok(!rawJson.includes('secret-info'), '匿名 /failures 回應 JSON 絕不可出現 description 原文');
+      assert.ok(!rawJson.includes('Invalid password'), '匿名 /failures 回應 JSON 絕不可出現 error 原文');
+      const ab = anon.json();
+      assert.equal('description' in ab.items[0], false);
+      assert.equal('error' in ab.items[0], false);
+      assert.equal('auth' in ab.items[0], false);
+      assert.equal(ab.items[0].reason, 'bad-credential');
+      assert.equal(ab.items[1].reason, 'other');
+
+      // 個人明細端點仍保留原文與帳號
+      const personal = await reqGet('/v1/vpn/failure-details?from=2026-12-07&to=2026-12-08');
+      assert.equal(personal.statusCode, 200);
+      const pb = personal.json();
+      assert.equal(pb.items[0].account, 'S999888');
+      assert.equal(pb.items[0].reason, 'bad-credential');
+      assert.ok(pb.items[0].description.includes('S999888'));
+      assert.equal(classifyFailureReason({ eventId: 'portal-auth', stage: 'login', error: 'User already logged in' }), 'existing-session');
+      assert.equal(classifyFailureReason({ eventId: 'gateway-auth', stage: 'login', error: 'Certificate expired' }), 'cert-error');
+    } finally {
+      reader.failureItems = prevItems;
+    }
+  });
+
+  it('V3-M2: ClickHouse 失敗時 overview 標示 meta.failuresUnavailable 且失敗數為 null(不偽裝 0),Excel 摘要同步加註', async () => {
+    reader.failNext = true;
+    try {
+      const ovRes = await reqGet('/v1/vpn/overview?from=2026-12-07&to=2026-12-08');
+      assert.equal(ovRes.statusCode, 200);
+      const ov = ovRes.json();
+      assert.equal(ov.meta.failuresUnavailable, true);
+      assert.equal(ov.meta.incomplete, true);
+      assert.equal(ov.metrics.failures, null);
+      assert.equal(ov.successVsFail[0].totalFail, null);
+
+      const xRes = await reqGet('/v1/vpn/export.xlsx?from=2026-12-07&to=2026-12-08');
+      assert.equal(xRes.statusCode, 200);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(xRes.rawPayload as unknown as ArrayBuffer);
+      const summary = wb.getWorksheet('摘要')!;
+      const texts: string[] = [];
+      summary.eachRow((row) => {
+        row.eachCell((cell) => texts.push(String(cell.value ?? '')));
+      });
+      assert.ok(texts.some((t) => t.includes('失敗統計暫時無法取得')), 'Excel 摘要應標示失敗統計暫時無法取得');
+      assert.ok(texts.includes('暫時無法取得'), 'Excel 摘要登入失敗次數應標示暫時無法取得而非 0');
+    } finally {
+      reader.failNext = false;
+    }
+  });
+
+  it('V3-M3: sessions 含今天使用 SQL slice 分頁合併(不整段呼叫 readSessions),並正確支援跨頁與多種排序', async () => {
+    const beforeRead = store.readSessionsCalls;
+    const beforeSlice = store.querySliceCalls;
+    const rDescP1 = await reqGet('/v1/vpn/sessions?from=2026-12-07&to=2026-12-09&page=1&pageSize=2&sort=loginAt:desc');
+    assert.equal(rDescP1.statusCode, 200);
+    assert.equal(rDescP1.json().items[0].account, 'S000005'); // 今天即時在線最新
+    assert.equal(rDescP1.json().total, 6);
+
+    const rDescP2 = await reqGet('/v1/vpn/sessions?from=2026-12-07&to=2026-12-09&page=2&pageSize=2&sort=loginAt:desc');
+    assert.equal(rDescP2.statusCode, 200);
+    assert.equal(rDescP2.json().items.length, 2);
+
+    const rAscLast = await reqGet('/v1/vpn/sessions?from=2026-12-07&to=2026-12-09&page=3&pageSize=2&sort=loginAt:asc');
+    assert.equal(rAscLast.statusCode, 200);
+    assert.equal(rAscLast.json().items[1].account, 'S000005'); // 最晚在最後一頁
+
+    const rAcc = await reqGet('/v1/vpn/sessions?from=2026-12-07&to=2026-12-09&page=1&pageSize=2&sort=account:asc');
+    assert.equal(rAcc.statusCode, 200);
+    assert.equal(rAcc.json().items[0].account, 'S000001');
+
+    assert.equal(store.readSessionsCalls, beforeRead, 'sessions 含今天不應整段呼叫 readSessions');
+    assert.ok(store.querySliceCalls > beforeSlice, '應使用 querySessionsSlice 分頁查詢 SQL');
+  });
+
+  it('V3-M3: export.xlsx 明細筆數超過上限回 422 NETOPS_VPN_EXPORT_TOO_LARGE', async () => {
+    const limitedSvc = createVpnQueryService({ store, reader, now: () => NOW_MS, exportMaxRows: 2 });
+    await assert.rejects(
+      () => limitedSvc.exportExcel({ from: '2026-12-07', to: '2026-12-08' }),
+      (err: { status?: number; code?: string }) => err.status === 422 && err.code === 'NETOPS_VPN_EXPORT_TOO_LARGE',
+    );
+  });
+
+  it('V3-M3: 串流 Excel 處理 50,000 筆連線(1 年範圍)正常產出且不超時', async () => {
+    const from = '2025-12-09';
+    const to = '2026-12-08';
+    const startMs = taipeiDayStart(from);
+    const total = 50_000;
+    const bulkSessions: VpnSessionRow[] = Array.from({ length: total }, (_, i) => {
+      const loginAt = startMs + (i % 365) * 86_400_000 + ((i * 7919) % 72_000_000);
+      const dur = 1800 + (i % 7200);
+      return {
+        loginDay: taipeiDay(loginAt),
+        account: `S${100000 + (i % 200)}`,
+        accountRaw: `corp\\S${100000 + (i % 200)}`,
+        machine: `NB-${i % 300}`,
+        loginAt,
+        logoutAt: loginAt + dur * 1000,
+        durationSec: dur,
+        endReason: 'logout',
+        publicIp: `203.0.113.${i % 250}`,
+        privateIp: `172.16.3.${i % 250}`,
+        region: 'TW',
+        clientVer: '6.2.1',
+        os: 'Windows',
+      };
+    });
+    const dbDays: VpnDayRow[] = Array.from({ length: 365 }, (_, i) => ({
+      day: taipeiDay(startMs + i * 86_400_000),
+      status: 'final',
+      sessionCount: Math.ceil(total / 365),
+      openCount: 0,
+      pairVersion: 1,
+      error: null,
+      computedAt: '2026-12-09T00:00:00Z',
+    }));
+    const { meta } = buildDayStatuses(from, to, dbDays, '2026-12-09', false, from, false);
+    const t0 = performance.now();
+    const buf = await buildVpnExcelWorkbook({
+      from,
+      to,
+      generatedAtMs: NOW_MS,
+      metrics: { users: 200, sessions: total, totalHours: 50000, avgDurationMin: 60, peakConcurrent: 20, failures: 0 },
+      prev: null,
+      meta,
+      perUser: [],
+      monthly: true,
+      periodRows: [],
+      sessions: bulkSessions,
+    });
+    const elapsedMs = performance.now() - t0;
+    assert.ok(buf.length > 500_000, '5 萬筆串流 Excel 應產出有效檔案');
+    assert.ok(elapsedMs < 15_000, `5 萬筆串流 Excel 耗時過久:${Math.round(elapsedMs)}ms`);
+  });
+
+  it('V3-L1: 15 分鐘同時在線改在桶邊界瞬間取樣(loginAt <= t < logoutAt)', () => {
+    const valid = new Set(['2026-12-07']);
+    // 09:01–09:05 不跨越任何 15 分鐘邊界 → 瞬間取樣應為 0
+    const shortSess = makeSession({
+      loginDay: '2026-12-07',
+      account: 'S000010',
+      loginAt: tw('2026-12-07 09:01:00'),
+      logoutAt: tw('2026-12-07 09:05:00'),
+    });
+    const rShort = compute15MinConcurrency([shortSess], '2026-12-07', '2026-12-07', NOW_MS, valid);
+    assert.equal(rShort.peak, 0);
+
+    // 09:00–09:15 只在 09:00 邊界在線,09:15 已登出(t < logoutAt 不成立) → 僅 1 個桶為 1
+    const exactSess = makeSession({
+      loginDay: '2026-12-07',
+      account: 'S000011',
+      loginAt: tw('2026-12-07 09:00:00'),
+      logoutAt: tw('2026-12-07 09:15:00'),
+    });
+    const rExact = compute15MinConcurrency([exactSess], '2026-12-07', '2026-12-07', NOW_MS, valid);
+    assert.equal(rExact.peak, 1);
+    const nonZero = rExact.counts.filter((c): c is number => c !== null && c > 0);
+    assert.equal(nonZero.length, 1);
+  });
+
+  it('V3-L2: export.xlsx 只接受 from / to,OpenAPI 不含篩選參數且傳入 account 不會過濾明細', async () => {
+    const doc = (await app.inject('/openapi.json')).json();
+    const params: { name: string }[] = doc.paths['/v1/vpn/export.xlsx'].get.parameters ?? [];
+    assert.deepEqual(params.map((p) => p.name).sort(), ['from', 'to']);
+
+    const res = await reqGet('/v1/vpn/export.xlsx?from=2026-12-07&to=2026-12-08&account=S000001');
+    assert.equal(res.statusCode, 200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(res.rawPayload as unknown as ArrayBuffer);
+    const detail = wb.getWorksheet('連線明細')!;
+    const accounts = new Set<string>();
+    detail.eachRow((row, idx) => {
+      if (idx > 1) accounts.add(String(row.getCell(1).value ?? ''));
+    });
+    assert.ok(accounts.has('S000001') && accounts.has('S000004'), 'export.xlsx 不可套用 account 篩選');
+  });
+
+  it('V3-L3: /days 對外不回傳內部錯誤原文,只回固定安全訊息', async () => {
+    const prevDays = store.days;
+    store.days = [
+      ...prevDays,
+      {
+        day: '2026-12-03',
+        status: 'failed',
+        sessionCount: 0,
+        openCount: 0,
+        pairVersion: 1,
+        error: 'ECONNREFUSED 10.10.130.99:1433 internal stack trace',
+        computedAt: '2026-12-04T00:00:00Z',
+      },
+    ];
+    try {
+      const res = await reqGet('/v1/vpn/days?from=2026-12-03&to=2026-12-03');
+      assert.equal(res.statusCode, 200);
+      assert.ok(!res.body.includes('ECONNREFUSED'), '/days 不可外洩內部錯誤原文');
+      assert.ok(!res.body.includes('10.10.130.99'), '/days 不可外洩內部主機 IP');
+      assert.equal(res.json().items[0].error, '日結失敗，系統將自動重試');
+    } finally {
+      store.days = prevDays;
+    }
+  });
+
+  it('V3-L4: 含 partial 或 live 日子時 meta.openNotCountedNote 註明仍在線連線不計入時數', async () => {
+    const rPartial = await reqGet('/v1/vpn/overview?from=2026-12-07&to=2026-12-08');
+    assert.equal(rPartial.statusCode, 200);
+    assert.ok(rPartial.json().meta.openNotCountedNote, '含 partial 日子應有 openNotCountedNote');
+
+    const rFinal = await reqGet('/v1/vpn/overview?from=2026-12-07&to=2026-12-07');
+    assert.equal(rFinal.statusCode, 200);
+    assert.equal(rFinal.json().meta.openNotCountedNote, null);
   });
 });

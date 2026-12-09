@@ -60,6 +60,8 @@ export interface VpnSessionRangeFilter {
   toDay: string;
   /** true 時多讀 fromDay 前一天(跨日連線在 fromDay 的在線秒數與同時在線才不會漏) */
   includePrevDay?: boolean;
+  /** 讀取筆數上限(SQL TOP,防止極大量資料撐爆記憶體;V3-M3) */
+  maxRows?: number;
   account?: string;
   accounts?: readonly string[];
   machine?: string;
@@ -77,6 +79,12 @@ export interface VpnSessionPageFilter extends VpnSessionRangeFilter {
 export interface VpnSessionQueryStore extends VpnSessionStore {
   readSessions(filter: VpnSessionRangeFilter): Promise<VpnSessionRow[]>;
   querySessionsPage(filter: VpnSessionPageFilter): Promise<{ items: VpnSessionRow[]; total: number }>;
+  /** V3-M3:依 offset / limit 切片查詢(供含今天的混合分頁使用,不把整段歷史讀進記憶體) */
+  querySessionsSlice?(
+    filter: VpnSessionRangeFilter & { sort?: VpnSessionSort },
+    offset: number,
+    limit: number,
+  ): Promise<{ items: VpnSessionRow[]; total: number }>;
 }
 
 const fmtDay = (v: Date | string) => (typeof v === 'string' ? v.slice(0, 10) : v.toISOString().slice(0, 10));
@@ -286,8 +294,12 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
       return client.withDb(async (_db, pool) => {
         const req = pool.request();
         const where = buildWhere(req, filter);
+        const topClause =
+          filter.maxRows !== undefined && Number.isInteger(filter.maxRows) && filter.maxRows > 0
+            ? (req.input('maxRows', sql.Int, filter.maxRows), 'TOP (@maxRows) ')
+            : '';
         const res = await req.query<DbSessionRecord>(
-          `SELECT login_day, account, account_raw, machine, login_at, logout_at, duration_sec, end_reason,
+          `SELECT ${topClause}login_day, account, account_raw, machine, login_at, logout_at, duration_sec, end_reason,
                   public_ip, private_ip, region, client_ver, os
              FROM netops.vpn_session
             WHERE ${where}
@@ -297,10 +309,10 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
       });
     },
 
-    async querySessionsPage(filter) {
+    async querySessionsSlice(filter, offset, limit) {
       return client.withDb(async (_db, pool) => {
-        const page = Math.max(1, Math.trunc(filter.page));
-        const pageSize = Math.min(100, Math.max(1, Math.trunc(filter.pageSize)));
+        const safeOffset = Math.max(0, Math.trunc(offset));
+        const safeLimit = Math.max(0, Math.trunc(limit));
         const orderBy = SORT_SQL[filter.sort ?? 'loginAt:desc'] ?? SORT_SQL['loginAt:desc'];
 
         const countReq = pool.request();
@@ -309,12 +321,12 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
           `SELECT COUNT(*) AS total FROM netops.vpn_session WHERE ${whereCount}`,
         );
         const total = Number(countRes.recordset[0]?.total ?? 0);
-        if (total === 0) return { items: [], total: 0 };
+        if (total === 0 || safeLimit === 0 || safeOffset >= total) return { items: [], total };
 
         const pageReq = pool.request();
         const wherePage = buildWhere(pageReq, filter);
-        pageReq.input('offset', sql.Int, (page - 1) * pageSize);
-        pageReq.input('limit', sql.Int, pageSize);
+        pageReq.input('offset', sql.Int, safeOffset);
+        pageReq.input('limit', sql.Int, safeLimit);
         const rowsRes = await pageReq.query<DbSessionRecord>(
           `SELECT login_day, account, account_raw, machine, login_at, logout_at, duration_sec, end_reason,
                   public_ip, private_ip, region, client_ver, os
@@ -325,6 +337,12 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
         );
         return { items: rowsRes.recordset.map(mapSessionRow), total };
       });
+    },
+
+    async querySessionsPage(filter) {
+      const page = Math.max(1, Math.trunc(filter.page));
+      const pageSize = Math.min(100, Math.max(1, Math.trunc(filter.pageSize)));
+      return this.querySessionsSlice!(filter, (page - 1) * pageSize, pageSize);
     },
   };
 }

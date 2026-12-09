@@ -61,3 +61,29 @@ export function sanitizeSession(s: VpnSessionRow): VpnSessionRow {
     os: cleanPaText(s.os),
   };
 }
+
+/** 匿名失敗清單(netops.vpn.read)白名單失敗分類碼(V3-M1:不暴露 PA error / description / auth 原文) */
+export type VpnFailureReason = 'bad-credential' | 'existing-session' | 'client-error' | 'cert-error' | 'auth-other' | 'other';
+
+export function classifyFailureReason(input: { eventId?: string; stage?: string; error?: string }): VpnFailureReason {
+  const err = (input.error ?? '').toLowerCase();
+  const eid = (input.eventId ?? '').toLowerCase();
+  const stg = (input.stage ?? '').toLowerCase();
+
+  if (/invalid username|invalid password|authentication failed|bad credential|wrong password/.test(err)) {
+    return 'bad-credential';
+  }
+  if (/existing user session|already logged in/.test(err)) {
+    return 'existing-session';
+  }
+  if (/internal client error|client error/.test(err)) {
+    return 'client-error';
+  }
+  if (/cert|certificate|tls|ssl/.test(err)) {
+    return 'cert-error';
+  }
+  if (eid === 'portal-auth' || eid === 'gateway-auth' || stg === 'login') {
+    return 'auth-other';
+  }
+  return 'other';
+}

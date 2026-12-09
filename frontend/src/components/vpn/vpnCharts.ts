@@ -167,9 +167,10 @@ export function buildG5HeatmapOption(data: VpnOverviewData, tokens: ChartThemeTo
         return `<div><strong>${escapeHtml(WEEKDAYS[v[1]] ?? '')} ${String(v[0]).padStart(2, '0')}:00</strong></div><div>平均同時在線：${v[2].toFixed(2)} 人</div>`;
       },
     },
+    // 不用 splitArea:ECharts 預設的淺灰 / 白交錯底色在深色主題下,未取樣格子會變成刺眼的棋盤格;改用主題色細格線
     grid: { top: 8, right: 14, bottom: 56, left: 46 },
-    xAxis: { type: 'category', data: HOURS, axisLabel: { color: tokens.text2, fontSize: 10, margin: 6 }, splitArea: { show: true } },
-    yAxis: { type: 'category', data: WEEKDAYS, axisLabel: { color: tokens.text2, fontSize: 10 }, splitArea: { show: true } },
+    xAxis: { type: 'category', data: HOURS, axisLabel: { color: tokens.text2, fontSize: 10, margin: 6 }, splitArea: { show: false }, splitLine: { show: true, lineStyle: { color: tokens.line } } },
+    yAxis: { type: 'category', data: WEEKDAYS, axisLabel: { color: tokens.text2, fontSize: 10 }, splitArea: { show: false }, splitLine: { show: true, lineStyle: { color: tokens.line } } },
     visualMap: {
       min: 0,
       max: Math.max(1, maxVal),

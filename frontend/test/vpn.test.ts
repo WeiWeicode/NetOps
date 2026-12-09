@@ -207,6 +207,19 @@ describe('VP-4 圖表建構與 XSS 跳脫', () => {
     expect(cells).toEqual([[9, 1, 3.5]]);
   });
 
+  it('驗收複查:G5 有部分資料時不畫 splitArea 交錯底色(未取樣格子不成棋盤格),改用主題色格線', () => {
+    const withData = {
+      heatmap: [{ weekday: 1, hour: 9, avgOnline: 3.5, sampleDays: 2 }],
+      meta: { hasData: true },
+    } as unknown as VpnOverviewData;
+    const opt = buildG5HeatmapOption(withData, TOKENS);
+    for (const axis of [opt.xAxis, opt.yAxis] as { splitArea?: { show?: boolean }; splitLine?: { show?: boolean; lineStyle?: { color?: string } } }[]) {
+      expect(axis.splitArea?.show).toBe(false);
+      expect(axis.splitLine?.show).toBe(true);
+      expect(axis.splitLine?.lineStyle?.color).toBe(TOKENS.line);
+    }
+  });
+
   it('驗收 §4-6: G4 缺漏日資料點強制為 null 且 connectNulls=false，全缺漏時顯示空狀態不畫 0', () => {
     const partialData = {
       dailyTrend: [

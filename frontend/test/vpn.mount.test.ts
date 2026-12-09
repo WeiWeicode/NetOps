@@ -129,9 +129,7 @@ const SAMPLE_FAILURES: VpnFailuresData = {
       region: 'DE',
       stage: 'login',
       eventId: 'portal-auth',
-      auth: '',
-      error: 'Authentication failed',
-      description: '',
+      reason: 'bad-credential',
       portal: 'GP',
       nonCompanyAccount: true,
     },
@@ -158,6 +156,8 @@ beforeEach(() => {
   perms.incidentWrite = true;
   apiMocks.overview.mockResolvedValue(SAMPLE_OVERVIEW);
   apiMocks.people.mockResolvedValue(SAMPLE_PEOPLE);
+  apiMocks.sessions.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20, meta: SAMPLE_OVERVIEW.meta });
+  apiMocks.timeline.mockResolvedValue({ from: '2026-12-07', to: '2026-12-09', accounts: [], availableAccounts: [], people: [], meta: SAMPLE_OVERVIEW.meta });
   apiMocks.failures.mockResolvedValue(SAMPLE_FAILURES);
   apiMocks.failureDetails.mockResolvedValue(SAMPLE_FAILURES);
   apiMocks.exportExcel.mockResolvedValue(undefined);
@@ -229,5 +229,125 @@ describe('VP-4 VPN 使用紀錄頁元件測試', () => {
     } finally {
       Object.defineProperty(window, 'print', { value: origPrint, configurable: true, writable: true });
     }
+  });
+
+  it('V4-M1: 匯出按鈕旁顯示匯出期間,且只帶 from / to(不帶入個人篩選條件)', async () => {
+    const w = mountPage();
+    await flushPromises();
+
+    const periodBadge = w.find('[data-testid="vpn-export-period"]');
+    expect(periodBadge.exists()).toBe(true);
+    expect(periodBadge.text()).toContain('匯出期間：');
+
+    // 切到連線紀錄輸入帳號篩選後再按工具列匯出,仍只應送出 { from, to }
+    const tabBtns = w.find('[data-testid="vpn-tabs"]').findAll('button');
+    const sessBtn = tabBtns.find((b) => b.text().includes('連線紀錄'))!;
+    await sessBtn.trigger('click');
+    await flushPromises();
+
+    const accInput = w.find('input[placeholder="帳號 / 工號"]');
+    await accInput.setValue('S000001');
+    await w.find('[data-testid="vpn-toolbar-export-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(apiMocks.exportExcel).toHaveBeenCalledTimes(1);
+    const arg = apiMocks.exportExcel.mock.calls[0]![0];
+    expect(Object.keys(arg).sort()).toEqual(['from', 'to']);
+  });
+
+  it('V4-M2 + V4-L3: G6、在線名單按鈕、G10 開事件單容器與其他三個分頁根節點皆帶 no-print', async () => {
+    const w = mountPage();
+    await flushPromises();
+
+    expect(w.find('[data-testid="vpn-g6-card"]').classes()).toContain('no-print');
+    expect(w.find('[data-testid="vpn-online-list-btn"]').classes()).toContain('no-print');
+    expect(w.find('[data-testid="vpn-g10-mark-wrap"]').classes()).toContain('no-print');
+
+    const tabBtns = w.find('[data-testid="vpn-tabs"]').findAll('button');
+    await tabBtns.find((b) => b.text().includes('連線紀錄'))!.trigger('click');
+    await flushPromises();
+    expect(w.find('[data-testid="vpn-sessions-tab"]').classes()).toContain('no-print');
+
+    await tabBtns.find((b) => b.text().includes('人員時間軸'))!.trigger('click');
+    await flushPromises();
+    expect(w.find('[data-testid="vpn-timeline-tab"]').classes()).toContain('no-print');
+
+    await tabBtns.find((b) => b.text().includes('登入失敗'))!.trigger('click');
+    await flushPromises();
+    expect(w.find('[data-testid="vpn-failures-tab"]').classes()).toContain('no-print');
+  });
+
+  it('V4-M2 + V3-M1: 無 personal 權限進入登入失敗分頁只呼叫 failures、不呼叫 failureDetails,且顯示 reason 中文標籤', async () => {
+    perms.personal = false;
+    perms.export = false;
+    const w = mountPage();
+    await flushPromises();
+    apiMocks.failures.mockClear();
+    apiMocks.failureDetails.mockClear();
+
+    const failBtn = w.find('[data-testid="vpn-tabs"]').findAll('button').find((b) => b.text().includes('登入失敗'))!;
+    await failBtn.trigger('click');
+    await flushPromises();
+
+    expect(apiMocks.failures).toHaveBeenCalledTimes(1);
+    expect(apiMocks.failureDetails).not.toHaveBeenCalled();
+    expect(w.text()).toContain('帳號或密碼錯誤');
+  });
+
+  it('V4-L1 + V3-M2: 總覽載入失敗統計出錯顯示「失敗統計載入失敗」;metrics.failures 為 null 顯示「暫時無法取得」', async () => {
+    apiMocks.overview.mockResolvedValueOnce({
+      ...SAMPLE_OVERVIEW,
+      metrics: { ...SAMPLE_OVERVIEW.metrics, failures: null },
+      meta: { ...SAMPLE_OVERVIEW.meta, failuresUnavailable: true },
+    });
+    apiMocks.failures.mockRejectedValueOnce(new Error('ClickHouse timeout'));
+
+    const w = mountPage();
+    await flushPromises();
+
+    expect(w.find('[data-testid="vpn-g10-error"]').exists()).toBe(true);
+    expect(w.find('[data-testid="vpn-g10-error"]').text()).toContain('失敗統計載入失敗');
+    expect(w.find('[data-testid="vpn-kpi-failures"]').text()).toContain('暫時無法取得');
+  });
+
+  it('V4-L2: 請求序號過濾過期回應,先發慢回的舊回應不會覆蓋新結果', async () => {
+    let resolveFirst!: (v: VpnOverviewData) => void;
+    const firstPromise = new Promise<VpnOverviewData>((r) => {
+      resolveFirst = r;
+    });
+    apiMocks.overview.mockReturnValueOnce(firstPromise);
+
+    const w = mountPage();
+    // 第二次查詢先完成(users = 99)
+    apiMocks.overview.mockResolvedValueOnce({
+      ...SAMPLE_OVERVIEW,
+      metrics: { ...SAMPLE_OVERVIEW.metrics, users: 99 },
+    });
+    const refreshBtn = w.findAll('button').find((b) => b.text().includes('重新整理'))!;
+    await refreshBtn.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('99');
+
+    // 第一次查詢這時才回來(users = 12),應被丟棄
+    resolveFirst(SAMPLE_OVERVIEW);
+    await flushPromises();
+    expect(w.text()).toContain('99');
+  });
+
+  it('V3-M4 配合: 選擇超過 92 天(如去年)在非匯出分頁先擋並提示年報或 Excel,仍可匯出 Excel', async () => {
+    const w = mountPage();
+    await flushPromises();
+    apiMocks.overview.mockClear();
+
+    const lastYearBtn = w.findAll('button').find((b) => b.text().trim() === '去年')!;
+    await lastYearBtn.trigger('click');
+    await flushPromises();
+
+    expect(apiMocks.overview).not.toHaveBeenCalled();
+    expect(w.find('[data-testid="vpn-range-error"]').text()).toContain('年度請看管理報告年報或匯出 Excel');
+
+    await w.find('[data-testid="vpn-toolbar-export-btn"]').trigger('click');
+    await flushPromises();
+    expect(apiMocks.exportExcel).toHaveBeenCalledTimes(1);
   });
 });

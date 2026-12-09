@@ -120,17 +120,21 @@ function onPrint() {
           >
             列印 / 存 PDF
           </GButton>
-          <GButton
-            v-if="vpn.canExport.value"
-            size="sm"
-            variant="primary"
-            icon="download"
-            :loading="vpn.exporting.value"
-            data-testid="vpn-toolbar-export-btn"
-            @click="onExport"
-          >
-            匯出 Excel
-          </GButton>
+          <template v-if="vpn.canExport.value">
+            <span class="vpn-export-period" data-testid="vpn-export-period">
+              匯出期間：{{ vpn.from.value }} ~ {{ vpn.to.value }}
+            </span>
+            <GButton
+              size="sm"
+              variant="primary"
+              icon="download"
+              :loading="vpn.exporting.value"
+              data-testid="vpn-toolbar-export-btn"
+              @click="onExport"
+            >
+              匯出 Excel
+            </GButton>
+          </template>
           <GButton size="sm" variant="ghost" icon="refresh" :loading="vpn.loading.value" @click="vpn.loadActiveTab()">
             重新整理
           </GButton>
@@ -165,7 +169,12 @@ function onPrint() {
     </GCard>
 
     <!-- 驗證 / API / 匯出錯誤與資料完整度提示 -->
-    <GAlert v-if="vpn.rangeError.value" tone="danger" :title="vpn.rangeError.value" data-testid="vpn-range-error" />
+    <GAlert
+      v-if="vpn.rangeError.value"
+      :tone="vpn.exportRangeError.value ? 'danger' : 'warning'"
+      :title="vpn.rangeError.value"
+      data-testid="vpn-range-error"
+    />
     <GAlert v-if="vpn.exportError.value" tone="danger" :title="vpn.exportError.value" data-testid="vpn-export-error" />
     <GAlert v-if="vpn.error.value" tone="danger" :title="vpn.error.value" />
     <GAlert
@@ -182,6 +191,7 @@ function onPrint() {
       :overview="vpn.overview.value"
       :people="vpn.people.value"
       :failures="vpn.overviewFailures.value"
+      :failures-error="vpn.overviewFailuresError.value"
       :can-personal="vpn.canPersonal.value"
       :loading="vpn.loading.value"
       :tokens="tokens"
@@ -191,6 +201,8 @@ function onPrint() {
     <VpnSessionsTab
       v-else-if="vpn.activeTab.value === 'sessions' && vpn.canPersonal.value"
       :data="vpn.sessionsPage.value"
+      :from="vpn.from.value"
+      :to="vpn.to.value"
       :loading="vpn.loading.value"
       :exporting="vpn.exporting.value"
       :can-export="vpn.canExport.value"
@@ -261,6 +273,10 @@ function onPrint() {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.vpn-export-period {
+  font-size: 12px;
+  color: var(--text-3);
 }
 .vpn-custom-dates {
   display: flex;

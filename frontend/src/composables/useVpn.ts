@@ -6,7 +6,8 @@ import { can, describeError } from '@/api/gateway';
 import { API, UI } from '@/api/perms';
 import {
   computePresetRange,
-  validateVpnRange,
+  validateVpnExportRange,
+  validateVpnQueryRange,
   vpnApi,
   VPN_TIMELINE_MAX,
   type VpnEndReason,
@@ -42,11 +43,13 @@ export function useVpn() {
     failIp: '',
   });
 
-  const rangeError = computed(() => validateVpnRange(from.value, to.value));
+  const rangeError = computed(() => validateVpnQueryRange(from.value, to.value));
+  const exportRangeError = computed(() => validateVpnExportRange(from.value, to.value));
 
   const overview = ref<VpnOverviewData | null>(null);
   const people = ref<VpnPeopleData | null>(null);
   const overviewFailures = ref<VpnFailuresData | null>(null);
+  const overviewFailuresError = ref<string | null>(null);
   const sessionsPage = ref<VpnSessionsPage | null>(null);
   const timeline = ref<VpnTimelineData | null>(null);
   const failures = ref<VpnFailuresData | null>(null);
@@ -59,6 +62,9 @@ export function useVpn() {
   const exporting = ref(false);
   const error = ref<string | null>(null);
   const exportError = ref<string | null>(null);
+
+  // V4-L2: 遞增請求世代序號,防止快速切換分頁或期間時舊回應覆寫新結果
+  let loadSeq = 0;
 
   // 單次連線原始事件對話框
   const eventsModalOpen = ref(false);
@@ -100,31 +106,40 @@ export function useVpn() {
 
   async function loadOverview() {
     if (rangeError.value) return;
+    const seq = ++loadSeq;
     loading.value = true;
     error.value = null;
+    overviewFailuresError.value = null;
     try {
       const q = { from: from.value, to: to.value, region: filters.region.trim() || undefined };
-      const [ov, fl, pp] = await Promise.all([
+      const [ov, flRes, pp] = await Promise.all([
         vpnApi.overview(q),
-        vpnApi.failures({ ...q, page: 1, pageSize: 10 }).catch(() => null),
+        vpnApi.failures({ ...q, page: 1, pageSize: 10 }).then(
+          (data) => ({ data, err: null as string | null }),
+          (e) => ({ data: null as VpnFailuresData | null, err: describeError(e) }),
+        ),
         canPersonal.value ? vpnApi.people(q) : Promise.resolve(null),
       ]);
+      if (seq !== loadSeq) return;
       overview.value = ov;
-      overviewFailures.value = fl;
+      overviewFailures.value = flRes.data;
+      overviewFailuresError.value = flRes.err;
       people.value = pp;
     } catch (e) {
+      if (seq !== loadSeq) return;
       error.value = describeError(e);
     } finally {
-      loading.value = false;
+      if (seq === loadSeq) loading.value = false;
     }
   }
 
   async function loadSessions() {
     if (!canPersonal.value || rangeError.value) return;
+    const seq = ++loadSeq;
     loading.value = true;
     error.value = null;
     try {
-      sessionsPage.value = await vpnApi.sessions({
+      const res = await vpnApi.sessions({
         from: from.value,
         to: to.value,
         account: filters.account.trim() || undefined,
@@ -135,33 +150,41 @@ export function useVpn() {
         pageSize: sessionPaging.pageSize,
         sort: filters.sort,
       });
+      if (seq !== loadSeq) return;
+      sessionsPage.value = res;
     } catch (e) {
+      if (seq !== loadSeq) return;
       error.value = describeError(e);
     } finally {
-      loading.value = false;
+      if (seq === loadSeq) loading.value = false;
     }
   }
 
   async function loadTimeline() {
     if (!canPersonal.value || rangeError.value) return;
+    const seq = ++loadSeq;
     loading.value = true;
     error.value = null;
     try {
       const list = selectedAccounts.value.slice(0, VPN_TIMELINE_MAX);
-      timeline.value = await vpnApi.timeline({
+      const res = await vpnApi.timeline({
         from: from.value,
         to: to.value,
         accounts: list.length ? list.join(',') : undefined,
       });
+      if (seq !== loadSeq) return;
+      timeline.value = res;
     } catch (e) {
+      if (seq !== loadSeq) return;
       error.value = describeError(e);
     } finally {
-      loading.value = false;
+      if (seq === loadSeq) loading.value = false;
     }
   }
 
   async function loadFailures() {
     if (rangeError.value) return;
+    const seq = ++loadSeq;
     loading.value = true;
     error.value = null;
     try {
@@ -174,13 +197,16 @@ export function useVpn() {
         page: failPaging.page,
         pageSize: failPaging.pageSize,
       };
-      failures.value = canPersonal.value
+      const res = canPersonal.value
         ? await vpnApi.failureDetails({ ...common, account: filters.account.trim() || undefined })
         : await vpnApi.failures(common);
+      if (seq !== loadSeq) return;
+      failures.value = res;
     } catch (e) {
+      if (seq !== loadSeq) return;
       error.value = describeError(e);
     } finally {
-      loading.value = false;
+      if (seq === loadSeq) loading.value = false;
     }
   }
 
@@ -222,20 +248,17 @@ export function useVpn() {
       exportError.value = '沒有匯出 Excel 權限';
       return false;
     }
-    const err = validateVpnRange(from.value, to.value);
+    const err = validateVpnExportRange(from.value, to.value);
     if (err) {
       exportError.value = err;
       return false;
     }
     exporting.value = true;
     try {
+      // V4-M1 / V3-L2: 匯出只傳期間 from / to,不帶個人或地區篩選
       await vpnApi.exportExcel({
         from: from.value,
         to: to.value,
-        account: filters.account.trim() || undefined,
-        machine: filters.machine.trim() || undefined,
-        region: filters.region.trim() || undefined,
-        endReason: filters.endReason || undefined,
       });
       return true;
     } catch (e) {
@@ -262,9 +285,11 @@ export function useVpn() {
     to,
     filters,
     rangeError,
+    exportRangeError,
     overview,
     people,
     overviewFailures,
+    overviewFailuresError,
     sessionsPage,
     timeline,
     failures,

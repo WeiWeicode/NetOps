@@ -2,6 +2,17 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-09 VPN 使用紀錄後端 API 審查修正(VP-3;!269 Claude 審查)
+- 工作項目:VP-3 Claude 審查修正(V3-M1–V3-M4、V3-L1–V3-L4)
+- 內容:
+  - **V3-M1**:`core/sanitize.ts` 新增 `classifyFailureReason` 白名單分類碼;`query-service.ts` 匿名 `/v1/vpn/failures` 移除 `description`、`error`、`auth` 原文,改回 `reason`(原文僅保留於 `/v1/vpn/failure-details`)。
+  - **V3-M2**:`safeFailureDaily` 回傳 `{ rows, unavailable }`;ClickHouse 失敗時 `meta.failuresUnavailable = true`、`metrics.failures = null`、`successVsFail` 失敗欄為 `null`,Excel 摘要工作表加註「失敗統計暫時無法取得」不補 0。
+  - **V3-M3**:`core/excel.ts` 改為 `ExcelJS.stream.xlsx.WorkbookWriter` 串流逐列 commit;新增明細筆數上限 `VPN_EXPORT_MAX_ROWS = 100,000`(超過回 422 `NETOPS_VPN_EXPORT_TOO_LARGE`);`vpn-sessions.ts` 新增 `readSessions({ maxRows })` 與 `querySessionsSlice(offset, limit)`,`sessions` 含今天改為 SQL 分頁與今天即時合併(不整段載入歷史)。
+  - **V3-M4**:一般查詢 API(`overview`、`people`、`sessions`、`timeline`、`failures`、`failure-details`)期間上限改為 92 天(`VPN_QUERY_MAX_DAYS = 92`,超過回 422 `NETOPS_VPN_RANGE_EXCEEDED`),避免 1 年跨 ClickHouse `FINAL` 超過 BFF 10 秒逾時觸發斷路器;Excel 與 `/days` 維持 366 天。
+  - **V3-L1–L4**:15 分鐘同時在線改為桶邊界瞬間取樣(`loginAt <= t < logoutAt`);`export.xlsx` 移除 `account`/`machine`/`region`/`endReason` 篩選參數僅保留 `from`/`to`;`/days` 不回傳 `vpn_session_day.error` 原文改回固定訊息;`meta.openNotCountedNote` 註明仍在線連線不計入時數。
+- 檔案:`backend/src/infra/db/vpn-sessions.ts`、`backend/src/modules/vpn/{core/sanitize.ts,core/analytics.ts,core/excel.ts,query-service.ts,routes.ts}`、`backend/test/unit/vpn-api.test.ts`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(899 通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-09 管理報告新增 VPN 來源(R9 / R10)、定案重算與年報(VP-5)
 - 工作項目:VP-5(`docs/VPN-REPORT-PLAN.md` §6、§10)
 - 內容:

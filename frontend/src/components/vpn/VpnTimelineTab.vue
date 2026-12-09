@@ -80,7 +80,7 @@ const chartHeight = computed(() => `${Math.max(240, Math.min(720, 96 + gantt.val
 </script>
 
 <template>
-  <div class="vpn-timeline">
+  <div class="vpn-timeline no-print" data-testid="vpn-timeline-tab">
     <GCard class="vpn-tl-picker">
       <div class="vpn-tl-controls">
         <GInput

@@ -6,7 +6,14 @@
  */
 import type { FastifyPluginAsync } from 'fastify';
 import { DAY, looseObject } from '../../shared/schemas.js';
-import { VPN_MAX_DAYS, VPN_PAGE_MAX, VPN_TIMELINE_MAX_ACCOUNTS, type VpnQueryService } from './query-service.js';
+import {
+  VPN_EXPORT_MAX_DAYS,
+  VPN_EXPORT_MAX_ROWS,
+  VPN_PAGE_MAX,
+  VPN_QUERY_MAX_DAYS,
+  VPN_TIMELINE_MAX_ACCOUNTS,
+  type VpnQueryService,
+} from './query-service.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -39,7 +46,7 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
         operationId: 'netops.vpn.overview',
         tags: ['VPN 使用紀錄'],
         summary: '查詢 VPN 總覽統計圖表(不含個人帳號)',
-        description: `回傳 G1 指標(附上一期)、G2 目前在線人數、G3 每日趨勢、G4 同時在線、G5 星期 × 小時熱力圖、G8 來源地區、G9 成功 vs 失敗、G11 用戶端分布與資料完整度 meta;排除 unknown 連線,不含任何個人帳號或姓名。期間上限 ${VPN_MAX_DAYS} 天(超過回 422)。`,
+        description: `回傳 G1 指標(附上一期)、G2 目前在線人數、G3 每日趨勢、G4 同時在線、G5 星期 × 小時熱力圖、G8 來源地區、G9 成功 vs 失敗、G11 用戶端分布與資料完整度 meta;排除 unknown 連線,不含任何個人帳號或姓名。期間上限 ${VPN_QUERY_MAX_DAYS} 天(超過回 422,年度請看管理報告年報或匯出 Excel)。`,
         'x-permission': 'netops.vpn.read',
         'x-gherkin': [
           '場景: 檢視者查詢 VPN 總覽統計',
@@ -213,7 +220,7 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
         operationId: 'netops.vpn.failures',
         tags: ['VPN 使用紀錄'],
         summary: '查詢 VPN 登入失敗統計與去識別化清單(不含帳號)',
-        description: '回傳 G9 每日成功 vs 失敗、G10 撞密碼來源 IP Top 10(含是否曾成功標記)與不含帳號欄位的失敗事件分頁(標記非公司帳號);需帳號欄位請改呼 /v1/vpn/failure-details。',
+        description: `回傳 G9 每日成功 vs 失敗、G10 撞密碼來源 IP Top 10(含是否曾成功標記)與去識別化失敗事件分頁(不含帳號、error、description、auth 原文,僅回傳 reason 分類碼與是否非公司帳號);期間上限 ${VPN_QUERY_MAX_DAYS} 天;需帳號或原文請改呼 /v1/vpn/failure-details。`,
         'x-permission': 'netops.vpn.read',
         'x-gherkin': [
           '場景: 檢視者查詢 VPN 登入失敗統計',
@@ -293,10 +300,6 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
     Querystring: {
       from: string;
       to: string;
-      account?: string;
-      machine?: string;
-      region?: string;
-      endReason?: string;
     };
   }>(
     '/v1/vpn/export.xlsx',
@@ -305,7 +308,7 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
         operationId: 'netops.vpn.export',
         tags: ['VPN 使用紀錄'],
         summary: '匯出 VPN 統計與連線明細 Excel(.xlsx)',
-        description: `產生 4 張工作表(摘要、每人統計、每日統計/期間超過 62 天為每月統計、連線明細)的 Excel 檔案供人資留存;所有儲存格為純文字並防護公式注入;期間上限 ${VPN_MAX_DAYS} 天(超過回 422)。`,
+        description: `產生 4 張工作表(摘要、每人統計、每日統計/期間超過 62 天為每月統計、連線明細)的串流 Excel 檔案供人資留存;只接受 from / to 期間參數(確保摘要與明細口徑一致),所有儲存格為純文字並防護公式注入;期間上限 ${VPN_EXPORT_MAX_DAYS} 天、明細筆數上限 ${VPN_EXPORT_MAX_ROWS.toLocaleString()} 筆(超過皆回 422)。`,
         'x-permission': 'netops.vpn-session.read',
         'x-audit-level': 'meta',
         'x-timeout-ms': 30000,
@@ -319,19 +322,7 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
           '  當 呼叫 GET /api/netops/vpn/export.xlsx?from=2025-01-01&to=2026-12-31',
           '  則 回應 422 NETOPS_VPN_RANGE_EXCEEDED',
         ].join('\n'),
-        querystring: {
-          type: 'object',
-          required: ['from', 'to'],
-          additionalProperties: false,
-          properties: {
-            from: DAY,
-            to: DAY,
-            account: { type: 'string', maxLength: 256 },
-            machine: { type: 'string', maxLength: 256 },
-            region: { type: 'string', maxLength: 64 },
-            endReason: { type: 'string', enum: ['logout', 'expired', 'relogin', 'unknown', 'open'] },
-          },
-        },
+        querystring: RANGE_QUERY,
       },
     },
     async (req, reply) => {

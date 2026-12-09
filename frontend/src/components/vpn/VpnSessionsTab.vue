@@ -19,6 +19,8 @@ import type { Column } from '@/ui/components/GTable.vue';
 
 const props = defineProps<{
   data: VpnSessionsPage | null;
+  from: string;
+  to: string;
   loading: boolean;
   exporting: boolean;
   canExport: boolean;
@@ -102,7 +104,7 @@ function rowKeyOf(row: VpnSessionItem): string {
 </script>
 
 <template>
-  <div class="vpn-sessions">
+  <div class="vpn-sessions no-print" data-testid="vpn-sessions-tab">
     <GCard class="vpn-filter-card">
       <div class="vpn-filter-bar">
         <GInput
@@ -139,17 +141,19 @@ function rowKeyOf(row: VpnSessionItem): string {
           @update:model-value="emit('update:pageSize', Number($event)); emit('update:page', 1); emit('search')"
         />
         <GButton size="sm" variant="primary" icon="search" @click="emit('search')">查詢</GButton>
-        <GButton
-          v-if="canExport"
-          size="sm"
-          variant="secondary"
-          icon="download"
-          :loading="exporting"
-          data-testid="vpn-export-xlsx-btn"
-          @click="emit('export')"
-        >
-          匯出 Excel
-        </GButton>
+        <template v-if="canExport">
+          <GButton
+            size="sm"
+            variant="secondary"
+            icon="download"
+            :loading="exporting"
+            data-testid="vpn-export-xlsx-btn"
+            @click="emit('export')"
+          >
+            匯出 Excel
+          </GButton>
+          <span class="vpn-hint-inline">（匯出完整期間：{{ from }} ~ {{ to }}，不套用表內篩選）</span>
+        </template>
       </div>
       <div class="vpn-hint">點選任一連線列可展開查看前後原始 GlobalProtect 事件；姓名與部門欄待 Gateway 查詢 API 完成後補齊。</div>
     </GCard>
@@ -243,6 +247,10 @@ function rowKeyOf(row: VpnSessionItem): string {
 }
 .vpn-hint {
   margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.vpn-hint-inline {
   font-size: 12px;
   color: var(--text-3);
 }

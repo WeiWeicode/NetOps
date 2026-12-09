@@ -5,12 +5,26 @@ import { download, http } from './gateway';
 
 export type VpnEndReason = 'logout' | 'expired' | 'relogin' | 'unknown' | 'open';
 export type VpnDayStatus = 'final' | 'partial' | 'failed' | 'nodata' | 'live' | 'missing';
+export type VpnFailureReason = 'bad-credential' | 'existing-session' | 'client-error' | 'cert-error' | 'auth-other' | 'other';
 export type VpnPreset = 'today' | '7d' | '30d' | 'thisMonth' | 'lastMonth' | 'thisYear' | 'lastYear' | 'custom';
 export type VpnTab = 'overview' | 'sessions' | 'timeline' | 'failures';
 export type VpnSessionSort = 'loginAt:desc' | 'loginAt:asc' | 'durationSec:desc' | 'durationSec:asc' | 'account:asc' | 'account:desc';
 
-export const VPN_MAX_DAYS = 366;
+/** 一般查詢 API 期間上限(92 天,配合後端 V3-M4;年度請看管理報告年報或匯出 Excel) */
+export const VPN_QUERY_MAX_DAYS = 92;
+/** Excel 匯出期間上限(1 年 / 366 天) */
+export const VPN_EXPORT_MAX_DAYS = 366;
+export const VPN_MAX_DAYS = VPN_EXPORT_MAX_DAYS;
 export const VPN_TIMELINE_MAX = 20;
+
+export const FAILURE_REASON_LABELS: Record<VpnFailureReason, string> = {
+  'bad-credential': '帳號或密碼錯誤',
+  'existing-session': '已有使用中連線',
+  'client-error': '用戶端連線錯誤',
+  'cert-error': '憑證驗證失敗',
+  'auth-other': '驗證失敗（其他）',
+  other: '其他失敗',
+};
 
 export const VPN_PRESET_OPTIONS: { value: VpnPreset; label: string }[] = [
   { value: 'today', label: '今天' },
@@ -42,6 +56,8 @@ export interface VpnDataMeta {
   missingDays: string[];
   failedDays: string[];
   nodataDays: string[];
+  failuresUnavailable?: boolean;
+  openNotCountedNote?: string | null;
   incomplete: boolean;
 }
 
@@ -51,7 +67,7 @@ export interface VpnKpiBlock {
   totalHours: number;
   avgDurationMin: number;
   peakConcurrent: number;
-  failures: number;
+  failures: number | null;
 }
 
 export interface VpnOverviewData {
@@ -205,9 +221,10 @@ export interface VpnFailureItem {
   region: string;
   stage: string;
   eventId: string;
-  auth: string;
-  error: string;
-  description: string;
+  reason?: VpnFailureReason;
+  auth?: string;
+  error?: string;
+  description?: string;
   portal: string;
   nonCompanyAccount: boolean;
 }
@@ -301,13 +318,29 @@ export function vpnRangeDays(from: string, to: string): number | null {
   return Math.round((t - f) / DAY_MS) + 1;
 }
 
-/** 驗證期間(格式、順序與上限 1 年 / 366 天) */
-export function validateVpnRange(from: string, to: string): string | null {
+/** 驗證一般查詢期間(格式、順序與上限 92 天;V3-M4) */
+export function validateVpnQueryRange(from: string, to: string): string | null {
   const days = vpnRangeDays(from, to);
   if (days === null) return '請輸入正確的日期格式（YYYY-MM-DD）';
   if (days <= 0) return '開始日期不可晚於結束日期';
-  if (days > VPN_MAX_DAYS) return `期間上限為 1 年（${VPN_MAX_DAYS} 天），目前已選擇 ${days} 天，請縮小查詢範圍`;
+  if (days > VPN_QUERY_MAX_DAYS) {
+    return `一般查詢上限為 ${VPN_QUERY_MAX_DAYS} 天（目前已選擇 ${days} 天）；年度請看管理報告年報或匯出 Excel`;
+  }
   return null;
+}
+
+/** 驗證 Excel 匯出期間(格式、順序與上限 1 年 / 366 天) */
+export function validateVpnExportRange(from: string, to: string): string | null {
+  const days = vpnRangeDays(from, to);
+  if (days === null) return '請輸入正確的日期格式（YYYY-MM-DD）';
+  if (days <= 0) return '開始日期不可晚於結束日期';
+  if (days > VPN_EXPORT_MAX_DAYS) return `期間上限為 1 年（${VPN_EXPORT_MAX_DAYS} 天），目前已選擇 ${days} 天，請縮小查詢範圍`;
+  return null;
+}
+
+/** 相容別名(等同匯出上限 366 天檢查) */
+export function validateVpnRange(from: string, to: string): string | null {
+  return validateVpnExportRange(from, to);
 }
 
 /** 格式化連線時長(秒 → 例 2 小時 15 分 / 45 秒) */
@@ -341,7 +374,9 @@ export function vpnIncompleteNotice(meta: VpnDataMeta | null | undefined): strin
   if (meta.missingDays.length) parts.push(`缺漏 ${meta.missingDays.length} 天`);
   if (meta.failedDays.length) parts.push(`日結失敗 ${meta.failedDays.length} 天`);
   if (meta.nodataDays.length) parts.push(`無原始資料 ${meta.nodataDays.length} 天`);
-  return `本期資料不完整（${parts.join('、')}）：未定案日子將於次日補漏後自動重算，缺漏日在趨勢圖以斷點顯示、不補 0。`;
+  if (meta.failuresUnavailable) parts.push('失敗統計暫時無法取得');
+  const openSuffix = meta.openNotCountedNote ? `；${meta.openNotCountedNote}` : '';
+  return `本期資料不完整（${parts.join('、')}）：未定案日子將於次日補漏後自動重算，缺漏日在趨勢圖以斷點顯示、不補 0${openSuffix}。`;
 }
 
 export const vpnApi = {
@@ -377,6 +412,6 @@ export const vpnApi = {
     pageSize?: number;
   }) => http.get<VpnFailuresData>('/api/netops/vpn/failure-details', { query: q }),
   days: (q: { from: string; to: string }) => http.get<VpnDaysData>('/api/netops/vpn/days', { query: q }),
-  exportExcel: (q: { from: string; to: string; account?: string; machine?: string; region?: string; endReason?: string }) =>
+  exportExcel: (q: { from: string; to: string }) =>
     download('/api/netops/vpn/export.xlsx', q, `vpn-${q.from.replace(/-/g, '')}-${q.to.replace(/-/g, '')}.xlsx`),
 };

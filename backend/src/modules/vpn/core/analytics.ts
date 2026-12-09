@@ -41,6 +41,10 @@ export interface VpnDataMeta {
   failedDays: string[];
   nodataDays: string[];
   incomplete: boolean;
+  /** V3-M2:ClickHouse 失敗統計無法讀取時為 true(不靜默補 0) */
+  failuresUnavailable: boolean;
+  /** V3-L4:含尚未結束(open)連線的日子時註明 open 連線不計時數 */
+  openNotCountedNote: string | null;
 }
 
 export interface VpnKpiBlock {
@@ -49,7 +53,8 @@ export interface VpnKpiBlock {
   totalHours: number;
   avgDurationMin: number;
   peakConcurrent: number;
-  failures: number;
+  /** V3-M2:ClickHouse 失敗統計無法取得時為 null,不補 0 */
+  failures: number | null;
 }
 
 export interface VpnOverviewResult {
@@ -180,6 +185,13 @@ export function shiftDay(day: string, deltaDays: number): string {
   return taipeiDay(taipeiDayStart(day) + deltaDays * DAY_MS);
 }
 
+/** V3-L3:/days 對外只回固定分類訊息,不暴露資料庫或 ClickHouse 內部錯誤原文 */
+function safeDayError(status: VpnDayStatus): string | null {
+  if (status === 'failed') return '日結失敗，系統將自動重試';
+  if (status === 'nodata') return '無原始資料';
+  return null;
+}
+
 /** 整理每天的有效狀態與資料完整度 meta */
 export function buildDayStatuses(
   from: string,
@@ -188,6 +200,7 @@ export function buildDayStatuses(
   today: string,
   todayLiveOk: boolean,
   earliestDay: string | null,
+  failuresUnavailable = false,
 ): { items: VpnDayStatusItem[]; validDays: Set<string>; meta: VpnDataMeta } {
   const days = enumerateDays(from, to);
   const byDay = new Map(dbDays.map((r) => [r.day, r]));
@@ -208,7 +221,7 @@ export function buildDayStatuses(
         items.push({ day: d, status: 'live', sessionCount: null, openCount: null, error: null, computedAt: null });
       } else {
         missingDays.push(d);
-        items.push({ day: d, status: 'missing', sessionCount: null, openCount: null, error: '即時事件無法讀取', computedAt: null });
+        items.push({ day: d, status: 'missing', sessionCount: null, openCount: null, error: '今日即時資料暫時無法讀取', computedAt: null });
       }
       continue;
     }
@@ -228,7 +241,7 @@ export function buildDayStatuses(
       status: row.status,
       sessionCount: row.sessionCount,
       openCount: row.openCount,
-      error: row.error,
+      error: safeDayError(row.status),
       computedAt: row.computedAt,
     });
     if (row.status === 'final') {
@@ -244,7 +257,10 @@ export function buildDayStatuses(
   }
 
   const hasData = validDays.size > 0;
-  const incomplete = partialDays.length > 0 || missingDays.length > 0 || failedDays.length > 0 || nodataDays.length > 0;
+  const incomplete =
+    partialDays.length > 0 || missingDays.length > 0 || failedDays.length > 0 || nodataDays.length > 0 || failuresUnavailable;
+  const openNotCountedNote =
+    partialDays.length > 0 || todayLive ? '尚未結束（open）的連線不計入使用時數，待登出或定案後自動補計' : null;
   return {
     items,
     validDays,
@@ -260,6 +276,8 @@ export function buildDayStatuses(
       failedDays,
       nodataDays,
       incomplete,
+      failuresUnavailable,
+      openNotCountedNote,
     },
   };
 }
@@ -306,7 +324,7 @@ export function compute15MinConcurrency(
     list.push([clampedStart, clampedEnd]);
   }
 
-  // 每帳號合併重疊區間後累加到覆蓋的 15 分鐘桶
+  // 每帳號合併重疊區間後,在每個 15 分鐘桶邊界取樣(V3-L1:loginAt <= t < logoutAt)
   for (const intervals of byAccount.values()) {
     intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     const merged: [number, number][] = [];
@@ -317,10 +335,15 @@ export function compute15MinConcurrency(
     }
     const touched = new Set<number>();
     for (const [a, b] of merged) {
-      const firstIdx = Math.max(0, Math.floor((a - fromMs) / BUCKET_15M_MS));
-      // 區間剛好結束於邊界(且長度 > 0)不跨進下一桶
-      const lastMs = b > a ? b - 1 : a;
-      const lastIdx = Math.min(totalBuckets - 1, Math.floor((lastMs - fromMs) / BUCKET_15M_MS));
+      // 第一個 >= a 的 15 分鐘邊界
+      const firstIdx = Math.max(0, Math.ceil((a - fromMs) / BUCKET_15M_MS));
+      // 最後一個 < b 的 15 分鐘邊界(若 b === a 且剛好落在邊界上,取該邊界)
+      const lastIdx =
+        b > a
+          ? Math.min(totalBuckets - 1, Math.floor((b - 1 - fromMs) / BUCKET_15M_MS))
+          : (a - fromMs) % BUCKET_15M_MS === 0
+            ? Math.min(totalBuckets - 1, Math.floor((a - fromMs) / BUCKET_15M_MS))
+            : -1;
       for (let idx = firstIdx; idx <= lastIdx; idx++) {
         if (counts[idx] !== null && !touched.has(idx)) {
           touched.add(idx);
@@ -375,7 +398,7 @@ export function computeKpiBlock(
   from: string,
   to: string,
   peakConcurrent: number,
-  failures: number,
+  failures: number | null,
   validDays: ReadonlySet<string>,
 ): VpnKpiBlock {
   const users = new Set<string>();
@@ -460,19 +483,21 @@ export function computeOverview(input: {
   validDays: ReadonlySet<string>;
   meta: VpnDataMeta;
   failureDaily: readonly GpFailureDailyRow[];
+  failuresUnavailable?: boolean;
   todayOpenSessions: readonly VpnSessionRow[] | null;
   prev?: {
     from: string;
     to: string;
     sessions: readonly VpnSessionRow[];
     validDays: ReadonlySet<string>;
-    failures: number;
+    failures: number | null;
   } | null;
 }): VpnOverviewResult {
   const { from, to, nowMs, sessions, dayStatuses, validDays, meta, failureDaily, todayOpenSessions, prev } = input;
+  const failuresUnavailable = input.failuresUnavailable ?? meta.failuresUnavailable;
   const conc = compute15MinConcurrency(sessions, from, to, nowMs, validDays);
   const failByDay = new Map(failureDaily.map((r) => [r.day, r]));
-  const totalFailures = failureDaily.reduce((acc, r) => acc + r.totalFail, 0);
+  const totalFailures = failuresUnavailable ? null : failureDaily.reduce((acc, r) => acc + r.totalFail, 0);
   const metrics = computeKpiBlock(sessions, from, to, conc.peak, totalFailures, validDays);
 
   let prevKpi: VpnKpiBlock | null = null;
@@ -533,12 +558,22 @@ export function computeOverview(input: {
     };
   });
 
-  // G9 登入成功 vs 失敗
+  // G9 登入成功 vs 失敗(V3-M2:ClickHouse 失敗統計無法讀取時失敗欄回 null,不偽裝成 0)
   const successVsFail = dayStatuses.map((dsItem) => {
     const f = failByDay.get(dsItem.day);
     const hasDay = validDays.has(dsItem.day) || f !== undefined;
     if (!hasDay) {
       return { day: dsItem.day, success: null, portalAuth: null, gatewayAuth: null, otherFail: null, totalFail: null };
+    }
+    if (failuresUnavailable) {
+      return {
+        day: dsItem.day,
+        success: validDays.has(dsItem.day) ? (daySessions.get(dsItem.day) ?? 0) : null,
+        portalAuth: null,
+        gatewayAuth: null,
+        otherFail: null,
+        totalFail: null,
+      };
     }
     return {
       day: dsItem.day,
@@ -759,8 +794,9 @@ export function computePeriodBreakdown(input: {
   validDays: ReadonlySet<string>;
   peakByDay: ReadonlyMap<string, number>;
   failureDaily: readonly GpFailureDailyRow[];
+  failuresUnavailable?: boolean;
 }): { monthly: boolean; rows: VpnPeriodSummaryRow[] } {
-  const { from, to, sessions, dayStatuses, validDays, peakByDay, failureDaily } = input;
+  const { from, to, sessions, dayStatuses, validDays, peakByDay, failureDaily, failuresUnavailable = false } = input;
   const monthly = dayStatuses.length > 62;
   const failMap = new Map(failureDaily.map((r) => [r.day, r.totalFail]));
 
@@ -806,7 +842,7 @@ export function computePeriodBreakdown(input: {
             sessions: null,
             totalHours: null,
             peakConcurrent: null,
-            failures: failMap.get(d.day) ?? null,
+            failures: failuresUnavailable ? null : (failMap.get(d.day) ?? null),
             statusNote: statusText(d.status),
           };
         }
@@ -816,7 +852,7 @@ export function computePeriodBreakdown(input: {
           sessions: daySessions.get(d.day) ?? 0,
           totalHours: round2((daySec.get(d.day) ?? 0) / 3600),
           peakConcurrent: peakByDay.get(d.day) ?? 0,
-          failures: failMap.get(d.day) ?? 0,
+          failures: failuresUnavailable ? null : (failMap.get(d.day) ?? 0),
           statusNote: statusText(d.status),
         };
       }),
@@ -884,7 +920,7 @@ export function computePeriodBreakdown(input: {
     rows: monthOrder.map((ym) => {
       const m = monthBuckets.get(ym)!;
       if (m.validCount === 0) {
-        return { period: ym, users: null, sessions: null, totalHours: null, peakConcurrent: null, failures: m.failures || null, statusNote: '無資料' };
+        return { period: ym, users: null, sessions: null, totalHours: null, peakConcurrent: null, failures: failuresUnavailable ? null : (m.failures || null), statusNote: '無資料' };
       }
       const missing = m.totalCount - m.validCount;
       const note =
@@ -899,7 +935,7 @@ export function computePeriodBreakdown(input: {
         sessions: m.sessions,
         totalHours: round2(m.sec / 3600),
         peakConcurrent: m.peak,
-        failures: m.failures,
+        failures: failuresUnavailable ? null : m.failures,
         statusNote: note,
       };
     }),

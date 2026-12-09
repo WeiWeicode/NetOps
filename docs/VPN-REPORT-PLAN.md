@@ -90,7 +90,7 @@
 ### 5.2 連線紀錄
 
 - 表格:帳號、姓名、部門、主機名稱、登入時間、登出時間、時長、來源 IP / 地區、內網 IP、用戶端、結束原因(正常 / 重連 / 未知)。
-- 分頁(上限 100)、排序、篩選;**匯出 CSV**(人資用,`x-audit-level: meta`)。
+- 分頁(上限 100)、排序、篩選;匯出見 §5.5。
 - 點一列展開:該次連線前後的原始事件(登入、登出、失敗)。
 
 ### 5.3 人員時間軸
@@ -103,6 +103,17 @@
 - 失敗事件清單(時間、來源 IP、地區、帳號、stage、失敗原因)與 G9、G10。
 - 帳號不是公司格式(例如截圖的 `slut90`、`samtheman2`)的失敗另外標「非公司帳號」,和員工打錯密碼分開看。
 - AI(沿用 `POST /ai/explanations`,新 kind `vpn`):只送統計(來源 IP 失敗數、帳號數、成功與否),請 AI 判斷是否為撞密碼並給處理建議(封鎖 IP、檢查是否有成功登入)。
+
+### 5.5 匯出(給人資,需求方 2026-12-09)
+
+**人資不登入系統**;由網管(`netops-admin`)依期間匯出後提供。第一版只做這兩種:
+
+| 匯出 | 內容 | 做法 |
+| --- | --- | --- |
+| **Excel 統計資料**(`.xlsx`) | 工作表:① 摘要(期間、使用人數、連線次數、總時數、尖峰同時在線、登入失敗,附上一期);② 每人統計(工號、姓名、部門、連線次數、總時數、平均每次時長、最早登入 / 最晚登出、非台灣地區登入次數);③ 每日統計(日期、使用人數、總時數、尖峰同時在線、失敗次數);④ 連線明細(§5.2 欄位) | 後端 `GET /v1/vpn/export.xlsx`(期間參數,`x-audit-level: meta`)以 `exceljs` 產生(Gateway TECH-STACK 已列,版本與 overrides 比照 Gateway);期間上限 1 年;時數以小時、小數 2 位 |
+| **PDF 圖表** | VPN 總覽(G1、G3–G9、G11)排成 A4 橫式 1–2 頁,抬頭寫期間與產生時間 | 沿用 RP 的瀏覽器列印(`@media print` 全域規則、`ui/print.ts` 淺色切換),**不在後端產生 PDF**;頁面加「列印 / 存 PDF」按鈕 |
+
+- 月 / 年度用:期間選「本月 / 上個月 / 今年 / 去年 / 自訂」;年度 Excel 的每日統計改為每月一列。
 
 ## 6. 加入管理報告(RP)
 
@@ -131,12 +142,12 @@
 netops.group.firewall
 └─ netops.vpn-page.read (menu)            VPN 使用紀錄(只看總覽統計)        → netops.vpn.read
    ├─ netops.vpn-page.personal (button)   看連線紀錄 / 人員時間軸 / 個人名單 → netops.vpn-session.read、netops.vpn.read
-   ├─ netops.vpn-page.export (button)     匯出 CSV                          → netops.vpn-session.read
+   ├─ netops.vpn-page.export (button)     匯出 Excel 統計(§5.5)              → netops.vpn-session.read
    └─ netops.vpn-page.ai (button)         AI 判斷撞密碼(§5.4)              → netops.ai.use、netops.vpn.read
 ```
 
 - 沒有 `netops.vpn-page.personal` 的人:分頁只顯示「總覽」與「登入失敗」(帳號欄隱藏),G2 只顯示人數、G6 不顯示;後端依 API 權限擋,前端隱藏只是體驗(AGENT §7.1)。
-- 連線紀錄含**個人上下班外的活動時間**,屬個人資料:`netops.vpn-page.personal`、`netops.vpn-page.export` 建議**只給 `netops-admin`**;人資另開角色 `netops-vpn-hr`(`netops.app.access` + `netops.vpn-page.read` + `netops.vpn-page.personal` + `netops.vpn-page.export`,看不到防火牆其他頁);`netops-viewer` 只有 `netops.vpn-page.read`(Q6)。
+- 連線紀錄含**個人上下班外的活動時間**,屬個人資料:`netops.vpn-page.personal`、`netops.vpn-page.export` **只給 `netops-admin`**;`netops-viewer` 只有 `netops.vpn-page.read`(Q6)。**人資不登入系統,不開人資角色**(需求方 2026-12-09),由網管匯出 Excel / PDF 提供(§5.5)。PDF 列印只需頁面權限,但列印的是總覽統計,不含個人明細。
 - `netops.ai.use` 已給 admin 與 viewer(2026-11-05 決定);AI 只送統計,不送帳號。
 - 管理報告的 R9、R10 只有統計,沿用 `netops.report.read`。
 
@@ -147,7 +158,7 @@ netops.group.firewall
 | **VP-0** | 用正式區實際 log 核對:登出 / 逾時 / 斷線的 eventId 與 stage 有哪些、帳號格式、FTP 與即時轉送的 `time` 精度(§4 去重);確認即時轉送與 FTP 匯出都正常 | 核對報告 `docs/test-reports/YYYY-MM-DD-vpn-vp0.md`;§3 配對規則定稿 |
 | **VP-1** | 保存:ClickHouse `pa_globalprotect`(migration、`netops-ingest` 寫入、TTL)+ FTP 補漏去重;改 ARCHITECTURE D27、AGENT §7.2 | 測試區連續 3 天逐筆筆數和 PA 畫面一致 |
 | **VP-2** | 連線紀錄:配對程式(純函式 + 單元測試)、每日日結(03:00,在 RP 每日統計之前)寫 SQL Server `netops.vpn_session`(migration,改 D51)、回補 | 用 VP-0 的樣本驗證配對結果與人工核對一致 |
-| **VP-3** | API:`/v1/vpn/overview`、`/v1/vpn/sessions`(分頁、匯出)、`/v1/vpn/timeline`、`/v1/vpn/failures`;API.md、OpenAPI `x-gherkin` | `npm test` 通過;匯出有稽核 |
+| **VP-3** | API(含 §5.5 Excel 匯出 `export.xlsx`):`/v1/vpn/overview`、`/v1/vpn/sessions`(分頁、匯出)、`/v1/vpn/timeline`、`/v1/vpn/failures`;API.md、OpenAPI `x-gherkin` | `npm test` 通過;匯出有稽核 |
 | **VP-4** | 前端四個分頁(§5)與權限節點(§7) | 測試區畫面驗收 |
 | **VP-5** | 管理報告 R9、R10(§6)、`missingBySource.vpn`、**年報期間**(§10)、每日統計回補 | 產生一份測試月報,數字和 VPN 頁一致 |
 | **VP-6** | AI `vpn` kind(§5.4)、手冊與 PROJECT-MAP | 測試區驗收、正式區上架 |
@@ -165,10 +176,11 @@ netops.group.firewall
 
 **需求方 2026-12-09 決定**(原話:「Q1–Q9 照建議,Q11 為公司月、年度報告,人資的工作依據」):
 
-- **Q1–Q8 照下表建議**:保存選項 A;逐筆 1 年、連線紀錄 3 年;配對照 §3(VP-0 核對後定稿);沒有登出的連線不計入統計;姓名部門經 BFF 查 Gateway(Gateway 尚無查詢 API,見 Q5);netops-admin + `netops-vpn-hr`,viewer 只看總覽;報告不列人名;先做畫面 + CSV。
+- **Q1–Q8 照下表建議**(Q6、Q8 已由下方「人資不登入系統」修改):保存選項 A;逐筆 1 年、連線紀錄 3 年;配對照 §3(VP-0 核對後定稿);沒有登出的連線不計入統計;姓名部門經 BFF 查 Gateway(Gateway 尚無查詢 API,見 Q5);netops-admin + `netops-vpn-hr`,viewer 只看總覽;報告不列人名;先做畫面 + CSV。
 - **Q9 改為 Claude 實作**(需求方 2026-12-09 另外選定,取代表中建議):主討論串依序派 Claude 子任務做 VP-0 → VP-6;ClickHouse / SQL Server migration 與 `gateway-rbac.yaml` 合併前由 Gemini 審查(敏感變更規則)。
 - **Q10**:SmartIT 後一起做(已完成,可開工)。
-- **Q11 個資用途 = 公司月、年度報告與人資的工作依據**:`netops-vpn-hr` 可指派 `netops.vpn-page.personal`、`netops.vpn-page.export`(§7);保存期限依 Q2(連線紀錄 3 年)。
+- **Q11 個資用途 = 公司月、年度報告與人資的工作依據**;保存期限依 Q2(連線紀錄 3 年)。
+- **人資不登入系統,先做 Excel 統計資料與 PDF 圖表匯出**(需求方 2026-12-09 原話:「人資不會進到系統 先做excel統計資料跟PDF圖表匯出就好」):取代 Q6 的 `netops-vpn-hr` 角色與 Q8 的「畫面 + CSV」,見 §5.5、§7。
 - **新增年報**(需求方 2026-12-09):VP-5 在管理報告(RP)新增「年報」期間(1/1–12/31,對照去年;每年 1/1 04:00 產生),PA / AD / VPN 所有來源都適用;期間代碼存字串,不需 migration。
 
 下表保留原始選項與建議作為紀錄。

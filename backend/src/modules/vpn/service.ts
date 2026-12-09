@@ -100,7 +100,7 @@ export function createVpnSessionService(deps: {
       if (signal?.aborted) throw e;
       const error = vpnErrText(e);
       await deps.store.recordDay(day, 'failed', PAIR_VERSION, error, new Date(now())).catch(() => undefined);
-      deps.log?.warn({ day, error }, 'VPN 連線紀錄日結失敗,下一小時重試');
+      deps.log?.warn({ day, error }, 'VPN 連線紀錄日結失敗,3 小時後重試');
       return { day, status: 'failed' as const, sessions: 0, open: 0, error };
     }
   }

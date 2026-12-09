@@ -10,7 +10,7 @@ import { gpKey, TABLES } from '../../src/infra/clickhouse/index.js';
 import { createGpBackfillState, GP_BACKFILL_KEYS, type GpBackfillClient } from '../../src/infra/redis/gp-backfill.js';
 import { GP_TYPES, INGEST_KEYS, INGEST_TYPES } from '../../src/infra/redis/ingest.js';
 import { loadIngestConfig } from '../../src/ingest/config.js';
-import { backfillGpFile, GP_BYTES_MAX, GpBackfillStatus, gpErrText, runGpBackfill, taipeiDayStartMs, type GpBackfillDeps } from '../../src/ingest/gp-backfill.js';
+import { backfillGpFile, GP_BYTES_MAX, gpBackfillLoop, GpBackfillStatus, gpErrText, runGpBackfill, taipeiDayStartMs, type GpBackfillDeps } from '../../src/ingest/gp-backfill.js';
 import { gpRowKey, normalizeGpUser, toGpRecordRow, toGpRow } from '../../src/ingest/gp-rows.js';
 import { gpHeartbeatFields } from '../../src/ingest/main.js';
 import { toRow } from '../../src/ingest/rows.js';
@@ -450,6 +450,37 @@ describe('VP-1 Gemini 審查修正(!265)', () => {
     ftp.put(FILE_1208, csv([LOGIN, LOGOUT, FAIL]), new Date(Date.UTC(2026, 11, 8, 22)));
     const entry = (await ftp.listDir(DIR))[0]!;
     await assert.rejects(backfillGpFile(entry, { from: 0, to: NOW + DAY }, deps, { bytes: 600 }), (e: { code?: string }) => e.code === 'NETOPS_BACKFILL_TOO_LARGE');
+    assert.equal(ch.tables.gp.length, 0);
+  });
+});
+
+describe('VP-1 Gemini 審查修正(!265)#3 邊界測試', () => {
+  it('normalizeGpUser:只有網域前綴、只有 @ 網域都是空帳號;同時有 \ 與 @ 取中間', () => {
+    assert.equal(normalizeGpUser('corp\\'), '');
+    assert.equal(normalizeGpUser('@corp.example.com'), '');
+    assert.equal(normalizeGpUser('corp\\s000001@corp.example.com'), 'S000001');
+  });
+
+  it('FTP 列目錄失敗:這一輪拋錯、不清除既有的檔案紀錄;補漏迴圈把錯誤分類記在 lastError', async () => {
+    const { ftp, deps, client } = setupBackfill({ since: Date.UTC(2026, 11, 7, 16) });
+    client.h.set(FILE_1208, JSON.stringify({ state: 'done', size: 1, modified: 'x' }));
+    ftp.withSession = async () => {
+      throw Object.assign(new Error('530 Login incorrect /globalprotect'), { code: 'NETOPS_FTP_UNAVAILABLE' });
+    };
+    await assert.rejects(runGpBackfill(deps), /530/);
+    assert.ok(client.h.has(FILE_1208), '不 prune');
+    const ctl = new AbortController();
+    const status = new GpBackfillStatus();
+    await gpBackfillLoop({ ...deps, signal: ctl.signal, status, firstDelayMs: 0, intervalMs: 60_000, log: (level) => void (level === 'warn' && ctl.abort()) });
+    assert.equal(status.lastError, 'FTP 讀取失敗');
+    assert.ok(client.h.has(FILE_1208));
+  });
+
+  it('單檔超過列數上限:這個檔標 failed(NETOPS_BACKFILL_TOO_MANY),不寫入', async () => {
+    const { ftp, ch, deps } = setupBackfill();
+    ftp.put(FILE_1208, csv([LOGIN, LOGOUT, FAIL]), new Date(Date.UTC(2026, 11, 8, 22)));
+    const entry = (await ftp.listDir(DIR))[0]!;
+    await assert.rejects(backfillGpFile(entry, { from: 0, to: NOW + DAY }, deps, { rows: 2 }), (e: { code?: string }) => e.code === 'NETOPS_BACKFILL_TOO_MANY');
     assert.equal(ch.tables.gp.length, 0);
   });
 });

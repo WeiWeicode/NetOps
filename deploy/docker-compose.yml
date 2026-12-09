@@ -296,6 +296,11 @@ services:
       #   NETOPS_TTL_AD_DAYS:ad_events 保留天數(重試範圍;不設 = 正式區 90、測試區 14,要和 apply-schema.sh 一致)
       INGEST_AD_ARCHIVE_DIR: /archive-ad
       NETOPS_TTL_AD_DAYS: ${NETOPS_TTL_AD_DAYS:-}
+      # GlobalProtect 逐筆(VP-1):Stream netops:pa:log:globalprotect 由另一個寫入迴圈寫 netops.pa_globalprotect(心跳 gpState、gpBackfill*);
+      #   每小時從 FTP_GLOBALPROTECT_DIR 自動補漏(不設 = /globalprotect,同 netops-api)
+      #   NETOPS_TTL_GP_DAYS:pa_globalprotect 保留天數(補漏範圍;不設 = 正式區 365、測試區 3,要和 apply-schema.sh 的 TTL_GP 一致)
+      FTP_GLOBALPROTECT_DIR: ${FTP_GLOBALPROTECT_DIR:-}
+      NETOPS_TTL_GP_DAYS: ${NETOPS_TTL_GP_DAYS:-}
     volumes:
       # NAS 歸檔目錄(只掛自己的目錄,不掛整個 /mnt/nas-docker);沒有標記檔 .giga-netops-archive 時不寫入
       - ${NETOPS_ARCHIVE_HOST_DIR:-/mnt/nas-docker/giga-netops/${GW_ENV}/pa-archive}:/archive

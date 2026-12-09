@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-09 VPN 使用紀錄企劃依審查修正
+- 工作項目:VP-0 ~ VP-6(只改企劃,不改程式碼)
+- 內容:依 Claude 審查修正 `docs/VPN-REPORT-PLAN.md` 11 項:狀態改為 SmartIT 已完成、待 Q1–Q9、Q11;GlobalProtect 轉送格式沒有 `seqno`,需求方決定不請網管加欄位,改以 `time + user + machine + eventId + stage + status + publicIp` 組合欄位去重;日結改 03:00(排在 RP 每日統計 03:30 前);帳號正規化改轉大寫對齊 Gateway 工號;權限拆 `netops.vpn.read`(統計)與 `netops.vpn-session.read`(個人明細),補 `netops.vpn-page.personal` / `.export` / `.ai` 按鈕;管理報告 `missingBySource` 加 `vpn`;選項 B 文字、G2 目前在線的資料來源;Q5 補查 Gateway 結果(沒有給其他系統的使用者查詢 API);新增 Q11 個資用途與告知
+- 檔案:`docs/VPN-REPORT-PLAN.md`
+- 驗證:文件修改,無程式測試
+
 ## 2026-12-08 SmartIT 端點資訊上正式區
 - 工作項目:SI-0 ~ SI-6、P1 ~ P11;MR !258(標記 NAS 備份)、!259(文件)、!260(develop → main)、!261(正式區驗收報告)
 - 內容:SmartIT 端點資訊整組第一次上正式區(Windows 更新合規、端點電腦、端點稽核、標記與事件單、P1–P11);端點標記與 AI 建議加入 NAS 每日備份。不需新的主機設定(主機 3 已有 SmartIT 連線設定與密碼檔)

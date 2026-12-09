@@ -1,6 +1,6 @@
 # NetOps VPN(GlobalProtect)使用紀錄企劃(VP)
 
-> 狀態:**企劃草稿**(2026-12-08,Claude 撰寫;2026-12-09 依審查修正),待需求方決定 §10 的 Q1–Q9、Q11(Q10 已決定)。原排在 SmartIT(SI、P1–P11)完成後開工(需求方 2026-12-08);**SmartIT 已於 2026-12-08 上正式區並驗收,Q1–Q9、Q11 決定後即可開工**。
+> 狀態:**已定案,開工中**(2026-12-08 Claude 撰寫;2026-12-09 依審查修正;**需求方 2026-12-09 決定 Q1–Q11,見 §10 開頭**)。SmartIT 已於 2026-12-08 上正式區並驗收。
 > 需求來源:網管 Eric Zheng 2026-12-08 來信「PA VPN global protect 登入紀錄」:NetOps 做 VPN 報表,記錄遠端登入公司人員的活動時間;人資以後可能需要,內部也要統計使用人數與時間。
 > 相關文件:`docs/PA-FORWARDING-SPEC.md` B.5、D.2(GlobalProtect 轉送格式)、`docs/INCIDENT-REPORT-PLAN.md` §4(管理報告 RP)、ARCHITECTURE D21、D27、D51。
 
@@ -149,7 +149,7 @@ netops.group.firewall
 | **VP-2** | 連線紀錄:配對程式(純函式 + 單元測試)、每日日結(03:00,在 RP 每日統計之前)寫 SQL Server `netops.vpn_session`(migration,改 D51)、回補 | 用 VP-0 的樣本驗證配對結果與人工核對一致 |
 | **VP-3** | API:`/v1/vpn/overview`、`/v1/vpn/sessions`(分頁、匯出)、`/v1/vpn/timeline`、`/v1/vpn/failures`;API.md、OpenAPI `x-gherkin` | `npm test` 通過;匯出有稽核 |
 | **VP-4** | 前端四個分頁(§5)與權限節點(§7) | 測試區畫面驗收 |
-| **VP-5** | 管理報告 R9、R10(§6)、`missingBySource.vpn`、每日統計回補 | 產生一份測試月報,數字和 VPN 頁一致 |
+| **VP-5** | 管理報告 R9、R10(§6)、`missingBySource.vpn`、**年報期間**(§10)、每日統計回補 | 產生一份測試月報,數字和 VPN 頁一致 |
 | **VP-6** | AI `vpn` kind(§5.4)、手冊與 PROJECT-MAP | 測試區驗收、正式區上架 |
 
 敏感變更(ClickHouse / SQL Server migration、`gateway-rbac.yaml`)合併前需另一方 AI 的審查紀錄(AGENT「AI 分工」)。
@@ -161,7 +161,18 @@ netops.group.firewall
 - 寄信給人資或主管(第一版只在畫面與報告)。
 - 和出勤 / 打卡系統比對。
 
-## 10. 待決事項(需求方決定)
+## 10. 決定事項(原待決事項)
+
+**需求方 2026-12-09 決定**(原話:「Q1–Q9 照建議,Q11 為公司月、年度報告,人資的工作依據」):
+
+- **Q1–Q8 照下表建議**:保存選項 A;逐筆 1 年、連線紀錄 3 年;配對照 §3(VP-0 核對後定稿);沒有登出的連線不計入統計;姓名部門經 BFF 查 Gateway(Gateway 尚無查詢 API,見 Q5);netops-admin + `netops-vpn-hr`,viewer 只看總覽;報告不列人名;先做畫面 + CSV。
+- **Q9 改為 Claude 實作**(需求方 2026-12-09 另外選定,取代表中建議):主討論串依序派 Claude 子任務做 VP-0 → VP-6;ClickHouse / SQL Server migration 與 `gateway-rbac.yaml` 合併前由 Gemini 審查(敏感變更規則)。
+- **Q10**:SmartIT 後一起做(已完成,可開工)。
+- **Q11 個資用途 = 公司月、年度報告與人資的工作依據**:`netops-vpn-hr` 可指派 `netops.vpn-page.personal`、`netops.vpn-page.export`(§7);保存期限依 Q2(連線紀錄 3 年)。
+- **新增年報**(需求方 2026-12-09):VP-5 在管理報告(RP)新增「年報」期間(1/1–12/31,對照去年;每年 1/1 04:00 產生),PA / AD / VPN 所有來源都適用;期間代碼存字串,不需 migration。
+
+下表保留原始選項與建議作為紀錄。
+
 
 | # | 問題 | 選項 | 建議 |
 | --- | --- | --- | --- |

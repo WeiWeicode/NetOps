@@ -216,3 +216,54 @@ export const reportHistory = netopsSchema.table(
     index('ix_report_history_report').on(t.reportId),
   ],
 );
+
+// ===== VPN 連線紀錄(VP-2;docs/VPN-REPORT-PLAN.md §3、§4 選項 A ②;需求方 2026-12-09 Q2:保留 3 年)=====
+// 由 netops-api 每天 03:00 從 ClickHouse netops.pa_globalprotect(VP-1)配對登入 / 登出後寫入;
+// 同一天(login_day,台灣日期)整批刪除再寫入(冪等)。超過保留年限由同一個排程刪除(modules/vpn/service.ts)。
+// account、account_raw、machine 等是 PA 送來的原值(含網際網路上未驗證用戶端的字串):輸出畫面與匯出時要跳脫(VP-3 / VP-4)。
+
+export const vpnSession = netopsSchema.table(
+  'vpn_session',
+  {
+    id: bigint('id', { mode: 'number' }).identity().primaryKey(),
+    /** 登入日(台灣日期):每日日結以這一欄整批取代 */
+    loginDay: date('login_day', { mode: 'string' }).notNull(),
+    /** 正規化帳號(去網域前綴與 @ 後網域、去空白、大寫),例 S000001;欄名不用 user(T-SQL 保留字) */
+    account: nvarchar('account', { length: 64 }).notNull(),
+    accountRaw: nvarchar('account_raw', { length: 256 }).notNull(),
+    machine: nvarchar('machine', { length: 256 }).notNull(),
+    loginAt: ts('login_at').notNull(),
+    /** 登出時間;unknown(24 小時沒有登出)與 open(尚未結束)為 NULL */
+    logoutAt: ts('logout_at'),
+    /** 時長(秒);unknown、open 為 NULL(不計入統計,Q4) */
+    durationSec: int('duration_sec'),
+    /** logout / expired / relogin / unknown / open */
+    endReason: varchar('end_reason', { length: 10 }).notNull(),
+    publicIp: varchar('public_ip', { length: 45 }).notNull(),
+    privateIp: varchar('private_ip', { length: 45 }).notNull(),
+    region: nvarchar('region', { length: 64 }).notNull(),
+    clientVer: nvarchar('client_ver', { length: 64 }).notNull(),
+    os: nvarchar('os', { length: 64 }).notNull(),
+    computedAt: ts('computed_at').notNull(),
+  },
+  (t) => [
+    index('ix_vpn_session_day').on(t.loginDay),
+    index('ix_vpn_session_account').on(t.account, t.loginAt),
+    index('ix_vpn_session_login').on(t.loginAt),
+  ],
+);
+
+/** 每一天的日結狀態:final 已定稿;partial 還有未結束的連線(隔天再結);failed 失敗(每小時重試);nodata 沒有原始資料 */
+export const vpnSessionDay = netopsSchema.table(
+  'vpn_session_day',
+  {
+    day: date('day', { mode: 'string' }).notNull(),
+    status: varchar('status', { length: 10 }).notNull(),
+    sessionCount: int('session_count').notNull(),
+    openCount: int('open_count').notNull(),
+    pairVersion: smallint('pair_version').notNull(),
+    error: nvarchar('error', { length: 500 }),
+    computedAt: ts('computed_at').notNull(),
+  },
+  (t) => [primaryKey({ name: 'pk_vpn_session_day', columns: [t.day] })],
+);

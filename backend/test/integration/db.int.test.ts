@@ -29,6 +29,8 @@ import {
   type NetOpsDatabase,
 } from '../../src/infra/db/index.js';
 import { MIGRATIONS_SCHEMA, MIGRATIONS_TABLE, migrateSqlConfig, runMigrations } from '../../src/infra/db/migrate.js';
+import { createVpnSessionDbStore } from '../../src/infra/db/vpn-sessions.js';
+import type { VpnSession } from '../../src/modules/vpn/core/pairing.js';
 
 const ALLOWED_TEST_DB = 'giganexus_gw_poc_test';
 const testDbName = process.env.NETOPS_TEST_DB_NAME?.trim();
@@ -179,5 +181,30 @@ describe('NetOps SQL Server 2012(schema netops,giganexus_gw_poc_test)', { skip: 
       content: rep.content,
       archivedAt: now,
     });
+  });
+
+  it('VP-2 vpn_session:同一天重寫冪等、日結狀態 upsert(failed 不動筆數)、保留年限刪除', async () => {
+    const store = createVpnSessionDbStore({ withDb: (fn) => fn(db, pool), ping: async () => true, close: async () => undefined });
+    const t = Date.UTC(2026, 11, 8, 1, 0, 0);
+    const s1: VpnSession = {
+      account: 'S000001', accountRaw: 'corp\S000001', machine: 'NB000-S000001', loginAt: t, logoutAt: t + 3_600_000, durationSec: 3600, endReason: 'logout',
+      publicIp: '203.0.113.10', privateIp: '172.16.3.20', region: 'TW', clientVer: '6.2.1', os: 'Windows',
+    };
+    const s2: VpnSession = { ...s1, machine: 'iPhone', loginAt: t + 7_200_000, logoutAt: null, durationSec: null, endReason: 'open' };
+    const at = new Date();
+    await store.replaceDay('2026-12-08', [s1, s2], 'partial', 1, at);
+    await store.replaceDay('2026-12-08', [s1, s2], 'partial', 1, at);
+    const rows = await pool.request().query<{ n: number }>(`SELECT COUNT(*) AS n FROM netops.vpn_session WHERE login_day = '2026-12-08'`);
+    assert.equal(rows.recordset[0]!.n, 2, '重寫同一天不重複');
+    const [day] = await store.readDays('2026-12-08', '2026-12-08');
+    assert.deepEqual([day!.status, day!.sessionCount, day!.openCount], ['partial', 2, 1]);
+    await store.recordDay('2026-12-08', 'failed', 1, 'ClickHouse 查詢失敗', at);
+    const [failed] = await store.readDays('2026-12-08', '2026-12-08');
+    assert.deepEqual([failed!.status, failed!.sessionCount, failed!.error], ['failed', 2, 'ClickHouse 查詢失敗']);
+    const [back] = (await pool.request().query<{ account_raw: string; logout_at: Date | null }>(`SELECT account_raw, logout_at FROM netops.vpn_session WHERE machine = N'iPhone'`)).recordset;
+    assert.equal(back!.account_raw, 'corp\S000001');
+    assert.equal(back!.logout_at, null);
+    assert.equal(await store.purgeBefore('2026-12-09'), 2);
+    assert.deepEqual(await store.readDays('2026-12-01', '2026-12-31'), []);
   });
 });

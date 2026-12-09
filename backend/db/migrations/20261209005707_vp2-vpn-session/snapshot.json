@@ -1,0 +1,1486 @@
+{
+  "version": "2",
+  "dialect": "mssql",
+  "id": "b8a62c23-204c-424d-a1c2-ddc95496797f",
+  "prevIds": [
+    "62c7d048-3250-4f5e-b2a2-577fa8e325ce"
+  ],
+  "ddl": [
+    {
+      "name": "daily_metric",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "daily_rollup_status",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "daily_top",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "incident",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "incident_entry",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "incident_evidence",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "incident_key",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "incident_seq",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "report",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "report_history",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "vpn_session",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "name": "vpn_session_day",
+      "entityType": "tables",
+      "schema": "netops"
+    },
+    {
+      "type": "date",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "day",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_metric"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "source",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_metric"
+    },
+    {
+      "type": "varchar(50)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "metric",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_metric"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "value",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_metric"
+    },
+    {
+      "type": "date",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "day",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_rollup_status"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "source",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_rollup_status"
+    },
+    {
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "rollup_version",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_rollup_status"
+    },
+    {
+      "type": "varchar(10)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_rollup_status"
+    },
+    {
+      "type": "nvarchar(500)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "error",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_rollup_status"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "computed_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_rollup_status"
+    },
+    {
+      "type": "date",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "day",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_top"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "source",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_top"
+    },
+    {
+      "type": "varchar(30)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "dimension",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_top"
+    },
+    {
+      "type": "smallint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "rank_no",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_top"
+    },
+    {
+      "type": "nvarchar(200)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "name",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_top"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "value",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_top"
+    },
+    {
+      "type": "nvarchar(400)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "extra",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "daily_top"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": {
+        "seed": 1,
+        "increment": 1
+      },
+      "name": "id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "code",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "nvarchar(100)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "title",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "varchar(10)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "severity",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "varchar(30)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "category",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "varchar(100)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "sources",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "occurred_from",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "occurred_to",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "nvarchar(20)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "assignee_emp",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "nvarchar(50)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "assignee_name",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "opened_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "nvarchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "opened_by_emp",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "nvarchar(50)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "opened_by_name",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "resolved_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "nvarchar(2000)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "resolution",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "varchar(30)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "root_cause",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "nvarchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "updated_by_emp",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "rowversion",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "row_ver",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": {
+        "seed": 1,
+        "increment": 1
+      },
+      "name": "id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_entry"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "incident_id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_entry"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_entry"
+    },
+    {
+      "type": "nvarchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "by_emp",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_entry"
+    },
+    {
+      "type": "nvarchar(50)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "by_name",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_entry"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "type",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_entry"
+    },
+    {
+      "type": "nvarchar(2000)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "text",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_entry"
+    },
+    {
+      "type": "nvarchar(max)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "meta",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_entry"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": {
+        "seed": 1,
+        "increment": 1
+      },
+      "name": "id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "incident_id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "source",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "event_from",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "event_to",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "nvarchar(500)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "summary",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "nvarchar(max)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "data",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "nvarchar(1000)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "link",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "captured_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "nvarchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "captured_by_emp",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "nvarchar(50)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "captured_by_name",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_evidence"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "incident_id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_key"
+    },
+    {
+      "type": "varchar(20)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "key_type",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_key"
+    },
+    {
+      "type": "nvarchar(200)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "key_value",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_key"
+    },
+    {
+      "type": "smallint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "year",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_seq"
+    },
+    {
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "last_no",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "incident_seq"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": {
+        "seed": 1,
+        "increment": 1
+      },
+      "name": "id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "varchar(10)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "type",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "varchar(10)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "period_key",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "varchar(10)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "nvarchar(2000)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "summary",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "nvarchar(max)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "content",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "nvarchar(400)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "missing_days",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "generated_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "published_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "nvarchar(20)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "published_by_emp",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "nvarchar(50)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "published_by_name",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "rowversion",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "row_ver",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": {
+        "seed": 1,
+        "increment": 1
+      },
+      "name": "id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report_history"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "report_id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report_history"
+    },
+    {
+      "type": "nvarchar(2000)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "summary",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report_history"
+    },
+    {
+      "type": "nvarchar(max)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "content",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report_history"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "published_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report_history"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "archived_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "report_history"
+    },
+    {
+      "type": "bigint",
+      "notNull": true,
+      "generated": null,
+      "identity": {
+        "seed": 1,
+        "increment": 1
+      },
+      "name": "id",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "date",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "login_day",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "nvarchar(64)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "account",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "nvarchar(256)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "account_raw",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "nvarchar(256)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "machine",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "login_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "logout_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "duration_sec",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "varchar(10)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "end_reason",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "varchar(45)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "public_ip",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "varchar(45)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "private_ip",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "nvarchar(64)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "region",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "nvarchar(64)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "client_ver",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "nvarchar(64)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "os",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "computed_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session"
+    },
+    {
+      "type": "date",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "day",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session_day"
+    },
+    {
+      "type": "varchar(10)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session_day"
+    },
+    {
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "session_count",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session_day"
+    },
+    {
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "open_count",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session_day"
+    },
+    {
+      "type": "smallint",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "pair_version",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session_day"
+    },
+    {
+      "type": "nvarchar(500)",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "name": "error",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session_day"
+    },
+    {
+      "type": "datetime2(3)",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "name": "computed_at",
+      "schema": "netops",
+      "entityType": "columns",
+      "table": "vpn_session_day"
+    },
+    {
+      "columns": [
+        {
+          "value": "status",
+          "isExpression": false
+        },
+        {
+          "value": "opened_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_incident_status_opened",
+      "entityType": "indexes",
+      "table": "incident",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "opened_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_incident_opened",
+      "entityType": "indexes",
+      "table": "incident",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "occurred_from",
+          "isExpression": false
+        },
+        {
+          "value": "occurred_to",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_incident_occurred",
+      "entityType": "indexes",
+      "table": "incident",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "incident_id",
+          "isExpression": false
+        },
+        {
+          "value": "at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_incident_entry_incident_at",
+      "entityType": "indexes",
+      "table": "incident_entry",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "incident_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_incident_evidence_incident",
+      "entityType": "indexes",
+      "table": "incident_evidence",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "key_type",
+          "isExpression": false
+        },
+        {
+          "value": "key_value",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_incident_key_value",
+      "entityType": "indexes",
+      "table": "incident_key",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "report_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_report_history_report",
+      "entityType": "indexes",
+      "table": "report_history",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "login_day",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_vpn_session_day",
+      "entityType": "indexes",
+      "table": "vpn_session",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "account",
+          "isExpression": false
+        },
+        {
+          "value": "login_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_vpn_session_account",
+      "entityType": "indexes",
+      "table": "vpn_session",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        {
+          "value": "login_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "name": "ix_vpn_session_login",
+      "entityType": "indexes",
+      "table": "vpn_session",
+      "schema": "netops"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "code"
+      ],
+      "name": "uq_incident_code",
+      "entityType": "uniques",
+      "table": "incident",
+      "schema": "netops"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "type",
+        "period_key"
+      ],
+      "name": "uq_report_type_period",
+      "entityType": "uniques",
+      "table": "report",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        "incident_id"
+      ],
+      "nameExplicit": true,
+      "schemaTo": "netops",
+      "tableTo": "incident",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "fk_incident_entry_incident",
+      "entityType": "fks",
+      "table": "incident_entry",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        "incident_id"
+      ],
+      "nameExplicit": true,
+      "schemaTo": "netops",
+      "tableTo": "incident",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "fk_incident_evidence_incident",
+      "entityType": "fks",
+      "table": "incident_evidence",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        "incident_id"
+      ],
+      "nameExplicit": true,
+      "schemaTo": "netops",
+      "tableTo": "incident",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "fk_incident_key_incident",
+      "entityType": "fks",
+      "table": "incident_key",
+      "schema": "netops"
+    },
+    {
+      "columns": [
+        "report_id"
+      ],
+      "nameExplicit": true,
+      "schemaTo": "netops",
+      "tableTo": "report",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "fk_report_history_report",
+      "entityType": "fks",
+      "table": "report_history",
+      "schema": "netops"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "day",
+        "source",
+        "metric"
+      ],
+      "name": "pk_daily_metric",
+      "entityType": "pks",
+      "table": "daily_metric",
+      "schema": "netops"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "day",
+        "source"
+      ],
+      "name": "pk_daily_rollup_status",
+      "entityType": "pks",
+      "table": "daily_rollup_status",
+      "schema": "netops"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "day",
+        "source",
+        "dimension",
+        "rank_no"
+      ],
+      "name": "pk_daily_top",
+      "entityType": "pks",
+      "table": "daily_top",
+      "schema": "netops"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "incident_id",
+        "key_type",
+        "key_value"
+      ],
+      "name": "pk_incident_key",
+      "entityType": "pks",
+      "table": "incident_key",
+      "schema": "netops"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "day"
+      ],
+      "name": "pk_vpn_session_day",
+      "entityType": "pks",
+      "table": "vpn_session_day",
+      "schema": "netops"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "name": "incident_pkey",
+      "table": "incident",
+      "schema": "netops",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "name": "incident_entry_pkey",
+      "table": "incident_entry",
+      "schema": "netops",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "name": "incident_evidence_pkey",
+      "table": "incident_evidence",
+      "schema": "netops",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "year"
+      ],
+      "name": "incident_seq_pkey",
+      "table": "incident_seq",
+      "schema": "netops",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "name": "report_pkey",
+      "table": "report",
+      "schema": "netops",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "name": "report_history_pkey",
+      "table": "report_history",
+      "schema": "netops",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "name": "vpn_session_pkey",
+      "table": "vpn_session",
+      "schema": "netops",
+      "entityType": "pks"
+    }
+  ],
+  "renames": []
+}

@@ -9,7 +9,7 @@ import type { NetOpsDbClient } from './client.js';
 export type ReportStatus = 'draft' | 'published';
 
 export interface ReportSummaryItem {
-  type: 'weekly' | 'monthly' | 'quarterly';
+  type: 'weekly' | 'monthly' | 'quarterly' | 'yearly';
   periodKey: string;
   status: ReportStatus;
   missingDays: string[];
@@ -76,7 +76,7 @@ interface RawReportRow {
 
 function mapSummary(r: RawReportRow): ReportSummaryItem {
   return {
-    type: r.type as 'weekly' | 'monthly' | 'quarterly',
+    type: r.type as ReportSummaryItem['type'],
     periodKey: r.period_key,
     status: r.status === 'published' ? 'published' : 'draft',
     missingDays: parseMissingDays(r.missing_days),

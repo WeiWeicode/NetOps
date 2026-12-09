@@ -267,3 +267,58 @@ describe('回補訊息(B8)', () => {
     expect(rp.backfillMsg.value).not.toContain('已依資料保留期縮短');
   });
 });
+
+describe('VP-5 年報切換、R9/R10 顯示與舊報告相容', () => {
+  it('舊版已發布報告沒有 vpn / r9 / r10 欄位時正常顯示,不顯示 VPN 區塊也不報錯;新版含 R9/R10 時正確渲染且提供年報切換', async () => {
+    // 1. 舊報告(SAMPLE_DRAFT 無 r9VpnUsage / r10VpnSecurity)
+    const wOld = mount(Reports, { global: { plugins: [ui], stubs: { GEChart: GEChartStub } } });
+    await flushPromises();
+    expect(wOld.text()).toContain('年報');
+    expect(wOld.find('[data-testid="rp-vpn-section"]').exists()).toBe(false);
+    wOld.unmount();
+
+    // 2. 新報告含 R9 與 R10
+    const withVpn: ReportRecord = {
+      ...SAMPLE_DRAFT,
+      content: {
+        ...SAMPLE_DRAFT.content,
+        r9VpnUsage: {
+          users: 15,
+          prevUsers: 12,
+          usersDeltaPct: 25,
+          sessions: 40,
+          prevSessions: 32,
+          totalHours: 120.5,
+          prevTotalHours: 100,
+          hoursDeltaPct: 20.5,
+          avgHoursPerUser: 8.03,
+          prevAvgHoursPerUser: 8.33,
+          peakConcurrent: 7,
+          prevPeakConcurrent: 5,
+          peakDeltaPct: 40,
+          trend: { granularity: 'day', labels: ['11-24', '11-25'], current: [10, 12], previous: [8, 9] },
+          insufficient: false,
+        },
+        r10VpnSecurity: {
+          failCount: 320,
+          prevFailCount: 200,
+          failDeltaPct: 60,
+          failIps: 14,
+          prevFailIps: 10,
+          foreignSuccess: 2,
+          prevForeignSuccess: 0,
+          topFailCountries: [{ country: 'DE', count: 180, prevCount: 100, deltaPct: 80 }],
+          insufficient: false,
+        },
+      },
+    };
+    apiMocks.getDraft.mockResolvedValueOnce(withVpn);
+    const wNew = mount(Reports, { global: { plugins: [ui], stubs: { GEChart: GEChartStub } } });
+    await flushPromises();
+    expect(wNew.find('[data-testid="rp-r9"]').exists()).toBe(true);
+    expect(wNew.find('[data-testid="rp-r10"]').exists()).toBe(true);
+    expect(wNew.text()).toContain('120.50');
+    expect(wNew.text()).toContain('320');
+    wNew.unmount();
+  });
+});

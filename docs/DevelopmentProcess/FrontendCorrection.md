@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-09 管理報告新增 R9 / R10 VPN 區塊與年報切換(VP-5)
+- 工作項目:VP-5(`docs/VPN-REPORT-PLAN.md` §6、§10)
+- 內容:
+  - `api/report.ts` 新增 `ReportType` `'yearly'`（`年報`）、年報期間計算與已結束年份清單、`missingBySource.vpn` 缺漏提示、`r9VpnUsage` / `r10VpnSecurity` 型別（皆為可選，相容無 `vpn` 欄位的舊已發布報告）。
+  - `components/report/reportCharts.ts` 擴充 R2 支援年報 12 個月粒度，新增 `buildR9VpnTrendOption`、`buildR10VpnCountriesOption`（`escapeHtml` 防 XSS）。
+  - `pages/ops/Reports.vue` 週/月/季切換新增「年報」，新增 R9 VPN 使用與 R10 VPN 安全卡片（舊報告無 `r9VpnUsage` / `r10VpnSecurity` 時自動隱藏、不重算）。
+- 檔案:`frontend/src/api/report.ts`、`frontend/src/components/report/reportCharts.ts`、`frontend/src/pages/ops/Reports.vue`、`frontend/test/{report.test.ts,report.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`（62 檔 / 488 通過 / 0 失敗 / 0 略過）、`npm run build` 通過。
+
 ## 2026-12-09 VPN 使用紀錄頁面、PDF 列印與權限節點(VP-4)
 - 工作項目:VP-4(`docs/VPN-REPORT-PLAN.md` §5、§5.5、§7)
 - 內容:

@@ -63,6 +63,8 @@ export function createVpnSessionService(deps: {
   ttlDays: number;
   /** vpn_session 保留天數(NETOPS_VPN_SESSION_KEEP_DAYS) */
   keepDays: number;
+  /** VP-5:該日從 partial 變為 final(32 小時定案)後通知重算 VPN 每日統計 */
+  onDayFinalized?: (day: string) => Promise<void>;
   log?: Log;
   now?: () => number;
   scheduleEnabled?: boolean;
@@ -94,6 +96,11 @@ export function createVpnSessionService(deps: {
       const open = sessions.filter((s) => s.endReason === 'open').length;
       const status: 'final' | 'partial' = open === 0 && t >= end + FINAL_AFTER_MS ? 'final' : 'partial';
       await deps.store.replaceDay(day, sessions, status, PAIR_VERSION, new Date(t));
+      if (status === 'final' && deps.onDayFinalized) {
+        await deps.onDayFinalized(day).catch((e) => {
+          deps.log?.warn({ day, error: vpnErrText(e) }, 'VPN 定案後重算每日統計失敗');
+        });
+      }
       return { day, status, sessions: sessions.length, open };
     } catch (e) {
       // 服務停止造成的中斷:不記 failed(下次啟動這一天仍不是 final,會續跑),不寫資料庫(連線可能已關)

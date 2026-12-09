@@ -2,6 +2,16 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-09 管理報告新增 VPN 來源(R9 / R10)、定案重算與年報(VP-5)
+- 工作項目:VP-5(`docs/VPN-REPORT-PLAN.md` §6、§10)
+- 內容:
+  - `modules/report/sources.ts` 新增 `ReportSource` `vpn`(`createVpnReportSource`),每日統計寫 `daily_metric`(`vpn/users`、`vpn/sessions`、`vpn/hours`[×100 以配合 `BIGINT`]、`vpn/peak_concurrent`、`vpn/fail`、`vpn/fail_ips`、`vpn/foreign_success`)與 `daily_top`(`fail_country`、`fail_ip`),VP-1 上線前或 `nodata` 拋 `RollupNoDataError`。
+  - `modules/vpn/service.ts` 新增 `onDayFinalized` 回呼,於 `app.ts` 串接 `rollupSvc.runDay(day, { sources: ['vpn'], force: true })`,確保該日 32 小時後定案(`final`)時自動重算 VPN 每日統計。
+  - `modules/report/period.ts` 與 `service.ts` 新增年報(`yearly`,1/1–12/31,`periodKey` `YYYY`,對照去年,每年 1/1 04:00 自動產出草稿,不需 migration);`infra/db/vpn-sessions.ts` 新增 `countDistinctUsers` 讓 R9 跨日使用人數與 VPN 頁一致。
+  - `modules/report/composer.ts` 擴充 `missingBySource` / `prevMissingBySource` 為 `{ pa, ad, vpn }`,新增 `r9VpnUsage`、`r10VpnSecurity`(不含帳號 / 姓名 / IP 明細,Top N <= 5),年報 R2 / R6 / R9 趨勢按 12 個月輸出;R8 AI 擬稿提示詞加入 R9 / R10 數字與 VPN 缺漏日。
+- 檔案:`backend/src/infra/db/{reports,vpn-sessions}.ts`、`backend/src/modules/vpn/service.ts`、`backend/src/modules/report/{sources,period,composer,service,routes}.ts`、`backend/src/app.ts`、`backend/test/unit/{report,vpn-report}.test.ts`
+- 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`(895 通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-09 VPN 使用紀錄後端 API 與 Excel 匯出(VP-3)
 - 工作項目:VP-3(`docs/VPN-REPORT-PLAN.md` §5、§5.5、§7)
 - 內容:

@@ -11,7 +11,7 @@ import type { DailyMetricRow, DailyTopRow } from '../../infra/db/daily-metrics.j
 import type { IncidentStatsResult, TimelineItem } from '../../infra/db/incidents.js';
 import type { PeriodBounds } from './period.js';
 import { enumerateDays } from './rollup.js';
-import { AD_METRICS, PA_METRICS, TOP_DIMENSIONS } from './sources.js';
+import { AD_METRICS, PA_METRICS, TOP_DIMENSIONS, VPN_HOURS_SCALE, VPN_METRICS } from './sources.js';
 
 export interface ReportKpiItem {
   key: string;
@@ -39,14 +39,14 @@ export interface ReportContent {
     /** 任一來源缺每日統計的日子(B6:PA 或 AD 缺都算) */
     missingDays: string[];
     prevMissingDays: string[];
-    /** 各來源缺漏的日子(B6;舊版已發布報告沒有此欄位) */
-    missingBySource?: { pa: string[]; ad: string[] };
-    prevMissingBySource?: { pa: string[]; ad: string[] };
+    /** 各來源缺漏的日子(B6 / VP-5;舊版已發布報告沒有 vpn 或此欄位) */
+    missingBySource?: { pa: string[]; ad: string[]; vpn?: string[] };
+    prevMissingBySource?: { pa: string[]; ad: string[]; vpn?: string[] };
     topApproximate: boolean;
   };
   r1Kpis: ReportKpiItem[];
   r2Trend: {
-    granularity: 'day' | 'week';
+    granularity: 'day' | 'week' | 'month';
     labels: string[];
     current: (number | null)[];
     previous: (number | null)[];
@@ -73,6 +73,41 @@ export interface ReportContent {
     resolveRatePct: number | null;
     byCategory: Record<string, number>;
     gantt: Pick<TimelineItem, 'id' | 'title' | 'severity' | 'category' | 'status' | 'sources' | 'occurredFrom' | 'openedAt' | 'resolvedAt'>[];
+  };
+  /** VP-5:R9 VPN 使用(舊版已發布報告無此欄位;不含帳號 / 姓名) */
+  r9VpnUsage?: {
+    users: number | null;
+    prevUsers: number | null;
+    usersDeltaPct: number | null;
+    sessions: number | null;
+    prevSessions: number | null;
+    totalHours: number | null;
+    prevTotalHours: number | null;
+    hoursDeltaPct: number | null;
+    avgHoursPerUser: number | null;
+    prevAvgHoursPerUser: number | null;
+    peakConcurrent: number | null;
+    prevPeakConcurrent: number | null;
+    peakDeltaPct: number | null;
+    trend: {
+      granularity: 'day' | 'week' | 'month';
+      labels: string[];
+      current: (number | null)[];
+      previous: (number | null)[];
+    };
+    insufficient: boolean;
+  };
+  /** VP-5:R10 VPN 安全(舊版已發布報告無此欄位;不含帳號 / IP 明細,Top N <= 5) */
+  r10VpnSecurity?: {
+    failCount: number | null;
+    prevFailCount: number | null;
+    failDeltaPct: number | null;
+    failIps: number | null;
+    prevFailIps: number | null;
+    foreignSuccess: number | null;
+    prevForeignSuccess: number | null;
+    topFailCountries: { country: string; count: number; prevCount: number | null; deltaPct: number | null }[];
+    insufficient: boolean;
   };
 }
 
@@ -114,6 +149,38 @@ function sumComplete(dayMap: Map<string, Map<string, number>>, days: string[], m
   return sumMetric(dayMap, days, metric);
 }
 
+/** 每一天都有該來源的每日統計才取最大值;任一天缺 → null */
+function maxComplete(dayMap: Map<string, Map<string, number>>, days: string[], metric: string): number | null {
+  if (!days.length || days.some((d) => !dayMap.has(d))) return null;
+  let hasAny = false;
+  let best = 0;
+  for (const d of days) {
+    const v = dayMap.get(d)?.get(metric);
+    if (v !== undefined) {
+      hasAny = true;
+      if (v > best) best = v;
+    }
+  }
+  return hasAny ? best : null;
+}
+
+/** 每一天都有該來源的每日統計才取平均值(小數 1 位);任一天缺 → null */
+function avgComplete(dayMap: Map<string, Map<string, number>>, days: string[], metric: string): number | null {
+  const s = sumComplete(dayMap, days, metric);
+  if (s === null || !days.length) return null;
+  return Math.round((s / days.length) * 10) / 10;
+}
+
+/** 將一整年的日子按 1–12 月切分 */
+function splitByCalendarMonth(days: string[]): string[][] {
+  const buckets: string[][] = Array.from({ length: 12 }, () => []);
+  for (const d of days) {
+    const mo = Number(d.slice(5, 7)) - 1;
+    if (mo >= 0 && mo < 12) buckets[mo]!.push(d);
+  }
+  return buckets;
+}
+
 const IPV4_RANGE_OR_CIDR_RE = /^\d{1,3}(?:\.\d{1,3}){1,3}(?:\s*-\s*\d{1,3}(?:\.\d{1,3}){0,3}|\/\d{1,2})?$/;
 const IPV6_RANGE_OR_CIDR_RE = /^[0-9a-f:]+(?:\s*-\s*[0-9a-f:]+|\/\d{1,3})?$/i;
 
@@ -144,6 +211,16 @@ function buildTrend(
   curPa: Map<string, Map<string, number>>,
   prevPa: Map<string, Map<string, number>>,
 ): ReportContent['r2Trend'] {
+  if (type === 'yearly') {
+    const curMonths = splitByCalendarMonth(curDays);
+    const prevMonths = splitByCalendarMonth(prevDays);
+    return {
+      granularity: 'month',
+      labels: Array.from({ length: 12 }, (_, i) => `${i + 1}月`),
+      current: curMonths.map((md) => sumComplete(curPa, md, PA_METRICS.threatTotal)),
+      previous: prevMonths.map((md) => sumComplete(prevPa, md, PA_METRICS.threatTotal)),
+    };
+  }
   if (type === 'quarterly') {
     const chunk = (days: string[], src: Map<string, Map<string, number>>) => {
       const out: (number | null)[] = [];
@@ -174,6 +251,65 @@ function buildTrend(
   };
 }
 
+function buildVpnUsersTrend(
+  type: PeriodBounds['type'],
+  curDays: string[],
+  prevDays: string[],
+  curVpn: Map<string, Map<string, number>>,
+  prevVpn: Map<string, Map<string, number>>,
+): NonNullable<ReportContent['r9VpnUsage']>['trend'] {
+  if (type === 'yearly') {
+    const curMonths = splitByCalendarMonth(curDays);
+    const prevMonths = splitByCalendarMonth(prevDays);
+    return {
+      granularity: 'month',
+      labels: Array.from({ length: 12 }, (_, i) => `${i + 1}月`),
+      current: curMonths.map((md) => avgComplete(curVpn, md, VPN_METRICS.users)),
+      previous: prevMonths.map((md) => avgComplete(prevVpn, md, VPN_METRICS.users)),
+    };
+  }
+  if (type === 'quarterly') {
+    const chunk = (days: string[], src: Map<string, Map<string, number>>) => {
+      const out: (number | null)[] = [];
+      for (let i = 0; i < days.length; i += 7) {
+        out.push(avgComplete(src, days.slice(i, i + 7), VPN_METRICS.users));
+      }
+      return out;
+    };
+    const c = chunk(curDays, curVpn);
+    const p = chunk(prevDays, prevVpn);
+    const len = c.length;
+    return {
+      granularity: 'week',
+      labels: Array.from({ length: len }, (_, i) => `第 ${i + 1} 週`),
+      current: c,
+      previous: Array.from({ length: len }, (_, i) => p[i] ?? null),
+    };
+  }
+  const len = curDays.length;
+  return {
+    granularity: 'day',
+    labels: curDays.map((d) => d.slice(5)),
+    current: curDays.map((d) => curVpn.get(d)?.get(VPN_METRICS.users) ?? null),
+    previous: Array.from({ length: len }, (_, i) => (prevDays[i] ? (prevVpn.get(prevDays[i]!)?.get(VPN_METRICS.users) ?? null) : null)),
+  };
+}
+
+/** 計算期間內撞密碼來源 IP 數(只回數量,絕不暴露 IP 清單):優先以 daily_top(fail_ip) 跨日去重,超過 top-50 上限時取日最大值保底 */
+function computeFailIpCount(
+  dayMap: Map<string, Map<string, number>>,
+  days: string[],
+  tops: DailyTopRow[],
+): number | null {
+  const maxDaily = maxComplete(dayMap, days, VPN_METRICS.failIps);
+  if (maxDaily === null) return null;
+  const distinctIps = new Set<string>();
+  for (const r of tops) {
+    if (r.source === 'vpn' && r.dimension === TOP_DIMENSIONS.failIp && r.name) distinctIps.add(r.name);
+  }
+  return Math.max(distinctIps.size, maxDaily);
+}
+
 export function composeReportContent(input: {
   bounds: PeriodBounds;
   curMetrics: DailyMetricRow[];
@@ -184,8 +320,23 @@ export function composeReportContent(input: {
   curIncStats: IncidentStatsResult;
   prevIncStats: IncidentStatsResult;
   timelineItems: TimelineItem[];
+  /** VP-5:由 vpn_session 直接去重的期間使用人數(提供時與 VPN 頁 100% 一致;未提供時以日最大使用人數替代) */
+  vpnDistinctUsers?: number | null;
+  prevVpnDistinctUsers?: number | null;
 }): ReportContent {
-  const { bounds, curMetrics, prevMetrics, yoyMetrics = [], curTops, prevTops, curIncStats, prevIncStats, timelineItems } = input;
+  const {
+    bounds,
+    curMetrics,
+    prevMetrics,
+    yoyMetrics = [],
+    curTops,
+    prevTops,
+    curIncStats,
+    prevIncStats,
+    timelineItems,
+    vpnDistinctUsers,
+    prevVpnDistinctUsers,
+  } = input;
   const curDays = enumerateDays(bounds.fromDay, bounds.toDay);
   const prevDays = enumerateDays(bounds.prevFromDay, bounds.prevToDay);
   const yoyDays = bounds.yoyFromDay && bounds.yoyToDay ? enumerateDays(bounds.yoyFromDay, bounds.yoyToDay) : [];
@@ -195,14 +346,18 @@ export function composeReportContent(input: {
   const yoyPa = indexByDayMetric(yoyMetrics, 'pa');
   const curAd = indexByDayMetric(curMetrics, 'ad');
   const prevAd = indexByDayMetric(prevMetrics, 'ad');
+  const curVpn = indexByDayMetric(curMetrics, 'vpn');
+  const prevVpn = indexByDayMetric(prevMetrics, 'vpn');
 
-  // B6:依來源判定缺漏(原本 PA 與 AD 都缺才算缺,任一來源有資料就把另一來源的缺漏當成完整)
+  // B6 / VP-5:依來源判定缺漏(PA / AD / VPN 各自獨立;VPN 缺漏只影響 R9、R10)
   const paMissing = curDays.filter((d) => !curPa.has(d));
   const adMissing = curDays.filter((d) => !curAd.has(d));
+  const vpnMissing = curDays.filter((d) => !curVpn.has(d));
   const prevPaMissing = prevDays.filter((d) => !prevPa.has(d));
   const prevAdMissing = prevDays.filter((d) => !prevAd.has(d));
-  const missingDays = curDays.filter((d) => !curPa.has(d) || !curAd.has(d));
-  const prevMissingDays = prevDays.filter((d) => !prevPa.has(d) || !prevAd.has(d));
+  const prevVpnMissing = prevDays.filter((d) => !prevVpn.has(d));
+  const missingDays = curDays.filter((d) => !curPa.has(d) || !curAd.has(d) || !curVpn.has(d));
+  const prevMissingDays = prevDays.filter((d) => !prevPa.has(d) || !prevAd.has(d) || !prevVpn.has(d));
 
   const paThreat = sumComplete(curPa, curDays, PA_METRICS.threatTotal);
   const prevPaThreat = sumComplete(prevPa, prevDays, PA_METRICS.threatTotal);
@@ -304,6 +459,75 @@ export function composeReportContent(input: {
       resolvedAt: i.resolvedAt,
     }));
 
+  // VP-5:R9 VPN 使用 & R10 VPN 安全(不含帳號 / 姓名 / IP 明細,Top N <= 5)
+  const vpnInsufficient = vpnMissing.length > 0;
+  const prevVpnInsufficient = prevVpnMissing.length > 0;
+
+  const vpnUsersRaw = maxComplete(curVpn, curDays, VPN_METRICS.users);
+  const vpnUsers = vpnInsufficient ? null : (vpnDistinctUsers !== undefined && vpnDistinctUsers !== null ? vpnDistinctUsers : vpnUsersRaw);
+  const prevVpnUsersRaw = maxComplete(prevVpn, prevDays, VPN_METRICS.users);
+  const prevVpnUsers = prevVpnInsufficient
+    ? null
+    : prevVpnDistinctUsers !== undefined && prevVpnDistinctUsers !== null
+      ? prevVpnDistinctUsers
+      : prevVpnUsersRaw;
+
+  const vpnSessions = sumComplete(curVpn, curDays, VPN_METRICS.sessions);
+  const prevVpnSessions = sumComplete(prevVpn, prevDays, VPN_METRICS.sessions);
+
+  const vpnHoursScaled = sumComplete(curVpn, curDays, VPN_METRICS.hours);
+  const prevVpnHoursScaled = sumComplete(prevVpn, prevDays, VPN_METRICS.hours);
+  const vpnTotalHours = vpnHoursScaled !== null ? Math.round((vpnHoursScaled / VPN_HOURS_SCALE) * 100) / 100 : null;
+  const prevVpnTotalHours = prevVpnHoursScaled !== null ? Math.round((prevVpnHoursScaled / VPN_HOURS_SCALE) * 100) / 100 : null;
+
+  const vpnAvgHoursPerUser =
+    vpnTotalHours !== null && vpnUsers !== null ? (vpnUsers > 0 ? Math.round((vpnTotalHours / vpnUsers) * 100) / 100 : 0) : null;
+  const prevVpnAvgHoursPerUser =
+    prevVpnTotalHours !== null && prevVpnUsers !== null ? (prevVpnUsers > 0 ? Math.round((prevVpnTotalHours / prevVpnUsers) * 100) / 100 : 0) : null;
+
+  const vpnPeak = maxComplete(curVpn, curDays, VPN_METRICS.peakConcurrent);
+  const prevVpnPeak = maxComplete(prevVpn, prevDays, VPN_METRICS.peakConcurrent);
+
+  const vpnFail = sumComplete(curVpn, curDays, VPN_METRICS.fail);
+  const prevVpnFail = sumComplete(prevVpn, prevDays, VPN_METRICS.fail);
+  const vpnFailIps = vpnInsufficient ? null : computeFailIpCount(curVpn, curDays, curTops);
+  const prevVpnFailIps = prevVpnInsufficient ? null : computeFailIpCount(prevVpn, prevDays, prevTops);
+  const vpnForeignSuccess = sumComplete(curVpn, curDays, VPN_METRICS.foreignSuccess);
+  const prevVpnForeignSuccess = sumComplete(prevVpn, prevDays, VPN_METRICS.foreignSuccess);
+
+  const curVpnCountryMap = vpnInsufficient
+    ? new Map<string, { value: number; extra: string | null }>()
+    : aggregateTop(
+        curTops.filter((t) => t.source === 'vpn'),
+        TOP_DIMENSIONS.failCountry,
+      );
+  const prevVpnCountryMap = aggregateTop(
+    prevTops.filter((t) => t.source === 'vpn'),
+    TOP_DIMENSIONS.failCountry,
+  );
+  const topFailCountries = [...curVpnCountryMap.entries()]
+    .filter(([country]) => !isIpRangeCountry(country))
+    .sort((a, b) => b[1].value - a[1].value)
+    .slice(0, 5)
+    .map(([country, info]) => {
+      const prev = !prevVpnInsufficient ? (prevVpnCountryMap.get(country)?.value ?? null) : null;
+      return { country, count: info.value, prevCount: prev, deltaPct: pctDelta(info.value, prev) };
+    });
+
+  // 年報 R6 AD 趨勢改按 12 個月彙總,其餘維持每日
+  const adTrend =
+    bounds.type === 'yearly'
+      ? splitByCalendarMonth(curDays).map((md, i) => ({
+          day: `${bounds.periodKey}-${String(i + 1).padStart(2, '0')}`,
+          authFail: sumComplete(curAd, md, AD_METRICS.authFail),
+          lockout: sumComplete(curAd, md, AD_METRICS.lockout),
+        }))
+      : curDays.map((day) => ({
+          day,
+          authFail: curAd.get(day)?.get(AD_METRICS.authFail) ?? null,
+          lockout: curAd.get(day)?.get(AD_METRICS.lockout) ?? null,
+        }));
+
   return {
     meta: {
       type: bounds.type,
@@ -316,8 +540,8 @@ export function composeReportContent(input: {
       ...(bounds.yoyPeriodKey ? { yoyPeriodKey: bounds.yoyPeriodKey } : {}),
       missingDays,
       prevMissingDays,
-      missingBySource: { pa: paMissing, ad: adMissing },
-      prevMissingBySource: { pa: prevPaMissing, ad: prevAdMissing },
+      missingBySource: { pa: paMissing, ad: adMissing, vpn: vpnMissing },
+      prevMissingBySource: { pa: prevPaMissing, ad: prevAdMissing, vpn: prevVpnMissing },
       topApproximate: true,
     },
     r1Kpis,
@@ -332,11 +556,7 @@ export function composeReportContent(input: {
     r4TopThreats,
     r5TopCountries,
     r6AdSecurity: {
-      trend: curDays.map((day) => ({
-        day,
-        authFail: curAd.get(day)?.get(AD_METRICS.authFail) ?? null,
-        lockout: curAd.get(day)?.get(AD_METRICS.lockout) ?? null,
-      })),
+      trend: adTrend,
       repeatLockoutAccounts: adRepeat,
       prevRepeatLockoutAccounts: prevAdRepeat,
       // 有缺漏日,或每天都有列但指標全缺 → 資料不足
@@ -350,6 +570,34 @@ export function composeReportContent(input: {
       resolveRatePct,
       byCategory: curIncStats.byCategory,
       gantt,
+    },
+    r9VpnUsage: {
+      users: vpnUsers,
+      prevUsers: prevVpnUsers,
+      usersDeltaPct: pctDelta(vpnUsers, prevVpnUsers),
+      sessions: vpnSessions,
+      prevSessions: prevVpnSessions,
+      totalHours: vpnTotalHours,
+      prevTotalHours: prevVpnTotalHours,
+      hoursDeltaPct: pctDelta(vpnTotalHours, prevVpnTotalHours),
+      avgHoursPerUser: vpnAvgHoursPerUser,
+      prevAvgHoursPerUser: prevVpnAvgHoursPerUser,
+      peakConcurrent: vpnPeak,
+      prevPeakConcurrent: prevVpnPeak,
+      peakDeltaPct: pctDelta(vpnPeak, prevVpnPeak),
+      trend: buildVpnUsersTrend(bounds.type, curDays, prevDays, curVpn, prevVpn),
+      insufficient: vpnInsufficient || (vpnUsers === null && vpnTotalHours === null && vpnPeak === null),
+    },
+    r10VpnSecurity: {
+      failCount: vpnFail,
+      prevFailCount: prevVpnFail,
+      failDeltaPct: pctDelta(vpnFail, prevVpnFail),
+      failIps: vpnFailIps,
+      prevFailIps: prevVpnFailIps,
+      foreignSuccess: vpnForeignSuccess,
+      prevForeignSuccess: prevVpnForeignSuccess,
+      topFailCountries,
+      insufficient: vpnInsufficient || (vpnFail === null && vpnForeignSuccess === null),
     },
   };
 }
@@ -375,17 +623,18 @@ function dayRanges(days: string[]): string {
   return out.join('、');
 }
 
-/** AI 擬稿的缺資料說明:依來源列出缺漏日期(B6);舊版內容沒有 missingBySource 時只列總天數 */
+/** AI 擬稿的缺資料說明:依來源列出缺漏日期(B6 / VP-5);舊版內容沒有 missingBySource 時只列總天數 */
 function missingPromptLines(content: ReportContent): string[] {
   const by = content.meta.missingBySource;
   if (!by) return content.meta.missingDays.length ? [`【缺資料日期】共缺 ${content.meta.missingDays.length} 天`] : [];
   const lines: string[] = [];
   if (by.pa.length) lines.push(`【缺資料日期】防火牆 PA 缺 ${by.pa.length} 天:${dayRanges(by.pa)}(PA 類指標、趨勢、Top 5 為資料不足)`);
   if (by.ad.length) lines.push(`【缺資料日期】AD 缺 ${by.ad.length} 天:${dayRanges(by.ad)}(AD 類指標為資料不足)`);
+  if (by.vpn && by.vpn.length) lines.push(`【缺資料日期】VPN 缺 ${by.vpn.length} 天:${dayRanges(by.vpn)}(VPN 使用與安全區塊為資料不足)`);
   return lines;
 }
 
-/** R8 AI 擬稿提示詞:只送 R1–R7 統計數字,絕不含 IP / 帳號 / 姓名 / log 明細(§4.1、§4.3、Q8) */
+/** R8 AI 擬稿提示詞:只送 R1–R10 統計數字,絕不含 IP / 帳號 / 姓名 / log 明細(§4.1、§4.3、Q8、VP-5) */
 export function buildAiDraftPrompt(content: ReportContent): string {
   const kpiLines = content.r1Kpis.map((k) => {
     if (k.insufficient || k.value === null) return `- ${k.label}:資料不足`;
@@ -394,6 +643,29 @@ export function buildAiDraftPrompt(content: ReportContent): string {
   });
   const topThreats = content.r4TopThreats.map((t) => `${t.name}(${t.count}次${t.isNew ? ',新出現' : ''})`).join('、') || '無資料';
   const topCountries = content.r5TopCountries.map((c) => `${c.country}(${c.count}次)`).join('、') || '無資料';
+  const vpnLines: string[] = [];
+  if (content.r9VpnUsage) {
+    const r9 = content.r9VpnUsage;
+    if (r9.insufficient || r9.users === null) {
+      vpnLines.push('【VPN 使用(R9)】資料不足');
+    } else {
+      const hDelta = r9.hoursDeltaPct !== null ? `(較前期 ${r9.hoursDeltaPct >= 0 ? '+' : ''}${r9.hoursDeltaPct}%)` : '';
+      vpnLines.push(
+        `【VPN 使用(R9)】使用人數 ${r9.users} 人、總時數 ${r9.totalHours ?? 0} 小時 ${hDelta}、平均每人 ${r9.avgHoursPerUser ?? 0} 小時、尖峰同時在線 ${r9.peakConcurrent ?? 0} 人`,
+      );
+    }
+  }
+  if (content.r10VpnSecurity) {
+    const r10 = content.r10VpnSecurity;
+    if (r10.insufficient || r10.failCount === null) {
+      vpnLines.push('【VPN 安全(R10)】資料不足');
+    } else {
+      const failCountries = r10.topFailCountries.map((c) => `${c.country}(${c.count}次)`).join('、') || '無';
+      vpnLines.push(
+        `【VPN 安全(R10)】登入失敗 ${r10.failCount} 次、撞密碼來源 IP 數 ${r10.failIps ?? 0}、非台灣地區成功登入 ${r10.foreignSuccess ?? 0} 次、失敗來源國家 Top 5:${failCountries}`,
+      );
+    }
+  }
   return [
     `請以繁體中文撰寫 3 到 5 行給資訊主管看的資安管理報告重點摘要(期間 ${content.meta.periodKey}:${content.meta.fromDay} ~ ${content.meta.toDay})。`,
     '規則:只陳述下方統計數字與趨勢,不要編造未出現的數字,資料不足處請如實註明,語氣簡潔客觀。',
@@ -404,6 +676,7 @@ export function buildAiDraftPrompt(content: ReportContent): string {
     `【Top 5 來源國家】${topCountries}`,
     `【AD 反覆鎖定帳號數】${content.r6AdSecurity.repeatLockoutAccounts ?? '資料不足'}`,
     `【事件處理】新增 ${content.r7Incidents.opened} 張、結案 ${content.r7Incidents.resolved} 張、未結案 ${content.r7Incidents.unresolved} 張`,
+    ...vpnLines,
     ...missingPromptLines(content),
   ]
     .filter(Boolean)

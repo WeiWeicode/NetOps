@@ -106,7 +106,7 @@ import vpnRoutes from './modules/vpn/routes.js';
 import reportRoutes from './modules/report/routes.js';
 import { createReportService } from './modules/report/service.js';
 import { createLlm } from './infra/llm/index.js';
-import { createAdReportSource, createPaReportSource, type ReportSource } from './modules/report/sources.js';
+import { createAdReportSource, createPaReportSource, createVpnReportSource, type ReportSource } from './modules/report/sources.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -644,7 +644,10 @@ export async function buildApp(
       },
     }),
   });
-  // RP-1 / RP-2:每日統計與管理報告 API(SQL Server netops.daily_* / netops.report*)
+  // VP-2 / VP-3 / VP-5:VPN 連線紀錄儲存與查詢(供日結、VP-3 API 與 RP 每日統計共用)
+  const vpnStore = deps.vpn?.store !== undefined ? deps.vpn.store : dbClient ? createVpnSessionDbStore(dbClient) : null;
+  const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
+  // RP-1 / RP-2 / VP-5:每日統計與管理報告 API(SQL Server netops.daily_* / netops.report*)
   const dailyMetricStore =
     deps.dailyMetricStore !== undefined ? deps.dailyMetricStore : dbClient ? createDailyMetricDbStore(dbClient) : null;
   const reportStore = deps.reportStore !== undefined ? deps.reportStore : dbClient ? createReportDbStore(dbClient) : null;
@@ -653,13 +656,14 @@ export async function buildApp(
     [
       ...(heatReader ? [createPaReportSource(heatReader, config.paTtlDays.threat)] : []),
       ...(adCharts ? [createAdReportSource(adCharts, config.ad.ttlDays)] : []),
+      ...(vpnStore && gpReader ? [createVpnReportSource(vpnStore, gpReader, config.vpn.keepDays)] : []),
     ];
   const rollupSvc = createDailyRollupService({
     store: dailyMetricStore,
     sources: reportSources,
     jobs: app.jobs,
     log: app.log,
-    maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays),
+    maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays, Math.min(366, config.vpn.gpTtlDays)),
     scheduleEnabled: deps.reportSchedule ?? Boolean(dailyMetricStore && reportSources.length),
   });
   const reportLlm = config.ai.llm.url ? createLlm(config.ai.llm, deps.ai?.fetch ?? fetch) : null;
@@ -667,17 +671,25 @@ export async function buildApp(
     reportStore,
     dailyStore: dailyMetricStore,
     incidentStore,
+    vpnStore,
     llm: reportLlm,
     jobs: app.jobs,
     scheduleEnabled: deps.reportSchedule ?? Boolean(reportStore && dailyMetricStore && incidentStore),
   });
   await app.register(reportRoutes, { rollup: rollupSvc, report: reportSvc });
-  // VP-2:VPN 連線紀錄日結(ClickHouse pa_globalprotect → SQL Server netops.vpn_session;每小時檢查、03:00 起算前一天,在 RP 03:30 之前)
-  const vpnStore = deps.vpn?.store !== undefined ? deps.vpn.store : dbClient ? createVpnSessionDbStore(dbClient) : null;
-  const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
+  // VP-2 / VP-5:VPN 連線紀錄日結(03:00 起算前一天,在 RP 03:30 之前;32 小時後定案 final 時自動重算該日 VPN 每日統計)
   const vpnSvc =
     vpnStore && gpReader
-      ? createVpnSessionService({ store: vpnStore, reader: gpReader, ttlDays: config.vpn.gpTtlDays, keepDays: config.vpn.keepDays, log: app.log, now: deps.vpn?.now, scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true })
+      ? createVpnSessionService({
+          store: vpnStore,
+          reader: gpReader,
+          ttlDays: config.vpn.gpTtlDays,
+          keepDays: config.vpn.keepDays,
+          onDayFinalized: dailyMetricStore ? (day) => rollupSvc.runDay(day, { sources: ['vpn'], force: true }).then(() => undefined) : undefined,
+          log: app.log,
+          now: deps.vpn?.now,
+          scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true,
+        })
       : null;
   const vpnQuerySvc = createVpnQueryService({ store: vpnStore, reader: gpReader, now: deps.vpn?.now, log: app.log });
   await app.register(vpnRoutes, { svc: vpnQuerySvc });

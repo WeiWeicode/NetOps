@@ -4,7 +4,7 @@
 import { http } from './gateway';
 import type { TimelineItem } from './incident';
 
-export type ReportType = 'weekly' | 'monthly' | 'quarterly';
+export type ReportType = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 export type ReportStatus = 'draft' | 'published';
 
 export interface ReportSummaryItem {
@@ -42,16 +42,16 @@ export interface ReportContent {
     yoyPeriodKey?: string;
     missingDays: string[];
     prevMissingDays: string[];
-    /** 各來源缺漏的日子(B6;舊版已發布報告沒有此欄位) */
-    missingBySource?: { pa: string[]; ad: string[] };
-    prevMissingBySource?: { pa: string[]; ad: string[] };
+    /** 各來源缺漏的日子(B6 / VP-5;舊版已發布報告沒有 vpn 或此欄位) */
+    missingBySource?: { pa: string[]; ad: string[]; vpn?: string[] };
+    prevMissingBySource?: { pa: string[]; ad: string[]; vpn?: string[] };
     topApproximate: boolean;
   };
   /** R4 / R5 是否因 PA 缺資料而不足(B6;舊版報告沒有此欄位) */
   r45Insufficient?: boolean;
   r1Kpis: ReportKpiItem[];
   r2Trend: {
-    granularity: 'day' | 'week';
+    granularity: 'day' | 'week' | 'month';
     labels: string[];
     current: (number | null)[];
     previous: (number | null)[];
@@ -77,6 +77,41 @@ export interface ReportContent {
     byCategory: Record<string, number>;
     gantt: Pick<TimelineItem, 'id' | 'title' | 'severity' | 'category' | 'status' | 'sources' | 'occurredFrom' | 'openedAt' | 'resolvedAt'>[];
   };
+  /** VP-5:R9 VPN 使用(舊版已發布報告無此欄位) */
+  r9VpnUsage?: {
+    users: number | null;
+    prevUsers: number | null;
+    usersDeltaPct: number | null;
+    sessions: number | null;
+    prevSessions: number | null;
+    totalHours: number | null;
+    prevTotalHours: number | null;
+    hoursDeltaPct: number | null;
+    avgHoursPerUser: number | null;
+    prevAvgHoursPerUser: number | null;
+    peakConcurrent: number | null;
+    prevPeakConcurrent: number | null;
+    peakDeltaPct: number | null;
+    trend: {
+      granularity: 'day' | 'week' | 'month';
+      labels: string[];
+      current: (number | null)[];
+      previous: (number | null)[];
+    };
+    insufficient: boolean;
+  };
+  /** VP-5:R10 VPN 安全(舊版已發布報告無此欄位) */
+  r10VpnSecurity?: {
+    failCount: number | null;
+    prevFailCount: number | null;
+    failDeltaPct: number | null;
+    failIps: number | null;
+    prevFailIps: number | null;
+    foreignSuccess: number | null;
+    prevForeignSuccess: number | null;
+    topFailCountries: { country: string; count: number; prevCount: number | null; deltaPct: number | null }[];
+    insufficient: boolean;
+  };
 }
 
 export interface ReportRecord extends ReportSummaryItem {
@@ -100,6 +135,7 @@ export const REPORT_TYPE_LABELS: Record<ReportType, string> = {
   weekly: '週報',
   monthly: '月報',
   quarterly: '季報',
+  yearly: '年報',
 };
 
 /** 判斷草稿是否超過 3 個工作天尚未發布(企劃 §4.5) */
@@ -149,15 +185,15 @@ export const reportApi = {
     http.post<{ jobId: string }>(`/api/netops/reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}/ai-draft`, {}),
   getJob: <R = unknown>(jobId: string) => http.get<ReportJobView<R>>(`/api/netops/reports/jobs/${encodeURIComponent(jobId)}`),
   rollupStatus: () => http.get<RollupStatusSummary>('/api/netops/reports/rollups/status'),
-  rollupBackfill: (body: { from?: string; to?: string; days?: number; force?: boolean }) =>
+  rollupBackfill: (body: { from?: string; to?: string; days?: number; force?: boolean; sources?: string[] }) =>
     http.post<{ jobId: string; from: string; to: string; totalDays: number }>('/api/netops/reports/rollups/backfill', body),
 };
 
-const SOURCE_NOTICE_LABEL = { pa: '防火牆 PA', ad: 'AD' } as const;
+const SOURCE_NOTICE_LABEL = { pa: '防火牆 PA', ad: 'AD', vpn: 'VPN' } as const;
 
 /**
- * 報告頂端的缺資料提示(B6):依來源說明缺幾天、哪幾天、影響哪些區塊;
- * 舊版報告沒有 missingBySource 時只說總天數。沒有缺漏回 null。
+ * 報告頂端的缺資料提示(B6 / VP-5):依來源說明缺幾天、哪幾天、影響哪些區塊;
+ * 舊版報告沒有 missingBySource 或沒有 vpn 時照常顯示。沒有缺漏回 null。
  */
 export function reportMissingNotice(meta: ReportContent['meta']): string | null {
   if (!meta.missingDays.length) return null;
@@ -167,6 +203,8 @@ export function reportMissingNotice(meta: ReportContent['meta']): string | null 
   const parts: string[] = [];
   if (by.pa.length) parts.push(`${SOURCE_NOTICE_LABEL.pa}缺 ${by.pa.length} 天（${fmt(by.pa)}），PA 類指標、威脅趨勢、嚴重度與 Top 5 標示「資料不足」`);
   if (by.ad.length) parts.push(`${SOURCE_NOTICE_LABEL.ad} 缺 ${by.ad.length} 天（${fmt(by.ad)}），AD 類指標與 AD 安全區塊標示「資料不足」`);
+  if (by.vpn && by.vpn.length) parts.push(`${SOURCE_NOTICE_LABEL.vpn} 缺 ${by.vpn.length} 天（${fmt(by.vpn)}），VPN 使用與安全區塊（R9、R10）標示「資料不足」`);
+  if (!parts.length) return null;
   return `本期缺少每日統計資料：${parts.join('；')}。缺漏不計為 0。`;
 }
 
@@ -222,6 +260,12 @@ export function periodDateRange(type: ReportType, periodKey: string): { fromDay:
     const mo = Number(m[2]);
     return { fromDay: fmtUtcYmd(new Date(Date.UTC(y, mo - 1, 1))), toDay: fmtUtcYmd(new Date(Date.UTC(y, mo, 0))) };
   }
+  if (type === 'yearly') {
+    const m = /^(\d{4})$/.exec(periodKey);
+    if (!m) return null;
+    const y = Number(m[1]);
+    return { fromDay: `${y}-01-01`, toDay: `${y}-12-31` };
+  }
   const m = /^(\d{4})-Q([1-4])$/.exec(periodKey);
   if (!m) return null;
   const y = Number(m[1]);
@@ -235,11 +279,11 @@ export function formatMetaPeriod(periodKey: string, fromDay?: string | null, toD
   return fromDay && toDay ? `${periodKey}（${fromDay} ~ ${toDay}）` : periodKey;
 }
 
-/** P1:下拉選項文字(週報與季報附 MM-DD ~ MM-DD,月報顯示 YYYY-MM;已有報告時加註狀態) */
+/** P1:下拉選項文字(週報與季報附 MM-DD ~ MM-DD,月報與年報顯示代碼;已有報告時加註狀態) */
 export function formatPeriodOptionLabel(type: ReportType, periodKey: string, status?: ReportStatus): string {
   const bounds = periodDateRange(type, periodKey);
   const base =
-    bounds && type !== 'monthly'
+    bounds && type !== 'monthly' && type !== 'yearly'
       ? `${periodKey}（${bounds.fromDay.slice(5)} ~ ${bounds.toDay.slice(5)}）`
       : periodKey;
   if (!status) return base;
@@ -283,6 +327,16 @@ export function recentCompletedPeriods(
       const fromDay = fmtUtcYmd(first);
       const toDay = fmtUtcYmd(last);
       if (toDay < taipeiToday) out.push({ periodKey, fromDay, toDay });
+    }
+    return out;
+  }
+
+  if (type === 'yearly') {
+    for (let i = 1; i <= 5; i++) {
+      const yr = y - i;
+      const fromDay = `${yr}-01-01`;
+      const toDay = `${yr}-12-31`;
+      if (toDay < taipeiToday) out.push({ periodKey: String(yr), fromDay, toDay });
     }
     return out;
   }

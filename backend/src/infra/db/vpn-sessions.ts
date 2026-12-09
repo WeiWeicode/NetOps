@@ -77,6 +77,8 @@ export interface VpnSessionPageFilter extends VpnSessionRangeFilter {
 export interface VpnSessionQueryStore extends VpnSessionStore {
   readSessions(filter: VpnSessionRangeFilter): Promise<VpnSessionRow[]>;
   querySessionsPage(filter: VpnSessionPageFilter): Promise<{ items: VpnSessionRow[]; total: number }>;
+  /** VP-5:計算期間內去重使用人數(排除 unknown),供管理報告 R9 與 VPN 頁一致 */
+  countDistinctUsers?(fromDay: string, toDay: string): Promise<number>;
 }
 
 const fmtDay = (v: Date | string) => (typeof v === 'string' ? v.slice(0, 10) : v.toISOString().slice(0, 10));
@@ -324,6 +326,20 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
            OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`,
         );
         return { items: rowsRes.recordset.map(mapSessionRow), total };
+      });
+    },
+
+    async countDistinctUsers(fromDay, toDay) {
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('from', sql.Date, fromDay);
+        req.input('to', sql.Date, toDay);
+        const res = await req.query<{ cnt: number }>(
+          `SELECT COUNT(DISTINCT account) AS cnt
+             FROM netops.vpn_session
+            WHERE login_day >= @from AND login_day <= @to AND end_reason <> 'unknown'`,
+        );
+        return Number(res.recordset[0]?.cnt ?? 0);
       });
     },
   };

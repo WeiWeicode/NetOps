@@ -14,6 +14,7 @@
 import { isIPv4, isIPv6 } from 'node:net';
 import type { IngestType, PaIngestType } from '../infra/redis/ingest.js';
 import { toAdRow } from './ad-rows.js';
+import { toGpRow } from './gp-rows.js';
 
 /** 事件時間和收到時間最多差多少(毫秒);PA 時鐘或轉送延遲超過就不信任 log 時間 */
 export const MAX_SKEW_MS = 7 * 86_400_000;
@@ -172,6 +173,8 @@ export function toThreatRow(type: Exclude<PaIngestType, 'traffic'>, rec: Record<
 export function toRow(type: IngestType, data: string, receivedMs: number, issues: RowIssues): Row | null {
   // AD 事件(AD-1):欄位與檢查不同,另寫在 ad-rows.ts
   if (type === 'ad') return toAdRow(data, receivedMs, issues);
+  // GlobalProtect(VP-1):欄位另寫在 gp-rows.ts(FTP 補漏共用)
+  if (type === 'globalprotect') return toGpRow(data, receivedMs, issues);
   let rec: unknown;
   try {
     rec = JSON.parse(data);

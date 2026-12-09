@@ -7,7 +7,9 @@
  */
 import { writeFileSync } from 'node:fs';
 import { createClickHouseWriter } from '../infra/clickhouse/index.js';
-import { AD_TYPES, connectIngestRedis, INGEST_TYPES, type IngestRedis } from '../infra/redis/ingest.js';
+import { AD_TYPES, connectIngestRedis, GP_TYPES, INGEST_TYPES, type IngestRedis } from '../infra/redis/ingest.js';
+import { connectGpBackfillState } from '../infra/redis/gp-backfill.js';
+import { gpBackfillLoop, GpBackfillStatus } from './gp-backfill.js';
 import { loadIngestConfig, type IngestConfig } from './config.js';
 import { COUNTERS, sleep, Writer } from './writer.js';
 import { createFtp } from '../infra/ftp/index.js';
@@ -28,7 +30,7 @@ const log = (level: 'info' | 'warn' | 'error', msg: string, extra: Record<string
   // 一行 JSON,和 netops-api(pino)同樣能被 docker logs 收集;不含機密與 log 內容
   console.log(JSON.stringify({ level, time: new Date().toISOString(), service: 'netops-ingest', msg, ...extra }));
 
-/** Writer 的狀態字串(PA 寫在 state,AD 寫在 adState) */
+/** Writer 的狀態字串(PA 寫在 state,AD 寫在 adState,GlobalProtect 寫在 gpState) */
 const writerState = (w: Writer) => (!w.status.ready ? 'starting' : w.status.schemaError ? 'clickhouse-schema-error' : w.status.failing > 0 ? 'clickhouse-failing' : 'ok');
 
 /** 每種類型的計數、ACK 位置與缺口 */
@@ -57,20 +59,42 @@ function typeFields(w: Writer, now: number, f: Record<string, string>) {
  */
 export function adHeartbeatFields(w: Writer | null, now = Date.now(), archiver: Archiver | null = null): Record<string, string> {
   if (!w) return {};
+  return { ...archiveHeartbeatFields(archiver, 'adArchive'), ...subWriterFields('ad', w, now) };
+}
+
+/** 另開的 Writer(AD、GlobalProtect)的心跳欄位:{prefix}State / {prefix}Failing…,計數 read:{type} 等 */
+function subWriterFields(prefix: string, w: Writer, now: number): Record<string, string> {
   const s = w.status;
   const f: Record<string, string> = {
-    ...archiveHeartbeatFields(archiver, 'adArchive'),
-    adState: writerState(w),
-    adFailing: String(s.failing),
-    adInsertFailures: String(s.insertFailures),
-    adLastInsertAt: s.lastInsertAt ?? '',
-    adAliveAt: new Date(s.aliveAt).toISOString(),
+    [`${prefix}State`]: writerState(w),
+    [`${prefix}Failing`]: String(s.failing),
+    [`${prefix}InsertFailures`]: String(s.insertFailures),
+    [`${prefix}LastInsertAt`]: s.lastInsertAt ?? '',
+    [`${prefix}AliveAt`]: new Date(s.aliveAt).toISOString(),
   };
   typeFields(w, now, f);
   if (s.lastError) {
-    f.adLastError = s.lastError.message;
-    f.adLastErrorAt = s.lastError.at;
-    f.adLastErrorWhere = s.lastError.where;
+    f[`${prefix}LastError`] = s.lastError.message;
+    f[`${prefix}LastErrorAt`] = s.lastError.at;
+    f[`${prefix}LastErrorWhere`] = s.lastError.where;
+  }
+  return f;
+}
+
+/**
+ * GlobalProtect 逐筆寫入(VP-1)的心跳欄位:gpState / gpFailing / gpLastError…,計數 read:globalprotect 等;
+ * FTP 補漏:gpBackfillAt / gpBackfillFiles / gpBackfillInserted / gpBackfillFailed / gpBackfillError / gpBackfillSince。和 PA 的 state 分開(不擋 CI 部署檢查)
+ */
+export function gpHeartbeatFields(w: Writer | null, now = Date.now(), backfill: GpBackfillStatus | null = null): Record<string, string> {
+  if (!w) return {};
+  const f = subWriterFields('gp', w, now);
+  if (backfill?.lastRunAt) {
+    f.gpBackfillAt = backfill.lastRunAt;
+    f.gpBackfillFiles = String(backfill.lastFiles);
+    f.gpBackfillInserted = String(backfill.lastInserted);
+    f.gpBackfillFailed = String(backfill.lastFailed);
+    if (backfill.lastError) f.gpBackfillError = backfill.lastError;
+    if (backfill.since) f.gpBackfillSince = backfill.since;
   }
   return f;
 }
@@ -115,6 +139,10 @@ async function main(): Promise<void> {
   // AD 事件(AD-1):另一個 Writer 與 Redis 連線(XREADGROUP BLOCK 佔住連線),寫入失敗時只影響 AD,不卡住 PA
   const adRedis: IngestRedis = connectIngestRedis(cfg.redisUrl, onRedisError);
   const adWriter = new Writer(adRedis, ch, { batchMs: cfg.batchMs, batchMax: cfg.batchMax }, undefined, undefined, AD_TYPES);
+  // GlobalProtect 逐筆(VP-1):同 AD,另一個 Writer 與 Redis 連線;pa_globalprotect 還沒建立(migration 沒套)時只有 gpState 報錯,PA、AD 照常
+  const gpRedis: IngestRedis = connectIngestRedis(cfg.redisUrl, onRedisError);
+  const gpWriter = new Writer(gpRedis, ch, { batchMs: cfg.batchMs, batchMax: cfg.batchMax }, undefined, undefined, GP_TYPES);
+  const gpBackfillStatus = new GpBackfillStatus();
   const stop = new AbortController();
   // 冷歸檔(C4):NETOPS_ARCHIVE_ENABLED=1 才執行;匯出用 netops_writer(長時間串流,不設一般請求逾時),讀回核對用 netops_cold
   const coldLock = cfg.archive ? connectColdLock(cfg.redisUrl) : null;
@@ -147,7 +175,13 @@ async function main(): Promise<void> {
       adWriter.status.fail('redis', e);
     }
     try {
-      await redis.writeHeartbeat({ ...heartbeatFields(writer, cfg, startedAt, Date.now(), archiver), ...adHeartbeatFields(adWriter, Date.now(), adArchiver) });
+      const gaps = await gpWriter.checkGaps();
+      for (const g of gaps) log('warn', '偵測到 GlobalProtect 缺口(Stream 已修剪,未寫進 ClickHouse;每小時的 FTP 補漏會補上)', { ...g });
+    } catch (e) {
+      gpWriter.status.fail('redis', e);
+    }
+    try {
+      await redis.writeHeartbeat({ ...heartbeatFields(writer, cfg, startedAt, Date.now(), archiver), ...adHeartbeatFields(adWriter, Date.now(), adArchiver), ...gpHeartbeatFields(gpWriter, Date.now(), gpBackfillStatus) });
     } catch (e) {
       writer.status.fail('redis', e);
     }
@@ -163,6 +197,7 @@ async function main(): Promise<void> {
       await ch.ping();
       await writer.init();
       await adWriter.init();
+      await gpWriter.init();
       break;
     } catch (e) {
       writer.status.fail('startup', e);
@@ -173,22 +208,38 @@ async function main(): Promise<void> {
   touch();
   void beat();
 
+  // TRAFFIC、AD、GlobalProtect 三個補漏共用一個 FTP 實例:連線上限(FTP_MAX_CONNECTIONS,ingest 固定 1)才對整個服務生效(VP-1 審查)
+  const ftp = cfg.ftp ? createFtp(cfg.ftp) : null;
   // FTP 補漏(C3):有設定 FTP 才執行;和寫入主迴圈並行,一次一個工作
   const backfillQueue = cfg.ftp ? connectBackfillQueue(cfg.redisUrl) : null;
-  const backfill = backfillQueue && cfg.ftp ? backfillLoop({ ch, ftp: createFtp(cfg.ftp), queue: backfillQueue, log, signal: stop.signal, rules: { logDir: cfg.ftp.logDir, pattern: cfg.ftp.pattern } }) : Promise.resolve();
+  const backfill = backfillQueue && ftp && cfg.ftp ? backfillLoop({ ch, ftp, queue: backfillQueue, log, signal: stop.signal, rules: { logDir: cfg.ftp.logDir, pattern: cfg.ftp.pattern } }) : Promise.resolve();
   log('info', cfg.ftp ? 'FTP 補漏已啟用' : '沒有設定 FTP_HOST,不執行 FTP 補漏');
   // AD FTP 補漏(AD-3):同一個 FTP 設定(FTP_AD_DIR),和 PA 補漏各自一次一個工作
   const adBackfillQueue = cfg.ftp ? connectAdBackfillQueue(cfg.redisUrl) : null;
   const adBackfill =
-    adBackfillQueue && cfg.ftp
+    adBackfillQueue && ftp && cfg.ftp
       ? adBackfillLoop({
           ch,
           q: createAdBackfillCh(cfg.clickhouse),
-          ftp: createFtp(cfg.ftp),
+          ftp,
           queue: adBackfillQueue,
           log,
           signal: stop.signal,
           rules: { adDir: cfg.ftp.adDir, ttlDays: cfg.adTtlDays },
+        })
+      : Promise.resolve();
+  // GlobalProtect FTP 補漏(VP-1):有設定 FTP 與 FTP_GLOBALPROTECT_DIR 才執行;每小時一輪,自動執行(不用送工作)
+  const gpBackfillState = cfg.ftp && cfg.ftp.eventDirs.globalprotect ? connectGpBackfillState(cfg.redisUrl) : null;
+  const gpBackfill =
+    gpBackfillState && ftp && cfg.ftp
+      ? gpBackfillLoop({
+          ch,
+          ftp,
+          state: gpBackfillState,
+          log,
+          signal: stop.signal,
+          rules: { dir: cfg.ftp.eventDirs.globalprotect, ttlDays: cfg.gpTtlDays },
+          status: gpBackfillStatus,
         })
       : Promise.resolve();
   const archiving = archiver && adArchiver ? archiveLoop([archiver, adArchiver], stop.signal, log) : Promise.resolve();
@@ -209,19 +260,22 @@ async function main(): Promise<void> {
       }
     }
   };
-  await Promise.all([runLoop(writer, 'pa'), runLoop(adWriter, 'ad')]);
+  await Promise.all([runLoop(writer, 'pa'), runLoop(adWriter, 'ad'), runLoop(gpWriter, 'gp')]);
 
   clearInterval(timer);
   await backfill;
   await backfillQueue?.close();
   await adBackfill;
   await adBackfillQueue?.close();
+  await gpBackfill;
+  await gpBackfillState?.close();
   await archiving;
   await coldLock?.close();
   await beat();
   await redis.quit();
   await adRedis.quit();
-  log('info', 'netops-ingest 已停止', { counts: writer.status.counts, adCounts: adWriter.status.counts });
+  await gpRedis.quit();
+  log('info', 'netops-ingest 已停止', { counts: writer.status.counts, adCounts: adWriter.status.counts, gpCounts: gpWriter.status.counts });
 }
 
 // 只在直接執行時啟動(測試 import 時不啟動)

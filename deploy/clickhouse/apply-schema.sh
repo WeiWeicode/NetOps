@@ -6,12 +6,13 @@
 # TTL 依部署區(手冊 §10.3、決策 CQ2 / CQ12):測試區除 ad_events(14 天)外都是 3 天;正式區 TRAFFIC 30 天、威脅類 90 天、App 彙總 13 個月、來源彙總 90 天。
 # 熱力圖彙總(V-a,D34 / V1、X4):正式區 5 分鐘 1 年、每小時與每天 5 年;測試區 3 天。
 # AD 事件(AD-1,D49 / AD7):ad_events 正式區 90 天、測試區 14 天(需求方 2026-12-01:AV-2 圖表驗收要看 7 天以上;彙總表仍 3 天);ad_heat_5m / 1h / 1d 同 PA 熱力圖(migrations/005)。
+# GlobalProtect 逐筆(VP-1,需求方 2026-12-09 Q2):pa_globalprotect 正式區 1 年、測試區 3 天(migrations/007)。
 set -eu
 ENV="${1:?用法:apply-schema.sh <test|prod> <容器名稱>}"
 CONTAINER="${2:?缺少容器名稱}"
 case "$ENV" in
-  test) T_TRAFFIC='3 DAY'; T_THREAT='3 DAY'; T_APP='3 DAY'; T_SRC='3 DAY'; T_H5='3 DAY'; T_H1='3 DAY'; T_HD='3 DAY'; T_AD='14 DAY' ;;
-  prod) T_TRAFFIC='30 DAY'; T_THREAT='90 DAY'; T_APP='13 MONTH'; T_SRC='90 DAY'; T_H5='1 YEAR'; T_H1='5 YEAR'; T_HD='5 YEAR'; T_AD='90 DAY' ;;
+  test) T_TRAFFIC='3 DAY'; T_THREAT='3 DAY'; T_APP='3 DAY'; T_SRC='3 DAY'; T_H5='3 DAY'; T_H1='3 DAY'; T_HD='3 DAY'; T_AD='14 DAY'; T_GP='3 DAY' ;;
+  prod) T_TRAFFIC='30 DAY'; T_THREAT='90 DAY'; T_APP='13 MONTH'; T_SRC='90 DAY'; T_H5='1 YEAR'; T_H1='5 YEAR'; T_HD='5 YEAR'; T_AD='90 DAY'; T_GP='1 YEAR' ;;
   *) echo "部署區只能是 test 或 prod:$ENV" >&2; exit 2 ;;
 esac
 DIR="$(dirname "$0")"
@@ -21,7 +22,7 @@ ch() { docker exec -i "$CONTAINER" clickhouse-client "$@"; }
 subst() {
   sed -e "s/{{TTL_TRAFFIC}}/$T_TRAFFIC/" -e "s/{{TTL_THREAT}}/$T_THREAT/" \
       -e "s/{{TTL_HOURLY_APP}}/$T_APP/" -e "s/{{TTL_HOURLY_SRC}}/$T_SRC/" -e "s/{{TTL_HEAT_5M}}/$T_H5/" -e "s/{{TTL_HEAT_1H}}/$T_H1/" -e "s/{{TTL_HEAT_1D}}/$T_HD/" \
-      -e "s/{{TTL_AD_RAW}}/$T_AD/" "$1"
+      -e "s/{{TTL_AD_RAW}}/$T_AD/" -e "s/{{TTL_GP}}/$T_GP/" "$1"
 }
 subst "$DIR/schema.sql" | ch --multiquery
 
@@ -54,5 +55,6 @@ modify ad_events event_time "$T_AD"
 modify ad_heat_5m bucket "$T_H5"
 modify ad_heat_1h bucket "$T_H1"
 modify ad_heat_1d bucket "$T_HD"
+modify pa_globalprotect event_time "$T_GP"
 
 ch --query "SELECT name, total_rows, formatReadableSize(total_bytes) AS size, extract(engine_full, 'TTL [^S]*') AS ttl FROM system.tables WHERE database = 'netops' AND engine LIKE '%MergeTree' ORDER BY name FORMAT PrettyCompactMonoBlock"

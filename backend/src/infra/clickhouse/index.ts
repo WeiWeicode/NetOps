@@ -13,8 +13,26 @@ export const TABLES = {
   threat: 'netops.pa_threat_logs',
   /** AD 事件(AD-1;migrations/005) */
   ad: 'netops.ad_events',
+  /** GlobalProtect 逐筆(VP-1;migrations/007) */
+  gp: 'netops.pa_globalprotect',
 } as const;
 export type TableKey = keyof typeof TABLES;
+
+/** GlobalProtect 去重鍵的欄位(VP-1;順序同 migrations/007 的 ORDER BY;列的轉換在 ingest/gp-rows.ts) */
+export interface GpKeyParts {
+  /** event_time 的 Unix 秒 */
+  sec: number;
+  user: string;
+  machine: string;
+  eventId: string;
+  stage: string;
+  status: string;
+  /** ClickHouse IPv6 的字串(IPv4 為 ::ffff:a.b.c.d) */
+  publicIp: string;
+}
+
+/** 去重鍵字串(JSON 陣列:欄位內含任何字元都不會混淆) */
+export const gpKey = (k: GpKeyParts): string => JSON.stringify([k.sec, k.user, k.machine, k.eventId, k.stage, k.status, k.publicIp.toLowerCase()]);
 
 export interface ClickHouseConfig {
   /** http://netops-clickhouse:8123(只在 Compose 內部網路) */
@@ -108,6 +126,8 @@ export interface ClickHouseWriter {
   ping(): Promise<void>;
   /** FTP 補漏(C3):期間 [fromMs, toMs) 已有的 TRAFFIC seqno(> 0),用來只補缺的列 */
   trafficSeqnos(fromMs: number, toMs: number): Promise<Set<string>>;
+  /** GlobalProtect FTP 補漏(VP-1):期間 [fromMs, toMs) 已有的去重鍵(ingest/gp-rows.ts gpKey),用來只補缺的列 */
+  gpKeys(fromMs: number, toMs: number): Promise<Set<string>>;
 }
 
 type Fetch = typeof fetch;
@@ -191,6 +211,24 @@ export function createClickHouseWriter(cfg: ClickHouseConfig, fetchImpl: Fetch =
         '',
       );
       return new Set(out.split('\n').filter(Boolean));
+    },
+    async gpKeys(fromMs, toMs) {
+      // 欄位順序同 gpKey();JSONCompactEachRow:字串內含 Tab、反斜線也不會和 TSV 跳脫混淆
+      const out = await post(
+        {
+          query: `SELECT toUnixTimestamp(event_time), user, machine, event_id, stage, status, toString(public_ip) FROM ${TABLES.gp} WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32}) FORMAT JSONCompactEachRow`,
+          param_from: String(Math.floor(fromMs / 1000)),
+          param_to: String(Math.ceil(toMs / 1000)),
+        },
+        '',
+      );
+      const keys = new Set<string>();
+      for (const line of out.split('\n')) {
+        if (!line) continue;
+        const [sec, user, machine, eventId, stage, status, publicIp] = JSON.parse(line) as [number | string, string, string, string, string, string, string];
+        keys.add(gpKey({ sec: Number(sec), user, machine, eventId, stage, status, publicIp }));
+      }
+      return keys;
     },
     async ping() {
       const out = await post({ query: 'SELECT 1' }, '');

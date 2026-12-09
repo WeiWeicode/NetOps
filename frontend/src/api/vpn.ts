@@ -1,0 +1,382 @@
+/**
+ * VPN 使用紀錄前端 API 封裝、期間預設與格式工具(VP-4;docs/VPN-REPORT-PLAN.md §5、§5.5、§7)。
+ */
+import { download, http } from './gateway';
+
+export type VpnEndReason = 'logout' | 'expired' | 'relogin' | 'unknown' | 'open';
+export type VpnDayStatus = 'final' | 'partial' | 'failed' | 'nodata' | 'live' | 'missing';
+export type VpnPreset = 'today' | '7d' | '30d' | 'thisMonth' | 'lastMonth' | 'thisYear' | 'lastYear' | 'custom';
+export type VpnTab = 'overview' | 'sessions' | 'timeline' | 'failures';
+export type VpnSessionSort = 'loginAt:desc' | 'loginAt:asc' | 'durationSec:desc' | 'durationSec:asc' | 'account:asc' | 'account:desc';
+
+export const VPN_MAX_DAYS = 366;
+export const VPN_TIMELINE_MAX = 20;
+
+export const VPN_PRESET_OPTIONS: { value: VpnPreset; label: string }[] = [
+  { value: 'today', label: '今天' },
+  { value: '7d', label: '7 天' },
+  { value: '30d', label: '30 天' },
+  { value: 'thisMonth', label: '本月' },
+  { value: 'lastMonth', label: '上個月' },
+  { value: 'thisYear', label: '今年' },
+  { value: 'lastYear', label: '去年' },
+  { value: 'custom', label: '自訂' },
+];
+
+export const END_REASON_META: Record<VpnEndReason, { label: string; tone: 'success' | 'warning' | 'info' | 'danger' | 'neutral' }> = {
+  logout: { label: '正常登出', tone: 'success' },
+  expired: { label: '逾時登出', tone: 'info' },
+  relogin: { label: '重新登入', tone: 'warning' },
+  unknown: { label: '未記錄登出', tone: 'danger' },
+  open: { label: '目前在線', tone: 'info' },
+};
+
+export interface VpnDataMeta {
+  from: string;
+  to: string;
+  days: number;
+  hasData: boolean;
+  todayLive: boolean;
+  earliestDay: string | null;
+  partialDays: string[];
+  missingDays: string[];
+  failedDays: string[];
+  nodataDays: string[];
+  incomplete: boolean;
+}
+
+export interface VpnKpiBlock {
+  users: number;
+  sessions: number;
+  totalHours: number;
+  avgDurationMin: number;
+  peakConcurrent: number;
+  failures: number;
+}
+
+export interface VpnOverviewData {
+  metrics: VpnKpiBlock;
+  prev: VpnKpiBlock | null;
+  onlineCount: number | null;
+  onlineSessions: number | null;
+  dailyTrend: {
+    day: string;
+    users: number | null;
+    sessions: number | null;
+    hours: number | null;
+    peakConcurrent: number | null;
+    status: VpnDayStatus;
+  }[];
+  concurrentStepMin: 15 | 60 | 1440;
+  concurrent: { t: string; count: number | null }[];
+  prevConcurrent: { t: string; count: number | null }[] | null;
+  heatmap: { weekday: number; hour: number; avgOnline: number; sampleDays: number }[];
+  regions: { region: string; count: number; nonTw: boolean }[];
+  successVsFail: {
+    day: string;
+    success: number | null;
+    portalAuth: number | null;
+    gatewayAuth: number | null;
+    otherFail: number | null;
+    totalFail: number | null;
+  }[];
+  clients: {
+    os: { name: string; count: number }[];
+    clientVer: { name: string; count: number }[];
+  };
+  meta: VpnDataMeta;
+}
+
+export interface VpnPeopleData {
+  topUsers: {
+    account: string;
+    name: string;
+    department: string;
+    sessions: number;
+    hours: number;
+    avgDurationMin: number;
+  }[];
+  onlineList: {
+    account: string;
+    name: string;
+    department: string;
+    machine: string;
+    loginAt: string;
+    publicIp: string;
+    privateIp: string;
+    region: string;
+    clientVer: string;
+    os: string;
+  }[];
+  meta: VpnDataMeta;
+}
+
+export interface VpnSessionItem {
+  account: string;
+  accountRaw: string;
+  name: string;
+  department: string;
+  machine: string;
+  loginDay: string;
+  loginAt: string;
+  logoutAt: string | null;
+  durationSec: number | null;
+  endReason: VpnEndReason;
+  publicIp: string;
+  privateIp: string;
+  region: string;
+  clientVer: string;
+  os: string;
+}
+
+export interface VpnSessionsPage {
+  items: VpnSessionItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  meta: VpnDataMeta;
+}
+
+export interface VpnSessionEvent {
+  time: string;
+  account: string;
+  accountRaw: string;
+  machine: string;
+  eventId: string;
+  stage: string;
+  status: string;
+  publicIp: string;
+  privateIp: string;
+  region: string;
+  clientVer: string;
+  os: string;
+  auth: string;
+  error: string;
+  description: string;
+  portal: string;
+}
+
+export interface VpnTimelineSegment {
+  day: string;
+  startAt: string;
+  endAt: string;
+  startMinute: number;
+  endMinute: number;
+  durationSec: number;
+  endReason: VpnEndReason;
+  machine: string;
+  region: string;
+  publicIp: string;
+}
+
+export interface VpnTimelinePerson {
+  account: string;
+  name: string;
+  department: string;
+  totalHours: number;
+  sessionsCount: number;
+  segments: VpnTimelineSegment[];
+}
+
+export interface VpnTimelineData {
+  from: string;
+  to: string;
+  accounts: string[];
+  availableAccounts: string[];
+  people: VpnTimelinePerson[];
+  meta: VpnDataMeta;
+}
+
+export interface VpnFailureTopIp {
+  publicIp: string;
+  region: string;
+  failCount: number;
+  distinctAccounts: number;
+  everSucceeded: boolean;
+  suspicious: boolean;
+}
+
+export interface VpnFailureItem {
+  time: string;
+  account?: string;
+  accountRaw?: string;
+  machine?: string;
+  publicIp: string;
+  region: string;
+  stage: string;
+  eventId: string;
+  auth: string;
+  error: string;
+  description: string;
+  portal: string;
+  nonCompanyAccount: boolean;
+}
+
+export interface VpnFailuresData {
+  summary: {
+    totalFailures: number;
+    uniqueIps: number;
+    companyFailures: number;
+    nonCompanyFailures: number;
+    topCountries: { region: string; count: number }[];
+  };
+  daily: {
+    day: string;
+    success: number;
+    portalAuth: number;
+    gatewayAuth: number;
+    otherFail: number;
+    totalFail: number;
+  }[];
+  topIps: VpnFailureTopIp[];
+  items: VpnFailureItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  meta: VpnDataMeta;
+}
+
+export interface VpnDaysData {
+  items: {
+    day: string;
+    status: VpnDayStatus;
+    sessionCount: number | null;
+    openCount: number | null;
+    error: string | null;
+    computedAt: string | null;
+  }[];
+  meta: VpnDataMeta;
+}
+
+const TAIPEI_OFFSET_MS = 8 * 3_600_000;
+const DAY_MS = 86_400_000;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function ymdOfUtc(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** 取得目前台灣日期 YYYY-MM-DD */
+export function taipeiToday(nowMs = Date.now()): string {
+  return new Date(nowMs + TAIPEI_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** 依預設鍵計算 [from, to](台灣日期,含首尾) */
+export function computePresetRange(preset: Exclude<VpnPreset, 'custom'>, nowMs = Date.now()): { from: string; to: string } {
+  const t = new Date(nowMs + TAIPEI_OFFSET_MS);
+  const y = t.getUTCFullYear();
+  const m = t.getUTCMonth();
+  const d = t.getUTCDate();
+  const todayUtc = new Date(Date.UTC(y, m, d));
+  const todayStr = ymdOfUtc(todayUtc);
+
+  switch (preset) {
+    case 'today':
+      return { from: todayStr, to: todayStr };
+    case '7d':
+      return { from: ymdOfUtc(new Date(todayUtc.getTime() - 6 * DAY_MS)), to: todayStr };
+    case '30d':
+      return { from: ymdOfUtc(new Date(todayUtc.getTime() - 29 * DAY_MS)), to: todayStr };
+    case 'thisMonth':
+      return { from: ymdOfUtc(new Date(Date.UTC(y, m, 1))), to: todayStr };
+    case 'lastMonth':
+      return {
+        from: ymdOfUtc(new Date(Date.UTC(y, m - 1, 1))),
+        to: ymdOfUtc(new Date(Date.UTC(y, m, 0))),
+      };
+    case 'thisYear':
+      return { from: `${y}-01-01`, to: todayStr };
+    case 'lastYear':
+      return { from: `${y - 1}-01-01`, to: `${y - 1}-12-31` };
+  }
+}
+
+/** 計算 [from, to] 天數(格式不合法回 null) */
+export function vpnRangeDays(from: string, to: string): number | null {
+  if (!DAY_RE.test(from) || !DAY_RE.test(to)) return null;
+  const f = Date.parse(`${from}T00:00:00Z`);
+  const t = Date.parse(`${to}T00:00:00Z`);
+  if (Number.isNaN(f) || Number.isNaN(t)) return null;
+  if (new Date(f).toISOString().slice(0, 10) !== from || new Date(t).toISOString().slice(0, 10) !== to) return null;
+  return Math.round((t - f) / DAY_MS) + 1;
+}
+
+/** 驗證期間(格式、順序與上限 1 年 / 366 天) */
+export function validateVpnRange(from: string, to: string): string | null {
+  const days = vpnRangeDays(from, to);
+  if (days === null) return '請輸入正確的日期格式（YYYY-MM-DD）';
+  if (days <= 0) return '開始日期不可晚於結束日期';
+  if (days > VPN_MAX_DAYS) return `期間上限為 1 年（${VPN_MAX_DAYS} 天），目前已選擇 ${days} 天，請縮小查詢範圍`;
+  return null;
+}
+
+/** 格式化連線時長(秒 → 例 2 小時 15 分 / 45 秒) */
+export function formatVpnDuration(sec: number | null): string {
+  if (sec === null || sec === undefined) return '—';
+  if (sec < 60) return `${sec} 秒`;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h === 0) return `${m} 分`;
+  return m > 0 ? `${h} 小時 ${m} 分` : `${h} 小時`;
+}
+
+/** 格式化 ISO 時間為台灣顯示文字 YYYY-MM-DD HH:mm:ss */
+export function formatVpnTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return new Date(ms + TAIPEI_OFFSET_MS).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/** 組合資料不完整提示文字 */
+export function vpnIncompleteNotice(meta: VpnDataMeta | null | undefined): string | null {
+  if (!meta) return null;
+  if (!meta.hasData) {
+    const earliest = meta.earliestDay ? `（系統最早紀錄自 ${meta.earliestDay} 起）` : '';
+    return `所選期間尚無 VPN 統計資料${earliest}，圖表與指標不以 0 補齊。`;
+  }
+  if (!meta.incomplete) return null;
+  const parts: string[] = [];
+  if (meta.partialDays.length) parts.push(`未定案 / 今日即時 ${meta.partialDays.length} 天`);
+  if (meta.missingDays.length) parts.push(`缺漏 ${meta.missingDays.length} 天`);
+  if (meta.failedDays.length) parts.push(`日結失敗 ${meta.failedDays.length} 天`);
+  if (meta.nodataDays.length) parts.push(`無原始資料 ${meta.nodataDays.length} 天`);
+  return `本期資料不完整（${parts.join('、')}）：未定案日子將於次日補漏後自動重算，缺漏日在趨勢圖以斷點顯示、不補 0。`;
+}
+
+export const vpnApi = {
+  overview: (q: { from: string; to: string; region?: string }) =>
+    http.get<VpnOverviewData>('/api/netops/vpn/overview', { query: q }),
+  people: (q: { from: string; to: string; region?: string }) =>
+    http.get<VpnPeopleData>('/api/netops/vpn/people', { query: q }),
+  sessions: (q: {
+    from: string;
+    to: string;
+    account?: string;
+    machine?: string;
+    region?: string;
+    endReason?: string;
+    page?: number;
+    pageSize?: number;
+    sort?: VpnSessionSort;
+  }) => http.get<VpnSessionsPage>('/api/netops/vpn/sessions', { query: q }),
+  sessionEvents: (q: { account: string; machine?: string; loginAt: string }) =>
+    http.get<{ account: string; machine: string; loginAt: string; events: VpnSessionEvent[] }>('/api/netops/vpn/session-events', { query: q }),
+  timeline: (q: { from: string; to: string; accounts?: string }) =>
+    http.get<VpnTimelineData>('/api/netops/vpn/timeline', { query: q }),
+  failures: (q: { from: string; to: string; region?: string; ip?: string; nonCompanyOnly?: boolean; page?: number; pageSize?: number }) =>
+    http.get<VpnFailuresData>('/api/netops/vpn/failures', { query: q }),
+  failureDetails: (q: {
+    from: string;
+    to: string;
+    account?: string;
+    region?: string;
+    ip?: string;
+    nonCompanyOnly?: boolean;
+    page?: number;
+    pageSize?: number;
+  }) => http.get<VpnFailuresData>('/api/netops/vpn/failure-details', { query: q }),
+  days: (q: { from: string; to: string }) => http.get<VpnDaysData>('/api/netops/vpn/days', { query: q }),
+  exportExcel: (q: { from: string; to: string; account?: string; machine?: string; region?: string; endReason?: string }) =>
+    download('/api/netops/vpn/export.xlsx', q, `vpn-${q.from.replace(/-/g, '')}-${q.to.replace(/-/g, '')}.xlsx`),
+};

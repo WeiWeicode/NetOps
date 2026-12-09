@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-09 VPN 使用紀錄頁面、PDF 列印與權限節點(VP-4)
+- 工作項目:VP-4(`docs/VPN-REPORT-PLAN.md` §5、§5.5、§7)
+- 內容:
+  - 新增路由 `/firewall/vpn`（「防火牆 PA-560」群組「VPN 使用紀錄」）與四個分頁：總覽（G1–G11、PDF 橫式 A4 1–2 頁列印、G10 紅標與 IR 開事件單）、連線紀錄（分頁上限 100、點列展開原始事件、Excel 匯出超過 1 年前端先擋）、人員時間軸（最多 20 人甘特圖）、登入失敗（非公司帳號標記、權限分層隱藏帳號欄）。
+  - 權限節點登記於 `deploy/gateway-rbac.yaml`（敏感變更，合併前須 Claude 審查紀錄）：`netops.vpn-page.read`（sort 60）、`netops.vpn-page.personal`、`netops.vpn-page.export`、`netops.vpn-page.ai`（先登記，畫面留給 VP-6）；`netops-admin` 全部、`netops-viewer` 僅 `netops.vpn-page.read`，不開人資角色。
+  - 所有 PA 來的字串皆純文字輸出（無 `v-html`），ECharts tooltip 全面以 `escapeHtml` 跳脫；列印僅含總覽統計（G2 名單與 G6 標 `.no-print`）。
+- 檔案:`deploy/gateway-rbac.yaml`、`frontend/src/api/{perms,vpn}.ts`、`frontend/src/router.ts`、`frontend/src/composables/useVpn.ts`、`frontend/src/components/vpn/{vpnCharts.ts,VpnOverviewTab.vue,VpnSessionsTab.vue,VpnTimelineTab.vue,VpnFailuresTab.vue}`、`frontend/src/pages/firewall/Vpn.vue`、`frontend/test/{vpn.test.ts,vpn.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`（62 檔 / 486 通過 / 0 失敗 / 0 略過）、`npm run build` 通過。
+
 ## 2026-12-08 SmartIT 端點資訊前端(P1–P11、趨勢卡片、S18)
 - 工作項目:P1 ~ P11;MR !248–!251、!256
 - 內容:新增「端點稽核」頁 `/smartit/audit`(USB、軟體異動、外傳統計、軟體授權四個分頁,選單節點 `netops.endpoint-audit-page.read`);端點電腦頁新增專區、防毒、硬碟 / 記憶體 / SSD、Agent 版本與政策、久未重開機、機齡、離線但有流量等指標卡與篩選、可點擊的 Agent 版本分布表,抽屜與 CSV 補齊欄位,離線有流量可連到 `/firewall/search?src=<IP>`;Windows 更新合規頁新增「專區未更新」卡片、微軟已知問題區塊(連結只開微軟官方網址,`rel=noopener noreferrer`)與 AI 更新建議區塊(輪詢、`AiMarkdown` 安全渲染);「沒有趨勢科技」卡片與防毒下拉新選項(!256)。

@@ -2,6 +2,16 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-09 管理報告 R9 / R10 與年報審查修正(VP-5;!271 Claude 審查)
+- 工作項目:VP-5 Claude 審查修正(配合 V5-M1、V5-L1–V5-L3)
+- 內容:
+  - **V5-M1**:`api/report.ts` 的 `reportMissingNotice` 改為同時檢查 `meta.missingDays` 與 `meta.missingBySource?.vpn`,確保僅 VPN 缺漏時仍顯示 R9/R10 資料不足提示。
+  - **V5-L1**:`Reports.vue` R10 卡片標籤改為「失敗來源 IP 數（約）」。
+  - **V5-L2**:`api/report.ts` 與 `Reports.vue` 支援 `r9VpnUsage.usersApproximate`,退回近似值時顯示「使用人數（約）」。
+  - **V5-L3**:`components/report/reportCharts.ts` 的 `buildR6AdOption` 年報 x 軸標籤統一格式化為 `N月`(與 R2、R9 一致)。
+- 檔案:`frontend/src/api/report.ts`、`frontend/src/components/report/reportCharts.ts`、`frontend/src/pages/ops/Reports.vue`、`frontend/test/{report.test.ts,report.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`（62 檔 / 494 通過 / 0 失敗 / 0 略過）、`npm run build` 通過。
+
 ## 2026-12-09 VPN 使用紀錄頁面審查修正(VP-4;!270 Claude 審查)
 - 工作項目:VP-4 Claude 審查修正(V4-M1–V4-M2、V4-L1–V4-L3,並配合 V3-M1 / V3-M2 / V3-M4)
 - 內容:
@@ -13,6 +23,15 @@
   - **配合 V3-M1 / V3-M4**:`VpnFailuresTab.vue` 匿名模式顯示 `FAILURE_REASON_LABELS[reason]` 中文分類;`api/vpn.ts` 區分一般查詢 92 天(`validateVpnQueryRange`)與 Excel 匯出 366 天(`validateVpnExportRange`),選「今年 / 去年」或超過 92 天時先擋並提示「年度請看管理報告年報或匯出 Excel」,同時仍允許匯出 Excel。
 - 檔案:`frontend/src/api/vpn.ts`、`frontend/src/composables/useVpn.ts`、`frontend/src/pages/firewall/Vpn.vue`、`frontend/src/components/vpn/{VpnOverviewTab,VpnSessionsTab,VpnTimelineTab,VpnFailuresTab}.vue`、`frontend/test/{vpn.test.ts,vpn.mount.test.ts}`
 - 驗證:`frontend/` `npm run typecheck`、`npm test`（62 檔 / 492 通過 / 0 失敗 / 0 略過）、`npm run build` 通過。
+
+## 2026-12-09 管理報告新增 R9 / R10 VPN 區塊與年報切換(VP-5)
+- 工作項目:VP-5(`docs/VPN-REPORT-PLAN.md` §6、§10)
+- 內容:
+  - `api/report.ts` 新增 `ReportType` `'yearly'`（`年報`）、年報期間計算與已結束年份清單、`missingBySource.vpn` 缺漏提示、`r9VpnUsage` / `r10VpnSecurity` 型別（皆為可選，相容無 `vpn` 欄位的舊已發布報告）。
+  - `components/report/reportCharts.ts` 擴充 R2 支援年報 12 個月粒度，新增 `buildR9VpnTrendOption`、`buildR10VpnCountriesOption`（`escapeHtml` 防 XSS）。
+  - `pages/ops/Reports.vue` 週/月/季切換新增「年報」，新增 R9 VPN 使用與 R10 VPN 安全卡片（舊報告無 `r9VpnUsage` / `r10VpnSecurity` 時自動隱藏、不重算）。
+- 檔案:`frontend/src/api/report.ts`、`frontend/src/components/report/reportCharts.ts`、`frontend/src/pages/ops/Reports.vue`、`frontend/test/{report.test.ts,report.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`（62 檔 / 488 通過 / 0 失敗 / 0 略過）、`npm run build` 通過。
 
 ## 2026-12-09 VPN 使用紀錄頁面、PDF 列印與權限節點(VP-4)
 - 工作項目:VP-4(`docs/VPN-REPORT-PLAN.md` §5、§5.5、§7)

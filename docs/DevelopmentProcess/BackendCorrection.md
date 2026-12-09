@@ -2,6 +2,17 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-09 管理報告 VPN 來源與年報審查修正(VP-5;!271 Claude 審查)
+- 工作項目:VP-5 Claude 審查修正(V5-M1–V5-M4、V5-L1–V5-L4)
+- 內容:
+  - **V5-M1**:`modules/report/composer.ts` 的 `missingDays` / `prevMissingDays` 維持僅含 PA 與 AD(VPN 僅保留於 `missingBySource.vpn`);`infra/db/reports.ts` 新增 `serializeMissingDays`,超過 `NVARCHAR(400)` 時截斷至最後完整日期並於末尾加 `"…"`,不再切壞 JSON。
+  - **V5-M2**:`app.ts` 與 `sources.ts` 將 VPN 報告來源 `retentionDays` 改為對齊 `config.vpn.gpTtlDays`(避免回補超過 ClickHouse TTL 的日子寫入 0 失敗)。
+  - **V5-M3**:`modules/report/service.ts` 新增 `regenerateDraftsContainingDay(day)`,於 `app.ts` 的 `onDayFinalized` 重算 VPN 每日統計後自動重新產生含該日的未發布草稿(週 / 月 / 季 / 年),已發布報告一律不動。
+  - **V5-M4**:`modules/vpn/service.ts` 新增 `pendingFinalizeDays` 待重試清單與 `findUnfinalizedRollupDays` 重啟補算勾點,`onDayFinalized` 失敗或重啟後於每小時 `catchUp` 自動補算。
+  - **V5-L1–L4**:AI 擬稿提示詞改稱「失敗來源 IP 數(約)」;`countDistinctUsers` 失敗改記 `warn` 並標示 `r9VpnUsage.usersApproximate = true`;年報 R6 趨勢 `day` 標籤改為 `1月`..`12月`;更新 `infra/db/reports.ts` 註解補上 `yearly`。
+- 檔案:`backend/src/infra/db/reports.ts`、`backend/src/modules/report/{composer,service,sources}.ts`、`backend/src/modules/vpn/service.ts`、`backend/src/app.ts`、`backend/test/unit/vpn-report.test.ts`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（908 通過 / 0 失敗 / 0 略過）。
+
 ## 2026-12-09 VPN 使用紀錄後端 API 審查修正(VP-3;!269 Claude 審查)
 - 工作項目:VP-3 Claude 審查修正(V3-M1–V3-M4、V3-L1–V3-L4)
 - 內容:
@@ -12,6 +23,16 @@
   - **V3-L1–L4**:15 分鐘同時在線改為桶邊界瞬間取樣(`loginAt <= t < logoutAt`);`export.xlsx` 移除 `account`/`machine`/`region`/`endReason` 篩選參數僅保留 `from`/`to`;`/days` 不回傳 `vpn_session_day.error` 原文改回固定訊息;`meta.openNotCountedNote` 註明仍在線連線不計入時數。
 - 檔案:`backend/src/infra/db/vpn-sessions.ts`、`backend/src/modules/vpn/{core/sanitize.ts,core/analytics.ts,core/excel.ts,query-service.ts,routes.ts}`、`backend/test/unit/vpn-api.test.ts`
 - 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(899 通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-09 管理報告新增 VPN 來源(R9 / R10)、定案重算與年報(VP-5)
+- 工作項目:VP-5(`docs/VPN-REPORT-PLAN.md` §6、§10)
+- 內容:
+  - `modules/report/sources.ts` 新增 `ReportSource` `vpn`(`createVpnReportSource`),每日統計寫 `daily_metric`(`vpn/users`、`vpn/sessions`、`vpn/hours`[×100 以配合 `BIGINT`]、`vpn/peak_concurrent`、`vpn/fail`、`vpn/fail_ips`、`vpn/foreign_success`)與 `daily_top`(`fail_country`、`fail_ip`),VP-1 上線前或 `nodata` 拋 `RollupNoDataError`。
+  - `modules/vpn/service.ts` 新增 `onDayFinalized` 回呼,於 `app.ts` 串接 `rollupSvc.runDay(day, { sources: ['vpn'], force: true })`,確保該日 32 小時後定案(`final`)時自動重算 VPN 每日統計。
+  - `modules/report/period.ts` 與 `service.ts` 新增年報(`yearly`,1/1–12/31,`periodKey` `YYYY`,對照去年,每年 1/1 04:00 自動產出草稿,不需 migration);`infra/db/vpn-sessions.ts` 新增 `countDistinctUsers` 讓 R9 跨日使用人數與 VPN 頁一致。
+  - `modules/report/composer.ts` 擴充 `missingBySource` / `prevMissingBySource` 為 `{ pa, ad, vpn }`,新增 `r9VpnUsage`、`r10VpnSecurity`(不含帳號 / 姓名 / IP 明細,Top N <= 5),年報 R2 / R6 / R9 趨勢按 12 個月輸出;R8 AI 擬稿提示詞加入 R9 / R10 數字與 VPN 缺漏日。
+- 檔案:`backend/src/infra/db/{reports,vpn-sessions}.ts`、`backend/src/modules/vpn/service.ts`、`backend/src/modules/report/{sources,period,composer,service,routes}.ts`、`backend/src/app.ts`、`backend/test/unit/{report,vpn-report}.test.ts`
+- 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`(895 通過 / 0 失敗 / 0 略過)。
 
 ## 2026-12-09 VPN 使用紀錄後端 API 與 Excel 匯出(VP-3)
 - 工作項目:VP-3(`docs/VPN-REPORT-PLAN.md` §5、§5.5、§7)

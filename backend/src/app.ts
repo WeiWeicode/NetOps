@@ -106,7 +106,7 @@ import vpnRoutes from './modules/vpn/routes.js';
 import reportRoutes from './modules/report/routes.js';
 import { createReportService } from './modules/report/service.js';
 import { createLlm } from './infra/llm/index.js';
-import { createAdReportSource, createPaReportSource, type ReportSource } from './modules/report/sources.js';
+import { createAdReportSource, createPaReportSource, createVpnReportSource, type ReportSource } from './modules/report/sources.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -644,7 +644,10 @@ export async function buildApp(
       },
     }),
   });
-  // RP-1 / RP-2:每日統計與管理報告 API(SQL Server netops.daily_* / netops.report*)
+  // VP-2 / VP-3 / VP-5:VPN 連線紀錄儲存與查詢(供日結、VP-3 API 與 RP 每日統計共用)
+  const vpnStore = deps.vpn?.store !== undefined ? deps.vpn.store : dbClient ? createVpnSessionDbStore(dbClient) : null;
+  const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
+  // RP-1 / RP-2 / VP-5:每日統計與管理報告 API(SQL Server netops.daily_* / netops.report*)
   const dailyMetricStore =
     deps.dailyMetricStore !== undefined ? deps.dailyMetricStore : dbClient ? createDailyMetricDbStore(dbClient) : null;
   const reportStore = deps.reportStore !== undefined ? deps.reportStore : dbClient ? createReportDbStore(dbClient) : null;
@@ -653,13 +656,15 @@ export async function buildApp(
     [
       ...(heatReader ? [createPaReportSource(heatReader, config.paTtlDays.threat)] : []),
       ...(adCharts ? [createAdReportSource(adCharts, config.ad.ttlDays)] : []),
+      // V5-M2:VPN 來源保留期須對齊 ClickHouse gpTtlDays,避免回補超過 TTL 的日子寫入 0 失敗
+      ...(vpnStore && gpReader ? [createVpnReportSource(vpnStore, gpReader, config.vpn.gpTtlDays)] : []),
     ];
   const rollupSvc = createDailyRollupService({
     store: dailyMetricStore,
     sources: reportSources,
     jobs: app.jobs,
     log: app.log,
-    maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays),
+    maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays, Math.min(366, config.vpn.gpTtlDays)),
     scheduleEnabled: deps.reportSchedule ?? Boolean(dailyMetricStore && reportSources.length),
   });
   const reportLlm = config.ai.llm.url ? createLlm(config.ai.llm, deps.ai?.fetch ?? fetch) : null;
@@ -667,17 +672,52 @@ export async function buildApp(
     reportStore,
     dailyStore: dailyMetricStore,
     incidentStore,
+    vpnStore,
     llm: reportLlm,
     jobs: app.jobs,
+    log: app.log,
     scheduleEnabled: deps.reportSchedule ?? Boolean(reportStore && dailyMetricStore && incidentStore),
   });
   await app.register(reportRoutes, { rollup: rollupSvc, report: reportSvc });
-  // VP-2:VPN 連線紀錄日結(ClickHouse pa_globalprotect → SQL Server netops.vpn_session;每小時檢查、03:00 起算前一天,在 RP 03:30 之前)
-  const vpnStore = deps.vpn?.store !== undefined ? deps.vpn.store : dbClient ? createVpnSessionDbStore(dbClient) : null;
-  const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
+  // VP-2 / VP-5:VPN 連線紀錄日結(03:00 起算前一天,在 RP 03:30 之前;32 小時後定案 final 時自動重算該日 VPN 每日統計並更新未發布草稿)
   const vpnSvc =
     vpnStore && gpReader
-      ? createVpnSessionService({ store: vpnStore, reader: gpReader, ttlDays: config.vpn.gpTtlDays, keepDays: config.vpn.keepDays, log: app.log, now: deps.vpn?.now, scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true })
+      ? createVpnSessionService({
+          store: vpnStore,
+          reader: gpReader,
+          ttlDays: config.vpn.gpTtlDays,
+          keepDays: config.vpn.keepDays,
+          onDayFinalized: dailyMetricStore
+            ? async (day) => {
+                await rollupSvc.runDay(day, { sources: ['vpn'], force: true });
+                // V5-M3:重算後自動重新產生含該日的未發布草稿(週 / 月 / 季 / 年),已發布報告不動
+                if (reportStore && incidentStore) {
+                  await reportSvc.regenerateDraftsContainingDay(day);
+                }
+              }
+            : undefined,
+          // V5-M4:重啟後檢查已 final 但 VPN 每日統計尚未於定案後重算的日子,交由每小時排程補算
+          findUnfinalizedRollupDays: dailyMetricStore
+            ? async (fromDay, toDay, finalDays) => {
+                const statusRows = await dailyMetricStore.readStatus(fromDay, toDay);
+                const vpnOkAt = new Map<string, number>();
+                for (const r of statusRows) {
+                  if (r.source === 'vpn' && r.status === 'ok') {
+                    vpnOkAt.set(r.day, Date.parse(r.computedAt));
+                  }
+                }
+                return finalDays
+                  .filter((d) => {
+                    const okAt = vpnOkAt.get(d.day);
+                    return okAt === undefined || okAt < Date.parse(d.computedAt);
+                  })
+                  .map((d) => d.day);
+              }
+            : undefined,
+          log: app.log,
+          now: deps.vpn?.now,
+          scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true,
+        })
       : null;
   const vpnQuerySvc = createVpnQueryService({ store: vpnStore, reader: gpReader, now: deps.vpn?.now, log: app.log });
   await app.register(vpnRoutes, { svc: vpnQuerySvc });

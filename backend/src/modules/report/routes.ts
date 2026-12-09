@@ -37,7 +37,7 @@ const reportRoutes: FastifyPluginAsync<ReportRoutesOpts> = async (app, opts) => 
         operationId: 'netops.report.rollups-backfill',
         tags: ['report'],
         summary: '啟動每日統計回補工作',
-        description: '以背景工作一天一天回補 PA / AD 每日統計至 SQL Server(預設跳過已完成日期,超過各來源保留期不寫 0),回傳 202 與 jobId。',
+        description: '以背景工作一天一天回補 PA / AD / VPN 每日統計至 SQL Server(預設跳過已完成日期,超過各來源保留期不寫 0),回傳 202 與 jobId。',
         'x-permission': 'netops.report.write',
         'x-audit-level': 'meta',
         'x-gherkin':
@@ -74,7 +74,7 @@ const reportRoutes: FastifyPluginAsync<ReportRoutesOpts> = async (app, opts) => 
         operationId: 'netops.report.list',
         tags: ['report'],
         summary: '查詢已發布管理報告清單',
-        description: '依報告種類(weekly / monthly / quarterly)列出已發布的報告(供一般檢視者與主管使用)。',
+        description: '依報告種類(weekly / monthly / quarterly / yearly)列出已發布的報告(供一般檢視者與主管使用)。',
         'x-permission': 'netops.report.read',
         'x-gherkin':
           '場景: 檢視者查詢已發布管理報告清單\n  假設 使用者持有 netops.report.read\n  當 呼叫 GET /api/netops/reports\n  則 僅回傳 status 為 published 的報告',
@@ -90,7 +90,7 @@ const reportRoutes: FastifyPluginAsync<ReportRoutesOpts> = async (app, opts) => 
         operationId: 'netops.report.list-drafts',
         tags: ['report'],
         summary: '查詢全部管理報告清單(含草稿)',
-        description: '依報告種類(weekly / monthly / quarterly)列出草稿與已發布報告(僅限持有 netops.report.write 的網管)。',
+        description: '依報告種類(weekly / monthly / quarterly / yearly)列出草稿與已發布報告(僅限持有 netops.report.write 的網管)。',
         'x-permission': 'netops.report.write',
         'x-gherkin':
           '場景: 網管查詢含草稿的管理報告清單\n  假設 使用者持有 netops.report.write\n  當 呼叫 GET /api/netops/reports/drafts\n  則 回傳所有草稿與已發布的報告清單',

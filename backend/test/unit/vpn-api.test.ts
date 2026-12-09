@@ -954,4 +954,16 @@ describe('VP-3 總覽、個人明細、時間軸、失敗與 Excel 匯出', () =
     const at1415 = ovMid.concurrent.find((p) => p.t === '2026-12-09T14:15:00+08:00');
     assert.equal(at1415?.count, 1);
   });
+
+  it('驗收 §4-3: Excel 摘要工作表說明欄加寬並啟用 wrapText，避免第 4、5 列被截斷', async () => {
+    const res = await reqGet('/v1/vpn/export.xlsx?from=2026-12-07&to=2026-12-08');
+    assert.equal(res.statusCode, 200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(res.rawPayload as unknown as ArrayBuffer);
+    const summary = wb.getWorksheet('摘要')!;
+    const colB = summary.getColumn(2);
+    assert.ok((colB.width ?? 0) >= 56, `摘要內容欄寬應 >= 56，目前為 ${colB.width}`);
+    assert.equal(summary.getRow(4).getCell(2).alignment?.wrapText, true, '第 4 列統計規則應啟用 wrapText');
+    assert.equal(summary.getRow(5).getCell(2).alignment?.wrapText, true, '第 5 列在線連線提醒應啟用 wrapText');
+  });
 });

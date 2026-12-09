@@ -187,7 +187,7 @@ describe('NetOps SQL Server 2012(schema netops,giganexus_gw_poc_test)', { skip: 
     const store = createVpnSessionDbStore({ withDb: (fn) => fn(db, pool), ping: async () => true, close: async () => undefined });
     const t = Date.UTC(2026, 11, 8, 1, 0, 0);
     const s1: VpnSession = {
-      account: 'S000001', accountRaw: 'corp\S000001', machine: 'NB000-S000001', loginAt: t, logoutAt: t + 3_600_000, durationSec: 3600, endReason: 'logout',
+      account: 'S000001', accountRaw: 'corp\\S000001', machine: 'NB000-S000001', loginAt: t, logoutAt: t + 3_600_000, durationSec: 3600, endReason: 'logout',
       publicIp: '203.0.113.10', privateIp: '172.16.3.20', region: 'TW', clientVer: '6.2.1', os: 'Windows',
     };
     const s2: VpnSession = { ...s1, machine: 'iPhone', loginAt: t + 7_200_000, logoutAt: null, durationSec: null, endReason: 'open' };
@@ -202,7 +202,7 @@ describe('NetOps SQL Server 2012(schema netops,giganexus_gw_poc_test)', { skip: 
     const [failed] = await store.readDays('2026-12-08', '2026-12-08');
     assert.deepEqual([failed!.status, failed!.sessionCount, failed!.error], ['failed', 2, 'ClickHouse 查詢失敗']);
     const [back] = (await pool.request().query<{ account_raw: string; logout_at: Date | null }>(`SELECT account_raw, logout_at FROM netops.vpn_session WHERE machine = N'iPhone'`)).recordset;
-    assert.equal(back!.account_raw, 'corp\S000001');
+    assert.equal(back!.account_raw, 'corp\\S000001');
     assert.equal(back!.logout_at, null);
     assert.equal(await store.purgeBefore('2026-12-09'), 2);
     assert.deepEqual(await store.readDays('2026-12-01', '2026-12-31'), []);

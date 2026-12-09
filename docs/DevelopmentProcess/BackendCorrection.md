@@ -2,6 +2,15 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-09 VPN 測試區驗收後端資料與 Excel 匯出修正(MR !274 驗收報告 §4)
+- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/test-reports/2026-12-09-vpn-test-acceptance.md` §4-3、§4-4、§4-6)
+- 內容:
+  - **§4-6 G4 同時在線缺漏與收集前不補 0**:`analytics.ts` 的 `buildDayStatuses` 新增可選參數 `todayHasData`（預設 `true`）、`compute15MinConcurrency` 新增可選參數 `minValidMs`；`query-service.ts` 在 ClickHouse 尚無任何 GlobalProtect 紀錄時將今日標記為 `nodata` 不入 `validDays`，且若系統最早資料落在今日且過去無有效日結，則今日資料起點以前的 15 分鐘桶維持 `null` 不補 0，避免缺漏邊界畫出 0 短線。
+  - **§4-3 Excel 摘要說明欄截斷**:`core/excel.ts` 將工作表 ① 摘要欄寬調整為 `[34, 64, 22, 22]`，並於第 4、5 列（統計規則、在線連線提醒）與失敗/完整度提醒列啟用 `wrapText: true`。
+  - **§4-4 平均每次時長標註**:`core/excel.ts` 工作表 ① 摘要規則/指標與工作表 ② 每人統計欄名改為「平均每次時長(小時，不含目前在線)」，並加寬每人統計欄寬至 `32`（計算規則與 API 介面皆不變）。
+- 檔案:`backend/src/modules/vpn/{core/analytics.ts,core/excel.ts,query-service.ts}`、`backend/test/unit/vpn-api.test.ts`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（911 通過 / 0 失敗 / 0 略過）。
+
 ## 2026-12-09 管理報告 VPN 來源與年報審查修正(VP-5;!271 Claude 審查)
 - 工作項目:VP-5 Claude 審查修正(V5-M1–V5-M4、V5-L1–V5-L4)
 - 內容:

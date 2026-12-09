@@ -2,6 +2,17 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-09 VPN 使用紀錄後端 API 與 Excel 匯出(VP-3)
+- 工作項目:VP-3(`docs/VPN-REPORT-PLAN.md` §5、§5.5、§7)
+- 內容:
+  - 新增 `exceljs@4.4.0`(含 `uuid@11.1.1` npm overrides,比照 Gateway `bff/package.json`)。
+  - `infra/db/vpn-sessions.ts` 新增具名參數化查詢 `readSessions`、`querySessionsPage`(SQL Server 2012 `OFFSET ... FETCH NEXT`,排序白名單)。
+  - `infra/clickhouse/gp-reader.ts` 新增具名唯讀查詢 `rawEventsForSession`、`failureDailyStats`、`failureTopIps`、`failureSummary`、`failureEventsPage`(一律帶 `event_time` 範圍、`FINAL`、`query_params`,使用 `netops_reader`)。
+  - `modules/vpn/` 新增 `core/sanitize.ts`(去 `\p{Cf}`、Excel 公式注入防護含全形 `＝ ＋ － ＠`)、`core/analytics.ts`(G1–G11 統計、排除 `unknown`、同人去重同時在線、跨日切分、缺漏日 `null` 斷點)、`core/excel.ts`(4 張工作表、超過 62 天改為每月統計、全純文字無公式)、`query-service.ts`、`routes.ts`。
+  - 權限分兩層(`openapi.ts` 登記 `netops.vpn.read`、`netops.vpn-session.read`);因 `@giganexus/backend-sdk` `GatewayIdentity` 不含權限清單,登入失敗依 BFF `x-permission` 拆為 `/v1/vpn/failures`(統計與去識別化清單)與 `/v1/vpn/failure-details`(含帳號欄位)。
+- 檔案:`backend/package.json`、`backend/package-lock.json`、`backend/src/openapi.ts`、`backend/src/app.ts`、`backend/src/infra/db/vpn-sessions.ts`、`backend/src/infra/clickhouse/gp-reader.ts`、`backend/src/modules/vpn/{core/sanitize.ts,core/analytics.ts,core/excel.ts,query-service.ts,routes.ts}`、`backend/test/unit/vpn-api.test.ts`
+- 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`(890 通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-08 SmartIT 端點資訊後端(P1–P11、F1)與 CI 加速
 - 工作項目:P1 ~ P11、F1、SI-6;MR !248–!251、!254、!255、!256;!258 待審
 - 內容:

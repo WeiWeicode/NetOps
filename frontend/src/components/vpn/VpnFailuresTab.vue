@@ -7,7 +7,13 @@
  */
 import { computed } from 'vue';
 import type { MarkEvidenceDraft } from '@/api/incident';
-import { formatVpnTime, type VpnFailuresData, type VpnFailureTopIp } from '@/api/vpn';
+import {
+  FAILURE_REASON_LABELS,
+  formatVpnTime,
+  type VpnFailureReason,
+  type VpnFailuresData,
+  type VpnFailureTopIp,
+} from '@/api/vpn';
 import MarkButton from '@/components/incident/MarkButton.vue';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
 import { buildG9SuccessFailOption } from '@/components/vpn/vpnCharts';
@@ -90,7 +96,7 @@ function buildDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
 </script>
 
 <template>
-  <div class="vpn-failures">
+  <div class="vpn-failures no-print" data-testid="vpn-failures-tab">
     <section v-if="data" class="vpn-fail-kpis">
       <GCard class="vpn-kpi">
         <div class="vpn-kpi-l">登入失敗總數</div>
@@ -189,7 +195,8 @@ function buildDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
           <span>{{ row.eventId || row.stage }}</span>
         </template>
         <template #cell-error="{ row }">
-          <span>{{ row.error || row.description || '—' }}</span>
+          <span v-if="canPersonal">{{ row.error || row.description || (row.reason ? FAILURE_REASON_LABELS[row.reason as VpnFailureReason] : '—') }}</span>
+          <span v-else>{{ row.reason ? (FAILURE_REASON_LABELS[row.reason as VpnFailureReason] ?? row.reason) : '其他失敗' }}</span>
         </template>
       </GTable>
     </GCard>

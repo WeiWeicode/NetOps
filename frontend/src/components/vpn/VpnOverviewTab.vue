@@ -34,6 +34,7 @@ const props = defineProps<{
   overview: VpnOverviewData | null;
   people: VpnPeopleData | null;
   failures: VpnFailuresData | null;
+  failuresError?: string | null;
   canPersonal: boolean;
   loading: boolean;
   tokens: ChartThemeTokens;
@@ -52,7 +53,8 @@ const stepLabel = computed(() => {
   return '每日峰值';
 });
 
-function deltaText(cur: number, prev: number | null | undefined, suffix = '', decimals = 0): string {
+function deltaText(cur: number | null, prev: number | null | undefined, suffix = '', decimals = 0): string {
+  if (cur === null) return '失敗統計暫時無法取得';
   if (prev === null || prev === undefined) return '無前期資料';
   const diff = cur - prev;
   if (Math.abs(diff) < (decimals > 0 ? 0.005 : 0.5)) return '與前期持平';
@@ -153,7 +155,9 @@ function buildBruteDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
         </GCard>
         <GCard class="vpn-kpi-card">
           <div class="vpn-kpi-label">登入失敗次數</div>
-          <div class="vpn-kpi-val c-danger">{{ overview.metrics.failures.toLocaleString() }}</div>
+          <div class="vpn-kpi-val c-danger" data-testid="vpn-kpi-failures">
+            {{ overview.metrics.failures === null ? '暫時無法取得' : overview.metrics.failures.toLocaleString() }}
+          </div>
           <div class="vpn-kpi-sub">{{ deltaText(overview.metrics.failures, overview.prev?.failures, ' 次') }}</div>
         </GCard>
       </section>
@@ -270,8 +274,16 @@ function buildBruteDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
         </GCard>
       </section>
 
-      <!-- G10 撞密碼來源 Top 10(無帳號明細,可顯示於總覽與 PDF) -->
-      <GCard v-if="failures && failures.topIps.length > 0" class="vpn-chart-card">
+      <!-- G10 撞密碼來源 Top 10(無帳號明細,可顯示於總覽與 PDF;載入失敗明確提示 V4-L1) -->
+      <GCard v-if="failuresError" class="vpn-chart-card">
+        <template #header>
+          <div class="vpn-card-head">
+            <h3>撞密碼來源 Top 10（G10）</h3>
+          </div>
+        </template>
+        <GAlert tone="warning" title="失敗統計載入失敗" :description="failuresError" data-testid="vpn-g10-error" />
+      </GCard>
+      <GCard v-else-if="failures && failures.topIps.length > 0" class="vpn-chart-card">
         <template #header>
           <div class="vpn-card-head">
             <h3>撞密碼來源 Top 10（G10）</h3>
@@ -293,7 +305,7 @@ function buildBruteDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
             <span v-else class="vpn-muted">否</span>
           </template>
           <template #cell-actions="{ row }">
-            <div class="no-print">
+            <div class="no-print" data-testid="vpn-g10-mark-wrap">
               <MarkButton :draft="buildBruteDraft(row)" label="開事件單" />
             </div>
           </template>

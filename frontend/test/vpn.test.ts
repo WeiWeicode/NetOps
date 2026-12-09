@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import {
   computePresetRange,
   formatVpnDuration,
+  validateVpnExportRange,
+  validateVpnQueryRange,
   validateVpnRange,
   vpnIncompleteNotice,
   type VpnOverviewData,
@@ -47,12 +49,13 @@ describe('VP-4 期間預設與驗證', () => {
     expect(computePresetRange('lastYear', NOW)).toEqual({ from: '2025-01-01', to: '2025-12-31' });
   });
 
-  it('validateVpnRange 擋掉反向日期、無效日期與超過 1 年(366 天)', () => {
-    expect(validateVpnRange('2026-12-01', '2026-12-09')).toBeNull();
-    expect(validateVpnRange('2025-01-01', '2025-12-31')).toBeNull();
+  it('validateVpnQueryRange 上限 92 天提示改看年報或匯出 Excel;validateVpnExportRange 上限 366 天(V3-M4)', () => {
+    expect(validateVpnQueryRange('2026-09-01', '2026-12-01')).toBeNull(); // 92 天
+    expect(validateVpnQueryRange('2026-09-01', '2026-12-02')).toContain('年度請看管理報告年報或匯出 Excel'); // 93 天
+    expect(validateVpnExportRange('2025-01-01', '2025-12-31')).toBeNull(); // 365 天
+    expect(validateVpnExportRange('2025-01-01', '2026-01-02')).toContain('1 年'); // 367 天
     expect(validateVpnRange('2026-12-09', '2026-12-01')).toContain('不可晚於');
     expect(validateVpnRange('2026-02-30', '2026-03-01')).toContain('日期格式');
-    expect(validateVpnRange('2025-01-01', '2026-01-02')).toContain('1 年');
   });
 
   it('formatVpnDuration 與 vpnIncompleteNotice 格式正確', () => {

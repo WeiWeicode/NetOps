@@ -2,6 +2,18 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-09 VPN 使用紀錄頁面審查修正(VP-4;!270 Claude 審查)
+- 工作項目:VP-4 Claude 審查修正(V4-M1–V4-M2、V4-L1–V4-L3,並配合 V3-M1 / V3-M2 / V3-M4)
+- 內容:
+  - **V4-M1**:`api/vpn.ts` 與 `useVpn.ts` 移除 Excel 匯出篩選參數(只傳 `from` / `to`),`Vpn.vue` 工具列與 `VpnSessionsTab.vue` 於匯出按鈕旁明確顯示匯出期間。
+  - **V4-M2**:`vpn.mount.test.ts` 補齊 G6 卡片、G2 在線名單按鈕、G10 開事件單容器之 `no-print` 測試,以及無 `personal` 權限切換至登入失敗分頁時僅呼叫 `failures`(不呼叫 `failureDetails`)之分流測試。
+  - **V4-L1**:`useVpn.ts` 不再 `.catch(() => null)` 靜默吞錯,改設 `overviewFailuresError`,`VpnOverviewTab.vue` 於失敗時顯示「失敗統計載入失敗」警示;並配合 V3-M2 於 `metrics.failures === null` 顯示「暫時無法取得」。
+  - **V4-L2**:`useVpn.ts` 各 `load*` 加入遞增請求序號 `loadSeq`,丟棄過期回應避免舊結果覆蓋。
+  - **V4-L3**:`VpnSessionsTab.vue`、`VpnTimelineTab.vue`、`VpnFailuresTab.vue` 根節點加 `no-print`,列印僅保留總覽統計。
+  - **配合 V3-M1 / V3-M4**:`VpnFailuresTab.vue` 匿名模式顯示 `FAILURE_REASON_LABELS[reason]` 中文分類;`api/vpn.ts` 區分一般查詢 92 天(`validateVpnQueryRange`)與 Excel 匯出 366 天(`validateVpnExportRange`),選「今年 / 去年」或超過 92 天時先擋並提示「年度請看管理報告年報或匯出 Excel」,同時仍允許匯出 Excel。
+- 檔案:`frontend/src/api/vpn.ts`、`frontend/src/composables/useVpn.ts`、`frontend/src/pages/firewall/Vpn.vue`、`frontend/src/components/vpn/{VpnOverviewTab,VpnSessionsTab,VpnTimelineTab,VpnFailuresTab}.vue`、`frontend/test/{vpn.test.ts,vpn.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`（62 檔 / 492 通過 / 0 失敗 / 0 略過）、`npm run build` 通過。
+
 ## 2026-12-09 VPN 使用紀錄頁面、PDF 列印與權限節點(VP-4)
 - 工作項目:VP-4(`docs/VPN-REPORT-PLAN.md` §5、§5.5、§7)
 - 內容:

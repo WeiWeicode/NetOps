@@ -68,6 +68,9 @@ export const PERMISSIONS = [
   { code: 'netops.endpoint-mark.write', name: 'NetOps SmartIT 端點資訊:標記電腦' },
   // P7 ~ P9:SmartIT 端點稽核(K1 獨立權限,只給 admin)
   { code: 'netops.endpoint-audit.read', name: 'NetOps SmartIT 端點稽核:查詢與匯出' },
+  // VP-3:VPN 使用紀錄(統計與個人明細分兩層,docs/VPN-REPORT-PLAN.md §7)
+  { code: 'netops.vpn.read', name: 'NetOps VPN 使用紀錄:統計查詢' },
+  { code: 'netops.vpn-session.read', name: 'NetOps VPN 使用紀錄:個人明細與匯出' },
 ];
 
 /** project:開發專案(package.json gateway.project,由 SDK loadGatewayEnv 讀取) */

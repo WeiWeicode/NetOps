@@ -98,9 +98,11 @@ import { createReportDbStore, type ReportStore } from './infra/db/reports.js';
 import incidentRoutes from './modules/incident/routes.js';
 import { createIncidentService } from './modules/incident/service.js';
 import { createDailyRollupService } from './modules/report/rollup.js';
-import { createGpReader, type GpReader } from './infra/clickhouse/gp-reader.js';
-import { createVpnSessionDbStore, type VpnSessionStore } from './infra/db/vpn-sessions.js';
+import { createGpReader, type GpQueryReader } from './infra/clickhouse/gp-reader.js';
+import { createVpnSessionDbStore, type VpnSessionQueryStore } from './infra/db/vpn-sessions.js';
 import { createVpnSessionService } from './modules/vpn/service.js';
+import { createVpnQueryService } from './modules/vpn/query-service.js';
+import vpnRoutes from './modules/vpn/routes.js';
 import reportRoutes from './modules/report/routes.js';
 import { createReportService } from './modules/report/service.js';
 import { createLlm } from './infra/llm/index.js';
@@ -152,8 +154,8 @@ export async function buildApp(
     reportStore?: ReportStore | null;
     reportSources?: ReportSource[];
     reportSchedule?: boolean;
-    /** VPN 連線紀錄日結(VP-2;測試注入) */
-    vpn?: { store?: VpnSessionStore | null; reader?: GpReader | null; schedule?: boolean };
+    /** VPN 連線紀錄日結與查詢(VP-2 / VP-3;測試注入) */
+    vpn?: { store?: VpnSessionQueryStore | null; reader?: GpQueryReader | null; schedule?: boolean; now?: () => number };
     /** 戰情室的「現在」(測試用) */
     warroomNow?: () => number;
     /** 測試區手動開關可否使用(預設依 GW_ENV:正式區 false) */
@@ -675,8 +677,10 @@ export async function buildApp(
   const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
   const vpnSvc =
     vpnStore && gpReader
-      ? createVpnSessionService({ store: vpnStore, reader: gpReader, ttlDays: config.vpn.gpTtlDays, keepDays: config.vpn.keepDays, log: app.log, scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true })
+      ? createVpnSessionService({ store: vpnStore, reader: gpReader, ttlDays: config.vpn.gpTtlDays, keepDays: config.vpn.keepDays, log: app.log, now: deps.vpn?.now, scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true })
       : null;
+  const vpnQuerySvc = createVpnQueryService({ store: vpnStore, reader: gpReader, now: deps.vpn?.now, log: app.log });
+  await app.register(vpnRoutes, { svc: vpnQuerySvc });
   app.addHook('onReady', async () => {
     rollupSvc.start();
     reportSvc.start();

@@ -89,6 +89,11 @@ services:
       NETOPS_AD_SOURCE: ${NETOPS_AD_SOURCE:-}
       #   ad_events 保留天數(AD 對帳 / 補漏只做保留期內的日子;空白 = 正式區 90、測試區 14,要和 apply-schema.sh 一致)
       NETOPS_TTL_AD_DAYS: ${NETOPS_TTL_AD_DAYS:-}
+      # VPN 連線紀錄日結(VP-2):每小時檢查、03:00 起算前一天,寫 SQL Server netops.vpn_session(要有 NetOps DB 與 ClickHouse)
+      #   NETOPS_TTL_GP_DAYS:pa_globalprotect 保留天數(只重算保留期內的日子;空白 = 正式區 365、測試區 3,要和 apply-schema.sh、netops-ingest 一致)
+      #   NETOPS_VPN_SESSION_KEEP_DAYS:連線紀錄保留天數(空白 = 1096 ≈ 3 年,下限 1096,需求方 2026-12-09 Q2)
+      NETOPS_TTL_GP_DAYS: ${NETOPS_TTL_GP_DAYS:-}
+      NETOPS_VPN_SESSION_KEEP_DAYS: ${NETOPS_VPN_SESSION_KEEP_DAYS:-}
       # PA log 查詢切換(C3,ARCHITECTURE D29、D42):唯讀帳號 netops_reader(readonly=2,上限由 users.d constraints 固定)
       #   ClickHouse 停止時只有用到它的查詢受影響:來源 auto 改查 FTP、指定 clickhouse 回 503(/readyz 不受影響)
       CLICKHOUSE_URL: http://netops-clickhouse:8123

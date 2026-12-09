@@ -46,7 +46,12 @@ const fmtHours = (h: number | null) => (h === null ? '' : h.toFixed(2));
 const fmtInt = (n: number | null) => (n === null ? '' : String(Math.round(n)));
 
 /** 新增並立即 commit 一列純文字儲存格(不讓 ExcelJS 推斷公式或超連結) */
-function commitTextRow(sheet: ExcelJS.Worksheet, values: readonly string[], header = false): void {
+function commitTextRow(
+  sheet: ExcelJS.Worksheet,
+  values: readonly string[],
+  opts: boolean | { header?: boolean; wrapText?: boolean } = false,
+): void {
+  const { header = false, wrapText = false } = typeof opts === 'boolean' ? { header: opts } : opts;
   const row = sheet.addRow(values.map((v) => String(v)));
   row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
     cell.value = String(values[colNumber - 1] ?? '');
@@ -54,6 +59,9 @@ function commitTextRow(sheet: ExcelJS.Worksheet, values: readonly string[], head
     if (header) {
       cell.font = { bold: true };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF3F8' } };
+    }
+    if (wrapText) {
+      cell.alignment = { wrapText: true, vertical: 'top' };
     }
   });
   row.commit();
@@ -85,18 +93,18 @@ export async function buildVpnExcelWorkbook(input: VpnExcelInput): Promise<Buffe
   wb.creator = 'NetOps';
   wb.created = new Date(input.generatedAtMs);
 
-  // ① 摘要
+  // ① 摘要(說明欄設寬並啟用自動換行，避免第 4、5 列規則與提醒文字被截斷)
   const s1 = wb.addWorksheet('摘要');
-  s1.columns = [{ width: 26 }, { width: 26 }, { width: 22 }, { width: 22 }];
+  s1.columns = [{ width: 34 }, { width: 64 }, { width: 22 }, { width: 22 }];
   commitTextRow(s1, ['項目', '內容', '', ''], true);
   commitTextRow(s1, ['統計期間', `${input.from} ~ ${input.to}`, '', '']);
   commitTextRow(s1, ['產生時間(台灣時間)', formatTaipeiDateTime(input.generatedAtMs), '', '']);
-  commitTextRow(s1, ['統計規則', '排除 24 小時未登出(unknown);人數依帳號去重;時數單位為小時(小數 2 位)', '', '']);
+  commitTextRow(s1, ['統計規則', '排除 24 小時未登出(unknown);人數依帳號去重;時數單位為小時(小數 2 位);平均每次時長僅計已完成連線(不含目前在線)', '', ''], { wrapText: true });
   if (input.meta.openNotCountedNote) {
-    commitTextRow(s1, ['在線連線提醒', input.meta.openNotCountedNote, '', '']);
+    commitTextRow(s1, ['在線連線提醒', input.meta.openNotCountedNote, '', ''], { wrapText: true });
   }
   if (input.meta.failuresUnavailable) {
-    commitTextRow(s1, ['失敗統計提醒', '失敗統計暫時無法取得（ClickHouse 查詢失敗），登入失敗次數留空不補 0', '', '']);
+    commitTextRow(s1, ['失敗統計提醒', '失敗統計暫時無法取得（ClickHouse 查詢失敗），登入失敗次數留空不補 0', '', ''], { wrapText: true });
   }
   if (input.meta.incomplete) {
     const notes: string[] = [];
@@ -105,7 +113,7 @@ export async function buildVpnExcelWorkbook(input: VpnExcelInput): Promise<Buffe
     if (input.meta.failedDays.length) notes.push(`日結失敗 ${input.meta.failedDays.length} 天`);
     if (input.meta.nodataDays.length) notes.push(`無原始資料 ${input.meta.nodataDays.length} 天`);
     if (input.meta.failuresUnavailable) notes.push('失敗統計暫時無法取得');
-    commitTextRow(s1, ['資料完整度提醒', notes.join('、'), '', '']);
+    commitTextRow(s1, ['資料完整度提醒', notes.join('、'), '', ''], { wrapText: true });
   } else {
     commitTextRow(s1, ['資料完整度', '完整', '', '']);
   }
@@ -117,7 +125,7 @@ export async function buildVpnExcelWorkbook(input: VpnExcelInput): Promise<Buffe
   commitTextRow(s1, ['使用人數(去重)', fmtInt(m.users), p ? fmtInt(p.users) : '—', deltaText(m.users, p?.users ?? null, ' 人')]);
   commitTextRow(s1, ['連線次數', fmtInt(m.sessions), p ? fmtInt(p.sessions) : '—', deltaText(m.sessions, p?.sessions ?? null, ' 次')]);
   commitTextRow(s1, ['總使用時數(小時)', fmtHours(m.totalHours), p ? fmtHours(p.totalHours) : '—', deltaText(m.totalHours, p?.totalHours ?? null, ' 小時', 2)]);
-  commitTextRow(s1, ['平均每次時長(小時)', fmtHours(avgCurHours), avgPrevHours !== null ? fmtHours(avgPrevHours) : '—', deltaText(avgCurHours, avgPrevHours, ' 小時', 2)]);
+  commitTextRow(s1, ['平均每次時長(小時，不含目前在線)', fmtHours(avgCurHours), avgPrevHours !== null ? fmtHours(avgPrevHours) : '—', deltaText(avgCurHours, avgPrevHours, ' 小時', 2)]);
   commitTextRow(s1, ['尖峰同時在線人數', fmtInt(m.peakConcurrent), p ? fmtInt(p.peakConcurrent) : '—', deltaText(m.peakConcurrent, p?.peakConcurrent ?? null, ' 人')]);
   commitTextRow(s1, [
     '登入失敗次數',
@@ -131,11 +139,11 @@ export async function buildVpnExcelWorkbook(input: VpnExcelInput): Promise<Buffe
   const s2 = wb.addWorksheet('每人統計');
   s2.columns = [
     { width: 18 }, { width: 14 }, { width: 16 }, { width: 12 },
-    { width: 14 }, { width: 16 }, { width: 22 }, { width: 22 }, { width: 18 },
+    { width: 14 }, { width: 32 }, { width: 22 }, { width: 22 }, { width: 18 },
   ];
   commitTextRow(
     s2,
-    ['工號', '姓名', '部門', '連線次數', '總時數(小時)', '平均每次時長(小時)', '最早登入', '最晚登出', '非台灣地區登入次數'],
+    ['工號', '姓名', '部門', '連線次數', '總時數(小時)', '平均每次時長(小時，不含目前在線)', '最早登入', '最晚登出', '非台灣地區登入次數'],
     true,
   );
   for (const u of input.perUser) {

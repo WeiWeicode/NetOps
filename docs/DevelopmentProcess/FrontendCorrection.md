@@ -2,6 +2,22 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-09 VPN G5 熱力圖未取樣格子顯示棋盤格(驗收複查)
+- 工作項目:VPN 使用紀錄測試區驗收複查(!275 上測試區後)
+- 內容:!275 只處理「整期沒資料」的空狀態;有部分資料時,`buildG5HeatmapOption` 兩軸的 `splitArea`(ECharts 預設淺灰 / 白交錯底色)讓未取樣格子在深色主題下成為刺眼的棋盤格。改為關閉 `splitArea`、以主題色 `tokens.line` 的 `splitLine` 畫格線。
+- 檔案:`frontend/src/components/vpn/vpnCharts.ts`、`frontend/test/vpn.test.ts`
+- 驗證:`npx vitest run test/vpn`(23 通過)、`npm run typecheck` 通過
+
+## 2026-12-09 VPN 測試區驗收畫面與列印修正(MR !274 驗收報告 §4)
+- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/test-reports/2026-12-09-vpn-test-acceptance.md` §4-1~§4-4、§4-6)
+- 內容:
+  - **§4-1 資料不完整提醒與 G10 錯誤無說明文字**:`Vpn.vue`（`vpn-incomplete-alert`）與 `VpnOverviewTab.vue`（`vpn-g10-error`）原誤傳 `GAlert` 不存在的 `:description` prop，改用預設 slot `<GAlert ...>{{ ... }}</GAlert>`（不改共用元件 `GAlert.vue`；全專案掃描其他模組無此問題）。
+  - **§4-2 PDF 列印縮為 A4 橫式 1~2 頁**:`Vpn.vue` 與 `VpnOverviewTab.vue` 於 `@media print` 改為 block 流（含 `.tabbed:has(.vpn-page)` 隱藏外框重複頁首與取消 flex column），緊縮卡片內距與圖表高度（`185px` / 甜甜圈 `160px`，沿用 `ui/print.ts` 列印前 `resize`），G10 表格改逐列避免切斷；Chrome 列印預覽實測 7 天含 G10 Top 10 資料為 **2 頁**。
+  - **§4-3 / §4-6 圖表瑕疵**:`vpnCharts.ts` 調整 G5 熱力圖 `grid.bottom` 與 `visualMap` 位置避免蓋到 X 軸時刻，無資料或未取樣時改顯示 ECharts `graphic` 空狀態「所選期間沒有資料」不畫灰色棋盤；G4 同時在線依 `dailyTrend` 缺漏日強制遮罩為 `null` 且 `connectNulls: false`、無資料時顯示空狀態；G9 圖例加大 `itemGap`、允許換行並調整 `grid.top` 避免「失敗(Portal)」被相鄰圖示覆蓋截斷（同步微調 G3 圖例間距）。
+  - **§4-4 平均每次時長標註**:總覽 KPI 卡片改為「平均每次時長（不含目前在線）」，G6 Top 10 tooltip 補註「不含目前在線」（計算規則不變）。
+- 檔案:`frontend/src/pages/firewall/Vpn.vue`、`frontend/src/components/vpn/{VpnOverviewTab.vue,vpnCharts.ts}`、`frontend/test/{vpn.test.ts,vpn.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm test`（62 檔 / 500 通過 / 0 失敗 / 0 略過）、`npm run build` 通過；Chrome `--print-to-pdf` 驗證 A4 橫式 2 頁與圖表視覺正常。
+
 ## 2026-12-09 管理報告 R9 / R10 與年報審查修正(VP-5;!271 Claude 審查)
 - 工作項目:VP-5 Claude 審查修正(配合 V5-M1、V5-L1–V5-L3)
 - 內容:

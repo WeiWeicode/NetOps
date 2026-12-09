@@ -98,6 +98,9 @@ import { createReportDbStore, type ReportStore } from './infra/db/reports.js';
 import incidentRoutes from './modules/incident/routes.js';
 import { createIncidentService } from './modules/incident/service.js';
 import { createDailyRollupService } from './modules/report/rollup.js';
+import { createGpReader, type GpReader } from './infra/clickhouse/gp-reader.js';
+import { createVpnSessionDbStore, type VpnSessionStore } from './infra/db/vpn-sessions.js';
+import { createVpnSessionService } from './modules/vpn/service.js';
 import reportRoutes from './modules/report/routes.js';
 import { createReportService } from './modules/report/service.js';
 import { createLlm } from './infra/llm/index.js';
@@ -149,6 +152,8 @@ export async function buildApp(
     reportStore?: ReportStore | null;
     reportSources?: ReportSource[];
     reportSchedule?: boolean;
+    /** VPN 連線紀錄日結(VP-2;測試注入) */
+    vpn?: { store?: VpnSessionStore | null; reader?: GpReader | null; schedule?: boolean };
     /** 戰情室的「現在」(測試用) */
     warroomNow?: () => number;
     /** 測試區手動開關可否使用(預設依 GW_ENV:正式區 false) */
@@ -665,13 +670,22 @@ export async function buildApp(
     scheduleEnabled: deps.reportSchedule ?? Boolean(reportStore && dailyMetricStore && incidentStore),
   });
   await app.register(reportRoutes, { rollup: rollupSvc, report: reportSvc });
+  // VP-2:VPN 連線紀錄日結(ClickHouse pa_globalprotect → SQL Server netops.vpn_session;每小時檢查、03:00 起算前一天,在 RP 03:30 之前)
+  const vpnStore = deps.vpn?.store !== undefined ? deps.vpn.store : dbClient ? createVpnSessionDbStore(dbClient) : null;
+  const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
+  const vpnSvc =
+    vpnStore && gpReader
+      ? createVpnSessionService({ store: vpnStore, reader: gpReader, ttlDays: config.vpn.gpTtlDays, keepDays: config.vpn.keepDays, log: app.log, scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true })
+      : null;
   app.addHook('onReady', async () => {
     rollupSvc.start();
     reportSvc.start();
+    vpnSvc?.start();
   });
   app.addHook('onClose', async () => {
     rollupSvc.stop();
     reportSvc.stop();
+    vpnSvc?.stop();
   });
   return app;
 }

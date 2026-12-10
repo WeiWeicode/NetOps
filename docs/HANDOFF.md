@@ -4,6 +4,20 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-10 AD 物件 / VPN 群組(AO)與 Windows 更新(KB)企劃、WSUS 排查
+
+- **已完成**:
+  - 企劃 `docs/AD-OBJECT-VPN-PLAN.md`(AO)、`docs/WINUPDATE-KB-PLAN.md`(KB)定案(!279 已合併;需求方 2026-12-10 §11 全部照建議)。**派送不用 RustIt**:ad-agent 經 WSUS 依環核准安裝(A)、GPO 排程工作 + 共用資料夾移除(B)。VPN 群組可連的目標以 PA 規則快照為準(AD 說明欄多處不準),實際使用看 TRAFFIC `src_user` / `rule`。
+  - 唯讀實測(RDP + PowerShell,未變更設定):GSMC-DC1(網域、物件數、VPN 群組、WSUS GPO 與 OU 涵蓋)、PA(需求方截圖與規則匯出)、GSMC-Wsus(同步、核准、電腦、事件、磁碟)。結果寫在兩份企劃 §2;KB Q1/Q2/Q4 與 KB-0 步驟在 !283。
+  - **WSUS 報告**(給主管與系統工程師):`docs/reports/2026-12-10-wsus-status.html`。重點:內容磁碟 E: 已滿(861 個已核准更新缺檔)、全自動核准不分產品、約 149 台活躍電腦所在 OU 沒套 WSUS GPO、近 7 天只有 18 台回報。
+  - 給 Gemini 的修正提示詞 `docs/GEMINI-PROMPT-VP6-SI-FIX.md`(本機,未追蹤);Gemini 已開 !280(SmartIT 後續)、!281(compose 傳 `NETOPS_ENDPOINT_*`,敏感)、!282(VP-6 審查保留項)、!284(AI kind `vpn`),待 Claude 審查。
+- **下一步**:
+  1. Claude 審查 !280、!281、!282、!284(!281 敏感變更,審查紀錄寫在 MR);合併後再請 Gemini 做第 5 批 docs。
+  2. KB-0 WSUS 納管(需求方 / 網管):清理磁碟、限縮自動核准、擴大 GPO 涵蓋;完成後 KB-1(KB 目錄,唯讀)可先開工。
+  3. AO 開工順序:AO-1(ad-agent 目錄同步)→ AO-2(receiver、SQL migration)→ AO-3 / AO-4。
+  4. 需求方下週會議提出 AO §12 M1–M3(GlobalProtect Allow List 收緊、AD 說明欄、未使用規則)。
+  5. VPN 未驗項目與 SmartIT 人工驗證照「2026-12-09」「2026-12-08」段。
+
 ## 2026-12-09 VPN 使用紀錄(VP-0~VP-5)收尾
 
 - **已完成**:

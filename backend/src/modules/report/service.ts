@@ -14,14 +14,19 @@ import { isPeriodEnded, latestCompletedPeriodKey, parsePeriod, REPORT_TYPES, typ
 const TAIPEI_OFFSET_MS = 8 * 3_600_000;
 const MAX_SUMMARY_LEN = 2000;
 
+export interface RegenerateDraftsResult {
+  updated: string[];
+  failed: { report: string; error: string }[];
+}
+
 export interface ReportService {
   listPublished(type?: string): Promise<{ items: ReportSummaryItem[] }>;
   listDrafts(type?: string): Promise<{ items: ReportSummaryItem[] }>;
   getPublished(type: string, periodKey: string): Promise<ReportRecord>;
   getDraft(type: string, periodKey: string): Promise<ReportRecord>;
   regenerate(type: string, periodKey: string): Promise<ReportRecord>;
-  /** V5-M3:重新產生包含指定日期的「未發布草稿」(週 / 月 / 季 / 年),已發布報告一律不動 */
-  regenerateDraftsContainingDay(day: string): Promise<string[]>;
+  /** V5-M3 / VP-6:重新產生包含指定日期的「未發布草稿」(週 / 月 / 季 / 年),單份失敗記 log 並繼續,回傳成功與失敗清單;已發布報告一律不動 */
+  regenerateDraftsContainingDay(day: string): Promise<RegenerateDraftsResult>;
   updateSummary(type: string, periodKey: string, body: { version?: string; summary?: string | null }): Promise<ReportRecord>;
   publish(type: string, periodKey: string, actor: { emp: string; name: string }): Promise<ReportRecord>;
   unpublish(type: string, periodKey: string): Promise<ReportRecord>;
@@ -209,11 +214,12 @@ export function createReportService(deps: {
 
     regenerate,
 
-    async regenerateDraftsContainingDay(day: string): Promise<string[]> {
-      if (!deps.reportStore || !deps.dailyStore || !deps.incidentStore) return [];
+    async regenerateDraftsContainingDay(day: string): Promise<RegenerateDraftsResult> {
+      if (!deps.reportStore || !deps.dailyStore || !deps.incidentStore) return { updated: [], failed: [] };
       const all = await deps.reportStore.list({ includeDrafts: true });
       const drafts = all.filter((item) => item.status === 'draft');
       const updated: string[] = [];
+      const failed: { report: string; error: string }[] = [];
       for (const item of drafts) {
         let bounds;
         try {
@@ -222,11 +228,18 @@ export function createReportService(deps: {
           continue;
         }
         if (bounds.fromDay <= day && day <= bounds.toDay) {
-          await regenerate(item.type, item.periodKey);
-          updated.push(`${item.type}/${item.periodKey}`);
+          const report = `${item.type}/${item.periodKey}`;
+          try {
+            await regenerate(item.type, item.periodKey);
+            updated.push(report);
+          } catch (err) {
+            const error = err instanceof Error ? err.message : String(err);
+            failed.push({ report, error });
+            deps.log?.warn({ day, report, error }, '定案後重算管理報告草稿失敗,繼續處理其餘草稿');
+          }
         }
       }
-      return updated;
+      return { updated, failed };
     },
 
     async updateSummary(typeRaw, periodKey, body) {

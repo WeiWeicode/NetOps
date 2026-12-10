@@ -2,8 +2,47 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-10 VP-6 `POST /v1/ai/explanations` 新增 `kind: "vpn"`（僅送統計、不含個資與原始 log）
+- 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
+- 內容:
+  - 新增純函式模組 `backend/src/modules/ai/core/vpn-explain.ts`（`vpnContext`、`VPN_EXPLAIN_PROMPT`、`VPN_EXPLAIN_TASK`），只整理期間、整體失敗統計、前 15 名來源 IP（失敗次數、嘗試帳號數、是否曾成功、地區）與每日成功 vs 失敗趨勢，清理控制字元 / 零寬字元 / Markdown 分隔符並限制 8,000 字上限。
+  - `modules/vpn/query-service.ts` 新增 `failuresForAi`，僅查 ClickHouse 統計（`failureSummary`、`failureDailyStats`、`failureTopIps`、`earliest`），完全不呼叫 `failureEventsPage`，從架構上杜絕帳號原文與原始 log 進入 AI 路徑。
+  - `modules/ai/service.ts` 與 `routes.ts` 接入 `kind: 'vpn'`（`params: { from, to, region? }`）、不附 `deps.ipNames` 與知識庫筆記，補齊 OpenAPI `x-gherkin` 與 `docs/API.md` §10.3；`app.ts` 將 `vpnStore` / `gpReader` / `vpnQuerySvc` 初始化提前以注入 `explain.vpn`。
+- 檔案:`backend/src/modules/ai/{core/vpn-explain.ts,service.ts,routes.ts}`、`backend/src/modules/vpn/query-service.ts`、`backend/src/app.ts`、`backend/test/{helpers.ts,unit/vpn-ai.test.ts}`、`docs/API.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`（920 通過 / 0 失敗 / 0 略過）；新增 9 項單元與 API 測試驗證 SSE 串流與無個資/無原始 log 檢查。
+
+## 2026-12-10 VPN VP-6 審查保留項目修正(串流 Excel、92 天量測、`catchUp` 重試上限、草稿逐份 try/catch、!275 L1/L2)
+- 工作項目:VPN VP-6 審查保留項目(`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第 3 批)
+- 內容:
+  - **#1 Excel 串流直出回應**:`modules/vpn/core/excel.ts` 抽出 `writeVpnExcelToStream(input, stream)` 使用 `ExcelJS.stream.xlsx.WorkbookWriter` 寫入 `Writable`;`modules/vpn/query-service.ts` 新增 `exportExcelStream`(前置驗證與 100,000 筆上限判定不變,通過後回傳 `PassThrough` 串流);`modules/vpn/routes.ts` 的 `GET /v1/vpn/export.xlsx` 改以 `reply.send(stream)` 串流輸出,不再把整份 `.xlsx` Buffer 放進記憶體。
+  - **#2 92 天查詢端到端計時**:新增 `backend/scripts/bench-vpn-92d.ts` 量測一般與高載(近 10 萬筆)92 天查詢各 API 與串流匯出耗時,全數低於路由逾時(結果記於測試報告)。
+  - **#3 `catchUp` 重試上限與指數退避**:`modules/vpn/service.ts` 新增 `MAX_DAY_RETRIES = 5` 與 `failedBackoffMs`(3h → 6h → 12h → 24h),同一天連續失敗達上限後當日停止自動重試並記 warn,手動 `runDay` 或隔天自動重置再試。
+  - **#4 `regenerateDraftsContainingDay` 逐份 try/catch**:`modules/report/service.ts` 改為逐份 try/catch 記 log 並繼續處理其餘草稿,回傳 `{ updated, failed }`;`backend/src/app.ts` 呼叫端依回傳記錄 info / warn。
+  - **#5 !275 L1**:`modules/vpn/core/analytics.ts` 與 `query-service.ts` 將 `todayHasData` 更名為語意明確的 `todayDataAvailable`,並同步套用於 `sessions` / `queryFailuresCore`。
+  - **#6 !275 L2**:今日狀態為 `nodata` 時 `onlineCount` / `onlineSessions` 回 `null`(不誤回 0),確保不將 `nodata` 當成 0 或缺漏誤判。
+- 檔案:`backend/src/modules/vpn/{core/excel.ts,core/analytics.ts,query-service.ts,routes.ts,service.ts}`、`backend/src/modules/report/service.ts`、`backend/src/app.ts`、`backend/scripts/bench-vpn-92d.ts`、`backend/test/unit/{vpn-sessions,vpn-report,vpn-api}.test.ts`
+- 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`(914 通過 / 0 失敗 / 0 略過);`npx tsx scripts/bench-vpn-92d.ts` 通過。
+
+## 2026-12-10 SmartIT §11 後續修正(匯出超限狀態碼統一 422、授權 429 帶 `retryAfter`、90 天含起訖文案)
+- 工作項目:SmartIT §11 #2、#6、#7
+- 內容:
+  - **匯出超限狀態碼統一(422)**:依 Gateway `BACKEND-GUIDE.md` §5.3(`400` 為參數驗證失敗、`422` 為業務規則不允許)與 `FRONTEND-GUIDE.md` §6.4,將端點稽核 USB / 軟體異動匯出超過 10,000 筆的 `NETOPS_EXPORT_TOO_LARGE` 由 400 統一改為 **422**(與 AD 匯出一致),並更新 OpenAPI `description`、`x-gherkin`、`docs/API.md` 與單元測試。
+  - **授權 429 帶 `details.retryAfter`**:`modules/endpoints/audit-service.ts` 授權快照 `refresh=true` 60 秒冷卻內回 429 `NETOPS_ENDPOINT_TOO_SOON` 時,比照 `modules/endpoints/service.ts` 補上 `{ retryAfter: waitSec }`,並更新 OpenAPI、`docs/API.md` 與單元測試。
+  - **90 天含起訖文案**:`modules/endpoints/audit-utils.ts` 維持 `daysBetween(from, to) + 1` 判斷不變,錯誤訊息明確寫出「含起訖共 90 天(目前 N 天)」。
+- 檔案:`backend/src/modules/endpoints/{audit-utils,audit-service,audit-routes}.ts`、`backend/test/unit/endpoint-audit.test.ts`、`docs/API.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`(911 通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-10 Compose 補傳 `NETOPS_ENDPOINT_*` 環境變數(SmartIT §11 #1,敏感變更)
+- 工作項目:SmartIT §11 #1(`deploy/docker-compose.yml` 與 `deploy/*.env.example`)
+- 內容:
+  - `deploy/docker-compose.yml` 的 `netops-api.environment` 依 `backend/src/config.ts`(`loadEndpointsConfig`)補上全部 8 個 `NETOPS_ENDPOINT_*` 變數,以 `${NETOPS_ENDPOINT_X:-}` 傳入(已確認 `config.ts` 的 `str()` / `int()` / `splitBy()` 對空字串視同未設定,沿用程式預設值,不改任何預設值與 CI)。
+  - `deploy/test.env.example` 與 `deploy/netops-prod.env.example` 補上這 8 個變數的註解與預設值說明(不給實際值)。
+  - `backend/test/unit/endpoints.test.ts` 補單元測試驗證 8 個變數皆為空字串時與 `{}` 結果完全一致且無啟動警告。
+- 檔案:`deploy/docker-compose.yml`、`deploy/test.env.example`、`deploy/netops-prod.env.example`、`backend/test/unit/endpoints.test.ts`
+- 驗證:`docker compose -f deploy/docker-compose.yml config`(未設皆為 `""`、設覆寫正確帶入);`backend/` `npm run typecheck`、`npm run build`、`npm test`(912 通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-09 VPN 測試區驗收後端資料與 Excel 匯出修正(MR !274 驗收報告 §4)
-- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/test-reports/2026-12-09-vpn-test-acceptance.md` §4-3、§4-4、§4-6)
+- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/archive/test-reports/2026-12-09-vpn-test-acceptance.md` §4-3、§4-4、§4-6)
 - 內容:
   - **§4-6 G4 同時在線缺漏與收集前不補 0**:`analytics.ts` 的 `buildDayStatuses` 新增可選參數 `todayHasData`（預設 `true`）、`compute15MinConcurrency` 新增可選參數 `minValidMs`；`query-service.ts` 在 ClickHouse 尚無任何 GlobalProtect 紀錄時將今日標記為 `nodata` 不入 `validDays`，且若系統最早資料落在今日且過去無有效日結，則今日資料起點以前的 15 分鐘桶維持 `null` 不補 0，避免缺漏邊界畫出 0 短線。
   - **§4-3 Excel 摘要說明欄截斷**:`core/excel.ts` 將工作表 ① 摘要欄寬調整為 `[34, 64, 22, 22]`，並於第 4、5 列（統計規則、在線連線提醒）與失敗/完整度提醒列啟用 `wrapText: true`。

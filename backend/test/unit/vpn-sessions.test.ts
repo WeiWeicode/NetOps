@@ -8,7 +8,7 @@ import { loadConfig } from '../../src/config.js';
 import type { GpReader } from '../../src/infra/clickhouse/gp-reader.js';
 import type { VpnDayRow, VpnSessionStore } from '../../src/infra/db/vpn-sessions.js';
 import { MAX_OPEN_MS, logoutReason, pairSessions, splitByDay, taipeiDay, taipeiDayStart, type GpEvent, type VpnSession } from '../../src/modules/vpn/core/pairing.js';
-import { createVpnSessionService, DAYS_PER_RUN, FAILED_RETRY_MS, FINAL_AFTER_MS, vpnErrText } from '../../src/modules/vpn/service.js';
+import { createVpnSessionService, DAYS_PER_RUN, FAILED_RETRY_MS, failedBackoffMs, FINAL_AFTER_MS, MAX_DAY_RETRIES, vpnErrText } from '../../src/modules/vpn/service.js';
 import { ClickHouseError } from '../../src/infra/clickhouse/index.js';
 
 const HOUR = 3_600_000;
@@ -187,8 +187,10 @@ function fakeReader(events: GpEvent[], earliest: number | null = events.length ?
   const r = {
     calls: [] as [number, number][],
     fail: null as Error | null,
+    failEvents: null as Error | null,
     async sessionEvents(from: number, to: number) {
       if (r.fail) throw r.fail;
+      if (r.failEvents) throw r.failEvents;
       r.calls.push([from, to]);
       return events.filter((e) => e.time >= from && e.time < to);
     },
@@ -366,6 +368,61 @@ describe('VP-2 日結排程:補還沒定稿的日子(可中斷續跑)', () => {
     assert.ok(logs.some((l) => /日結檢查失敗/.test(l.msg)));
     await s.runOnce();
     assert.equal(store.purged.length, 1);
+  });
+
+  it('VP-6 #3: catchUp 同一天連續失敗採指數退避,達上限(5 次)後今日停止重試並記 log,手動 runDay 或隔天可再試', async () => {
+    assert.equal(MAX_DAY_RETRIES, 5);
+    assert.equal(failedBackoffMs(1), 3 * HOUR);
+    assert.equal(failedBackoffMs(2), 6 * HOUR);
+    assert.equal(failedBackoffMs(3), 12 * HOUR);
+    assert.equal(failedBackoffMs(4), 24 * HOUR);
+    assert.equal(failedBackoffMs(5), 24 * HOUR);
+
+    const { s, store, reader, logs, setNow } = svc('2026-12-10 04:00:00', [ev('2026-12-08 09:00:00', 'login')]);
+    // 讓 2026-12-09 先定稿或不存在,只鎖定 2026-12-08 連續失敗
+    store.days.set('2026-12-09', { day: '2026-12-09', status: 'final', sessionCount: 0, openCount: 0, pairVersion: 1, error: null, computedAt: new Date(tw('2026-12-10 03:00:00')).toISOString() });
+    reader.failEvents = new ClickHouseError('ClickHouse timeout', 504, undefined);
+
+    // 第 1 次失敗(04:00) → 退避 3h
+    setNow('2026-12-10 04:00:00');
+    const r1 = await s.runDay('2026-12-08');
+    assert.equal(r1.status, 'failed');
+
+    // 2.5h 後 catchUp 不應重試
+    setNow('2026-12-10 06:30:00');
+    assert.deepEqual(await s.catchUp(), []);
+
+    // 3.1h 後 catchUp 第 2 次嘗試失敗 → 退避升至 6h
+    setNow('2026-12-10 07:10:00');
+    assert.deepEqual(await s.catchUp(), [{ day: '2026-12-08', status: 'failed' }]);
+
+    // 再過 4h(未滿 6h)不應重試
+    setNow('2026-12-10 11:10:00');
+    assert.deepEqual(await s.catchUp(), []);
+
+    // 再過 6.1h 後第 3 次嘗試失敗
+    setNow('2026-12-10 13:20:00');
+    assert.deepEqual(await s.catchUp(), [{ day: '2026-12-08', status: 'failed' }]);
+
+    // 模擬第 4、5 次連續失敗達上限(同一天 2026-12-10)
+    setNow('2026-12-10 14:00:00');
+    await s.runDay('2026-12-08');
+    setNow('2026-12-10 15:00:00');
+    const r5 = await s.runDay('2026-12-08');
+    assert.equal(r5.status, 'failed');
+    assert.match(r5.error ?? '', /連續失敗 5 次達上限/);
+    assert.ok(logs.some((l) => /連續失敗達上限/.test(l.msg)));
+
+    // 同一天即使過了 8 小時,catchUp 仍不再重試
+    setNow('2026-12-10 23:30:00');
+    assert.deepEqual(await s.catchUp(), []);
+
+    // 隔天(2026-12-11)自動重置並恢復重試;若 ClickHouse 恢復則成功定稿
+    reader.failEvents = null;
+    store.days.set('2026-12-10', { day: '2026-12-10', status: 'final', sessionCount: 0, openCount: 0, pairVersion: 1, error: null, computedAt: new Date(tw('2026-12-11 03:00:00')).toISOString() });
+    setNow('2026-12-11 04:00:00');
+    const nextDayRes = await s.catchUp();
+    assert.deepEqual(nextDayRes, [{ day: '2026-12-08', status: 'final' }]);
   });
 });
 

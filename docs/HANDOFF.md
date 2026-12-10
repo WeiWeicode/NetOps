@@ -4,6 +4,34 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-10 AD 物件 / VPN 群組(AO)與 Windows 更新(KB)企劃、WSUS 排查
+
+- **已完成**:
+  - 企劃 `docs/AD-OBJECT-VPN-PLAN.md`(AO)、`docs/WINUPDATE-KB-PLAN.md`(KB)定案(!279 已合併;需求方 2026-12-10 §11 全部照建議)。**派送不用 RustIt**:ad-agent 經 WSUS 依環核准安裝(A)、GPO 排程工作 + 共用資料夾移除(B)。VPN 群組可連的目標以 PA 規則快照為準(AD 說明欄多處不準),實際使用看 TRAFFIC `src_user` / `rule`。
+  - 唯讀實測(RDP + PowerShell,未變更設定):GSMC-DC1(網域、物件數、VPN 群組、WSUS GPO 與 OU 涵蓋)、PA(需求方截圖與規則匯出)、GSMC-Wsus(同步、核准、電腦、事件、磁碟)。結果寫在兩份企劃 §2;KB Q1/Q2/Q4 與 KB-0 步驟在 !283。
+  - **WSUS 報告**(給主管與系統工程師):`docs/reports/2026-12-10-wsus-status.html`。重點:內容磁碟 E: 已滿(861 個已核准更新缺檔)、全自動核准不分產品、約 149 台活躍電腦所在 OU 沒套 WSUS GPO、近 7 天只有 18 台回報。
+  - 給 Gemini 的修正提示詞 `docs/GEMINI-PROMPT-VP6-SI-FIX.md`(本機,未追蹤);Gemini 已開 !280(SmartIT 後續)、!281(compose 傳 `NETOPS_ENDPOINT_*`,敏感)、!282(VP-6 審查保留項)、!284(AI kind `vpn`),待 Claude 審查。
+- **下一步**:
+  1. Claude 審查 !280、!281、!282、!284(!281 敏感變更,審查紀錄寫在 MR);合併後再請 Gemini 做第 5 批 docs。
+  2. KB-0 WSUS 納管(需求方 / 網管):清理磁碟、限縮自動核准、擴大 GPO 涵蓋;完成後 KB-1(KB 目錄,唯讀)可先開工。
+  3. AO 開工順序:AO-1(ad-agent 目錄同步)→ AO-2(receiver、SQL migration)→ AO-3 / AO-4。
+  4. 需求方下週會議提出 AO §12 M1–M3(GlobalProtect Allow List 收緊、AD 說明欄、未使用規則)。
+  5. VPN 未驗項目與 SmartIT 人工驗證照「2026-12-09」「2026-12-08」段。
+
+## 2026-12-09 VPN 使用紀錄(VP-0~VP-5)收尾
+
+- **已完成**:
+  - 企劃 `docs/VPN-REPORT-PLAN.md`(!252、!263、!266);VP-0 核對報告、VP-1 GlobalProtect 收集(!264)、VP-2 連線配對與日結(!267,含 SQL Server migration `20261209011235_vp2-vpn-session`,測試區與正式區皆已套)由 Claude 做;VP-3 API、VP-4 畫面、VP-5 Excel / PDF / 報告 R9 R10 / 年報(!269、!270、!271)由 Gemini 做,Claude 審查(!272)。
+  - 正式區上架 !273;PA 原本只把 GlobalProtect 轉給測試區,12-09 15:2x 網管在 Device > Log Settings 的 GlobalProtect 轉送加上 `netops-http-prod` 並 Commit,之後正式區才收到即時事件(12-09 00:00 起的資料靠 FTP 每日匯出補)。
+  - 測試區驗收(!274,無功能失敗)→ Gemini 修正(!275,Claude 審查留在 MR 評論)→ G5 棋盤格(!276)→ release !277(develop → main,需求方合併後看 `deploy-prod`)。
+  - 一次性文件已封存:`docs/archive/reviews/2026-12-09-vp*`、`docs/archive/test-reports/2026-12-09-vpn-*`、`docs/archive/GEMINI-PROMPT-VP*`。
+- **下一步**:
+  1. !277 合併後看正式區 VPN 頁:提醒文字、G5;12-10 03:00 後看正式區 12-09 暫定資料,FTP 補完後數字會變。
+  2. 驗收未驗項目(`docs/archive/test-reports/2026-12-09-vpn-test-acceptance.md` §5):**只有 `netops.vpn.read` 的帳號權限(正式區上線前建議補驗)**、PDF 列印預覽 2 頁、12-10 後 12-08 轉定案、12-14 後用 W50 週報核對 R9 / R10。
+  3. VP-1 驗收:約 12-12 核對測試區連續 3 天每類事件筆數與 PA 畫面一致;向網管確認測試區 FTP GlobalProtect 缺哪幾天。
+  4. **VP-6**(Claude):AI kind `vpn`;審查保留的 Low(Excel 仍整份放記憶體、92 天查詢端到端計時、catchUp 無重試上限、`regenerateDraftsContainingDay` 一份草稿失敗會中斷其他)、!275 的 L1(`todayHasData` 改名)與 L2(今天日狀態可為 `nodata`);文件統一更新一個 docs MR(API.md、ARCHITECTURE D27 / D51、AGENT §0 / §7.2、PROJECT-MAP、DATABASE.md、PA-LOG-CLICKHOUSE-GUIDE、INCIDENT-REPORT-PLAN、DevelopmentProcess)。
+  5. 測試區啟動時偶發 9 筆「[AD 對帳] 失敗 ClickHouseError」警告,待查。
+
 ## 2026-12-08 SmartIT 端點資訊上正式區(收尾)
 
 - **已完成**:

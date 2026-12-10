@@ -2,6 +2,34 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-10 VP-6 VPN 登入失敗分頁新增「AI 判斷撞密碼」面板
+- 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
+- 內容:
+  - `frontend/src/api/ai.ts` 擴充 `ExplainInput` 與 `ExplainMeta` 支援 `kind: 'vpn'`（`params: { from, to, region? }`、`meta` 含 `totalFailures`、`uniqueIps`、`suspiciousIps`、`region`）。
+  - `frontend/src/composables/useAiExplain.ts` 於 `explainNotices` 補上 `kind === 'vpn'` 的資料不完整與無失敗紀錄提示。
+  - `frontend/src/composables/useVpn.ts` 新增 `canAi = can(UI.vpnAi) && can(API.aiUse)`（沿用既有 `netops.vpn-page.ai`），`Vpn.vue` 傳入 `canAi` / `from` / `to`，`VpnFailuresTab.vue` 以共用 `AiExplainPanel` 顯示「AI 判斷撞密碼」按鈕與串流結果，無權限（檢視者）完全隱藏。
+- 檔案:`frontend/src/api/ai.ts`、`frontend/src/composables/{useAiExplain.ts,useVpn.ts}`、`frontend/src/pages/firewall/Vpn.vue`、`frontend/src/components/vpn/VpnFailuresTab.vue`、`frontend/test/vpn.mount.test.ts`
+- 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`（62 檔 / 503 測試通過 / 0 失敗）。
+
+## 2026-12-10 VPN VP-6 審查保留項目(!275 L2 `nodata` 顯示防誤判)
+- 工作項目:VPN VP-6 審查保留項目(`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第 3 批 #6)
+- 內容:
+  - `components/vpn/VpnOverviewTab.vue`:全期無資料(`!meta.hasData`)且失敗數為 0 時,「登入失敗次數」指標卡改顯示 `—` 而非 `0`,配合後端今日 `nodata` 回傳 `onlineCount: null` 隱藏目前在線橫幅。
+  - `components/vpn/vpnCharts.ts`:G3 趨勢圖 tooltip 區分 `status === 'nodata'`(「無原始資料（不計為 0）」)與缺漏日(「資料缺漏（不計為 0）」);G9 成功 vs 失敗全為 `null` 時顯示空狀態「所選期間沒有資料」不畫空白座標軸。
+- 檔案:`frontend/src/components/vpn/{VpnOverviewTab.vue,vpnCharts.ts}`、`frontend/test/{vpn.test.ts,vpn.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`(62 檔 / 503 通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-10 SmartIT §11 驗收觀察修正(O2 / O3 / O5 / O6 與 429 `retryAfter`)
+- 工作項目:SmartIT §11 #2–#5、#7
+- 內容:
+  - **O2 稽核頁 90 天上限文案**:`pages/smartit/Audit.vue` 期間提示改為「期間(含起訖共 90 天)」,查詢 / 匯出超過 90 天(含起訖)及後端回 `NETOPS_AUDIT_RANGE_TOO_LONG` 時皆顯示「含起訖共 90 天」並帶出實際天數。
+  - **O3 已知問題篩選說明**:`pages/smartit/WinUpdate.vue` 在微軟已知問題卡片底部與套用已知問題篩選後於篩選區下方加註說明「依電腦已裝(或失敗紀錄)的 KB 比對,並非依問題的影響版本篩選」。
+  - **O5 軟體授權抽屜合併版本**:`api/endpointAudit.ts` 新增 `compareVersions` 與 `mergeSoftwareComputers`,`Audit.vue` 安裝電腦抽屜依電腦合併多版本成一列(依版本自然排序、以「、」分隔),顯示去重後的「共 N 台」。
+  - **O6 軟體異動中文**:`api/endpointAudit.ts` 新增 `SOFTWARE_CHANGE_TYPE_LABEL` / `softwareChangeTypeLabel`,`Audit.vue` 軟體異動指標卡副標與表格改顯示「安裝」/「移除」(未對到的代碼原樣顯示,不改 API 回傳值)。
+  - **429 `details.retryAfter`**:`Audit.vue` 與 `composables/useEndpoints.ts` 遇 `NETOPS_ENDPOINT_TOO_SOON` 時優先讀取 `details.retryAfter` 顯示剩餘冷卻秒數。
+- 檔案:`frontend/src/api/endpointAudit.ts`、`frontend/src/composables/useEndpoints.ts`、`frontend/src/pages/smartit/{Audit,WinUpdate}.vue`、`frontend/test/{audit,endpoints}.mount.test.ts`
+- 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`(62 檔 / 503 通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-09 VPN G5 熱力圖未取樣格子顯示棋盤格(驗收複查)
 - 工作項目:VPN 使用紀錄測試區驗收複查(!275 上測試區後)
 - 內容:!275 只處理「整期沒資料」的空狀態;有部分資料時,`buildG5HeatmapOption` 兩軸的 `splitArea`(ECharts 預設淺灰 / 白交錯底色)讓未取樣格子在深色主題下成為刺眼的棋盤格。改為關閉 `splitArea`、以主題色 `tokens.line` 的 `splitLine` 畫格線。
@@ -9,7 +37,7 @@
 - 驗證:`npx vitest run test/vpn`(23 通過)、`npm run typecheck` 通過
 
 ## 2026-12-09 VPN 測試區驗收畫面與列印修正(MR !274 驗收報告 §4)
-- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/test-reports/2026-12-09-vpn-test-acceptance.md` §4-1~§4-4、§4-6)
+- 工作項目:VPN 使用紀錄測試區驗收修正(`docs/archive/test-reports/2026-12-09-vpn-test-acceptance.md` §4-1~§4-4、§4-6)
 - 內容:
   - **§4-1 資料不完整提醒與 G10 錯誤無說明文字**:`Vpn.vue`（`vpn-incomplete-alert`）與 `VpnOverviewTab.vue`（`vpn-g10-error`）原誤傳 `GAlert` 不存在的 `:description` prop，改用預設 slot `<GAlert ...>{{ ... }}</GAlert>`（不改共用元件 `GAlert.vue`；全專案掃描其他模組無此問題）。
   - **§4-2 PDF 列印縮為 A4 橫式 1~2 頁**:`Vpn.vue` 與 `VpnOverviewTab.vue` 於 `@media print` 改為 block 流（含 `.tabbed:has(.vpn-page)` 隱藏外框重複頁首與取消 flex column），緊縮卡片內距與圖表高度（`185px` / 甜甜圈 `160px`，沿用 `ui/print.ts` 列印前 `resize`），G10 表格改逐列避免切斷；Chrome 列印預覽實測 7 天含 G10 Top 10 資料為 **2 頁**。

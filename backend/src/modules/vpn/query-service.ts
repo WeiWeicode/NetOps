@@ -5,6 +5,7 @@
  *   - 原始事件、失敗統計與撞密碼排行讀 ClickHouse(經 infra/clickhouse/gp-reader.ts,帶 event_time 範圍 + FINAL + query_params)
  *   - 查無資料或日結未完成時在 meta 明確標示(AGENT.md §5)
  */
+import { PassThrough, type Readable } from 'node:stream';
 import { AppError } from '../../errors.js';
 import { ClickHouseError } from '../../infra/clickhouse/index.js';
 import type { GpFailureDailyRow, GpQueryReader } from '../../infra/clickhouse/gp-reader.js';
@@ -25,8 +26,9 @@ import {
   type VpnPeopleResult,
   type VpnTimelinePerson,
 } from './core/analytics.js';
-import { buildVpnExcelWorkbook, vpnExcelFilename } from './core/excel.js';
+import { buildVpnExcelWorkbook, vpnExcelFilename, writeVpnExcelToStream, type VpnExcelInput } from './core/excel.js';
 import { pairSessions, taipeiDay, taipeiDayStart } from './core/pairing.js';
+import type { VpnExplainData } from '../ai/core/vpn-explain.js';
 import {
   classifyFailureReason,
   cleanPaText,
@@ -253,10 +255,16 @@ export interface VpnQueryService {
     page?: number;
     pageSize?: number;
   }): Promise<VpnFailureResponse<VpnFailureItemPersonal>>;
+  /** VP-6:供 POST /ai/explanations(kind: 'vpn')使用,只查彙整統計,完全不讀原始事件列與帳號 */
+  failuresForAi(q: { from?: string; to?: string; region?: string }): Promise<VpnExplainData>;
   exportExcel(q: {
     from?: string;
     to?: string;
   }): Promise<{ filename: string; buffer: Buffer }>;
+  exportExcelStream(q: {
+    from?: string;
+    to?: string;
+  }): Promise<{ filename: string; stream: Readable }>;
 }
 
 const toApiSession = (s: VpnSessionRow): VpnSessionApiItem => {
@@ -475,7 +483,7 @@ export function createVpnQueryService(deps: {
 
     const earliestMs = await safeEarliestMs();
     const earliestDay = earliestMs !== null ? taipeiDay(earliestMs) : null;
-    const todayHasData = earliestMs !== null || liveTodaySessions.length > 0 || (todayOpenSessions?.length ?? 0) > 0;
+    const todayDataAvailable = earliestMs !== null || liveTodaySessions.length > 0 || (todayOpenSessions?.length ?? 0) > 0;
     const { items: dayStatuses, validDays, meta } = buildDayStatuses(
       r.from,
       r.to,
@@ -484,8 +492,11 @@ export function createVpnQueryService(deps: {
       todayLiveOk,
       earliestDay,
       false,
-      todayHasData,
+      todayDataAvailable,
     );
+    if (!meta.todayLive) {
+      todayOpenSessions = null;
+    }
     const hasPriorValidDay = dayStatuses.some((d) => d.day < today && (d.status === 'final' || d.status === 'partial'));
     const minValidMs = !hasPriorValidDay && earliestMs !== null && earliestDay === today ? earliestMs : null;
     const sessions = [...dbSessions, ...liveTodaySessions];
@@ -555,7 +566,8 @@ export function createVpnQueryService(deps: {
     );
 
     const earliestDay = earliestMs !== null ? taipeiDay(earliestMs) : null;
-    const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, true, earliestDay);
+    const todayDataAvailable = earliestMs !== null || summary.totalFailures > 0 || dailyRaw.length > 0;
+    const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, true, earliestDay, false, todayDataAvailable);
     if (summary.totalFailures > 0 || dailyRaw.length > 0) meta.hasData = true;
 
     const topIps = topIpsRaw.map((ip) => ({
@@ -683,7 +695,8 @@ export function createVpnQueryService(deps: {
 
       if (!needsPastDb) {
         const earliestDay = await safeEarliestDay();
-        const { meta } = buildDayStatuses(r.from, r.to, [], today, live.ok, earliestDay);
+        const todayDataAvailable = earliestDay !== null || live.todaySessions.length > 0 || live.openNow.length > 0;
+        const { meta } = buildDayStatuses(r.from, r.to, [], today, live.ok, earliestDay, false, todayDataAvailable);
         const sorted = sortSessionsInMem(liveFiltered, sort);
         return {
           items: sorted.slice(start, start + pageSize).map(toApiSession),
@@ -716,7 +729,8 @@ export function createVpnQueryService(deps: {
       };
 
       const [dbDays, earliestDay] = await Promise.all([store.readDays(r.from, pastTo), safeEarliestDay()]);
-      const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, live.ok, earliestDay);
+      const todayDataAvailable = earliestDay !== null || live.todaySessions.length > 0 || live.openNow.length > 0;
+      const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, live.ok, earliestDay, false, todayDataAvailable);
 
       if (sort === 'loginAt:desc') {
         const liveSorted = sortSessionsInMem(liveFiltered, 'loginAt:desc');
@@ -894,52 +908,135 @@ export function createVpnQueryService(deps: {
       };
     },
 
-    async exportExcel(q) {
-      // V3-L2: 匯出只接受 from / to,不帶個人或地區篩選,確保摘要與明細口徑一致
-      const r = parseVpnRange(q.from, q.to, VPN_EXPORT_MAX_DAYS);
-      const dbMaxRows = exportMaxRows + 10_000;
-      const [cur, failRes] = await Promise.all([
-        loadPeriodData(r, {
-          includePrevDay: true,
-          maxRows: dbMaxRows,
-        }),
-        safeFailureDaily(r.fromMs, r.toEndMs),
-      ]);
-      // 明細工作表只列登入日期落在期間內的紀錄(排除只為跨日計算載入的前一天紀錄)
-      const detailSessions = sortSessionsInMem(
-        cur.sessions.filter((s) => s.loginDay >= r.from && s.loginDay <= r.to),
-        'loginAt:desc',
+    async failuresForAi(q) {
+      const r = parseVpnRange(q.from, q.to, VPN_QUERY_MAX_DAYS);
+      const region = q.region?.trim() || undefined;
+      const reader = needReader();
+      const nowMs = now();
+      const today = taipeiDay(nowMs);
+
+      const [summary, dailyRaw, topIpsRaw, earliestMs, dbDays] = await withClickHouse(() =>
+        Promise.all([
+          reader.failureSummary(r.fromMs, r.toEndMs, { region }),
+          reader.failureDailyStats(r.fromMs, r.toEndMs),
+          reader.failureTopIps(r.fromMs, r.toEndMs, { limit: 15, region }),
+          reader.earliest().catch(() => null),
+          deps.store && r.from < today ? deps.store.readDays(r.from, r.to < today ? r.to : shiftDay(today, -1)).catch(() => []) : Promise.resolve([]),
+        ]),
       );
-      if (detailSessions.length > exportMaxRows || cur.dbHitMaxRows) {
-        throw new AppError(
-          422,
-          'NETOPS_VPN_EXPORT_TOO_LARGE',
-          `匯出連線明細筆數超過上限(${exportMaxRows.toLocaleString()} 筆),請縮小匯出期間後再試`,
-          { maxRows: exportMaxRows, count: detailSessions.length },
-        );
-      }
-      const prev = await loadPrevPeriod(r, cur.today);
-      const meta = applyFailuresUnavailable(cur.meta, failRes.unavailable);
-      const conc = compute15MinConcurrency(cur.sessions, r.from, r.to, cur.nowMs, cur.validDays, cur.minValidMs);
-      const totalFailures = failRes.unavailable ? null : failRes.rows.reduce((acc, row) => acc + row.totalFail, 0);
-      const metrics = computeKpiBlock(cur.sessions, r.from, r.to, conc.peak, totalFailures, cur.validDays);
-      let prevKpi = null;
-      if (prev && prev.validDays.size > 0) {
-        const prevConc = compute15MinConcurrency(prev.sessions, prev.from, prev.to, cur.nowMs, prev.validDays);
-        prevKpi = computeKpiBlock(prev.sessions, prev.from, prev.to, prevConc.peak, prev.failures, prev.validDays);
-      }
-      const perUser = computePerUserStats(cur.sessions, r.from, r.to, cur.validDays);
-      const breakdown = computePeriodBreakdown({
+
+      const earliestDay = earliestMs !== null ? taipeiDay(earliestMs) : null;
+      const todayDataAvailable = earliestMs !== null || summary.totalFailures > 0 || dailyRaw.length > 0;
+      const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, true, earliestDay, false, todayDataAvailable);
+      if (summary.totalFailures > 0 || dailyRaw.length > 0) meta.hasData = true;
+
+      return {
         from: r.from,
         to: r.to,
-        sessions: cur.sessions,
-        dayStatuses: cur.dayStatuses,
-        validDays: cur.validDays,
-        peakByDay: conc.peakByDay,
-        failureDaily: failRes.rows,
-        failuresUnavailable: failRes.unavailable,
+        region,
+        summary: {
+          totalFailures: summary.totalFailures,
+          uniqueIps: summary.uniqueIps,
+          companyFailures: summary.companyFailures,
+          nonCompanyFailures: summary.nonCompanyFailures,
+          topCountries: summary.topCountries.map((c) => ({ region: cleanPaText(c.region), count: c.count })),
+        },
+        daily: dailyRaw.map((d) => ({
+          day: d.day,
+          success: d.loginSuccess,
+          portalAuth: d.portalAuth,
+          gatewayAuth: d.gatewayAuth,
+          otherFail: d.otherFail,
+          totalFail: d.totalFail,
+        })),
+        topIps: topIpsRaw.map((ip) => ({
+          publicIp: cleanPaText(ip.publicIp),
+          region: cleanPaText(ip.region),
+          failCount: ip.failCount,
+          distinctAccounts: ip.distinctAccounts,
+          everSucceeded: ip.everSucceeded,
+          suspicious: ip.everSucceeded && ip.failCount >= VPN_SUSPICIOUS_FAIL_MIN,
+        })),
+        meta: {
+          from: meta.from,
+          to: meta.to,
+          days: meta.days,
+          hasData: meta.hasData,
+          incomplete: meta.incomplete,
+          earliestDay: meta.earliestDay,
+          partialDays: meta.partialDays,
+          missingDays: meta.missingDays,
+          failedDays: meta.failedDays,
+          nodataDays: meta.nodataDays,
+        },
+      };
+    },
+
+    async exportExcel(q) {
+      const { filename, input } = await prepareExcelInput(q);
+      const buffer = await buildVpnExcelWorkbook(input);
+      return { filename, buffer };
+    },
+
+    async exportExcelStream(q) {
+      const { filename, input } = await prepareExcelInput(q);
+      const stream = new PassThrough();
+      void writeVpnExcelToStream(input, stream).catch((err) => {
+        deps.log?.warn({ err: (err as Error)?.message }, 'VPN Excel 串流寫入失敗');
+        stream.destroy(err instanceof Error ? err : new Error(String(err)));
       });
-      const buffer = await buildVpnExcelWorkbook({
+      return { filename, stream };
+    },
+  };
+
+  async function prepareExcelInput(q: { from?: string; to?: string }): Promise<{ filename: string; input: VpnExcelInput }> {
+    // V3-L2: 匯出只接受 from / to,不帶個人或地區篩選,確保摘要與明細口徑一致
+    const r = parseVpnRange(q.from, q.to, VPN_EXPORT_MAX_DAYS);
+    const dbMaxRows = exportMaxRows + 10_000;
+    const [cur, failRes] = await Promise.all([
+      loadPeriodData(r, {
+        includePrevDay: true,
+        maxRows: dbMaxRows,
+      }),
+      safeFailureDaily(r.fromMs, r.toEndMs),
+    ]);
+    // 明細工作表只列登入日期落在期間內的紀錄(排除只為跨日計算載入的前一天紀錄)
+    const detailSessions = sortSessionsInMem(
+      cur.sessions.filter((s) => s.loginDay >= r.from && s.loginDay <= r.to),
+      'loginAt:desc',
+    );
+    if (detailSessions.length > exportMaxRows || cur.dbHitMaxRows) {
+      throw new AppError(
+        422,
+        'NETOPS_VPN_EXPORT_TOO_LARGE',
+        `匯出連線明細筆數超過上限(${exportMaxRows.toLocaleString()} 筆),請縮小匯出期間後再試`,
+        { maxRows: exportMaxRows, count: detailSessions.length },
+      );
+    }
+    const prev = await loadPrevPeriod(r, cur.today);
+    const meta = applyFailuresUnavailable(cur.meta, failRes.unavailable);
+    const conc = compute15MinConcurrency(cur.sessions, r.from, r.to, cur.nowMs, cur.validDays, cur.minValidMs);
+    const totalFailures = failRes.unavailable ? null : failRes.rows.reduce((acc, row) => acc + row.totalFail, 0);
+    const metrics = computeKpiBlock(cur.sessions, r.from, r.to, conc.peak, totalFailures, cur.validDays);
+    let prevKpi = null;
+    if (prev && prev.validDays.size > 0) {
+      const prevConc = compute15MinConcurrency(prev.sessions, prev.from, prev.to, cur.nowMs, prev.validDays);
+      prevKpi = computeKpiBlock(prev.sessions, prev.from, prev.to, prevConc.peak, prev.failures, prev.validDays);
+    }
+    const perUser = computePerUserStats(cur.sessions, r.from, r.to, cur.validDays);
+    const breakdown = computePeriodBreakdown({
+      from: r.from,
+      to: r.to,
+      sessions: cur.sessions,
+      dayStatuses: cur.dayStatuses,
+      validDays: cur.validDays,
+      peakByDay: conc.peakByDay,
+      failureDaily: failRes.rows,
+      failuresUnavailable: failRes.unavailable,
+    });
+    return {
+      filename: vpnExcelFilename(r.from, r.to),
+      input: {
         from: r.from,
         to: r.to,
         generatedAtMs: cur.nowMs,
@@ -950,8 +1047,7 @@ export function createVpnQueryService(deps: {
         monthly: breakdown.monthly,
         periodRows: breakdown.rows,
         sessions: detailSessions,
-      });
-      return { filename: vpnExcelFilename(r.from, r.to), buffer };
-    },
-  };
+      },
+    };
+  }
 }

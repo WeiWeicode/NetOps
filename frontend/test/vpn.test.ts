@@ -267,4 +267,26 @@ describe('VP-4 圖表建構與 XSS 跳脫', () => {
     expect(legend.right).toBeDefined();
     expect(grid.top).toBeGreaterThanOrEqual(42);
   });
+
+  it('VP-6 !275 L2: 今天為 nodata 時 G3 tooltip 標「無原始資料（不計為 0）」,G9 全 null 回空狀態不畫 0', () => {
+    const nodataOverview = {
+      dailyTrend: [
+        { day: '2026-12-08', users: null, sessions: null, hours: null, peakConcurrent: null, status: 'missing' },
+        { day: '2026-12-09', users: null, sessions: null, hours: null, peakConcurrent: null, status: 'nodata' },
+      ],
+      meta: { hasData: false },
+    } as unknown as VpnOverviewData;
+    const g3 = buildG3TrendOption(nodataOverview, TOKENS);
+    const fmt = (g3.tooltip as { formatter: (raw: unknown) => string }).formatter;
+    expect(fmt([{ dataIndex: 1 }])).toContain('無原始資料（不計為 0）');
+    expect(fmt([{ dataIndex: 0 }])).toContain('資料缺漏（不計為 0）');
+
+    const g9Empty = buildG9SuccessFailOption(
+      [{ day: '2026-12-09', success: null, portalAuth: null, gatewayAuth: null, otherFail: null }],
+      TOKENS,
+    );
+    expect(g9Empty.series).toEqual([]);
+    const graphic = g9Empty.graphic as { style?: { text?: string } }[];
+    expect(graphic[0]?.style?.text).toBe('所選期間沒有資料');
+  });
 });

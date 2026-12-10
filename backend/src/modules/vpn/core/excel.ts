@@ -8,7 +8,7 @@
  *       3. 時數以小時、小數 2 位;時間用台灣時間
  *       4. 檔名由伺服器產生 vpn-YYYYMMDD-YYYYMMDD.xlsx(只含數字與 -)
  */
-import { PassThrough } from 'node:stream';
+import { PassThrough, type Writable } from 'node:stream';
 import ExcelJS from 'exceljs';
 import type { EndReason, VpnSessionRow } from '../../../infra/db/vpn-sessions.js';
 import type { VpnDataMeta, VpnKpiBlock, VpnPeriodSummaryRow, VpnPerUserStat } from './analytics.js';
@@ -76,17 +76,10 @@ function deltaText(cur: number | null, prev: number | null, unit: string, decima
   return `${prefix}${body}${unit}`;
 }
 
-export async function buildVpnExcelWorkbook(input: VpnExcelInput): Promise<Buffer> {
-  const outStream = new PassThrough();
-  const chunks: Buffer[] = [];
-  const done = new Promise<Buffer>((resolve, reject) => {
-    outStream.on('data', (c: Buffer) => chunks.push(c));
-    outStream.on('end', () => resolve(Buffer.concat(chunks)));
-    outStream.on('error', reject);
-  });
-
+/** 串流寫入 VPN Excel 到指定 Writable(供 Fastify 回應直出,不將整份 .xlsx 緩衝在記憶體) */
+export async function writeVpnExcelToStream(input: VpnExcelInput, stream: Writable): Promise<void> {
   const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
-    stream: outStream,
+    stream,
     useStyles: true,
     useSharedStrings: false,
   });
@@ -215,5 +208,17 @@ export async function buildVpnExcelWorkbook(input: VpnExcelInput): Promise<Buffe
   s4.commit();
 
   await wb.commit();
+}
+
+/** 產生 Buffer 版本(供單元測試驗證工作表內容) */
+export async function buildVpnExcelWorkbook(input: VpnExcelInput): Promise<Buffer> {
+  const outStream = new PassThrough();
+  const chunks: Buffer[] = [];
+  const done = new Promise<Buffer>((resolve, reject) => {
+    outStream.on('data', (c: Buffer) => chunks.push(c));
+    outStream.on('end', () => resolve(Buffer.concat(chunks)));
+    outStream.on('error', reject);
+  });
+  await writeVpnExcelToStream(input, outStream);
   return done;
 }

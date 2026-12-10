@@ -501,8 +501,9 @@ describe('VP-5 缺漏依來源分開判定、R9/R10 與年報', () => {
       scheduleEnabled: false,
     });
 
-    const updated = await svc.regenerateDraftsContainingDay('2026-12-07');
-    assert.deepEqual(updated.sort(), ['monthly/2026-12', 'weekly/2026-W50', 'yearly/2026']);
+    const regResult = await svc.regenerateDraftsContainingDay('2026-12-07');
+    assert.deepEqual(regResult.updated.sort(), ['monthly/2026-12', 'weekly/2026-W50', 'yearly/2026']);
+    assert.deepEqual(regResult.failed, []);
     // 已發布的季報與無關的 W49 一律不動
     assert.deepEqual(reports.get('quarterly|2026-Q4')?.content, { marker: 999 });
     assert.deepEqual(reports.get('weekly|2026-W49')?.content, { marker: 777 });
@@ -514,6 +515,90 @@ describe('VP-5 缺漏依來源分開判定、R9/R10 與年報', () => {
     const prompt = buildAiDraftPrompt(w50);
     assert.ok(prompt.includes('使用人數(約)'));
     assert.ok(prompt.includes('失敗來源 IP 數(約)')); // V5-L1
+    jobs.close();
+  });
+
+  it('VP-6 #4: regenerateDraftsContainingDay 單份草稿失敗不中斷其餘草稿,記 log 並回傳 updated 與 failed 清單', async () => {
+    const reports = new Map<string, ReportRecord>();
+    const makeRec = (type: ReportSummaryItem['type'], periodKey: string): ReportRecord => ({
+      type,
+      periodKey,
+      status: 'draft',
+      content: { marker: 1 },
+      summary: null,
+      missingDays: [],
+      generatedAt: '2027-01-02T00:00:00Z',
+      publishedAt: null,
+      publishedBy: null,
+      version: '0000000000000001',
+    });
+    reports.set('weekly|2026-W50', makeRec('weekly', '2026-W50'));
+    reports.set('monthly|2026-12', makeRec('monthly', '2026-12'));
+    reports.set('yearly|2026', makeRec('yearly', '2026'));
+
+    const reportStore: ReportStore = {
+      async list({ type, includeDrafts }) {
+        return [...reports.values()].filter((r) => (!type || r.type === type) && (includeDrafts || r.status === 'published'));
+      },
+      async get(type, periodKey) {
+        return reports.get(`${type}|${periodKey}`) ?? null;
+      },
+      async upsertDraft(input) {
+        if (input.type === 'monthly' && input.periodKey === '2026-12') {
+          throw new Error('SQL deadlock on monthly draft');
+        }
+        const rec: ReportRecord = {
+          type: input.type as ReportSummaryItem['type'],
+          periodKey: input.periodKey,
+          status: 'draft',
+          content: input.content,
+          summary: null,
+          missingDays: input.missingDays,
+          generatedAt: input.generatedAt.toISOString(),
+          publishedAt: null,
+          publishedBy: null,
+          version: '0000000000000002',
+        };
+        reports.set(`${input.type}|${input.periodKey}`, rec);
+        return rec;
+      },
+      async updateSummary() {
+        return null;
+      },
+      async publish() {
+        return null;
+      },
+      async unpublish() {
+        return null;
+      },
+    };
+    const dailyStore = makeMemDailyStore();
+    const incidentStore = {
+      async stats() {
+        return zeroInc;
+      },
+      async timeline() {
+        return { items: [] };
+      },
+    } as unknown as IncidentStore;
+    const warns: string[] = [];
+    const jobs = new JobRunner();
+    const svc = createReportService({
+      reportStore,
+      dailyStore,
+      incidentStore,
+      jobs,
+      log: { warn: (_o, m) => warns.push(m) },
+      now: () => new Date('2027-01-05T05:00:00+08:00'),
+      scheduleEnabled: false,
+    });
+
+    const res = await svc.regenerateDraftsContainingDay('2026-12-07');
+    assert.deepEqual(res.updated.sort(), ['weekly/2026-W50', 'yearly/2026']);
+    assert.equal(res.failed.length, 1);
+    assert.equal(res.failed[0]!.report, 'monthly/2026-12');
+    assert.match(res.failed[0]!.error, /SQL deadlock/);
+    assert.ok(warns.some((m) => m.includes('繼續處理其餘草稿')));
     jobs.close();
   });
 

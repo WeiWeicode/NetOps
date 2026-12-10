@@ -4,7 +4,7 @@
 - **審查日期**:2026-12-09
 - **審查對象**:`origin/feature/vpn-vp3-api`(`9424735`,pipeline 1626 success)、`origin/feature/vpn-vp4-ui`(`83d26f7`,1627 success)、`origin/feature/vpn-vp5-report`(`bdbb7c2`,1628 success)
 - **方式**:唯讀(`git diff` / `git show`);測試區 ClickHouse 唯讀查詢一次(驗證 H1);未切換本機分支、未執行測試
-- **依據**:`docs/VPN-REPORT-PLAN.md`(§3、§5、§5.5、§6、§7、§10)、`docs/INCIDENT-REPORT-PLAN.md` §4、提示詞 `docs/GEMINI-PROMPT-VP3-5.md`、`AGENT.md` §5、§7.1–§7.3、§8
+- **依據**:`docs/VPN-REPORT-PLAN.md`(§3、§5、§5.5、§6、§7、§10)、`docs/INCIDENT-REPORT-PLAN.md` §4、提示詞 `docs/archive/GEMINI-PROMPT-VP3-5.md`、`AGENT.md` §5、§7.1–§7.3、§8
 
 ## 結論
 

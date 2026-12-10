@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
- * VPN 登入失敗分頁(VP-4;docs/VPN-REPORT-PLAN.md §5.4):
- *   - 統計 KPI + G9 每日成功 vs 失敗 + G10 撞密碼來源 Top 10(高風險紅色 + 一鍵開事件單)
+ * VPN 登入失敗分頁(VP-4 / VP-6;docs/VPN-REPORT-PLAN.md §5.4):
+ *   - 統計 KPI + AI 判斷撞密碼(VP-6,需 netops.vpn-page.ai + netops.ai.use,只送彙整統計、不含帳號與原始 log)
+ *   - G9 每日成功 vs 失敗 + G10 撞密碼來源 Top 10(高風險紅色 + 一鍵開事件單)
  *   - 失敗事件清單:標示「非公司帳號」;沒有個人明細權限時隱藏帳號欄位與帳號篩選
- *   - AI 判斷撞密碼按鈕留給 VP-6(本批不顯示)
  */
 import { computed } from 'vue';
+import type { ExplainInput } from '@/api/ai';
 import type { MarkEvidenceDraft } from '@/api/incident';
 import {
   FAILURE_REASON_LABELS,
@@ -14,6 +15,7 @@ import {
   type VpnFailuresData,
   type VpnFailureTopIp,
 } from '@/api/vpn';
+import AiExplainPanel from '@/components/AiExplainPanel.vue';
 import MarkButton from '@/components/incident/MarkButton.vue';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
 import { buildG9SuccessFailOption } from '@/components/vpn/vpnCharts';
@@ -24,6 +26,9 @@ const props = defineProps<{
   data: VpnFailuresData | null;
   loading: boolean;
   canPersonal: boolean;
+  canAi?: boolean;
+  from?: string;
+  to?: string;
   account: string;
   region: string;
   ip: string;
@@ -43,6 +48,14 @@ const emit = defineEmits<{
 }>();
 
 const g9Opt = computed(() => (props.data ? buildG9SuccessFailOption(props.data.daily, props.tokens) : {}));
+
+const aiInput = computed<ExplainInput | null>(() => {
+  const f = props.from ?? props.data?.meta.from ?? '';
+  const t = props.to ?? props.data?.meta.to ?? '';
+  if (!f || !t) return null;
+  const reg = props.region.trim();
+  return { kind: 'vpn', params: reg ? { from: f, to: t, region: reg } : { from: f, to: t } };
+});
 
 const topIpColumns: Column[] = [
   { key: 'publicIp', label: '來源 IP', mono: true },
@@ -115,6 +128,16 @@ function buildDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
         <div class="vpn-kpi-v">{{ data.summary.uniqueIps.toLocaleString() }}</div>
       </GCard>
     </section>
+
+    <AiExplainPanel
+      v-if="canAi"
+      data-testid="vpn-ai-panel"
+      :input="aiInput"
+      title="AI 判斷撞密碼"
+      start-label="AI 判斷撞密碼"
+      hint="只把期間內的登入失敗統計、來源 IP 失敗次數、嘗試帳號數、是否曾成功與地區（不含帳號原文與原始 log）送到公司內部 AI"
+      frame="card"
+    />
 
     <section class="vpn-fail-charts">
       <GCard>

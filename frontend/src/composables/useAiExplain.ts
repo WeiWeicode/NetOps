@@ -83,6 +83,11 @@ export function explainNotices(m: ExplainMeta | null): { tone: 'warning' | 'info
     if (m.partial) out.push({ tone: 'warning', text: '此時段資料不完整,AI 看到的數量可能少於實際' });
     return [...out, ...common(m)];
   }
+  if (m.kind === 'vpn') {
+    if (m.partial) out.push({ tone: 'warning', text: '查詢期間包含未定案、缺漏或無原始資料的日期,AI 看到的統計可能不完整' });
+    if (m.totalFailures === 0) out.push({ tone: 'info', text: '這段期間沒有 VPN 登入失敗紀錄' });
+    return [...out, ...common(m)];
+  }
   if (m.partial) out.push({ tone: 'warning', text: '資料落在已知缺口內(FTP 對帳發現少資料),AI 看到的數量可能少於實際' });
   else if (m.gapsKnown === false) out.push({ tone: 'info', text: '這段資料尚未完成每日 FTP 對帳檢查' });
   if (m.kind === 'insight' && m.prev === false) out.push({ tone: 'info', text: '前一期資料不足,這次不和前一期比較' });

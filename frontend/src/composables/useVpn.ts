@@ -26,6 +26,7 @@ import {
 export function useVpn() {
   const canPersonal = computed(() => can(UI.vpnPersonal) && can(API.vpnSessionRead));
   const canExport = computed(() => can(UI.vpnExport) && can(API.vpnSessionRead));
+  const canAi = computed(() => can(UI.vpnAi) && can(API.aiUse));
 
   const activeTab = ref<VpnTab>('overview');
   const preset = ref<VpnPreset>('7d');
@@ -278,6 +279,7 @@ export function useVpn() {
   return {
     canPersonal,
     canExport,
+    canAi,
     activeTab,
     visibleTabs,
     preset,

@@ -70,6 +70,10 @@ pub enum HttpResult {
 
 pub trait Transport {
     fn post(&mut self, path: &str, body: &Value) -> HttpResult;
+    /// 以 gzip 壓縮內容送出(`Content-Encoding: gzip`;目錄同步用,AO-1)。預設同 [`Transport::post`](測試用的假後端)
+    fn post_gzip(&mut self, path: &str, body: &Value) -> HttpResult {
+        self.post(path, body)
+    }
 }
 
 /// 失敗後的退避:2、4、8、16、32、60 秒(上限),429 依 Retry-After(最多 300 秒)
@@ -181,6 +185,8 @@ pub struct Agent<S: EventSource, T: Transport> {
     skipped_events: u64,
     /// 同一批連續被後端以 4xx(429 以外)拒收的次數(心跳 sendRejectStreak;審查 M4)
     reject_streak: u32,
+    /// 目錄同步開啟時(AO-1):心跳帶 `directory`、回應的 `directoryResync` 轉給目錄執行緒
+    directory: Option<Arc<crate::directory::DirectoryShared>>,
 }
 
 /// 心跳回應 `channels` → 後端水位。`channels` 不是物件、或認得的 Channel 內容格式錯誤時回 Err,
@@ -237,6 +243,7 @@ impl<S: EventSource, T: Transport> Agent<S, T> {
             pid: std::process::id(),
             skipped_events: 0,
             reject_streak: 0,
+            directory: None,
         };
         if let Some(w) = warn {
             log::warn!("{w}");
@@ -248,6 +255,12 @@ impl<S: EventSource, T: Transport> Agent<S, T> {
 
     pub fn with_sysinfo(mut self, f: SysInfo) -> Self {
         self.sysinfo = Some(f);
+        self
+    }
+
+    /// 目錄同步開啟時接上共用狀態(關閉時不呼叫:心跳內容與 0.1.x 相同)
+    pub fn with_directory(mut self, d: Arc<crate::directory::DirectoryShared>) -> Self {
+        self.directory = Some(d);
         self
     }
 
@@ -712,6 +725,9 @@ impl<S: EventSource, T: Transport> Agent<S, T> {
         });
         if let Some(o) = body.as_object_mut() {
             o.extend(extra);
+            if let Some(d) = &self.directory {
+                o.insert("directory".into(), d.heartbeat_json());
+            }
         }
         (body, n)
     }
@@ -725,6 +741,16 @@ impl<S: EventSource, T: Transport> Agent<S, T> {
             } => {
                 for _ in 0..sent_notices {
                     self.notices.pop_front();
+                }
+                // 「立即同步」(AO §4.2 第 5 點):receiver 尚未支援時沒有這個欄位,不做任何事
+                if let Some(d) = &self.directory
+                    && body
+                        .as_ref()
+                        .and_then(|b| b.get("directoryResync"))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                {
+                    d.request_resync();
                 }
                 match parse_server_marks(body.as_ref()) {
                     Ok(marks) => {

@@ -35,17 +35,34 @@ impl HttpTransport {
     }
 }
 
-impl Transport for HttpTransport {
-    fn post(&mut self, path: &str, body: &Value) -> HttpResult {
+/// gzip 壓縮(目錄同步;壓縮失敗時回 None,呼叫端改送未壓縮)
+pub fn gzip(bytes: &[u8]) -> Option<Vec<u8>> {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(bytes).ok()?;
+    enc.finish().ok()
+}
+
+impl HttpTransport {
+    fn send(&mut self, path: &str, body: &Value, compress: bool) -> HttpResult {
         let url = format!("{}{}", self.base, path);
-        match self
+        // 先序列化再送(帶 Content-Length,不用 chunked;接收端 bodyLimit 依長度先擋)
+        let raw = serde_json::to_vec(body).unwrap_or_default();
+        let mut req = self
             .agent
             .post(&url)
             .header(TOKEN_HEADER, &self.token)
-            .header("Content-Type", "application/json")
-            // 先序列化再送(帶 Content-Length,不用 chunked;接收端 bodyLimit 依長度先擋)
-            .send(serde_json::to_vec(body).unwrap_or_default())
-        {
+            .header("Content-Type", "application/json");
+        let bytes = match compress.then(|| gzip(&raw)).flatten() {
+            Some(z) => {
+                req = req.header("Content-Encoding", "gzip");
+                z
+            }
+            None => raw,
+        };
+        match req.send(bytes) {
             Ok(mut resp) => {
                 let code = resp.status().as_u16();
                 let retry_after_sec = resp
@@ -67,6 +84,16 @@ impl Transport for HttpTransport {
             }
             Err(e) => HttpResult::Failed(mask(&e.to_string(), &self.token)),
         }
+    }
+}
+
+impl Transport for HttpTransport {
+    fn post(&mut self, path: &str, body: &Value) -> HttpResult {
+        self.send(path, body, false)
+    }
+
+    fn post_gzip(&mut self, path: &str, body: &Value) -> HttpResult {
+        self.send(path, body, true)
     }
 }
 
@@ -173,6 +200,52 @@ mod tests {
             HttpResult::Status { code: 503, .. }
         ));
         h.join().unwrap();
+    }
+
+    #[test]
+    fn post_gzip帶content_encoding且內容可解壓() {
+        use flate2::read::GzDecoder;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut head = String::new();
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut b = vec![0; len];
+            r.read_exact(&mut b).unwrap();
+            let body = r#"{"accepted":2}"#;
+            write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            (head, b)
+        });
+        let payload = serde_json::json!({ "objects": vec!["CN=a,DC=x"; 200] });
+        let r = HttpTransport::new(&addr, TOK).post_gzip("/ad/v1/directory", &payload);
+        let (head, b) = h.join().unwrap();
+        assert!(matches!(r, HttpResult::Status { code: 200, .. }));
+        let lower = head.to_ascii_lowercase();
+        assert!(head.starts_with("POST /ad/v1/directory "));
+        assert!(lower.contains("content-encoding: gzip"));
+        assert!(lower.contains(&format!("x-netops-ad-token: {TOK}")));
+        let mut text = String::new();
+        GzDecoder::new(&b[..]).read_to_string(&mut text).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), payload);
+        assert!(b.len() < text.len() / 5, "重複內容應壓縮得很小");
     }
 
     #[test]

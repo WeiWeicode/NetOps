@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "computer": "GSMC-DC1",
+  "domain": "gsmc.com.tw",
+  "agentVersion": "0.2.0",
+  "sync": {
+    "kind": "full",
+    "runId": "GSMC-DC1-20261210T030000Z-F1",
+    "snapshotId": "GSMC-DC1-20261210T030000Z-F1",
+    "startedAt": "2026-12-10T03:00:00.000Z",
+    "namingContext": "DC=gsmc,DC=com,DC=tw",
+    "baseDn": "DC=gsmc,DC=com,DC=tw",
+    "dcDnsHostName": "GSMC-DC1.gsmc.com.tw",
+    "invocationId": "6f1d2c3b-4a59-4e68-8f7a-0b1c2d3e4f50",
+    "highestCommittedUsn": 120010,
+    "segment": 1,
+    "segmentCount": 1,
+    "totalObjects": 4
+  },
+  "objects": [
+    {
+      "objectGuid": "13121110-1514-1716-1819-1a1b1c1d1e1f",
+      "objectClass": "user",
+      "dn": "CN=S112009,OU=IT,DC=gsmc,DC=com,DC=tw",
+      "name": "S112009",
+      "description": "IT",
+      "whenCreated": "2023-01-05T02:03:04Z",
+      "whenChanged": "2026-12-09T01:02:03Z",
+      "usnChanged": 120001,
+      "samAccountName": "S112009",
+      "userPrincipalName": "S112009@gsmc.com.tw",
+      "displayName": "王小明",
+      "department": "資訊部",
+      "title": "工程師",
+      "mail": "s112009@example.com",
+      "flags": {
+        "disabled": false,
+        "passwordNeverExpires": true,
+        "passwordNotRequired": false
+      },
+      "lastLogonTimestamp": "2025-12-10T16:00:00Z",
+      "pwdLastSet": "2025-08-18T14:13:20Z",
+      "lockoutTime": "2025-12-10T18:00:00Z",
+      "memberOf": [
+        "CN=VPN-GSMC-Notes,OU=VPN Group,DC=gsmc,DC=com,DC=tw",
+        "CN=VPNuse,OU=VPN Group,DC=gsmc,DC=com,DC=tw"
+      ]
+    },
+    {
+      "objectGuid": "23222120-2524-2726-2829-2a2b2c2d2e2f",
+      "objectClass": "group",
+      "dn": "CN=VPN-GSMC-Notes,OU=VPN Group,DC=gsmc,DC=com,DC=tw",
+      "name": "VPN-GSMC-Notes",
+      "description": "VPN for GSMC to Notes(10.10.10.161)",
+      "whenCreated": "2023-01-05T02:03:04Z",
+      "whenChanged": "2026-12-09T01:02:03Z",
+      "usnChanged": 120002,
+      "samAccountName": "VPN-GSMC-Notes",
+      "groupScope": "global",
+      "groupSecurity": true,
+      "member": [
+        "CN=S112009,OU=IT,DC=gsmc,DC=com,DC=tw",
+        "CN=Ameri1,OU=Ameri,DC=gsmc,DC=com,DC=tw",
+        "CN=C113005,OU=Vendor,DC=gsmc,DC=com,DC=tw"
+      ],
+      "managedBy": "CN=Admin One,OU=IT,DC=gsmc,DC=com,DC=tw"
+    },
+    {
+      "objectGuid": "33323130-3534-3736-3839-3a3b3c3d3e3f",
+      "objectClass": "computer",
+      "dn": "CN=PC-IT-001,OU=Computers,DC=gsmc,DC=com,DC=tw",
+      "name": "PC-IT-001",
+      "whenCreated": "2023-01-05T02:03:04Z",
+      "whenChanged": "2026-12-09T01:02:03Z",
+      "usnChanged": 120003,
+      "samAccountName": "PC-IT-001$",
+      "flags": {
+        "disabled": true
+      },
+      "lastLogonTimestamp": "2025-12-09T16:00:00Z",
+      "dnsHostName": "PC-IT-001.gsmc.com.tw",
+      "operatingSystem": "Windows 11 Pro",
+      "operatingSystemVersion": "10.0 (26100)"
+    },
+    {
+      "objectGuid": "43424140-4544-4746-4849-4a4b4c4d4e4f",
+      "objectClass": "organizationalUnit",
+      "dn": "OU=VPN Group,DC=gsmc,DC=com,DC=tw",
+      "name": "VPN Group",
+      "whenCreated": "2023-01-05T02:03:04Z",
+      "whenChanged": "2026-12-09T01:02:03Z",
+      "usnChanged": 120004,
+      "ou": "VPN Group",
+      "hasGpLink": true
+    }
+  ]
+}

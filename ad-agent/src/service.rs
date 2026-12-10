@@ -9,7 +9,9 @@
 
 use crate::agent::{Agent, AgentSettings, VERSION};
 use crate::config::Config;
+use crate::directory::{DirectorySettings, DirectoryShared, DirectorySync};
 use crate::http::HttpTransport;
+use crate::ldap::LdapDirectory;
 use crate::outbox::Outbox;
 use crate::status::{SharedStatus, iso_ms};
 use crate::watchdog::{
@@ -282,6 +284,15 @@ fn run_agent(cfg: &Config, stop: &Arc<AtomicBool>) -> i32 {
             return 1;
         }
     };
+    // 目錄同步(AO-1):預設關閉;開啟時在獨立執行緒跑,出錯不影響事件收集
+    if cfg.directory.enabled {
+        let shared = Arc::new(DirectoryShared::default());
+        spawn_directory(cfg, shared.clone(), stop.clone());
+        agent = agent.with_directory(shared);
+    } else if let Err(e) = crate::directory::remove_outbox(&cfg.state_dir) {
+        // 關閉後不留未送出的目錄資料(含個資)
+        log::warn!("{e}");
+    }
     let mut next_reverse = now_ms() + REVERSE_WATCH_MS;
     while !stop.load(Ordering::SeqCst) {
         let now = now_ms();
@@ -293,6 +304,40 @@ fn run_agent(cfg: &Config, stop: &Arc<AtomicBool>) -> i32 {
         sleep_unless_stopped(stop, 1_000);
     }
     0
+}
+
+/// 目錄同步執行緒(AO-1):自己的 LDAP 與 HTTP 連線;每秒一輪,停止訊號後結束(不等它,行程結束時一起結束)
+fn spawn_directory(cfg: &Config, shared: Arc<DirectoryShared>, stop: Arc<AtomicBool>) {
+    let settings = DirectorySettings::from_config(cfg);
+    let transport = HttpTransport::new(&cfg.server_url, &cfg.token);
+    log::info!(
+        "目錄同步開啟(增量每 {} 分鐘,完整快照每天 {} 點,base_dn {})",
+        cfg.directory.incremental_minutes,
+        cfg.directory.full_hour,
+        if cfg.directory.base_dn.is_empty() {
+            "網域根"
+        } else {
+            &cfg.directory.base_dn
+        }
+    );
+    let r = std::thread::Builder::new()
+        .name("directory".into())
+        .spawn(move || {
+            let mut sync = DirectorySync::new(
+                settings,
+                LdapDirectory::new(stop.clone()),
+                transport,
+                shared,
+                now_ms(),
+            );
+            while !stop.load(Ordering::SeqCst) {
+                sync.step(now_ms());
+                sleep_unless_stopped(&stop, 1_000);
+            }
+        });
+    if let Err(e) = r {
+        log::error!("無法啟動目錄同步執行緒:{e}(事件收集照常)");
+    }
 }
 
 /// Agent 反向看守 Watchdog:自動啟動卻停止(當掉超過 SCM 復原次數等)時拉起;手動 / 停用(-Pause)不動

@@ -11,6 +11,15 @@
 - 檔案:`backend/src/modules/endpoints/{audit-utils,audit-service,audit-routes}.ts`、`backend/test/unit/endpoint-audit.test.ts`、`docs/API.md`
 - 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`(911 通過 / 0 失敗 / 0 略過)。
 
+## 2026-12-10 Compose 補傳 `NETOPS_ENDPOINT_*` 環境變數(SmartIT §11 #1,敏感變更)
+- 工作項目:SmartIT §11 #1(`deploy/docker-compose.yml` 與 `deploy/*.env.example`)
+- 內容:
+  - `deploy/docker-compose.yml` 的 `netops-api.environment` 依 `backend/src/config.ts`(`loadEndpointsConfig`)補上全部 8 個 `NETOPS_ENDPOINT_*` 變數,以 `${NETOPS_ENDPOINT_X:-}` 傳入(已確認 `config.ts` 的 `str()` / `int()` / `splitBy()` 對空字串視同未設定,沿用程式預設值,不改任何預設值與 CI)。
+  - `deploy/test.env.example` 與 `deploy/netops-prod.env.example` 補上這 8 個變數的註解與預設值說明(不給實際值)。
+  - `backend/test/unit/endpoints.test.ts` 補單元測試驗證 8 個變數皆為空字串時與 `{}` 結果完全一致且無啟動警告。
+- 檔案:`deploy/docker-compose.yml`、`deploy/test.env.example`、`deploy/netops-prod.env.example`、`backend/test/unit/endpoints.test.ts`
+- 驗證:`docker compose -f deploy/docker-compose.yml config`(未設皆為 `""`、設覆寫正確帶入);`backend/` `npm run typecheck`、`npm run build`、`npm test`(912 通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-09 VPN 測試區驗收後端資料與 Excel 匯出修正(MR !274 驗收報告 §4)
 - 工作項目:VPN 使用紀錄測試區驗收修正(`docs/archive/test-reports/2026-12-09-vpn-test-acceptance.md` §4-3、§4-4、§4-6)
 - 內容:

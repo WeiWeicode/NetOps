@@ -12,7 +12,8 @@
 2. **只撈判斷需要的屬性**(帳號、姓名、部門、OU、群組成員、啟用 / 停用、最後登入、密碼設定旗標、說明),**不撈任何密碼雜湊、不撈 `userCertificate` 等大型屬性**。
 3. **快照寫 SQL Server `netops` schema**(沿用 IR / RP 的 D51 帳號與 Drizzle),保存「目前狀態 + 異動歷史」;群組成員要和 VPN 連線紀錄 join,用關聯式資料庫最直接。
 4. **VPN 群組的辨識用設定**:預設「`VPN Group` OU 底下的群組」,說明欄 `VPN for X to Y(IP)` 自動解析出「目標系統 + IP」,網管可在畫面上修正。
-5. **VPN 連動先做「名單盤點」**(誰在群組、誰真的有用、誰該移除),第二階段才做「實際存取 vs 群組授權」(要 TRAFFIC log 以 GlobalProtect 內網 IP 對應到人)。
+5. **群組能連哪裡以 PA 安全原則為準**(NetOps 已有規則快照),AD 說明欄只當參考——實測兩者有多處不一致。**實際使用直接看 TRAFFIC 的 `src_user` 與命中規則**(VPN 規則都已轉送 NetOps),所以「名單盤點」與「實際使用 vs 授權」可以一起做。
+7. **PA 還對應了 `wholesun.com.tw` 的 11 個 VPN 群組**,第一版只同步 gsmc,wholesun 要另裝 Agent(Q10)。
 6. **第一版群組成員以「目前」為準**,歷史時點靠異動紀錄(快照差異 + 已收集的 4728 / 4729 / 4732 / 4733 / 4756 / 4757 事件)補,不追溯 Agent 上線前。
 
 ## 1. 目標與範圍
@@ -34,6 +35,8 @@
 | 群組異動事件 | 4728 / 4729 / 4732 / 4733 / 4756 / 4757 已在 Agent 的 23 種稽核事件內,存在 `ad_events`(只留 90 天) |
 | 網域實測(2026-12-10 GSMC-DC1 唯讀 PowerShell) | `gsmc.com.tw`(子網域 `yc.gsmc.com.tw`;與 gsmc.gsc.com.tw、wholesun.com.tw、gsc.com.tw、ct.com.tw、gigasolar.com.cn 雙向信任);DC 3 台:GSMC-DC1 `10.10.130.3`、DC2 `.4`、DC3 `.5`;使用者 533(啟用 369)、群組 406、電腦 439、OU 216 → 完整快照很小 |
 | VPN 群組實測 | OU `OU=VPN Group,DC=gsmc,DC=com,DC=tw`,27 個全域群組、**沒有巢狀**;VPN 使用者共 86 人(= `VPNuse` 成員數),其中 18 人 AD 超過 90 天沒登入;停用帳號與離職 OU 帳號目前不在 VPN 群組;`VPN-GSMC-ALL`、`VPN-GSMC-HRM`、`VPN-GSMC-Internet` 成員 0;成員最多的是 `VPN-GSMC-Notes` 47、`VPN-GSMC-BPM` 43、`VPN-GSMC-FS(dfs1)` 37 |
+| PA GlobalProtect(2026-12-10 網管截圖與規則匯出) | 入口網站 `global_portal` 驗證用 `auth_AD`;閘道 `global_gateways` 驗證用 `google_OTP`(第二道驗證);用戶端設定 `client_pool` 不分使用者,**VPN 內網 IP `172.16.3.0/24`**、全通道(`0.0.0.0/0`);Zone `sslvpn`(`tunnel.1`)開 User-ID。Group Mapping 兩組:`gsmctw_AD`(gsmc.com.tw 的 VPN 群組)與 **`wholesun_AD`(`DC=wholesun,DC=com,DC=tw`,11 個 `vpn-wholesun-*` 群組)**,每 300 秒更新 |
+| PA 安全原則 | 33 條 Tag `VPN` 規則(#140–#173),Source Zone `sslvpn`、Source User 為上述 AD 群組;全部掛 Log Forwarding `netops-forward`(TRAFFIC 經 syslog 送 NetOps,**ClickHouse 的 `src_user`、`rule` 欄位已有 VPN 使用者與命中規則**);多數加 Schedule `SSLVPN time`;`VPN-GSMC-All` 規則已停用;10 條規則從未命中(例 `VPN-GSMC-HRM`、`VPN-GSMC-LeaveSystem`、`VPN-GSMC-GSC-FS2`、`VPN-GSMC-YGSMC_*`、`VPN-Wholesun-ERPGP`、`VPN-Ameri-GSMC-BPM`) |
 | 截圖觀察(GSMC-DC1) | OU `VPN Group` 下約 27 個「安全性群組 - 全域」:`VPN-<公司>-<目標>`(公司:GSMC、Certone、Ameri),說明欄多為 `VPN for <公司> to <系統>(<IP>)`;`VPNuse` / `VPNuse-Ameri` 說明為「可以用 VPN 權限」(推測是 GlobalProtect 登入資格);成員跨 OU,有工號帳號(`S086004`)也有非工號帳號(`Ameri1`~`Ameri6`、`C113005`);網域另有「離職員工」「離職電腦」等 OU |
 
 ## 3. 架構選擇:誰去讀 AD
@@ -92,17 +95,19 @@ page_size = 500
 | `ad_object` | 目前狀態:`object_guid`(PK)、`domain`、`object_class`、`dn`、`ou_path`、`sam`(大寫)、`display_name`、`department`、`description`、`flags`(停用 / 鎖定 / 密碼永不過期 / 不需密碼)、`last_logon_at`、`pwd_last_set_at`、`created_at`、`changed_at`、`deleted_at`(完整快照沒看到才填)、`synced_at` |
 | `ad_group_member` | 目前成員:`group_guid`、`member_guid`(PK 兩欄);巢狀群組保留原樣,展開成「有效成員」在查詢時做(遞迴 CTE,深度上限 10) |
 | `ad_object_change` | 異動歷史:時間、物件、種類(新增 / 修改 / 刪除 / 加入群組 / 移出群組)、改了哪些屬性(舊值 → 新值,只記白名單欄位)、來源(`snapshot` 或事件 4728 等);**只能新增**,保留 3 年 |
-| `ad_vpn_group` | VPN 群組設定:`group_guid`、種類(`eligibility` 登入資格 / `access` 存取目標)、目標系統名稱、目標 IP / 網段(解析值 + 網管修正值)、備註 |
+| `ad_vpn_group` | VPN 群組:`group_guid`、種類(`base` 基本權限 / `access` 存取目標)、對應的 PA 規則名稱(由規則快照自動算)、AD 說明欄與規則是否一致、網管備註 |
 | `ad_sync_run` | 每次同步:DC、種類、筆數、開始 / 結束、結果 |
 
 > migration 屬敏感變更,需另一個 AI 的審查紀錄;正式區由需求方套用(同 IR / VP)。
 
-### 5.3 VPN 群組辨識
+### 5.3 VPN 群組與授權目標(2026-12-10 依 PA 設定改寫)
 
-- 預設:`ou_path` 在 `NETOPS_AD_VPN_GROUP_OUS`(預設 `VPN Group`)底下的群組 → 列入 `ad_vpn_group`。
-- 說明欄解析:`VPN for (\S+) to (.+?)\((.+)\)` → 目標系統、IP 清單(支援 `130.188、189`、`172.20.19.188、189` 這類省略寫法,補成完整 IP;前綴不完整的 `130.190` 依網段設定補 `10.10.`);解析不出來的標「待補」。
-- `VPNuse`、`VPNuse-Ameri` 這類說明含「可以用VPN權限」或名稱 `VPNuse*` → 種類 `eligibility`。
-- **要和網管確認**(AO-0):PA GlobalProtect 的登入資格與安全性原則實際引用哪些群組(Device › User Identification › Group Mapping、Security Policy 的 Source User)。
+**群組 → 可連的目標以 PA 安全原則為準,不解析 AD 說明欄。** PA 實測(§2.1)發現說明欄與規則不一致(例:`VPN-GSMC-Notes` 說明寫 `10.162`,規則是 `10.10.10.161`、`10.10.128.5`、`10.10.128.162`;`VPN-GSMC-Leave System` 說明 `130.147`,規則是 `10.10.20.231` tcp/23;`VPN-GSMC-D-Security` 說明 `130.215`,規則是 `10.10.130.190` tcp/8080),說明欄只當參考,不一致時在畫面標示。
+
+- **來源**:NetOps 既有的 PA 安全規則快照(`pa-collector/netops_pa/policies.py` → `modules/pa-policy`,已有 `sourceUsers`、目的位址、App、Service、Schedule、停用旗標、物件展開)。不用再請網管維護對照表。
+- **對應**:規則 `sourceUsers` 的 `gsmctwpn-gsmc-bpm` → 去掉 NetBIOS 網域前綴、不分大小寫 → AD 群組 `sAMAccountName`(`gsmctw` = `gsmc.com.tw`、`wholesun` = `wholesun.com.tw`,對照表放設定)。一個群組可對應多條規則(例 `vpn-gsmc-mgmt` 4 條、`vpn-gsmc-special` 3 條),一條規則也可有多個群組(例 `VPN-GSMC-BPM` 規則含 Certone、GSMC、Wholesun 4 個群組)。
+- **群組種類**:出現在「VPN 基本權限」規則(目的是 DC 的 DNS / Kerberos / LDAP / KMS、SmartIT Agent port,例 `VPN-GSMC-default to GSMCAD`)的群組 → `base`(`VPNuse`、`VPNuse-Ameri`、`vpnuse-wholesun`);其他 → `access`。
+- `ad_vpn_group` 改存「NetOps 自動算出的對應」+ 網管備註,不存手填 IP。
 
 ## 6. 功能 1-1:VPN 使用紀錄與 AD 群組連動(AO-4)
 
@@ -110,10 +115,11 @@ page_size = 500
 | --- | --- | --- |
 | V1 | 連線紀錄加「VPN 群組」欄與篩選 | 依 `vpn_session.user`(大寫)對 `ad_object.sam` → 該帳號的有效 VPN 群組;篩選「群組 = X」時列出 X 的成員的連線 |
 | V2 | 新增分頁「VPN 群組」 | 一列一個群組:種類、目標系統 / IP、成員數、期間內有登入的成員數、總時數、最後使用時間、**90 天未使用成員數**;點開看成員清單(工號、姓名、部門、帳號狀態、最後 VPN 登入、期間時數) |
-| V3 | 權限盤點(異常清單) | ① 帳號已停用、到期或在「離職」OU 卻仍在 VPN 群組;② VPN 群組成員超過 90 天沒有 VPN 登入(建議移除);③ 有 VPN 成功登入,但不在任何 `eligibility` 群組(可能是 PA 本機帳號或設定例外);④ VPN 登入帳號在 AD 找不到;⑤ 非台灣地區登入且屬於高權限群組(`VPN-*-ALL`、`*-mgmt`、`*-RDP`,清單可設定) |
+| V3 | 權限盤點(異常清單) | ① 帳號已停用、到期或在「離職」OU 卻仍在 VPN 群組;② VPN 群組成員超過 90 天沒有 VPN 登入(建議移除);③ 有 VPN 成功登入,但不在任何 `base` 群組(可能是 PA 本機帳號、Allow List 未限制或設定例外,見 Q11);④ VPN 登入帳號在 AD 找不到;⑤ 非台灣地區登入且屬於高權限群組(`VPN-*-ALL`、`*-mgmt`、`*-RDP`,清單可設定) |
 | V4 | 一鍵開事件單 | 異常列可「建立 / 加到事件單」(IR 來源擴充介面新增 `ad-object`,key 類型 `account` / `group`) |
 | V5 | 人員時間軸加群組 | VP 人員時間軸(§5.3)多選時可「依群組選人」 |
-| V6(第二階段) | 實際存取 vs 群組授權 | 以 GlobalProtect `privateIp` + 連線起迄時間,對應 TRAFFIC log 的來源 IP,統計每個帳號實際連到的目的 IP;和其群組目標 IP 比對 → 「有授權但 90 天沒用到的目標」「連到不在任何群組目標的 IP(多半是 `VPN-*-ALL` 或原則較寬)」。要先確認 TRAFFIC 有轉送 GlobalProtect 內網段、保留天數夠 |
+| V6 | 實際使用 vs 授權 | **直接用 ClickHouse TRAFFIC 的 `src_user` + `rule`**(`from_zone = sslvpn`,不用再以 IP 對應人):每個帳號 × 每條 VPN 規則的連線數、最後使用時間 → 「群組有授權但 30 天沒用到」(TRAFFIC 原始只留 30 天,長期改看每日彙總)、「規則從未命中」、「依 deny 規則被擋的 VPN 使用者」;一條規則多個群組時,以帳號所屬群組歸屬 |
+| V7 | 設定一致性 | AD 說明欄 IP 與 PA 規則目的不一致;PA Group Mapping 有、但 AD 沒有的群組(或反過來);規則已停用但群組仍有成員;群組有成員但沒有任何規則 |
 
 - 群組成員以**目前**為準;查過去期間時,畫面提示「群組成員是今天的狀態」,並可在成員抽屜看到期間內的加入 / 移出異動。
 - 非工號帳號(`Ameri1`、`C113005`)沒有 NaNa 姓名部門,改用 AD 的 `displayName` / `department`。
@@ -158,13 +164,13 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 
 | 批 | 內容 | 依賴 |
 | --- | --- | --- |
-| AO-0 | 確認:GSMC-DC1 電腦帳號可讀屬性(`SYSTEM` 執行 `dsquery` / `Get-ADObject` 抽樣)、物件數;PA GlobalProtect 引用的群組;說明欄格式全量抽查;三個網域是否都要納入 | 需求方 / 網管 |
+| AO-0 | 物件數、VPN 群組、PA 規則與 Group Mapping **已於 2026-12-10 確認**(§2);剩:Authentication Profile Allow List(Q11)、`SYSTEM` 可讀屬性抽樣、wholesun 是否納入(Q10) | 需求方 / 網管 |
 | AO-1 | Agent 目錄同步(`ad-agent/src/directory.rs`、設定、心跳欄位、單元測試);Agent 改版、S1 簽章、GSMC-DC1 升級(需求方執行) | AO-0 |
 | AO-2 | receiver `/ad/v1/directory`、SQL migration、`netops-api` 寫入工作與差異比對、同步狀態 API | AO-1(可用 fixture 先做) |
 | AO-3 | 網域物件頁(API + 前端)、健康檢查 | AO-2 |
 | AO-4 | VPN 連動 V1–V5 | AO-2 |
 | AO-5 | 驗收(測試區)、文件(API.md、DATABASE.md、ARCHITECTURE 新決策、RUNBOOK-ad、手冊)、正式區上架 | AO-3、AO-4 |
-| AO-6 | V6 實際存取 vs 群組授權(第二階段) | AO-4、TRAFFIC 確認 |
+| AO-6 | V6、V7(TRAFFIC `src_user` 已有,不需再確認轉送) | AO-4 |
 
 分工建議比照近期慣例:Agent、後端、migration 由 Claude 子任務做,前端可交 Gemini;敏感變更(migration、compose、RBAC、CI)互相審查(§11 Q7)。
 
@@ -188,5 +194,7 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 | Q5 | 「久未使用 VPN」「久未登入」門檻 | 90 天(可設定) |
 | Q6 | 高權限 VPN 群組清單(V3-⑤) | 預設 `VPN-*-ALL`、`VPN-*-mgmt`、`VPN-*-RDP`、`VPN-*-Special`,請網管確認 |
 | Q7 | 分工 | Agent / 後端 / migration:Claude;前端:Gemini;互相審查 |
-| Q8 | V6(實際存取比對)是否要做 | 第二階段;先確認 TRAFFIC 是否涵蓋 GlobalProtect 內網段 |
+| Q8 | V6、V7 是否和 V1–V5 一起做 | 一起做(資料已在 ClickHouse 與 PA 規則快照,成本低) |
 | Q9 | 異常要不要每週自動寄給網管 | 第一版不寄,畫面 + 事件單;要寄再沿用 SMTP(逐人寄) |
+| Q10 | **wholesun.com.tw 的 VPN 群組**(PA 有 11 個 `vpn-wholesun-*`,DC `10.10.152.100`) | 第一版只同步 gsmc;wholesun 帳號在畫面標「網域未納管」;要納入就在 wholesun DC 裝 ad-agent(目錄同步模式) |
+| Q11 | VPN 登入資格由誰決定 | 待網管補截圖:`Device › Authentication Profile` 的 `auth_AD`、`google_OTP` 的 Advanced › Allow List;若 Allow List 是 `all`,「能登入 VPN」不等於在 `VPNuse`,V3-③ 改為「登入了但沒有任何 VPN 群組」 |

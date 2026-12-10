@@ -6,6 +6,8 @@
  */
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/gateway';
+import { inclusiveDaysBetween, mergeSoftwareComputers, softwareChangeTypeLabel } from '@/api/endpointAudit';
 import Audit from '@/pages/smartit/Audit.vue';
 import ui from '@/ui';
 
@@ -252,5 +254,117 @@ describe('SmartIT 端點稽核頁 Audit.vue (P7–P9)', () => {
     await flushPromises();
     expect(w.text()).toContain('PC-DRAWER-NEW');
     expect(w.text()).not.toContain('PC-DRAWER-STALE');
+  });
+
+  it('O2 / O5 / O6 / 429 retryAfter:90 天含起訖文案、授權抽屜合併多版本、軟體異動中文對照與授權冷卻秒數', async () => {
+    // 純函式單元驗證:O2 / O5 / O6
+    expect(inclusiveDaysBetween('2026-09-10', '2026-12-08')).toBe(90);
+    expect(inclusiveDaysBetween('2026-09-09', '2026-12-08')).toBe(91);
+    expect(softwareChangeTypeLabel('SOFTWARE_CHANGE_TYPE_ADD')).toBe('安裝');
+    expect(softwareChangeTypeLabel('SOFTWARE_CHANGE_TYPE_REMOVE')).toBe('移除');
+    expect(softwareChangeTypeLabel('SOFTWARE_CHANGE_TYPE_UNKNOWN')).toBe('SOFTWARE_CHANGE_TYPE_UNKNOWN');
+
+    const merged = mergeSoftwareComputers([
+      { serial: 's-1', computerName: 'PC-01', ip: '10.1.1.1', user: { account: 'S1', employeeId: 'S1', name: '王一', department: 'IT' }, softwareName: 'VS Code', version: '1.10.0', installDate: '2026-02-01' },
+      { serial: 's-1', computerName: 'PC-01', ip: '10.1.1.1', user: { account: 'S1', employeeId: 'S1', name: '王一', department: 'IT' }, softwareName: 'VS Code', version: '1.2.0', installDate: '2026-01-01' },
+      { serial: 's-1', computerName: 'PC-01', ip: '10.1.1.1', user: { account: 'S1', employeeId: 'S1', name: '王一', department: 'IT' }, softwareName: 'VS Code', version: '1.2.0', installDate: '2026-03-01' },
+      { serial: 's-2', computerName: 'PC-02', ip: '10.1.1.2', user: { account: 'S2', employeeId: 'S2', name: '李二', department: 'IT' }, softwareName: 'VS Code', version: '1.5.0', installDate: '2026-01-15' },
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]!.versions).toEqual(['1.2.0', '1.10.0']);
+    expect(merged[0]!.installDate).toBe('2026-03-01');
+
+    // O6: 軟體異動指標卡副標與表格中文對照(未對到的代碼原樣顯示)
+    auditMocks.softwareChanges.mockResolvedValueOnce({
+      from: '2026-12-02',
+      to: '2026-12-08',
+      includeHistory: false,
+      cards: { addCount: 2, removeCount: 1, computerCount: 2 },
+      items: [
+        {
+          time: '2026-12-08 10:00:00',
+          serial: 's-1',
+          computerName: 'PC-01',
+          user: { account: 'S1', employeeId: 'S1', name: '王一', department: 'IT' },
+          action: 'add',
+          changeType: 'SOFTWARE_CHANGE_TYPE_ADD',
+          softwareName: 'Chrome',
+          publisher: 'Google',
+        },
+        {
+          time: '2026-12-08 10:05:00',
+          serial: 's-2',
+          computerName: 'PC-02',
+          user: { account: 'S2', employeeId: 'S2', name: '李二', department: 'IT' },
+          action: 'remove',
+          changeType: 'SOFTWARE_CHANGE_TYPE_REMOVE',
+          softwareName: 'OldApp',
+          publisher: null,
+        },
+        {
+          time: '2026-12-08 10:10:00',
+          serial: 's-3',
+          computerName: 'PC-03',
+          user: { account: 'S3', employeeId: 'S3', name: '陳三', department: 'IT' },
+          action: 'add',
+          changeType: 'SOFTWARE_CHANGE_TYPE_PATCH',
+          softwareName: 'CustomApp',
+          publisher: null,
+        },
+      ],
+      total: 3,
+      page: 1,
+      pageSize: 50,
+      topInstalled: [],
+    });
+
+    const w = mount(Audit, { global: { plugins: [ui], stubs: { teleport: true } } });
+    await flushPromises();
+    // O2: 期間提示顯示「含起訖共 90 天」
+    expect(w.text()).toContain('含起訖共 90 天');
+
+    // O2: 選取 91 天區間查詢時顯示含起訖共 90 天與實際天數 91 天
+    const dateInputs = w.findAll('input[type="date"]');
+    await dateInputs[0]!.setValue('2026-09-09');
+    await dateInputs[1]!.setValue('2026-12-08');
+    const queryBtn = w.findAll('button').find((b) => b.text().trim() === '查詢');
+    await queryBtn!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('含起訖共 90 天');
+    expect(w.text()).toContain('91 天');
+
+    // 切回合法期間並切軟體異動分頁驗證 O6
+    await dateInputs[0]!.setValue('2026-12-02');
+    await dateInputs[1]!.setValue('2026-12-08');
+    const swTab = w.findAll('button').find((b) => b.text().includes('軟體異動'));
+    await swTab!.trigger('click');
+    await flushPromises();
+    expect(w.text()).not.toContain('SOFTWARE_CHANGE_TYPE_ADD');
+    expect(w.text()).not.toContain('SOFTWARE_CHANGE_TYPE_REMOVE');
+    expect(w.text()).toContain('SOFTWARE_CHANGE_TYPE_PATCH');
+
+    // 切軟體授權驗證 O5 抽屜多版本合併與 429 retryAfter
+    auditMocks.softwareComputers.mockResolvedValueOnce({
+      items: [
+        { serial: 's-1', computerName: 'PC-01', ip: '10.1.1.1', user: { account: 'S1', employeeId: 'S1', name: '王一', department: 'IT' }, softwareName: 'Office', version: '16.10', installDate: '2025-05-01' },
+        { serial: 's-1', computerName: 'PC-01', ip: '10.1.1.1', user: { account: 'S1', employeeId: 'S1', name: '王一', department: 'IT' }, softwareName: 'Office', version: '16.2', installDate: '2025-01-01' },
+        { serial: 's-2', computerName: 'PC-02', ip: '10.1.1.2', user: { account: 'S2', employeeId: 'S2', name: '李二', department: 'IT' }, softwareName: 'Office', version: '16.5', installDate: '2025-03-01' },
+      ],
+    });
+    const licTab = w.findAll('button').find((b) => b.text().includes('軟體授權'));
+    await licTab!.trigger('click');
+    await flushPromises();
+    const offRow = w.findAll('tbody tr.click').find((tr) => tr.text().includes('Office 2021'));
+    await offRow!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('共 2 台');
+    expect(w.text()).toContain('16.2、16.10');
+
+    // 授權強制重整 429 讀取 details.retryAfter
+    auditMocks.licenses.mockRejectedValueOnce(new ApiError(429, 'NETOPS_ENDPOINT_TOO_SOON', '冷卻中', 'req-lic-429', { retryAfter: 42 }));
+    const refreshBtn = w.findAll('button').find((b) => b.text().includes('重新整理快照'));
+    await refreshBtn!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('42 秒後再試');
   });
 });

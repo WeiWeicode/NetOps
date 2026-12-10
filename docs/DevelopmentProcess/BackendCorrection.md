@@ -2,6 +2,15 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-10 SmartIT §11 後續修正(匯出超限狀態碼統一 422、授權 429 帶 `retryAfter`、90 天含起訖文案)
+- 工作項目:SmartIT §11 #2、#6、#7
+- 內容:
+  - **匯出超限狀態碼統一(422)**:依 Gateway `BACKEND-GUIDE.md` §5.3(`400` 為參數驗證失敗、`422` 為業務規則不允許)與 `FRONTEND-GUIDE.md` §6.4,將端點稽核 USB / 軟體異動匯出超過 10,000 筆的 `NETOPS_EXPORT_TOO_LARGE` 由 400 統一改為 **422**(與 AD 匯出一致),並更新 OpenAPI `description`、`x-gherkin`、`docs/API.md` 與單元測試。
+  - **授權 429 帶 `details.retryAfter`**:`modules/endpoints/audit-service.ts` 授權快照 `refresh=true` 60 秒冷卻內回 429 `NETOPS_ENDPOINT_TOO_SOON` 時,比照 `modules/endpoints/service.ts` 補上 `{ retryAfter: waitSec }`,並更新 OpenAPI、`docs/API.md` 與單元測試。
+  - **90 天含起訖文案**:`modules/endpoints/audit-utils.ts` 維持 `daysBetween(from, to) + 1` 判斷不變,錯誤訊息明確寫出「含起訖共 90 天(目前 N 天)」。
+- 檔案:`backend/src/modules/endpoints/{audit-utils,audit-service,audit-routes}.ts`、`backend/test/unit/endpoint-audit.test.ts`、`docs/API.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`(911 通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-10 Compose 補傳 `NETOPS_ENDPOINT_*` 環境變數(SmartIT §11 #1,敏感變更)
 - 工作項目:SmartIT §11 #1(`deploy/docker-compose.yml` 與 `deploy/*.env.example`)
 - 內容:

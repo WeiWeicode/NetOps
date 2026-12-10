@@ -4,12 +4,15 @@
  *   四分頁:USB / 周邊、軟體異動、外傳檔案統計(K2 只出統計排行)、軟體授權盤點(P9)
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { describeError } from '@/api/gateway';
+import { ApiError, describeError } from '@/api/gateway';
 import { fmtTime } from '@/api/endpoints';
 import {
   AUTHORIZE_TYPE_LABEL,
   endpointAuditApi,
   fmtBytes,
+  inclusiveDaysBetween,
+  mergeSoftwareComputers,
+  softwareChangeTypeLabel,
   USB_POLICY_META,
   type LicenseOverviewResponse,
   type SoftwareChangeResponse,
@@ -32,7 +35,34 @@ function localDay(offsetDays = 0): string {
   const d = new Date(Date.now() + offsetDays * 86_400_000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+const MAX_AUDIT_DAYS = 90;
 const range = reactive({ from: localDay(-6), to: localDay(0) });
+
+/** O2: 檢查期間(含起訖共 90 天);超過上限回錯誤訊息(含實際天數),否則回 null */
+function validateRangeMessage(): string | null {
+  const days = inclusiveDaysBetween(range.from, range.to);
+  if (days !== null && days > MAX_AUDIT_DAYS) {
+    return `查詢期間最長含起訖共 ${MAX_AUDIT_DAYS} 天（目前 ${days} 天），請縮小查詢範圍`;
+  }
+  return null;
+}
+
+/** 格式化稽核錯誤:400 超長期間與 429 授權冷卻(details.retryAfter)顯示友善文案 */
+function describeAuditError(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err instanceof ApiError && err.code === 'NETOPS_AUDIT_RANGE_TOO_LONG') {
+    const days = inclusiveDaysBetween(range.from, range.to);
+    const tail = err.requestId ? `(requestId ${err.requestId.slice(0, 12)})` : '';
+    if (days !== null) return `查詢期間最長含起訖共 ${MAX_AUDIT_DAYS} 天（目前 ${days} 天）${tail}`;
+    return `查詢期間最長含起訖共 ${MAX_AUDIT_DAYS} 天：${err.message}${tail}`;
+  }
+  if (err instanceof ApiError && err.code === 'NETOPS_ENDPOINT_TOO_SOON') {
+    const sec = Number((err.details as { retryAfter?: number } | undefined)?.retryAfter);
+    const tail = err.requestId ? `(requestId ${err.requestId.slice(0, 12)})` : '';
+    if (Number.isFinite(sec) && sec > 0) return `授權快照剛重新整理過，請於 ${Math.ceil(sec)} 秒後再試${tail}`;
+  }
+  return describeError(err);
+}
 
 // --- P7 USB ---
 const usbFilters = reactive({ changeType: '', q: '', page: 1, pageSize: 50 });
@@ -51,6 +81,13 @@ const usbPages = computed(() => Math.max(1, Math.ceil((usbData.value?.total ?? 0
 let usbSeq = 0;
 async function loadUsb() {
   const my = ++usbSeq;
+  const rangeErr = validateRangeMessage();
+  if (rangeErr) {
+    usbError.value = rangeErr;
+    usbData.value = null;
+    usbLoading.value = false;
+    return;
+  }
   usbLoading.value = true;
   usbError.value = null;
   try {
@@ -80,6 +117,13 @@ const swPages = computed(() => Math.max(1, Math.ceil((swData.value?.total ?? 0) 
 let swSeq = 0;
 async function loadSoftware() {
   const my = ++swSeq;
+  const rangeErr = validateRangeMessage();
+  if (rangeErr) {
+    swError.value = rangeErr;
+    swData.value = null;
+    swLoading.value = false;
+    return;
+  }
   swLoading.value = true;
   swError.value = null;
   try {
@@ -103,6 +147,13 @@ const uploadData = ref<UploadStatsResponse | null>(null);
 let uploadSeq = 0;
 async function loadUploads() {
   const my = ++uploadSeq;
+  const rangeErr = validateRangeMessage();
+  if (rangeErr) {
+    uploadError.value = rangeErr;
+    uploadData.value = null;
+    uploadLoading.value = false;
+    return;
+  }
   uploadLoading.value = true;
   uploadError.value = null;
   try {
@@ -142,12 +193,13 @@ async function loadLicenses(refresh = false) {
   }
 }
 
-// P9 安裝電腦抽屜
+// P9 安裝電腦抽屜(O5: 同一台電腦多個版本合併成一列,台數以電腦去重)
 const swDrawerOpen = ref(false);
 const swDrawerTitle = ref('');
 const swDrawerLoading = ref(false);
 const swDrawerError = ref<unknown>(null);
 const swDrawerItems = ref<SoftwareComputerItem[]>([]);
+const mergedSwDrawerItems = computed(() => mergeSoftwareComputers(swDrawerItems.value));
 let swDrawerSeq = 0;
 async function openSoftwareComputers(kind: 'authorized' | 'uncategorized', key: string, label: string) {
   const my = ++swDrawerSeq;
@@ -184,6 +236,11 @@ function reloadActive() {
 }
 
 async function doExport(fn: () => Promise<void>) {
+  const rangeErr = validateRangeMessage();
+  if (rangeErr) {
+    toast.error('匯出失敗', rangeErr);
+    return;
+  }
   try {
     await fn();
   } catch (e) {
@@ -200,7 +257,7 @@ onMounted(() => void loadUsb());
     <div class="top-bar">
       <GTabs v-model="tab" :items="tabItems" />
       <div v-if="tab !== 'licenses'" class="date-bar">
-        <label class="xs faint">期間(最長 90 天)</label>
+        <label class="xs faint">期間(含起訖共 90 天)</label>
         <input v-model="range.from" type="date" class="date-input" aria-label="起始日期" />
         <span class="faint">~</span>
         <input v-model="range.to" type="date" class="date-input" aria-label="結束日期" />
@@ -210,7 +267,7 @@ onMounted(() => void loadUsb());
 
     <!-- P7: USB / 周邊 -->
     <template v-if="tab === 'usb'">
-      <GAlert v-if="usbError" tone="danger">{{ describeError(usbError) }}</GAlert>
+      <GAlert v-if="usbError" tone="danger">{{ describeAuditError(usbError) }}</GAlert>
       <div class="kpis k3">
         <GStatCard label="期間內插入次數" :value="usbData ? usbData.cards.insertCount : '—'" tone="warning" icon="hard-drive" hint="USB ADD + Portable ADD" />
         <GStatCard label="涉及電腦數" :value="usbData ? usbData.cards.computerCount : '—'" tone="primary" icon="monitor" hint="期間內有 USB / 周邊事件的電腦" />
@@ -295,10 +352,10 @@ onMounted(() => void loadUsb());
 
     <!-- P7: 軟體異動 -->
     <template v-else-if="tab === 'software'">
-      <GAlert v-if="swError" tone="danger">{{ describeError(swError) }}</GAlert>
+      <GAlert v-if="swError" tone="danger">{{ describeAuditError(swError) }}</GAlert>
       <div class="kpis k3">
-        <GStatCard label="期間安裝數" :value="swData ? swData.cards.addCount : '—'" tone="primary" icon="package" hint="SOFTWARE_CHANGE_TYPE_ADD" />
-        <GStatCard label="期間移除數" :value="swData ? swData.cards.removeCount : '—'" tone="warning" icon="x" hint="SOFTWARE_CHANGE_TYPE_REMOVE" />
+        <GStatCard label="期間安裝數" :value="swData ? swData.cards.addCount : '—'" tone="primary" icon="package" :hint="softwareChangeTypeLabel('SOFTWARE_CHANGE_TYPE_ADD')" />
+        <GStatCard label="期間移除數" :value="swData ? swData.cards.removeCount : '—'" tone="warning" icon="x" :hint="softwareChangeTypeLabel('SOFTWARE_CHANGE_TYPE_REMOVE')" />
         <GStatCard label="涉及電腦數" :value="swData ? swData.cards.computerCount : '—'" tone="info" icon="monitor" hint="有軟體安裝或移除紀錄的電腦" />
       </div>
 
@@ -341,7 +398,9 @@ onMounted(() => void loadUsb());
                   <div class="faint xs">{{ row.user.department ?? '' }}</div>
                 </td>
                 <td class="nowrap">
-                  <GBadge :tone="row.action === 'add' ? 'primary' : 'warning'">{{ row.action === 'add' ? '安裝' : '移除' }}</GBadge>
+                  <GBadge :tone="row.changeType === 'SOFTWARE_CHANGE_TYPE_ADD' ? 'primary' : row.changeType === 'SOFTWARE_CHANGE_TYPE_REMOVE' ? 'warning' : 'neutral'">
+                    {{ softwareChangeTypeLabel(row.changeType) }}
+                  </GBadge>
                 </td>
                 <td>{{ row.softwareName }}</td>
                 <td class="faint">{{ row.publisher ?? '—' }}</td>
@@ -366,7 +425,7 @@ onMounted(() => void loadUsb());
       <GAlert tone="info" icon="info">
         依資安規範（K2）本頁僅統計 IM 與瀏覽器外傳檔案之筆數、容量與趨勢，<strong>不查詢也不顯示任何檔名、網址、檔案路徑或備份路徑</strong>。
       </GAlert>
-      <GAlert v-if="uploadError" tone="danger">{{ describeError(uploadError) }}</GAlert>
+      <GAlert v-if="uploadError" tone="danger">{{ describeAuditError(uploadError) }}</GAlert>
 
       <div class="kpis k4">
         <GStatCard label="外傳總筆數" :value="uploadData ? uploadData.cards.totalCount : '—'" tone="primary" icon="upload" hint="IM 傳檔 + 網頁上傳" />
@@ -462,7 +521,7 @@ onMounted(() => void loadUsb());
 
     <!-- P9: 軟體授權 -->
     <template v-else>
-      <GAlert v-if="licError" tone="danger">{{ describeError(licError) }}</GAlert>
+      <GAlert v-if="licError" :tone="licError instanceof ApiError && licError.code === 'NETOPS_ENDPOINT_TOO_SOON' ? 'warning' : 'danger'">{{ describeAuditError(licError) }}</GAlert>
       <GCard padding="sm">
         <div class="filters">
           <GInput v-model="licFilters.q" icon="search" placeholder="軟體名稱 / 發行者" clearable @keyup.enter="(licFilters.page = 1), loadLicenses()" />
@@ -536,15 +595,16 @@ onMounted(() => void loadUsb());
       </GCard>
     </template>
 
-    <!-- P9 安裝電腦清單抽屜 -->
+    <!-- P9 安裝電腦清單抽屜(O5: 依電腦合併版本、台數去重) -->
     <GDrawer v-model="swDrawerOpen" :title="`安裝電腦：${swDrawerTitle}`" width="700px">
       <div v-if="swDrawerLoading" class="pad faint">載入中…</div>
-      <GAlert v-else-if="swDrawerError" tone="danger">{{ describeError(swDrawerError) }}</GAlert>
+      <GAlert v-else-if="swDrawerError" tone="danger">{{ describeAuditError(swDrawerError) }}</GAlert>
       <div v-else class="tw">
+        <div v-if="mergedSwDrawerItems.length" class="drawer-meta faint xs">共 {{ mergedSwDrawerItems.length }} 台（同一台電腦多個版本已合併顯示）</div>
         <table class="tbl">
           <thead><tr><th>電腦名稱 / IP</th><th>使用者 / 部門</th><th>版本</th><th>安裝日期</th></tr></thead>
           <tbody>
-            <tr v-for="(c, idx) in swDrawerItems" :key="`${c.serial}-${idx}`">
+            <tr v-for="c in mergedSwDrawerItems" :key="c.serial || c.computerName">
               <td>
                 <div class="name">{{ c.computerName }}</div>
                 <div class="mono faint xs">{{ c.ip ?? '—' }}</div>
@@ -553,10 +613,10 @@ onMounted(() => void loadUsb());
                 <div>{{ c.user.name ?? c.user.account ?? '—' }}</div>
                 <div class="faint xs">{{ c.user.department ?? '' }}</div>
               </td>
-              <td class="mono xs">{{ c.version ?? '—' }}</td>
+              <td class="mono xs">{{ c.versions.length ? c.versions.join('、') : '—' }}</td>
               <td class="mono nowrap">{{ c.installDate ?? '—' }}</td>
             </tr>
-            <tr v-if="!swDrawerItems.length"><td colspan="4"><GEmpty compact title="沒有有效電腦安裝此軟體" /></td></tr>
+            <tr v-if="!mergedSwDrawerItems.length"><td colspan="4"><GEmpty compact title="沒有有效電腦安裝此軟體" /></td></tr>
           </tbody>
         </table>
       </div>
@@ -658,6 +718,9 @@ onMounted(() => void loadUsb());
 }
 .pad {
   padding: 20px;
+}
+.drawer-meta {
+  padding: 0 10px 8px;
 }
 .pager {
   display: flex;

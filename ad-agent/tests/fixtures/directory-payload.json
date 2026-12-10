@@ -35,12 +35,12 @@
       "mail": "s112009@example.com",
       "flags": {
         "disabled": false,
-        "lockedOut": false,
         "passwordNeverExpires": true,
         "passwordNotRequired": false
       },
       "lastLogonTimestamp": "2025-12-10T16:00:00Z",
       "pwdLastSet": "2025-08-18T14:13:20Z",
+      "lockoutTime": "2025-12-10T18:00:00Z",
       "memberOf": [
         "CN=VPN-GSMC-Notes,OU=VPN Group,DC=gsmc,DC=com,DC=tw",
         "CN=VPNuse,OU=VPN Group,DC=gsmc,DC=com,DC=tw"

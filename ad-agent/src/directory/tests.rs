@@ -93,6 +93,7 @@ fn sample_entries() -> Vec<RawEntry> {
                 ("userAccountControl", &["66048"]),
                 ("lastLogonTimestamp", &["134098560000000000"]),
                 ("pwdLastSet", &["134000000000000000"]),
+                ("lockoutTime", &["134098632000000000"]),
                 ("accountExpires", &["9223372036854775807"]),
                 (
                     "memberOf",
@@ -373,7 +374,7 @@ fn 查詢白名單不含禁止屬性_禁止屬性一律拒絕() {
         "msFVE-KeyPackage",
         "userCertificate;binary",
         "homeDirectory",
-        "lockoutTime",
+        "msDS-User-Account-Control-Computed",
     ] {
         assert!(!is_requested(a), "{a}");
     }
@@ -430,14 +431,14 @@ fn user_account_control只轉成旗標_電腦只取停用() {
         f,
         AccountFlags {
             disabled: true,
-            locked_out: Some(true),
             password_never_expires: Some(true),
             password_not_required: Some(true)
         }
     );
+    // UAC 的 LOCKOUT(0x10)不送:AD 不維護,鎖定改看 lockoutTime
+    assert!(serde_json::to_value(f).unwrap().get("lockedOut").is_none());
     let f = user_flags(0x200);
     assert!(!f.disabled);
-    assert_eq!(f.locked_out, Some(false));
     assert_eq!(f.password_never_expires, Some(false));
     assert_eq!(f.password_not_required, Some(false));
     let c = computer_flags(0x1002 | 0x10 | 0x1_0000);
@@ -452,7 +453,7 @@ fn user_account_control只轉成旗標_電腦只取停用() {
     assert!(v.get("userAccountControl").is_none());
     assert_eq!(
         v["flags"],
-        json!({ "disabled": false, "lockedOut": false, "passwordNeverExpires": true, "passwordNotRequired": false })
+        json!({ "disabled": false, "passwordNeverExpires": true, "passwordNotRequired": false })
     );
 }
 
@@ -1054,4 +1055,33 @@ fn member續取超過上限時中止() {
             .unwrap_err()
             .contains("超過")
     );
+}
+
+#[test]
+fn lockout_time轉utc_0或缺少時送null_只有user有() {
+    let o = to_object(&sample_entries()[0]).unwrap().unwrap();
+    assert_eq!(o.lockout_time, Some(Some("2025-12-10T18:00:00Z".into())));
+    let mut e = sample_entries().remove(0);
+    e.attrs.insert("lockouttime".into(), vec![b"0".to_vec()]);
+    let o = to_object(&e).unwrap().unwrap();
+    assert_eq!(o.lockout_time, Some(None));
+    let v = serde_json::to_value(&o).unwrap();
+    assert_eq!(
+        v["lockoutTime"],
+        Value::Null,
+        "未鎖定時欄位仍送出,值為 null"
+    );
+    assert!(v.as_object().unwrap().contains_key("lockoutTime"));
+    // null 讀回仍是 Some(None)(receiver 照 fixture 實作時區分「未鎖定」與「沒送」)
+    let back: DirObject = serde_json::from_value(v).unwrap();
+    assert_eq!(back.lockout_time, Some(None));
+    e.attrs.remove("lockouttime");
+    assert_eq!(to_object(&e).unwrap().unwrap().lockout_time, Some(None));
+    // 其他類別沒有這個欄位(電腦帶了也不送)
+    let mut c = sample_entries().remove(2);
+    c.add("lockoutTime", vec![b"134098632000000000".to_vec()]);
+    let v = serde_json::to_value(to_object(&c).unwrap().unwrap()).unwrap();
+    assert!(v.get("lockoutTime").is_none());
+    let g = serde_json::to_value(to_object(&sample_entries()[1]).unwrap().unwrap()).unwrap();
+    assert!(g.get("lockoutTime").is_none());
 }

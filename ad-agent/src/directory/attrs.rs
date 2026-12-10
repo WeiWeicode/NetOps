@@ -3,7 +3,7 @@
 //! - LDAP 查詢只要求 [`REQUESTED_ATTRS`];LDAP 實作收到白名單以外的屬性直接丟棄([`is_requested`])
 //! - 轉換時再依物件類別過濾([`allowed`]):例如 computer 的 `memberOf` 不送、user 的 `member` 不送
 //! - **絕不讀** [`FORBIDDEN_ATTRS`] 與 `msFVE-*`(測試確保白名單不含它們)
-//! - `userAccountControl` 只轉成旗標;`gPLink` 只送有無;原始值不送
+//! - `userAccountControl` 只轉成旗標(不含鎖定;鎖定改送 `lockoutTime`);`gPLink` 只送有無;原始值不送
 
 use super::payload::{AccountFlags, DirObject, GroupScope, ObjectKind};
 use std::collections::BTreeMap;
@@ -30,6 +30,7 @@ pub const REQUESTED_ATTRS: &[&str] = &[
     "userAccountControl",
     "lastLogonTimestamp",
     "pwdLastSet",
+    "lockoutTime",
     "accountExpires",
     "memberOf",
     // group
@@ -75,7 +76,6 @@ const MAX_DN: usize = 2048;
 
 // userAccountControl 旗標(MS-ADTS 2.2.16)
 pub const UAC_ACCOUNTDISABLE: u32 = 0x2;
-pub const UAC_LOCKOUT: u32 = 0x10;
 pub const UAC_PASSWD_NOTREQD: u32 = 0x20;
 pub const UAC_DONT_EXPIRE_PASSWORD: u32 = 0x1_0000;
 
@@ -133,6 +133,7 @@ pub fn allowed(kind: ObjectKind, attr: &str) -> bool {
         "useraccountcontrol",
         "lastlogontimestamp",
         "pwdlastset",
+        "lockouttime",
         "accountexpires",
         "memberof",
     ];
@@ -258,7 +259,6 @@ pub fn group_scope(group_type: i64) -> (GroupScope, bool) {
 pub fn user_flags(uac: u32) -> AccountFlags {
     AccountFlags {
         disabled: uac & UAC_ACCOUNTDISABLE != 0,
-        locked_out: Some(uac & UAC_LOCKOUT != 0),
         password_never_expires: Some(uac & UAC_DONT_EXPIRE_PASSWORD != 0),
         password_not_required: Some(uac & UAC_PASSWD_NOTREQD != 0),
     }
@@ -267,7 +267,6 @@ pub fn user_flags(uac: u32) -> AccountFlags {
 pub fn computer_flags(uac: u32) -> AccountFlags {
     AccountFlags {
         disabled: uac & UAC_ACCOUNTDISABLE != 0,
-        locked_out: None,
         password_never_expires: None,
         password_not_required: None,
     }
@@ -365,6 +364,8 @@ pub fn to_object(e: &RawEntry) -> Result<Option<DirObject>, String> {
             o.flags = uac.map(user_flags);
             o.last_logon_timestamp = v.filetime("lastlogontimestamp");
             o.pwd_last_set = v.filetime("pwdlastset");
+            // 0 = 未鎖定 → null(欄位仍送);沒有這個屬性(從未鎖定過的帳號 AD 也可能不回)同樣送 null
+            o.lockout_time = Some(v.filetime("lockouttime"));
             o.account_expires = v.filetime("accountexpires");
             // 沒有群組時送空陣列(同 member)
             o.member_of = Some(v.dn_list("memberof").unwrap_or_default());

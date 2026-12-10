@@ -6,7 +6,12 @@
 //! - 欄位只出現在對應的類別;值不存在(未設定、0、永不過期)時整個欄位省略
 //! - `deny_unknown_fields`:fixture 測試確保 Agent 不會多送白名單以外的欄位
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// 欄位存在但為 null → Some(None);欄位不存在 → None(`#[serde(default)]`)
+fn nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
 
 /// 內容格式版本;欄位有不相容變更才加 1
 pub const SCHEMA_VERSION: u32 = 1;
@@ -97,15 +102,13 @@ pub struct SyncInfo {
     pub total_objects: u32,
 }
 
-/// `userAccountControl` 只轉成這幾個旗標(§4.3);computer 只有 `disabled`
+/// `userAccountControl` 只轉成這幾個旗標(§4.3);computer 只有 `disabled`。
+/// 不送「鎖定」:AD 不維護 UAC 的 LOCKOUT 位元,鎖定狀態改送 `lockoutTime`,由後端依網域鎖定時間判斷(需求方 2026-12-10)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountFlags {
     /// ACCOUNTDISABLE 0x2
     pub disabled: bool,
-    /// LOCKOUT 0x10
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locked_out: Option<bool>,
     /// DONT_EXPIRE_PASSWORD 0x10000
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_never_expires: Option<bool>,
@@ -149,7 +152,7 @@ pub struct DirObject {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<String>,
-    /// user:四個旗標;computer:只有 disabled
+    /// user:停用、密碼永不過期、不需密碼三個旗標;computer:只有 disabled
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<AccountFlags>,
     /// user / computer;精度 9–14 天
@@ -158,6 +161,14 @@ pub struct DirObject {
     /// 0(下次登入須變更密碼)時省略
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pwd_last_set: Option<String>,
+    /// user 才有:最近一次被鎖定的時間;0(未鎖定)時為 **null**(欄位仍送出,增量時 receiver 才知道已解除鎖定)。
+    /// 鎖定時間過了網域的鎖定期間後 AD 不會自動歸零,「目前是否鎖定」由後端依網域鎖定時間判斷
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub lockout_time: Option<Option<String>>,
     /// 0 或 0x7FFFFFFFFFFFFFFF(永不到期)時省略
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_expires: Option<String>,

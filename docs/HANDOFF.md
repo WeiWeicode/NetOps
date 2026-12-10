@@ -4,6 +4,21 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-10 SmartIT §11 後續修正與 VPN VP-6 上正式區(收尾)
+
+- **已完成**:
+  - 合併(develop):!280(SmartIT O2 / O3 / O5 / O6、稽核匯出超限改 422、授權 429 帶 `details.retryAfter`)、!281(compose 傳入 8 個 `NETOPS_ENDPOINT_*`,未設定 = 程式預設,行為不變;Claude 審查紀錄在 MR)、!282(VP-6 審查保留項)、!284(AI kind `vpn`,只送統計)。Gemini 開發、Claude 審查。
+  - 測試區驗收:SmartIT !286(12 / 0 / 1,略過 = 一般帳號 403)、VP-6 !287(9 / 0 / 3,略過 = 10 萬筆上限、今日 nodata、重試與草稿容錯,測試區重現不了或要寫入,單元測試涵蓋)。
+  - **正式區上架** !288(develop → main),main pipeline 1669、映像 c9d8c54,`deploy-prod` 成功;無 migration、無 RBAC 變更(`rbac-prod` 未跑、不需要)。
+  - **正式區驗收** !289:15 / 0 / 0。容器 8 個 `NETOPS_ENDPOINT_*` 都在且為空;NAS `netops-kb-prod-20261210.tar.gz` 與測試區備份都有 `endpoints/`(SMARTIT-PLAN §11 #10 完成)。
+  - 三份驗收報告已封存到 `docs/archive/test-reports/2026-12-10-{smartit-followups-acceptance,vp6-acceptance,smartit-vp6-prod-acceptance}.md`。
+- **觀察**(不阻擋):測試區網通 / IT 專區現為 11 台(12-08 為 10,資料變動);VPN AI 研判曾建議封鎖整個 /16 網段,依據不足,使用時人工判斷;正式區 VPN 資料從 12-09 起(符合預期)。
+- **下一步**:
+  1. **Gemini 第 5 批 docs**(`docs/vpn-smartit-docs`,提示詞 `docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第 5 批,本機未追蹤):API.md、ARCHITECTURE、AGENT、PROJECT-MAP、DATABASE、`SMARTIT-PLAN.md` §11 標完成(#1–#7、#10)、VPN-REPORT-PLAN,並封存 Gemini 自己的 4 份 12-10 測試報告與兩份提示詞(`GEMINI-PROMPT-VP6-SI-FIX.md`、`GEMINI-PROMPT-MERGE-VP6-SI.md`)。Claude 審查後合併。
+  2. **一般帳號 403**(需求方):非網管帳號打 `/api/netops/endpoint-audit/usb`、`/api/netops/endpoints`,應為 403。
+  3. SMARTIT-PLAN §11 #9 軟體授權數:請 SmartIT 管理者維護授權數後才能判斷超用。
+  4. 之後 SmartIT 功能改由 RustIt 取代(RustIt `docs/SMARTIT-FEATURE-BACKLOG.md`),NetOps SmartIT 端點資訊只做維護。
+
 ## 2026-12-10 AD 物件 / VPN 群組(AO)與 Windows 更新(KB)企劃、WSUS 排查
 
 - **已完成**:

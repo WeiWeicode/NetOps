@@ -1435,7 +1435,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | GET | `/endpoints` | `netops.endpoint.read` | 分頁 `{ items, total, page, pageSize, generatedAt }`;查詢參數見下表;`pageSize` ≤ 100 |
 | GET | `/endpoints/export` | `netops.endpoint.read` | 同清單條件(不分頁)匯出 CSV(UTF-8 BOM);P4–P6、P10、P11 新增健康欄位(防毒、系統碟剩餘 %、記憶體、SSD、Agent 版本、政策、上次開機天數、BIOS 日期、汰換評估、離線但有 PA 流量等) |
 | GET | `/endpoints/{id}` | `netops.endpoint.read` | 清單欄位 + `disks`、`hotfixes`(500)、`logs`(500,含 `category`)、`history`(50);404 `NETOPS_ENDPOINT_NOT_FOUND` |
-| POST | `/endpoint-refreshes` | `netops.endpoint.read` | 立即重讀 SmartIT,回 `{ generatedAt, total }`;上一次成功讀取 60 秒內回 429 `NETOPS_ENDPOINT_TOO_SOON`(**目前回應未帶 `details.retryAfter`**,見 SMARTIT-PLAN §11) |
+| POST | `/endpoint-refreshes` | `netops.endpoint.read` | 立即重讀 SmartIT,回 `{ generatedAt, total }`;上一次成功讀取 60 秒內回 429 `NETOPS_ENDPOINT_TOO_SOON`(帶 `details.retryAfter` 秒) |
 | GET | `/endpoint-mark-history` | `netops.endpoint.read` | 最近 200 筆標記異動 `{ items[{ id, computerName, action, kind, note, until, by, at }] }` |
 | PUT | `/endpoint-marks/{id}` | `netops.endpoint-mark.write` | body `{ kind, note?, until? }`;`kind`:exception / tracking / notified / replace / done;冪等(以最後一次為準) |
 | DELETE | `/endpoint-marks/{id}` | `netops.endpoint-mark.write` | 取消標記,沒有標記也回 204 |
@@ -1501,12 +1501,12 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | 方法 | 路徑 | 說明 |
 | --- | --- | --- |
 | GET | `/endpoint-audit/usb` | USB / 周邊異動(`system_change`)。參數 `from`、`to`、`changeType`(`USB ADD` / `USB Remove` / `Portable ADD` / `Portable Remove` / `Portable Initial`)、`q`、`page`、`pageSize`(≤ 100)。回 `{ from, to, includeHistory, cards{ insertCount, computerCount, portableCount }, items[{ time, serial, computerName, user, changeType, deviceName, volSerial, usbPolicy }], total, page, pageSize, topComputers[], topUsers[] }`;`usbPolicy`:readonly / deny / allow / unknown |
-| GET | `/endpoint-audit/usb/export` | 同條件匯出 CSV,最多 10,000 筆 |
+| GET | `/endpoint-audit/usb/export` | 同條件匯出 CSV,最多 10,000 筆,超過回 422 `NETOPS_EXPORT_TOO_LARGE` |
 | GET | `/endpoint-audit/software-changes` | 軟體安裝 / 移除(`software_change`)。參數 `from`、`to`、`changeType`(`SOFTWARE_CHANGE_TYPE_ADD` / `SOFTWARE_CHANGE_TYPE_REMOVE`)、`q`、`page`、`pageSize`。回 `{ cards{ addCount, removeCount, computerCount }, items[{ time, serial, computerName, user, action, changeType, softwareName, publisher }], total, page, pageSize, topInstalled[] }` |
-| GET | `/endpoint-audit/software-changes/export` | 同條件匯出 CSV,最多 10,000 筆 |
+| GET | `/endpoint-audit/software-changes/export` | 同條件匯出 CSV,最多 10,000 筆,超過回 422 `NETOPS_EXPORT_TOO_LARGE` |
 | GET | `/endpoint-audit/uploads` | 外傳檔案**統計**(IM + 網頁上傳;K2:只出統計,SQL 不 SELECT 檔名、網址、檔案路徑、視窗標題)。參數 `from`、`to`、`sort`(`bytes` / `count`)。回 `{ bulkThresholdMb, cards{ totalCount, totalBytes, userCount, bulkUserCount }, dailyTrend[], channels[], topUsers[], topComputers[] }`(Top 50;單日大量 ≥ `NETOPS_AUDIT_BULK_UPLOAD_MB`,預設 100 MB 標 `isBulk`) |
 | GET | `/endpoint-audit/uploads/export` | 純統計 CSV;`scope`:`users` / `computers` / `daily` |
-| GET | `/endpoint-audit/licenses` | 軟體授權(P9)。參數 `q`、`page`、`pageSize`、`refresh`。回 `{ generatedAt, authorized[{ key, name, authorizeType, installedPcs, assignedLicenses, licenseCount, licenseUnmaintained, overused }], uncategorized{ items[], total, page, pageSize } }`;授權數 0 或空值 = 未維護,不判超用 |
+| GET | `/endpoint-audit/licenses` | 軟體授權(P9)。參數 `q`、`page`、`pageSize`、`refresh`(60 秒冷卻內回 429 `NETOPS_ENDPOINT_TOO_SOON`,帶 `details.retryAfter` 秒)。回 `{ generatedAt, authorized[{ key, name, authorizeType, installedPcs, assignedLicenses, licenseCount, licenseUnmaintained, overused }], uncategorized{ items[], total, page, pageSize } }`;授權數 0 或空值 = 未維護,不判超用 |
 | GET | `/endpoint-audit/licenses/computers` | 安裝指定軟體的電腦;參數 `kind`(`authorized` / `uncategorized`)、`key` |
 
 ### 17.5 錯誤代碼與權限
@@ -1516,10 +1516,10 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | `NETOPS_SMARTIT_DISABLED` | 503 | SmartIT 未設定 |
 | `NETOPS_SMARTIT_UNAVAILABLE` | 424 | SmartIT 連不上或查詢失敗(沿用,不觸發 BFF 斷路器) |
 | `NETOPS_ENDPOINT_NOT_FOUND` | 404 | 找不到這台電腦 |
-| `NETOPS_ENDPOINT_TOO_SOON` | 429 | 重新整理(授權快照)冷卻中 |
+| `NETOPS_ENDPOINT_TOO_SOON` | 429 | 重新整理(端點 / 授權快照)冷卻中,帶 `details.retryAfter` 秒 |
 | `NETOPS_ENDPOINT_AUTHOR_UNKNOWN` | 403 | 登入者沒有工號,無法標記 |
-| `NETOPS_AUDIT_RANGE_TOO_LONG` | 400 | 稽核查詢期間超過 90 天 |
-| `NETOPS_EXPORT_TOO_LARGE` | 400 | 稽核匯出超過 10,000 筆,請縮小期間或條件(不靜默截斷;AD 同類回 422,見 SMARTIT-PLAN §11) |
+| `NETOPS_AUDIT_RANGE_TOO_LONG` | 400 | 稽核查詢期間超過 90 天(含起訖) |
+| `NETOPS_EXPORT_TOO_LARGE` | 422 | 稽核匯出超過 10,000 筆,請縮小期間或條件(不靜默截斷;與 AD 匯出統一依 Gateway `BACKEND-GUIDE.md` §5.3 業務規則上限使用 422) |
 | `NETOPS_AI_DISABLED` | 409 | `POST /endpoint-advice` 時未設定 LLM |
 | `NETOPS_AI_UNAVAILABLE` / `NETOPS_AI_INTERRUPTED` / `NETOPS_ENDPOINT_ADVICE_FAILED` | — | 出現在 `GET /endpoint-advice` 的 `lastError.code`(不是 HTTP 錯誤) |
 

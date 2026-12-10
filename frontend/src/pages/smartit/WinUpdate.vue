@@ -371,6 +371,9 @@ onMounted(() => {
         </div>
         <div v-else-if="!s.knownIssues.lastError" class="ki-pad faint xs">目前微軟 Release Health 來源頁無公開已知問題紀錄。</div>
       </template>
+      <template #footer>
+        <span class="faint xs">比對說明：已知問題篩選是依電腦已裝或失敗紀錄中的 KB 編號比對，並非依問題的「影響版本」欄位篩選。</span>
+      </template>
     </GCard>
 
     <GCard
@@ -442,6 +445,9 @@ onMounted(() => {
           已知問題:{{ activeKnownIssueTitle }}
           <GButton size="sm" variant="ghost" icon="x" @click="ep.quickFilter({})">清除</GButton>
         </span>
+      </div>
+      <div v-if="ep.filters.knownIssue" class="ki-filter-note faint xs">
+        說明：已知問題篩選是依電腦已裝（或失敗紀錄）的 KB 比對，而非問題的「影響版本」，因此清單可能包含不同 OS 版本的電腦。
       </div>
     </GCard>
 
@@ -699,6 +705,9 @@ onMounted(() => {
 }
 .ki-pad {
   padding: 12px 14px;
+}
+.ki-filter-note {
+  margin-top: 8px;
 }
 .ml {
   margin-left: 6px;

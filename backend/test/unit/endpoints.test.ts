@@ -516,6 +516,28 @@ describe('P3 ~ P6 端點健康、專區、防毒、硬體與 Agent 純函式', (
     assert.equal(isZoneConfigured(off.zone), false);
   });
 
+  it('SmartIT §11 #1:compose 傳入空字串的 NETOPS_ENDPOINT_* 視同未設定,與程式預設完全一致', () => {
+    const warningsEmpty: string[] = [];
+    const warningsUnset: string[] = [];
+    const fromUnset = loadEndpointsConfig({}, warningsUnset);
+    const fromComposeEmpty = loadEndpointsConfig(
+      {
+        NETOPS_ENDPOINT_ZONE_DEPT_CODES: '',
+        NETOPS_ENDPOINT_ZONE_NAME_PATTERNS: '',
+        NETOPS_ENDPOINT_AV_STANDARD_SORTS: '',
+        NETOPS_ENDPOINT_DISK_LOW_PCT: '',
+        NETOPS_ENDPOINT_MEMORY_LOW_MB: '',
+        NETOPS_ENDPOINT_SSD_LOW_HEALTH: '',
+        NETOPS_ENDPOINT_REBOOT_DAYS: '',
+        NETOPS_ENDPOINT_MACHINE_AGE_YEARS: '',
+      },
+      warningsEmpty,
+    );
+    assert.deepEqual(fromComposeEmpty, fromUnset);
+    assert.deepEqual(warningsEmpty, []);
+    assert.deepEqual(warningsUnset, []);
+  });
+
   it('P4 防毒判斷:沒有防毒 / 只有 Defender / 趨勢科技標準 / 多防毒有任一標準 / 自訂標準', () => {
     assert.deepEqual(evaluateAntivirus([]), { status: 'none', hasDefender: false, items: [] });
     const defOnly = evaluateAntivirus([{ software: 'Windows Defender', version: '4.18', sort: 30 }]);

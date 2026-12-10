@@ -21,14 +21,24 @@ const HOUR_MS = 3_600_000;
  * 所以等到 D+2 08:00(D 結束後 32 小時)才定稿,漏收的登出補進來後還會重算(VP-2 審查)
  */
 export const FINAL_AFTER_MS = 32 * HOUR_MS;
-/** failed 的日子多久重試一次(一直失敗的日子不每小時重讀;資安審查 M1) */
+/** failed 的日子初次重試間隔(之後依連續失敗次數指數退避,上限 MAX_FAILED_BACKOFF_MS;資安審查 M1 / VP-6) */
 export const FAILED_RETRY_MS = 3 * HOUR_MS;
+/** 同一天連續失敗退避上限(24 小時) */
+export const MAX_FAILED_BACKOFF_MS = 24 * HOUR_MS;
+/** 同一天連續失敗自動重試上限(達上限後今日停止自動重試,可手動 runDay 或隔天再試) */
+export const MAX_DAY_RETRIES = 5;
 /** 每天幾點(台灣時間)開始算前一天 */
 export const DAILY_HOUR = 3;
 /** 一次檢查最多處理幾天(第一次上線或停機很久後,分多個小時補完) */
 export const DAYS_PER_RUN = 14;
 /** ClickHouse 保留期限的安全邊界:D 00:00 要比「現在 − 保留天數」晚這麼多,才確定 TTL 還沒刪到 D */
 const TTL_MARGIN_MS = 2 * HOUR_MS;
+
+/** 計算第 N 次連續失敗後的退避時間(第 1 次 3h、第 2 次 6h、第 3 次 12h、第 4 次起上限 24h) */
+export function failedBackoffMs(consecutiveFailures: number): number {
+  const n = Math.max(1, Math.floor(consecutiveFailures));
+  return Math.min(FAILED_RETRY_MS * 2 ** (n - 1), MAX_FAILED_BACKOFF_MS);
+}
 
 type Log = { info(o: object, m: string): void; warn(o: object, m: string): void };
 
@@ -78,6 +88,8 @@ export function createVpnSessionService(deps: {
   let lastPurgeDay = '';
   /** V5-M4:記錄 onDayFinalized 失敗待重試的日子 */
   const pendingFinalizeDays = new Set<string>();
+  /** VP-6:記錄每一天連續日結失敗次數與退避狀態(達 MAX_DAY_RETRIES 後當日停止自動重試,隔天或手動 runDay 重置) */
+  const failTracker = new Map<string, { count: number; lastFailAt: number; exhaustedOnDay: string | null }>();
   const stopCtl = new AbortController();
 
   async function invokeOnDayFinalized(day: string): Promise<boolean> {
@@ -105,6 +117,7 @@ export function createVpnSessionService(deps: {
       if (earliest === null || earliest >= end) {
         const reason = earliest === null ? 'GlobalProtect 尚無資料' : `早於 GlobalProtect 最早資料(${taipeiDay(earliest)})`;
         await deps.store.recordDay(day, 'nodata', PAIR_VERSION, reason, new Date(t));
+        failTracker.delete(day);
         return { day, status: 'nodata' as const, sessions: 0, open: 0 };
       }
       const until = Math.min(end + MAX_OPEN_MS, t);
@@ -113,6 +126,7 @@ export function createVpnSessionService(deps: {
       const open = sessions.filter((s) => s.endReason === 'open').length;
       const status: 'final' | 'partial' = open === 0 && t >= end + FINAL_AFTER_MS ? 'final' : 'partial';
       await deps.store.replaceDay(day, sessions, status, PAIR_VERSION, new Date(t));
+      failTracker.delete(day);
       if (status === 'final') {
         await invokeOnDayFinalized(day);
       }
@@ -121,9 +135,21 @@ export function createVpnSessionService(deps: {
       // 服務停止造成的中斷:不記 failed(下次啟動這一天仍不是 final,會續跑),不寫資料庫(連線可能已關)
       if (signal?.aborted) throw e;
       const error = vpnErrText(e);
-      await deps.store.recordDay(day, 'failed', PAIR_VERSION, error, new Date(now())).catch(() => undefined);
-      deps.log?.warn({ day, error }, 'VPN 連線紀錄日結失敗,3 小時後重試');
-      return { day, status: 'failed' as const, sessions: 0, open: 0, error };
+      const failAt = now();
+      const prevFail = failTracker.get(day);
+      const count = (prevFail?.count ?? 0) + 1;
+      const exhausted = count >= MAX_DAY_RETRIES;
+      const exhaustedOnDay = exhausted ? taipeiDay(failAt) : null;
+      failTracker.set(day, { count, lastFailAt: failAt, exhaustedOnDay });
+      const recordedError = exhausted ? `連續失敗 ${count} 次達上限:${error}` : error;
+      await deps.store.recordDay(day, 'failed', PAIR_VERSION, recordedError, new Date(failAt)).catch(() => undefined);
+      if (exhausted) {
+        deps.log?.warn({ day, error, consecutiveFailures: count, maxRetries: MAX_DAY_RETRIES }, 'VPN 連線紀錄日結連續失敗達上限,今日停止自動重試(可手動或隔天再試)');
+      } else {
+        const nextWaitHours = Math.round(failedBackoffMs(count) / HOUR_MS);
+        deps.log?.warn({ day, error, consecutiveFailures: count, nextWaitHours }, `VPN 連線紀錄日結失敗,${nextWaitHours} 小時後重試`);
+      }
+      return { day, status: 'failed' as const, sessions: 0, open: 0, error: recordedError };
     }
   }
 
@@ -147,7 +173,19 @@ export function createVpnSessionService(deps: {
       const d = taipeiDay(s);
       const r = done.get(d);
       if (r && (r.status === 'final' || r.status === 'nodata') && r.pairVersion >= PAIR_VERSION) continue;
-      if (r && r.status === 'failed' && t - Date.parse(r.computedAt) < FAILED_RETRY_MS) continue;
+      let tracked = failTracker.get(d);
+      if (tracked?.exhaustedOnDay) {
+        if (tracked.exhaustedOnDay === today) continue;
+        // 隔天重置失敗次數,允許重新嘗試
+        failTracker.delete(d);
+        tracked = undefined;
+      }
+      if (tracked && tracked.count > 0) {
+        const refAt = r ? Math.max(Date.parse(r.computedAt), tracked.lastFailAt) : tracked.lastFailAt;
+        if (t - refAt < failedBackoffMs(tracked.count)) continue;
+      } else if (r && r.status === 'failed' && t - Date.parse(r.computedAt) < FAILED_RETRY_MS) {
+        continue;
+      }
       todo.push(d);
     }
     // 新的日子先算:一直失敗的舊日子或第一次回補很多天時,昨天的紀錄不會被擋住(VP-2 審查)

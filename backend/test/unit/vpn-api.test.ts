@@ -982,4 +982,32 @@ describe('VP-3 總覽、個人明細、時間軸、失敗與 Excel 匯出', () =
     assert.equal(String(perUser.getRow(1).getCell(6).value), '平均每次時長(小時，不含目前在線)');
     assert.ok((perUser.getColumn(6).width ?? 0) >= 28, '每人統計平均每次時長欄寬應足以容納標註');
   });
+
+  it('VP-6 !275 L2: 當今天狀態為 nodata 時,onlineCount 為 null 不當 0,dailyTrend 與 sessions/failures 一致標 nodata', async () => {
+    const emptyStore = new FakeVpnStore();
+    const emptyReader = new FakeGpReader();
+    emptyReader.earliestMs = null;
+    emptyReader.liveEvents = [];
+    emptyReader.dailyFailures = [];
+    emptyReader.failureItems = [];
+    const svcEmpty = createVpnQueryService({ store: emptyStore, reader: emptyReader, now: () => NOW_MS });
+
+    const ov = await svcEmpty.overview({ from: '2026-12-09', to: '2026-12-09' });
+    assert.equal(ov.meta.hasData, false);
+    assert.equal(ov.meta.todayLive, false);
+    assert.deepEqual(ov.meta.nodataDays, ['2026-12-09']);
+    assert.equal(ov.onlineCount, null, '今天為 nodata 時 onlineCount 必須為 null,不可誤判為 0');
+    assert.equal(ov.onlineSessions, null);
+    assert.equal(ov.dailyTrend[0]?.status, 'nodata');
+    assert.equal(ov.dailyTrend[0]?.users, null);
+    assert.equal(ov.successVsFail[0]?.success, null);
+
+    const sess = await svcEmpty.sessions({ from: '2026-12-09', to: '2026-12-09' });
+    assert.equal(sess.meta.todayLive, false);
+    assert.deepEqual(sess.meta.nodataDays, ['2026-12-09']);
+
+    const fails = await svcEmpty.failures({ from: '2026-12-09', to: '2026-12-09' });
+    assert.equal(fails.meta.todayLive, false);
+    assert.deepEqual(fails.meta.nodataDays, ['2026-12-09']);
+  });
 });

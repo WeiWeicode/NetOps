@@ -133,8 +133,12 @@ export function useEndpoints(opts: { withSummary?: boolean; defaults?: EndpointQ
       if (await load()) toast.success('已重新讀取 SmartIT');
       else toast.error('重新讀取後載入失敗', '請稍後再試');
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'NETOPS_ENDPOINT_TOO_SOON') toast.info('剛重新整理過', e.message);
-      else toast.fromError(e, '重新讀取失敗');
+      if (e instanceof ApiError && e.code === 'NETOPS_ENDPOINT_TOO_SOON') {
+        const sec = Number((e.details as { retryAfter?: number } | undefined)?.retryAfter);
+        toast.info('剛重新整理過', Number.isFinite(sec) && sec > 0 ? `請於 ${Math.ceil(sec)} 秒後再試` : e.message);
+      } else {
+        toast.fromError(e, '重新讀取失敗');
+      }
     } finally {
       refreshing.value = false;
     }

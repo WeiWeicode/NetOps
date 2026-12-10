@@ -413,6 +413,40 @@ describe('VP-4 VPN 使用紀錄頁元件測試', () => {
     expect(w.text()).toContain('平均每次時長（不含目前在線）');
   });
 
+  it('VP-6 !275 L2: 今日為 nodata 時隱藏目前在線橫幅、失敗卡顯示「—」不誤顯示 0', async () => {
+    apiMocks.overview.mockResolvedValueOnce({
+      ...SAMPLE_OVERVIEW,
+      metrics: { users: 0, sessions: 0, totalHours: 0, avgDurationMin: 0, peakConcurrent: 0, failures: 0 },
+      prev: null,
+      onlineCount: null,
+      onlineSessions: null,
+      dailyTrend: [{ day: '2026-12-09', users: null, sessions: null, hours: null, peakConcurrent: null, status: 'nodata' }],
+      concurrent: [{ t: '2026-12-09T00:00:00+08:00', count: null }],
+      successVsFail: [{ day: '2026-12-09', success: null, portalAuth: null, gatewayAuth: null, otherFail: null, totalFail: null }],
+      meta: {
+        from: '2026-12-09',
+        to: '2026-12-09',
+        days: 1,
+        hasData: false,
+        todayLive: false,
+        earliestDay: null,
+        partialDays: [],
+        missingDays: [],
+        failedDays: [],
+        nodataDays: ['2026-12-09'],
+        incomplete: true,
+        failuresUnavailable: false,
+        openNotCountedNote: null,
+      },
+    });
+    const w = mountPage();
+    await flushPromises();
+
+    expect(w.find('[data-testid="vpn-online-count"]').exists()).toBe(false);
+    expect(w.find('[data-testid="vpn-kpi-failures"]').text().trim()).toBe('—');
+    expect(w.find('[data-testid="vpn-incomplete-alert"]').text()).toContain('所選期間尚無 VPN 統計資料');
+  });
+
   it('VP-6: 網管進入登入失敗分頁顯示「AI 判斷撞密碼」面板並以 kind=vpn 呼叫 AI 解讀(只送期間/地區)', async () => {
     aiExplainMock.mockImplementationOnce(async (_body, onEvent: (e: { event: string; data: unknown }) => void) => {
       onEvent({

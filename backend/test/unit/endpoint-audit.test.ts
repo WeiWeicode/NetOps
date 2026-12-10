@@ -44,10 +44,11 @@ describe('P7 / P8 / P9 稽核純函式與 K2 SQL 資安斷言', () => {
     const r30 = resolveAuditRange({ from: '2026-11-08', to: '2026-12-08' }, NOW);
     assert.equal(r30.includeHistory, true, '距今 30 天應 UNION ALL _history');
 
-    // 91 天拒絕 400 NETOPS_AUDIT_RANGE_TOO_LONG
+    // 91 天拒絕 400 NETOPS_AUDIT_RANGE_TOO_LONG(含起訖共 90 天文案與實際天數)
     assert.throws(
       () => resolveAuditRange({ from: '2026-09-09', to: '2026-12-08' }, NOW),
-      (e: { status?: number; code?: string }) => e.status === 400 && e.code === 'NETOPS_AUDIT_RANGE_TOO_LONG',
+      (e: { status?: number; code?: string; message?: string }) =>
+        e.status === 400 && e.code === 'NETOPS_AUDIT_RANGE_TOO_LONG' && Boolean(e.message?.includes('含起訖共 90 天')) && Boolean(e.message?.includes('91')),
     );
     // 非法日期或 from > to 回 400
     assert.throws(() => resolveAuditRange({ from: '2026-02-31', to: '2026-12-08' }, NOW), { status: 400 });
@@ -353,7 +354,7 @@ describe('P7 / P8 / P9 端點稽核 API 整合', () => {
     }
   });
 
-  it('M1 多版本軟體合併排名(>200 筆原名不低估)、M4 匯出超過 10,000 筆回 400、L 授權快照冷卻 429', async () => {
+  it('M1 多版本軟體合併排名(>200 筆原名不低估)、M4 匯出超過 10,000 筆回 422、L 授權快照冷卻 429 帶 retryAfter', async () => {
     let clock = NOW;
     const hugeUsbRows = Array.from({ length: MAX_AUDIT_EXPORT_ROWS + 1 }, (_, i) => ({
       serial: `s-${i}`,
@@ -424,16 +425,16 @@ describe('P7 / P8 / P9 端點稽核 API 整合', () => {
       assert.equal(sw.topInstalled.length, 20);
       assert.deepEqual(sw.topInstalled[0], { name: 'Google Chrome', count: 30 });
 
-      // M4: USB 與軟體異動匯出超過 10,000 筆皆回 400 NETOPS_EXPORT_TOO_LARGE(不得靜默截斷)
+      // M4: USB 與軟體異動匯出超過 10,000 筆皆回 422 NETOPS_EXPORT_TOO_LARGE(不得靜默截斷;與 AD 匯出統一)
       const usbExp = await t.call({ url: '/v1/endpoint-audit/usb/export' });
-      assert.equal(usbExp.statusCode, 400);
+      assert.equal(usbExp.statusCode, 422);
       assert.equal(usbExp.json().code, 'NETOPS_EXPORT_TOO_LARGE');
 
       const swExp = await t.call({ url: '/v1/endpoint-audit/software-changes/export' });
-      assert.equal(swExp.statusCode, 400);
+      assert.equal(swExp.statusCode, 422);
       assert.equal(swExp.json().code, 'NETOPS_EXPORT_TOO_LARGE');
 
-      // L: 授權快照初次讀取後，冷卻期間內 refresh=true 回 429 NETOPS_ENDPOINT_TOO_SOON；冷卻過後允許重整
+      // L: 授權快照初次讀取後，冷卻期間內 refresh=true 回 429 NETOPS_ENDPOINT_TOO_SOON 並帶 details.retryAfter；冷卻過後允許重整
       const l1 = await t.call({ url: '/v1/endpoint-audit/licenses' });
       assert.equal(l1.statusCode, 200);
       assert.equal(licCalls, 1);
@@ -441,7 +442,9 @@ describe('P7 / P8 / P9 端點稽核 API 整合', () => {
       clock += 10_000;
       const l2 = await t.call({ url: '/v1/endpoint-audit/licenses?refresh=true' });
       assert.equal(l2.statusCode, 429);
-      assert.equal(l2.json().code, 'NETOPS_ENDPOINT_TOO_SOON');
+      const l2Body = l2.json();
+      assert.equal(l2Body.code, 'NETOPS_ENDPOINT_TOO_SOON');
+      assert.equal(l2Body.details?.retryAfter, 50);
       assert.equal(licCalls, 1);
 
       clock += 60_000;

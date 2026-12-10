@@ -82,7 +82,7 @@ export function resolveAuditRange(
   }
   const days = daysBetween(from, to) + 1;
   if (days > MAX_AUDIT_DAYS) {
-    throw new AppError(400, 'NETOPS_AUDIT_RANGE_TOO_LONG', `查詢期間最長 ${MAX_AUDIT_DAYS} 天(目前 ${days} 天)`);
+    throw new AppError(400, 'NETOPS_AUDIT_RANGE_TOO_LONG', `查詢期間最長含起訖共 ${MAX_AUDIT_DAYS} 天(目前 ${days} 天)`);
   }
 
   const daysAgo = daysBetween(from, today);

@@ -11,6 +11,25 @@
 - 檔案:`frontend/src/api/ai.ts`、`frontend/src/composables/{useAiExplain.ts,useVpn.ts}`、`frontend/src/pages/firewall/Vpn.vue`、`frontend/src/components/vpn/VpnFailuresTab.vue`、`frontend/test/vpn.mount.test.ts`
 - 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`（62 檔 / 503 測試通過 / 0 失敗）。
 
+## 2026-12-10 VPN VP-6 審查保留項目(!275 L2 `nodata` 顯示防誤判)
+- 工作項目:VPN VP-6 審查保留項目(`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第 3 批 #6)
+- 內容:
+  - `components/vpn/VpnOverviewTab.vue`:全期無資料(`!meta.hasData`)且失敗數為 0 時,「登入失敗次數」指標卡改顯示 `—` 而非 `0`,配合後端今日 `nodata` 回傳 `onlineCount: null` 隱藏目前在線橫幅。
+  - `components/vpn/vpnCharts.ts`:G3 趨勢圖 tooltip 區分 `status === 'nodata'`(「無原始資料（不計為 0）」)與缺漏日(「資料缺漏（不計為 0）」);G9 成功 vs 失敗全為 `null` 時顯示空狀態「所選期間沒有資料」不畫空白座標軸。
+- 檔案:`frontend/src/components/vpn/{VpnOverviewTab.vue,vpnCharts.ts}`、`frontend/test/{vpn.test.ts,vpn.mount.test.ts}`
+- 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`(62 檔 / 503 通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-10 SmartIT §11 驗收觀察修正(O2 / O3 / O5 / O6 與 429 `retryAfter`)
+- 工作項目:SmartIT §11 #2–#5、#7
+- 內容:
+  - **O2 稽核頁 90 天上限文案**:`pages/smartit/Audit.vue` 期間提示改為「期間(含起訖共 90 天)」,查詢 / 匯出超過 90 天(含起訖)及後端回 `NETOPS_AUDIT_RANGE_TOO_LONG` 時皆顯示「含起訖共 90 天」並帶出實際天數。
+  - **O3 已知問題篩選說明**:`pages/smartit/WinUpdate.vue` 在微軟已知問題卡片底部與套用已知問題篩選後於篩選區下方加註說明「依電腦已裝(或失敗紀錄)的 KB 比對,並非依問題的影響版本篩選」。
+  - **O5 軟體授權抽屜合併版本**:`api/endpointAudit.ts` 新增 `compareVersions` 與 `mergeSoftwareComputers`,`Audit.vue` 安裝電腦抽屜依電腦合併多版本成一列(依版本自然排序、以「、」分隔),顯示去重後的「共 N 台」。
+  - **O6 軟體異動中文**:`api/endpointAudit.ts` 新增 `SOFTWARE_CHANGE_TYPE_LABEL` / `softwareChangeTypeLabel`,`Audit.vue` 軟體異動指標卡副標與表格改顯示「安裝」/「移除」(未對到的代碼原樣顯示,不改 API 回傳值)。
+  - **429 `details.retryAfter`**:`Audit.vue` 與 `composables/useEndpoints.ts` 遇 `NETOPS_ENDPOINT_TOO_SOON` 時優先讀取 `details.retryAfter` 顯示剩餘冷卻秒數。
+- 檔案:`frontend/src/api/endpointAudit.ts`、`frontend/src/composables/useEndpoints.ts`、`frontend/src/pages/smartit/{Audit,WinUpdate}.vue`、`frontend/test/{audit,endpoints}.mount.test.ts`
+- 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`(62 檔 / 503 通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-09 VPN G5 熱力圖未取樣格子顯示棋盤格(驗收複查)
 - 工作項目:VPN 使用紀錄測試區驗收複查(!275 上測試區後)
 - 內容:!275 只處理「整期沒資料」的空狀態;有部分資料時,`buildG5HeatmapOption` 兩軸的 `splitArea`(ECharts 預設淺灰 / 白交錯底色)讓未取樣格子在深色主題下成為刺眼的棋盤格。改為關閉 `splitArea`、以主題色 `tokens.line` 的 `splitLine` 畫格線。

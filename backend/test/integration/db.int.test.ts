@@ -15,6 +15,10 @@ import { after, before, describe, it } from 'node:test';
 import { eq } from 'drizzle-orm';
 import type sql from 'mssql';
 import {
+  AD_FLAG_DISABLED,
+  AD_FLAG_PWD_NEVER_EXPIRES,
+  adObjectChange,
+  createAdDirectoryDbStore,
   createNetOpsDb,
   dailyMetric,
   incident,
@@ -26,8 +30,10 @@ import {
   report,
   reportHistory,
   rowVerToHex,
+  type AdObjectInput,
   type NetOpsDatabase,
 } from '../../src/infra/db/index.js';
+import { AppError } from '../../src/errors.js';
 import { MIGRATIONS_SCHEMA, MIGRATIONS_TABLE, migrateSqlConfig, runMigrations } from '../../src/infra/db/migrate.js';
 import { createVpnSessionDbStore } from '../../src/infra/db/vpn-sessions.js';
 import type { VpnSession } from '../../src/modules/vpn/core/pairing.js';
@@ -206,5 +212,276 @@ describe('NetOps SQL Server 2012(schema netops,giganexus_gw_poc_test)', { skip: 
     assert.equal(back!.logout_at, null);
     assert.equal(await store.purgeBefore('2026-12-09'), 2);
     assert.deepEqual(await store.readDays('2026-12-01', '2026-12-31'), []);
+  });
+
+  it('AO-2a AD 目錄快照 5 張表:交易套用、runId 冪等、巢狀展開防循環、ad_object_change 禁 UPDATE/DELETE、VPN 群組樂觀鎖', async () => {
+    const store = createAdDirectoryDbStore({ withDb: (fn) => fn(db, pool), ping: async () => true, close: async () => undefined });
+    const t0 = new Date('2026-12-10T03:00:00.000Z');
+    const userGuid = '13121110-1514-1716-1819-1a1b1c1d1e1f';
+    const grpAGuid = '23222120-2524-2726-2829-2a2b2c2d2e2f';
+    const grpBGuid = '33323130-3534-3736-3839-3a3b3c3d3e3f';
+    const ouGuid = '43424140-4544-4746-4849-4a4b4c4d4e4f';
+
+    const baseObj = (over: Partial<AdObjectInput> & Pick<AdObjectInput, 'objectGuid' | 'objectClass' | 'dn'>): AdObjectInput => ({
+      domain: 'gsmc.com.tw',
+      ouPath: 'VPN Group',
+      name: null,
+      sam: null,
+      upn: null,
+      displayName: null,
+      department: null,
+      title: null,
+      mail: null,
+      description: null,
+      flags: 0,
+      lockoutAt: null,
+      lockoutKnown: null,
+      accountExpiresAt: null,
+      lastLogonAt: null,
+      pwdLastSetAt: null,
+      groupScope: null,
+      groupSecurity: null,
+      managedBy: null,
+      dnsHostName: null,
+      os: null,
+      osVersion: null,
+      hasGpLink: null,
+      usnChanged: null,
+      createdAt: t0,
+      changedAt: t0,
+      deletedAt: null,
+      syncedAt: t0,
+      ...over,
+    });
+
+    const firstBatch = {
+      run: {
+        runId: 'GSMC-DC1-20261210T030000Z-F1',
+        domain: 'gsmc.com.tw',
+        computer: 'GSMC-DC1',
+        dcDnsHostName: 'GSMC-DC1.gsmc.com.tw',
+        invocationId: '6f1d2c3b-4a59-4e68-8f7a-0b1c2d3e4f50',
+        kind: 'full' as const,
+        snapshotId: 'GSMC-DC1-20261210T030000Z-F1',
+        usnFrom: null,
+        highestCommittedUsn: 120010,
+        segmentCount: 1,
+        totalObjects: 4,
+        upsertedCount: 4,
+        deletedCount: 0,
+        changeCount: 2,
+        startedAt: t0,
+        finishedAt: t0,
+        status: 'ok' as const,
+        message: null,
+      },
+      syncedAt: t0,
+      upserts: [
+        baseObj({
+          objectGuid: userGuid,
+          objectClass: 'user',
+          dn: 'CN=S112009,OU=IT,DC=gsmc,DC=com,DC=tw',
+          ouPath: 'IT',
+          name: 'S112009',
+          sam: 'S112009',
+          displayName: '測試使用者',
+          department: '資訊部',
+          flags: AD_FLAG_PWD_NEVER_EXPIRES,
+          lockoutAt: new Date('2026-12-10T02:50:00.000Z'),
+          lockoutKnown: true,
+          accountExpiresAt: new Date('2027-12-31T00:00:00.000Z'),
+          usnChanged: 120001,
+        }),
+        baseObj({
+          objectGuid: grpAGuid,
+          objectClass: 'group',
+          dn: 'CN=VPN-GSMC-Notes,OU=VPN Group,DC=gsmc,DC=com,DC=tw',
+          name: 'VPN-GSMC-Notes',
+          sam: 'VPN-GSMC-NOTES',
+          groupScope: 'global',
+          groupSecurity: true,
+          usnChanged: 120002,
+        }),
+        baseObj({
+          objectGuid: grpBGuid,
+          objectClass: 'group',
+          dn: 'CN=VPN-Sub,OU=VPN Group,DC=gsmc,DC=com,DC=tw',
+          name: 'VPN-Sub',
+          sam: 'VPN-SUB',
+          groupScope: 'global',
+          groupSecurity: true,
+          usnChanged: 120003,
+        }),
+        baseObj({
+          objectGuid: ouGuid,
+          objectClass: 'organizationalUnit',
+          dn: 'OU=VPN Group,DC=gsmc,DC=com,DC=tw',
+          name: 'VPN Group',
+          hasGpLink: true,
+          usnChanged: 120004,
+        }),
+      ],
+      deleteGuids: [],
+      // 刻意建立巢狀循環 grpA -> grpB -> grpA 與 grpB -> user,驗證遞迴 CTE 不會無窮迴圈
+      memberAdds: [
+        { groupGuid: grpAGuid, memberGuid: grpBGuid },
+        { groupGuid: grpBGuid, memberGuid: grpAGuid },
+        { groupGuid: grpBGuid, memberGuid: userGuid },
+      ],
+      memberRemoves: [],
+      changes: [
+        {
+          occurredAt: t0,
+          domain: 'gsmc.com.tw',
+          objectGuid: userGuid,
+          objectClass: 'user' as const,
+          changeType: 'create' as const,
+          source: 'snapshot',
+        },
+        {
+          occurredAt: t0,
+          domain: 'gsmc.com.tw',
+          objectGuid: grpBGuid,
+          objectClass: 'group' as const,
+          changeType: 'member_add' as const,
+          relatedGuid: userGuid,
+          source: 'snapshot',
+        },
+      ],
+    };
+
+    const r1 = await store.applySyncBatch(firstBatch);
+    assert.deepEqual(r1, { applied: true, duplicateRun: false });
+    // 同 runId 重送必須冪等略過
+    const r2 = await store.applySyncBatch(firstBatch);
+    assert.deepEqual(r2, { applied: false, duplicateRun: true });
+
+    // 巢狀展開含防循環:grpA 展開應得 grpB(depth 1)與 user(depth 2),不含自己且不爆遞迴
+    const effective = await store.listEffectiveGroupMembers(grpAGuid, 10);
+    assert.deepEqual(effective, [
+      { memberGuid: grpBGuid, minDepth: 1 },
+      { memberGuid: userGuid, minDepth: 2 },
+    ]);
+
+    // 雙向查異動歷史:查 user 可看到 create 與作為 relatedGuid 的 member_add
+    const userChanges = await store.listObjectChanges(userGuid, 20);
+    assert.equal(userChanges.length, 2);
+
+    // 稽核防竄改:netops_app 對 ad_object_change 的 UPDATE 與 DELETE 必須被 SQL Server 拒絕
+    await assert.rejects(
+      () => db.update(adObjectChange).set({ source: 'tampered' }).where(eq(adObjectChange.objectGuid, userGuid)),
+      /permission|權限|denied/i,
+    );
+    await assert.rejects(
+      () => db.delete(adObjectChange).where(eq(adObjectChange.objectGuid, userGuid)),
+      /permission|權限|denied/i,
+    );
+
+    // VPN 群組設定與樂觀鎖
+    const vg1 = await store.upsertVpnGroup({
+      groupGuid: grpAGuid,
+      kind: 'access',
+      paRules: ['VPN-GSMC-Notes'],
+      descMatchesPolicy: false,
+      note: '說明欄 IP 與規則不同',
+      isManualKind: false,
+      updatedAt: t0,
+      updatedByEmp: null,
+      updatedByName: null,
+    });
+    assert.match(vg1.version, /^[0-9a-f]{16}$/);
+    const vg2 = await store.upsertVpnGroup({
+      groupGuid: grpAGuid,
+      kind: 'access',
+      paRules: ['VPN-GSMC-Notes'],
+      descMatchesPolicy: true,
+      note: '已確認',
+      isManualKind: false,
+      updatedAt: new Date('2026-12-10T04:00:00.000Z'),
+      updatedByEmp: 'S112009',
+      updatedByName: '測試員',
+      expectedVersion: vg1.version,
+    });
+    assert.notEqual(vg2.version, vg1.version);
+    await assert.rejects(
+      () =>
+        store.upsertVpnGroup({
+          groupGuid: grpAGuid,
+          kind: 'base',
+          paRules: [],
+          descMatchesPolicy: null,
+          note: null,
+          isManualKind: true,
+          updatedAt: new Date('2026-12-10T04:05:00.000Z'),
+          updatedByEmp: 'S112009',
+          updatedByName: '測試員',
+          expectedVersion: vg1.version,
+        }),
+      (err: unknown) => err instanceof AppError && err.status === 409 && err.code === 'NETOPS_AD_VPN_GROUP_VERSION_CONFLICT',
+    );
+
+    // 軟刪除 + 停用帳號計數驗證
+    const t1 = new Date('2026-12-10T03:15:00.000Z');
+    await store.applySyncBatch({
+      run: {
+        ...firstBatch.run,
+        runId: 'GSMC-DC1-20261210T031500Z-I1',
+        kind: 'incremental',
+        snapshotId: null,
+        usnFrom: 120011,
+        highestCommittedUsn: 120020,
+        totalObjects: 1,
+        upsertedCount: 1,
+        deletedCount: 1,
+        changeCount: 1,
+        startedAt: t1,
+        finishedAt: t1,
+      },
+      syncedAt: t1,
+      upserts: [
+        baseObj({
+          objectGuid: userGuid,
+          objectClass: 'user',
+          dn: 'CN=S112009,OU=IT,DC=gsmc,DC=com,DC=tw',
+          ouPath: 'IT',
+          name: 'S112009',
+          sam: 'S112009',
+          flags: AD_FLAG_DISABLED,
+          lockoutAt: null,
+          lockoutKnown: false,
+          syncedAt: t1,
+        }),
+      ],
+      deleteGuids: [grpBGuid],
+      memberAdds: [],
+      memberRemoves: [],
+      changes: [
+        {
+          occurredAt: t1,
+          domain: 'gsmc.com.tw',
+          objectGuid: grpBGuid,
+          objectClass: 'group',
+          changeType: 'delete',
+          source: 'snapshot',
+        },
+      ],
+    });
+
+    const statuses = await store.listDomainStatuses();
+    const gsmc = statuses.find((s) => s.domain === 'gsmc.com.tw');
+    assert.ok(gsmc);
+    assert.deepEqual(gsmc.counts, {
+      total: 3,
+      users: 1,
+      enabledUsers: 0,
+      disabledUsers: 1,
+      groups: 1,
+      computers: 0,
+      ous: 1,
+    });
+    assert.equal(gsmc.lastRun?.runId, 'GSMC-DC1-20261210T031500Z-I1');
+    assert.equal(gsmc.lastFullRun?.runId, 'GSMC-DC1-20261210T030000Z-F1');
+    // grpB 軟刪除後其群組成員邊已清掉
+    assert.deepEqual(await store.listGroupMembersByGroups([grpAGuid, grpBGuid]), []);
   });
 });

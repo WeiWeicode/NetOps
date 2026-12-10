@@ -155,6 +155,84 @@ export const AUTHORIZE_TYPE_LABEL: Record<string, string> = {
   OtherSoftware: '其他軟體',
 };
 
+/** O6: 軟體異動代碼中文對照(未對到的代碼原樣顯示) */
+export const SOFTWARE_CHANGE_TYPE_LABEL: Record<string, string> = {
+  SOFTWARE_CHANGE_TYPE_ADD: '安裝',
+  SOFTWARE_CHANGE_TYPE_REMOVE: '移除',
+};
+
+export function softwareChangeTypeLabel(code: string): string {
+  return SOFTWARE_CHANGE_TYPE_LABEL[code] ?? code;
+}
+
+/** O2: 計算起訖日期(含起訖)的天數;格式無效或 from > to 回 null */
+export function inclusiveDaysBetween(from: string, to: string): number | null {
+  const re = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const mf = re.exec(from.trim());
+  const mt = re.exec(to.trim());
+  if (!mf || !mt) return null;
+  const fMs = Date.UTC(Number(mf[1]), Number(mf[2]) - 1, Number(mf[3]));
+  const tMs = Date.UTC(Number(mt[1]), Number(mt[2]) - 1, Number(mt[3]));
+  if (!Number.isFinite(fMs) || !Number.isFinite(tMs) || fMs > tMs) return null;
+  return Math.round((tMs - fMs) / 86_400_000) + 1;
+}
+
+export interface MergedSoftwareComputer {
+  serial: string;
+  computerName: string;
+  ip: string | null;
+  user: AuditPerson;
+  versions: string[];
+  installDate: string | null;
+}
+
+/** 自然版本號排序(區段內純數字依數值比較,其餘依字典序) */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split(/([._-])/);
+  const pb = b.split(/([._-])/);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const sa = pa[i] ?? '';
+    const sb = pb[i] ?? '';
+    if (sa === sb) continue;
+    const na = /^\d+$/.test(sa) ? Number(sa) : Number.NaN;
+    const nb = /^\d+$/.test(sb) ? Number(sb) : Number.NaN;
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+    const cmp = sa.localeCompare(sb, 'en');
+    if (cmp !== 0) return cmp;
+  }
+  return a.localeCompare(b, 'en');
+}
+
+/** O5: 軟體授權抽屜依電腦(serial)合併多個版本成一列,版本依版本排序去重 */
+export function mergeSoftwareComputers(items: SoftwareComputerItem[]): MergedSoftwareComputer[] {
+  const byKey = new Map<string, { base: SoftwareComputerItem; versions: Set<string>; installDate: string | null }>();
+  for (const item of items) {
+    const key = item.serial || item.computerName;
+    let entry = byKey.get(key);
+    if (!entry) {
+      entry = { base: item, versions: new Set<string>(), installDate: item.installDate };
+      byKey.set(key, entry);
+    } else {
+      if (!entry.base.ip && item.ip) entry.base = { ...entry.base, ip: item.ip };
+      if (!entry.base.user.name && item.user.name) entry.base = { ...entry.base, user: item.user };
+      if (item.installDate && (!entry.installDate || item.installDate > entry.installDate)) {
+        entry.installDate = item.installDate;
+      }
+    }
+    const ver = item.version?.trim();
+    if (ver) entry.versions.add(ver);
+  }
+  return [...byKey.values()].map(({ base, versions, installDate }) => ({
+    serial: base.serial,
+    computerName: base.computerName,
+    ip: base.ip,
+    user: base.user,
+    versions: [...versions].sort(compareVersions),
+    installDate,
+  }));
+}
+
 export function fmtBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—';
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;

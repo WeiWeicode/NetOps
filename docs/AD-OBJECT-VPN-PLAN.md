@@ -36,6 +36,7 @@
 | 網域實測(2026-12-10 GSMC-DC1 唯讀 PowerShell) | `gsmc.com.tw`(子網域 `yc.gsmc.com.tw`;與 gsmc.gsc.com.tw、wholesun.com.tw、gsc.com.tw、ct.com.tw、gigasolar.com.cn 雙向信任);DC 3 台:GSMC-DC1 `10.10.130.3`、DC2 `.4`、DC3 `.5`;使用者 533(啟用 369)、群組 406、電腦 439、OU 216 → 完整快照很小 |
 | VPN 群組實測 | OU `OU=VPN Group,DC=gsmc,DC=com,DC=tw`,27 個全域群組、**沒有巢狀**;VPN 使用者共 86 人(= `VPNuse` 成員數),其中 18 人 AD 超過 90 天沒登入;停用帳號與離職 OU 帳號目前不在 VPN 群組;`VPN-GSMC-ALL`、`VPN-GSMC-HRM`、`VPN-GSMC-Internet` 成員 0;成員最多的是 `VPN-GSMC-Notes` 47、`VPN-GSMC-BPM` 43、`VPN-GSMC-FS(dfs1)` 37 |
 | PA GlobalProtect(2026-12-10 網管截圖與規則匯出) | 入口網站 `global_portal` 驗證用 `auth_AD`;閘道 `global_gateways` 驗證用 `google_OTP`(第二道驗證);用戶端設定 `client_pool` 不分使用者,**VPN 內網 IP `172.16.3.0/24`**、全通道(`0.0.0.0/0`);Zone `sslvpn`(`tunnel.1`)開 User-ID。Group Mapping 兩組:`gsmctw_AD`(gsmc.com.tw 的 VPN 群組)與 **`wholesun_AD`(`DC=wholesun,DC=com,DC=tw`,11 個 `vpn-wholesun-*` 群組)**,每 300 秒更新 |
+| PA 驗證設定(2026-12-10 截圖) | Authentication Profile 5 個:`gsmctw_AD`、`wholesun_AD`(LDAP)、`gsmctw_OTP`、`wholesun_OTP`、`Full_OTP`(RADIUS);**Allow List 全部是 `all`**(`gsmctw_OTP` 另列一個個人帳號)。入口網站 / 閘道用的 `auth_AD`、`google_OTP` 不在 Profile 清單,應是 Authentication Sequence(串上述 Profile)。→ **能不能登入 VPN 不看 AD 群組**,看 AD 帳密 + OTP;`VPNuse` 只決定登入後能連 DC(DNS / Kerberos / LDAP / KMS)與 SmartIT,沒有它連進來也幾乎什麼都連不到 |
 | PA 安全原則 | 33 條 Tag `VPN` 規則(#140–#173),Source Zone `sslvpn`、Source User 為上述 AD 群組;全部掛 Log Forwarding `netops-forward`(TRAFFIC 經 syslog 送 NetOps,**ClickHouse 的 `src_user`、`rule` 欄位已有 VPN 使用者與命中規則**);多數加 Schedule `SSLVPN time`;`VPN-GSMC-All` 規則已停用;10 條規則從未命中(例 `VPN-GSMC-HRM`、`VPN-GSMC-LeaveSystem`、`VPN-GSMC-GSC-FS2`、`VPN-GSMC-YGSMC_*`、`VPN-Wholesun-ERPGP`、`VPN-Ameri-GSMC-BPM`) |
 | 截圖觀察(GSMC-DC1) | OU `VPN Group` 下約 27 個「安全性群組 - 全域」:`VPN-<公司>-<目標>`(公司:GSMC、Certone、Ameri),說明欄多為 `VPN for <公司> to <系統>(<IP>)`;`VPNuse` / `VPNuse-Ameri` 說明為「可以用 VPN 權限」(推測是 GlobalProtect 登入資格);成員跨 OU,有工號帳號(`S086004`)也有非工號帳號(`Ameri1`~`Ameri6`、`C113005`);網域另有「離職員工」「離職電腦」等 OU |
 
@@ -115,7 +116,7 @@ page_size = 500
 | --- | --- | --- |
 | V1 | 連線紀錄加「VPN 群組」欄與篩選 | 依 `vpn_session.user`(大寫)對 `ad_object.sam` → 該帳號的有效 VPN 群組;篩選「群組 = X」時列出 X 的成員的連線 |
 | V2 | 新增分頁「VPN 群組」 | 一列一個群組:種類、目標系統 / IP、成員數、期間內有登入的成員數、總時數、最後使用時間、**90 天未使用成員數**;點開看成員清單(工號、姓名、部門、帳號狀態、最後 VPN 登入、期間時數) |
-| V3 | 權限盤點(異常清單) | ① 帳號已停用、到期或在「離職」OU 卻仍在 VPN 群組;② VPN 群組成員超過 90 天沒有 VPN 登入(建議移除);③ 有 VPN 成功登入,但不在任何 `base` 群組(可能是 PA 本機帳號、Allow List 未限制或設定例外,見 Q11);④ VPN 登入帳號在 AD 找不到;⑤ 非台灣地區登入且屬於高權限群組(`VPN-*-ALL`、`*-mgmt`、`*-RDP`,清單可設定) |
+| V3 | 權限盤點(異常清單) | ① 帳號已停用、到期或在「離職」OU 卻仍在 VPN 群組;② VPN 群組成員超過 90 天沒有 VPN 登入(建議移除);③ 有 VPN 成功登入,但不在任何 VPN 群組(PA 不以群組限制登入,這類帳號登入後只會被預設規則擋下,多半是誤用或帳號外洩;另列「登入了但不在 `VPNuse`」);④ VPN 登入帳號在 AD 找不到;⑤ 非台灣地區登入且屬於高權限群組(`VPN-*-ALL`、`*-mgmt`、`*-RDP`,清單可設定) |
 | V4 | 一鍵開事件單 | 異常列可「建立 / 加到事件單」(IR 來源擴充介面新增 `ad-object`,key 類型 `account` / `group`) |
 | V5 | 人員時間軸加群組 | VP 人員時間軸(§5.3)多選時可「依群組選人」 |
 | V6 | 實際使用 vs 授權 | **直接用 ClickHouse TRAFFIC 的 `src_user` + `rule`**(`from_zone = sslvpn`,不用再以 IP 對應人):每個帳號 × 每條 VPN 規則的連線數、最後使用時間 → 「群組有授權但 30 天沒用到」(TRAFFIC 原始只留 30 天,長期改看每日彙總)、「規則從未命中」、「依 deny 規則被擋的 VPN 使用者」;一條規則多個群組時,以帳號所屬群組歸屬 |
@@ -197,4 +198,4 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 | Q8 | V6、V7 是否和 V1–V5 一起做 | 一起做(資料已在 ClickHouse 與 PA 規則快照,成本低) |
 | Q9 | 異常要不要每週自動寄給網管 | 第一版不寄,畫面 + 事件單;要寄再沿用 SMTP(逐人寄) |
 | Q10 | **wholesun.com.tw 的 VPN 群組**(PA 有 11 個 `vpn-wholesun-*`,DC `10.10.152.100`) | 第一版只同步 gsmc;wholesun 帳號在畫面標「網域未納管」;要納入就在 wholesun DC 裝 ad-agent(目錄同步模式) |
-| Q11 | VPN 登入資格由誰決定 | 待網管補截圖:`Device › Authentication Profile` 的 `auth_AD`、`google_OTP` 的 Advanced › Allow List;若 Allow List 是 `all`,「能登入 VPN」不等於在 `VPNuse`,V3-③ 改為「登入了但沒有任何 VPN 群組」 |
+| Q11 | VPN 登入資格由誰決定 | **已確認(2026-12-10)**:Allow List 全為 `all`,登入只看 AD 帳密 + OTP,不看群組;V3-③ 已改寫。是否要請網管把 Allow List 改成 `VPNuse`(收緊登入)屬 PA 設定變更,另議 |

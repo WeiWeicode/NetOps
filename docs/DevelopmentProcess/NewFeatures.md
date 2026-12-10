@@ -4,7 +4,7 @@
 
 ## 2026-12-10 企劃:AD 網域物件與 VPN 群組連動(AO)、Windows 更新 KB 目錄與 Agent 派送(KB)
 - 工作項目:AO-0 ~ AO-6、KB-0 ~ KB-5(RustIt RU-1 ~ RU-4)(只寫企劃,不改程式碼)
-- 內容:需求方 2026-12-10 要求。AO:AD Agent 新增目錄同步(DC 本機 LDAP、屬性白名單、增量 + 每日完整快照),快照存 SQL Server `netops`,VPN 使用紀錄加群組欄位、「VPN 群組」分頁與權限盤點,AD 網域新增「網域物件」頁。KB:以 SmartIT + MSRC + release health 建 KB 目錄、公司狀態與事件單連動、分環派送計畫;RustIt Agent 新增 `system.update.install`、實作 `system.update.uninstall`。待需求方決定各文件 §11
+- 內容:需求方 2026-12-10 要求。AO:AD Agent 新增目錄同步(DC 本機 LDAP、屬性白名單、增量 + 每日完整快照),快照存 SQL Server `netops`,VPN 使用紀錄加群組欄位、「VPN 群組」分頁與權限盤點,AD 網域新增「網域物件」頁。KB:以 WSUS(經 ad-agent)+ SmartIT + MSRC + release health 建 KB 目錄、公司狀態與事件單連動、分環派送;需求方同日決定不用 RustIt,安裝由 ad-agent 在 WSUS 依環核准(A)、移除由 GPO 排程工作 + 共用資料夾工作清單(B),ad-agent 新增拉工作通道。AD 實況(3 台 DC、VPN 86 人、WSUS GPO 指向 10.10.130.213)為 GSMC-DC1 唯讀查詢結果。待需求方決定各文件 §11
 - 檔案:`docs/AD-OBJECT-VPN-PLAN.md`、`docs/WINUPDATE-KB-PLAN.md`
 - 驗證:文件修改,無程式測試
 

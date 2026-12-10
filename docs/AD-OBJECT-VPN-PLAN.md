@@ -1,6 +1,6 @@
 # NetOps AD 網域物件與 VPN 群組連動企劃(AO)
 
-> 狀態:**草案,待需求方決定 §11**(2026-12-10 Claude 撰寫)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
+> 狀態:**草案,待需求方決定 §11**(2026-12-10 Claude 撰寫;同日補 GSMC-DC1 唯讀實測,§2)。目錄同步的 ad-agent 之後也是 Windows 更新派送的執行者(工作通道見 [WINUPDATE-KB-PLAN.md](WINUPDATE-KB-PLAN.md) §4)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
 > 需求來源:需求方 2026-12-10:「AD 上的 Agent 能撈取網域物件,目標是撈取 VPN Group 與 PA 的 VPN 做連動」(1-1 VPN 使用紀錄 Tab 與 AD 群組連動;1-2 AD 網域新增看物件的頁面,VPN 群組物件可連到 PA VPN 使用紀錄)。附 GSMC-DC1「Active Directory 使用者和電腦」截圖(`VPN Group` OU)。
 > 相關文件:[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(AD Agent、`netops-ad-receiver`,ARCHITECTURE D49)、[VPN-REPORT-PLAN.md](VPN-REPORT-PLAN.md)(VPN 使用紀錄,帳號正規化 §3-6)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單、SQL Server `netops` schema,D51)、[AD-VIZ-PLAN.md](AD-VIZ-PLAN.md)(IP 對照表、NaNa 對照)。
 
@@ -32,6 +32,8 @@
 | 已裝 Agent 的 DC | GSMC-DC1(`gsmc.com.tw`);`gsc`、`ygdmc` 尚未安裝(AD-AGENT-PLAN AD1) |
 | VPN 使用紀錄 | `pa_globalprotect`(ClickHouse 1 年)、`vpn_session`(SQL Server);帳號已正規化為大寫 `sAMAccountName`(`GSMCTW\s112009` → `S112009`) |
 | 群組異動事件 | 4728 / 4729 / 4732 / 4733 / 4756 / 4757 已在 Agent 的 23 種稽核事件內,存在 `ad_events`(只留 90 天) |
+| 網域實測(2026-12-10 GSMC-DC1 唯讀 PowerShell) | `gsmc.com.tw`(子網域 `yc.gsmc.com.tw`;與 gsmc.gsc.com.tw、wholesun.com.tw、gsc.com.tw、ct.com.tw、gigasolar.com.cn 雙向信任);DC 3 台:GSMC-DC1 `10.10.130.3`、DC2 `.4`、DC3 `.5`;使用者 533(啟用 369)、群組 406、電腦 439、OU 216 → 完整快照很小 |
+| VPN 群組實測 | OU `OU=VPN Group,DC=gsmc,DC=com,DC=tw`,27 個全域群組、**沒有巢狀**;VPN 使用者共 86 人(= `VPNuse` 成員數),其中 18 人 AD 超過 90 天沒登入;停用帳號與離職 OU 帳號目前不在 VPN 群組;`VPN-GSMC-ALL`、`VPN-GSMC-HRM`、`VPN-GSMC-Internet` 成員 0;成員最多的是 `VPN-GSMC-Notes` 47、`VPN-GSMC-BPM` 43、`VPN-GSMC-FS(dfs1)` 37 |
 | 截圖觀察(GSMC-DC1) | OU `VPN Group` 下約 27 個「安全性群組 - 全域」:`VPN-<公司>-<目標>`(公司:GSMC、Certone、Ameri),說明欄多為 `VPN for <公司> to <系統>(<IP>)`;`VPNuse` / `VPNuse-Ameri` 說明為「可以用 VPN 權限」(推測是 GlobalProtect 登入資格);成員跨 OU,有工號帳號(`S086004`)也有非工號帳號(`Ameri1`~`Ameri6`、`C113005`);網域另有「離職員工」「離職電腦」等 OU |
 
 ## 3. 架構選擇:誰去讀 AD
@@ -181,7 +183,7 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 | --- | --- | --- |
 | Q1 | 誰讀 AD:Agent(A)或 `netops-api` LDAPS(B) | **A**(照需求,不用服務帳號) |
 | Q2 | 目錄資料走明文 HTTP 可否接受 | 接受,屬性白名單 + 防火牆;日後 receiver 統一加 TLS 時一起改 |
-| Q3 | 納管網域 | 先 `gsmc`(GSMC-DC1),`gsc`、`ygdmc` 等該網域 DC 裝 Agent 後開啟 |
+| Q3 | 納管網域 | 先 `gsmc.com.tw`(GSMC-DC1 開目錄同步;DC2、DC3 不開,避免重複);子網域 `yc.gsmc.com.tw` 與信任網域等該網域 DC 裝 Agent 後開啟 |
 | Q4 | 快照存哪裡 | SQL Server `netops` schema(需求方建表權限沿用 D51,要套 migration) |
 | Q5 | 「久未使用 VPN」「久未登入」門檻 | 90 天(可設定) |
 | Q6 | 高權限 VPN 群組清單(V3-⑤) | 預設 `VPN-*-ALL`、`VPN-*-mgmt`、`VPN-*-RDP`、`VPN-*-Special`,請網管確認 |

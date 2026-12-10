@@ -3,7 +3,8 @@
  * 不是 Gateway 上游(D24):不接 setupGateway、不註冊路由、不讀 X-Internal-Token。
  *
  *   POST /ad/v1/logs       批次事件(≤ 1,000 筆、≤ 4 MB)→ 依水位去重後寫 Stream netops:ad:log:events
- *   POST /ad/v1/heartbeat  每 15 秒心跳(≤ 64 KB)→ netops:ad:heartbeat:{computer}、netops:ad:computers、Watchdog 事件清單
+ *   POST /ad/v1/directory  目錄快照分段(≤ 500 筆、gzip、解壓上限 8 MB)→ 白名單再過濾、runId+segment 冪等寫 Stream netops:ad:dir
+ *   POST /ad/v1/heartbeat  每 15 秒心跳(≤ 64 KB)→ netops:ad:heartbeat:{computer}、netops:ad:computers、Watchdog 事件清單、directoryResync
  *   GET  /healthz          容器健康檢查(不需 Token、不碰 Redis)
  *
  * 認證(H3):標頭 X-NetOps-Ad-Token,每台 DC 一把;在讀 body 之前檢查(onRequest),沒有有效 Token 不解析內容。
@@ -13,6 +14,12 @@
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import type { AdReceiverRedis } from '../infra/redis/ad-receiver.js';
+import {
+  DIRECTORY_COMPRESSED_LIMIT,
+  DIRECTORY_MAX_DECOMPRESSED_BYTES,
+  gunzipLimited,
+  parseDirectoryPayload,
+} from './directory-payload.js';
 import { checkIdentity, HEARTBEAT_BODY_LIMIT, LOGS_BODY_LIMIT, parseHeartbeat, parseLogs, PayloadError } from './payload.js';
 import type { DcIdentity, TokenTable } from './tokens.js';
 
@@ -90,6 +97,21 @@ export function buildAdReceiverApp(deps: AdReceiverDeps): FastifyInstance {
     return503OnClosing: true,
   });
 
+  app.setNotFoundHandler((req, reply) => send(reply, req, 404, 'NETOPS_AD_NOT_FOUND', '路徑不存在'));
+  app.setErrorHandler((err: unknown, req, reply) => {
+    if (err instanceof PayloadError) {
+      return send(reply, req, err.status, err.code, err.message);
+    }
+    const fe = err as { statusCode?: number; code?: string };
+    // Fastify 的內建錯誤(超過大小、不是 JSON、JSON 壞掉);訊息不回原文(可能帶內容)
+    const status = fe.statusCode ?? 500;
+    if (status === 413) return send(reply, req, 413, 'NETOPS_AD_PAYLOAD_TOO_LARGE', '內容超過大小上限');
+    if (status === 415) return send(reply, req, 415, 'NETOPS_AD_UNSUPPORTED_MEDIA_TYPE', 'Content-Type 必須是 application/json');
+    if (status >= 400 && status < 500) return send(reply, req, 400, 'NETOPS_AD_BAD_REQUEST', '內容不是合法的 JSON');
+    deps.log('error', '非預期錯誤', { requestId: req.id, code: fe.code ?? '' });
+    return send(reply, req, 500, 'NETOPS_AD_INTERNAL', '伺服器錯誤');
+  });
+
   // 先驗 Token 再讀 body(未授權的請求不解析 4 MB 內容)
   // 預設拒絕:只有 /healthz 不驗 Token(依路由比對的結果判斷,不看原始 URL:/%61d/… 這類編碼路徑會被路由器解碼,資安審查 H1)
   app.addHook('onRequest', async (req, reply) => {
@@ -155,22 +177,109 @@ export function buildAdReceiverApp(deps: AdReceiverDeps): FastifyInstance {
       // Agent 重送的 Watchdog 事件不會在 netops:ad:agent-events 重複
       const channels = await redisCall(() => deps.redis.watermarks(dc.computer));
       await redisCall(() => deps.redis.writeHeartbeat(dc.computer, hb.fields, hb.agentEvents));
-      return { ok: true, serverTime: hb.fields.updatedAt, channels, requestId: req.id };
+      // 只有啟用目錄同步的 DC(directory.enabled === true)才消耗該網域的「立即同步」旗標,避免同網域未啟用 DC 吃掉旗標。
+      // 心跳已寫入成功;此處若 Redis 瞬斷則記 warn 並回 false,不回 503 以免 Agent 重送重複的 Watchdog 事件(旗標保留至下次心跳)
+      let directoryResync = false;
+      if (hb.directoryEnabled) {
+        try {
+          directoryResync = await deps.redis.consumeDirectoryResync(dc.domain);
+        } catch (e) {
+          warn('redis:dir-resync', '讀取目錄立即同步旗標失敗(將於下次心跳重試)', {
+            requestId: req.id,
+            computer: dc.computer,
+            domain: dc.domain,
+            error: String((e as Error)?.message ?? e).slice(0, 200),
+          });
+        }
+      }
+      return {
+        ok: true,
+        serverTime: hb.fields.updatedAt,
+        channels,
+        ...(directoryResync ? { directoryResync: true } : {}),
+        requestId: req.id,
+      };
     }),
   );
 
-  app.get('/healthz', async () => ({ status: 'ok' }));
+  // AO-2b 目錄快照分段(獨立封裝 plugin:僅此路由支援 Content-Encoding: gzip 並限制解壓後大小,不影響 /logs 與 /heartbeat)
+  app.register(async (dirApp) => {
+    dirApp.removeContentTypeParser('application/json');
+    dirApp.addContentTypeParser(
+      'application/json',
+      { parseAs: 'buffer', bodyLimit: DIRECTORY_MAX_DECOMPRESSED_BYTES },
+      (req, body: Buffer, done) => {
+        try {
+          const rawEnc = req.headers['content-encoding'];
+          const enc = (Array.isArray(rawEnc) ? rawEnc.join(',') : (rawEnc ?? '')).trim().toLowerCase();
+          let rawJson: Buffer;
+          if (!enc || enc === 'identity') {
+            rawJson = body;
+          } else if (enc === 'gzip') {
+            if (body.length > DIRECTORY_COMPRESSED_LIMIT) {
+              throw new PayloadError(413, 'NETOPS_AD_PAYLOAD_TOO_LARGE', '壓縮內容超過大小上限');
+            }
+            rawJson = gunzipLimited(body, DIRECTORY_MAX_DECOMPRESSED_BYTES);
+          } else {
+            throw new PayloadError(415, 'NETOPS_AD_UNSUPPORTED_MEDIA_TYPE', '不支援的 Content-Encoding');
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(rawJson.toString('utf8'));
+          } catch {
+            throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', '內容不是合法的 JSON');
+          }
+          done(null, parsed);
+        } catch (err) {
+          done(err as Error);
+        }
+      },
+    );
 
-  app.setNotFoundHandler((req, reply) => send(reply, req, 404, 'NETOPS_AD_NOT_FOUND', '路徑不存在'));
-  app.setErrorHandler((err: { statusCode?: number; code?: string }, req, reply) => {
-    // Fastify 的內建錯誤(超過大小、不是 JSON、JSON 壞掉);訊息不回原文(可能帶內容)
-    const status = err.statusCode ?? 500;
-    if (status === 413) return send(reply, req, 413, 'NETOPS_AD_PAYLOAD_TOO_LARGE', '內容超過大小上限');
-    if (status === 415) return send(reply, req, 415, 'NETOPS_AD_UNSUPPORTED_MEDIA_TYPE', 'Content-Type 必須是 application/json');
-    if (status >= 400 && status < 500) return send(reply, req, 400, 'NETOPS_AD_BAD_REQUEST', '內容不是合法的 JSON');
-    deps.log('error', '非預期錯誤', { requestId: req.id, code: err.code ?? '' });
-    return send(reply, req, 500, 'NETOPS_AD_INTERNAL', '伺服器錯誤');
+    dirApp.post('/ad/v1/directory', { bodyLimit: DIRECTORY_MAX_DECOMPRESSED_BYTES }, async (req, reply) =>
+      handle(req, reply, async (dc, body) => {
+        const parsed = parseDirectoryPayload(body, dc, now());
+        const res = await redisCall(() =>
+          deps.redis.acceptDirectorySegment(dc.computer, parsed.runId, parsed.segment, parsed.json, now()),
+        );
+        if (parsed.strippedFields > 0) {
+          warn(`dir:stripped:${dc.computer}`, 'AD 目錄上傳含白名單以外欄位(已過濾)', {
+            requestId: req.id,
+            computer: dc.computer,
+            domain: dc.domain,
+            runId: parsed.runId,
+            segment: parsed.segment,
+            strippedFields: parsed.strippedFields,
+          });
+        }
+        // 日誌只記筆數與 runId,絕不印出物件內容(姓名、部門、說明、DN)
+        deps.log('info', 'AD 目錄分段已接收', {
+          requestId: req.id,
+          computer: dc.computer,
+          domain: dc.domain,
+          runId: parsed.runId,
+          kind: parsed.kind,
+          segment: parsed.segment,
+          segmentCount: parsed.segmentCount,
+          objects: parsed.objectCount,
+          duplicate: res.duplicate,
+        });
+        return {
+          ok: true,
+          accepted: res.accepted,
+          duplicate: res.duplicate,
+          runId: parsed.runId,
+          segment: parsed.segment,
+          segmentCount: parsed.segmentCount,
+          objects: parsed.objectCount,
+          strippedFields: parsed.strippedFields,
+          requestId: req.id,
+        };
+      }),
+    );
   });
+
+  app.get('/healthz', async () => ({ status: 'ok' }));
 
   return app;
 }

@@ -326,13 +326,13 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
       },
     },
     async (req, reply) => {
-      const { filename, buffer } = await svc.exportExcel(req.query);
+      const { filename, stream } = await svc.exportExcelStream(req.query);
       return reply
         .header('content-type', XLSX_MIME)
         .header('content-disposition', `attachment; filename="${filename}"`)
         .header('x-content-type-options', 'nosniff')
         .header('cache-control', 'no-store')
-        .send(buffer);
+        .send(stream);
     },
   );
 

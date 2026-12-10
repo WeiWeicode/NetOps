@@ -773,3 +773,60 @@ fn 整批全被過濾且尚未追上水位時立即接續掃描() {
         601
     );
 }
+
+#[test]
+fn 目錄同步關閉時心跳不帶directory_回應的directory_resync不影響() {
+    let d = tempfile::tempdir().unwrap();
+    let (src, be) = (Source::default(), Backend::default());
+    be.0.lock().unwrap().hb_body =
+        Some(json!({ "ok": true, "channels": {}, "directoryResync": true }));
+    let mut a = agent(d.path(), &src, &be, vec![Channel::Security], T0);
+    a.step(T0);
+    let g = be.0.lock().unwrap();
+    assert_eq!(g.heartbeats.len(), 1);
+    assert!(g.heartbeats[0].get("directory").is_none());
+}
+
+#[test]
+fn 目錄同步開啟時心跳帶directory_回應directory_resync時轉交() {
+    use crate::directory::{DirStatus, DirectoryShared};
+    let d = tempfile::tempdir().unwrap();
+    let (src, be) = (Source::default(), Backend::default());
+    let shared = Arc::new(DirectoryShared::default());
+    shared.update(|s| {
+        *s = DirStatus {
+            last_sync_at_ms: Some(T0 - 60_000),
+            last_sync_kind: Some(crate::directory::payload::SyncKind::Incremental),
+            last_full_sync_at_ms: Some(T0 - 3_600_000),
+            last_error: "目錄同步:後端回應 HTTP 404".into(),
+            object_count: 1594,
+            pending_segments: 1,
+        }
+    });
+    let mut a =
+        agent(d.path(), &src, &be, vec![Channel::Security], T0).with_directory(shared.clone());
+    // 1. receiver 尚未支援:回應沒有 directoryResync → 不要求同步
+    a.step(T0);
+    assert!(!shared.take_resync());
+    {
+        let g = be.0.lock().unwrap();
+        let dir = &g.heartbeats[0]["directory"];
+        assert_eq!(dir["enabled"], true);
+        assert_eq!(dir["lastSyncAt"], iso_ms(T0 - 60_000));
+        assert_eq!(dir["lastSyncKind"], "incremental");
+        assert_eq!(dir["lastError"], "目錄同步:後端回應 HTTP 404");
+        assert_eq!(dir["objectCount"], 1594);
+        assert_eq!(dir["pendingSegments"], 1);
+    }
+    // 2. 型別不對(字串)不算
+    be.0.lock().unwrap().hb_body =
+        Some(json!({ "ok": true, "channels": {}, "directoryResync": "true" }));
+    a.step(T0 + 15_000);
+    assert!(!shared.take_resync());
+    // 3. directoryResync: true → 交給目錄執行緒
+    be.0.lock().unwrap().hb_body =
+        Some(json!({ "ok": true, "channels": {}, "directoryResync": true }));
+    a.step(T0 + 30_000);
+    assert!(shared.take_resync());
+    assert!(!shared.take_resync(), "取走後清除");
+}

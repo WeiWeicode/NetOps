@@ -1,8 +1,8 @@
 [package]
 name = "netops-ad-agent"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
-description = "NetOps AD Agent 與 Watchdog(AD-2;docs/AD-AGENT-PLAN.md §3、ARCHITECTURE D49):DC 上增量讀 Windows Event Log 送到 netops-ad-receiver"
+description = "NetOps AD Agent 與 Watchdog(AD-2;docs/AD-AGENT-PLAN.md §3、ARCHITECTURE D49):DC 上增量讀 Windows Event Log 送到 netops-ad-receiver;AO-1 目錄同步(docs/AD-OBJECT-VPN-PLAN.md §4)"
 publish = false
 
 [[bin]]
@@ -19,11 +19,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 log = { version = "0.4", features = ["std"] }
 # 明文 HTTP(需求方 2026-11-23 決定,不加 TLS):不開 TLS / gzip,執行檔與常駐記憶體都小
 ureq = { version = "3", default-features = false, features = ["json"] }
+# 目錄同步(AO-1)送出時自行 gzip(§4.2 第 4 點);純 Rust(miniz_oxide),不引入 C 函式庫
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target."cfg(windows)".dependencies]
 windows-service = "0.8.1"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Networking_Ldap",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",

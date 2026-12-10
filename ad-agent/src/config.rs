@@ -37,6 +37,46 @@ struct RawConfig {
     heartbeat_interval_sec: u64,
     #[serde(default = "d_channels")]
     channels: Vec<String>,
+    #[serde(default)]
+    directory: RawDirectory,
+}
+
+/// `[directory]`(AO-1;docs/AD-OBJECT-VPN-PLAN.md §4.1)。預設關閉:每個網域只在一台 DC 開啟
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDirectory {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default = "d_incremental")]
+    incremental_minutes: u32,
+    #[serde(default = "d_full_hour")]
+    full_hour: u32,
+    #[serde(default)]
+    base_dn: String,
+    #[serde(default = "d_page_size")]
+    page_size: u32,
+}
+
+impl Default for RawDirectory {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            incremental_minutes: d_incremental(),
+            full_hour: d_full_hour(),
+            base_dn: String::new(),
+            page_size: d_page_size(),
+        }
+    }
+}
+
+fn d_incremental() -> u32 {
+    15
+}
+fn d_full_hour() -> u32 {
+    3
+}
+fn d_page_size() -> u32 {
+    500
 }
 
 fn d_lookback() -> u32 {
@@ -82,6 +122,69 @@ pub struct Config {
     pub max_batch_events: usize,
     pub heartbeat_interval_sec: u64,
     pub channels: Vec<crate::channel::Channel>,
+    pub directory: DirectoryConfig,
+}
+
+/// 目錄同步設定(AO-1;docs/AD-OBJECT-VPN-PLAN.md §4.1)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryConfig {
+    /// 預設 false;關閉時完全不讀 LDAP、心跳不帶 directory
+    pub enabled: bool,
+    /// 增量間隔(分鐘,5–1440)
+    pub incremental_minutes: u32,
+    /// 每天幾點(本機時間 0–23)做完整快照
+    pub full_hour: u32,
+    /// 空白 = 網域根(defaultNamingContext);非空白時必須在網域根之下(執行時檢查)
+    pub base_dn: String,
+    /// LDAP 分頁大小(1–1000;AD 預設 MaxPageSize 1000)
+    pub page_size: u32,
+}
+
+impl Default for DirectoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            incremental_minutes: d_incremental(),
+            full_hour: d_full_hour(),
+            base_dn: String::new(),
+            page_size: d_page_size(),
+        }
+    }
+}
+
+/// base_dn 只接受 `XX=值,XX=值` 形式;不接受 LDAP 篩選字元與控制字元(避免組進查詢時被誤解)
+fn valid_base_dn(dn: &str) -> bool {
+    dn.is_empty()
+        || (dn.len() <= 512
+            && dn.contains('=')
+            && !dn
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '(' | ')' | '*' | '\\' | '\0' | ';' | '"')))
+}
+
+fn parse_directory(raw: RawDirectory) -> Result<DirectoryConfig, String> {
+    if !(5..=1440).contains(&raw.incremental_minutes) {
+        return Err("directory.incremental_minutes 必須是 5–1440 分鐘".into());
+    }
+    if raw.full_hour > 23 {
+        return Err("directory.full_hour 必須是 0–23".into());
+    }
+    if !(1..=1000).contains(&raw.page_size) {
+        return Err("directory.page_size 必須是 1–1000(AD MaxPageSize 預設 1000)".into());
+    }
+    let base_dn = raw.base_dn.trim().to_string();
+    if !valid_base_dn(&base_dn) {
+        return Err(
+            "directory.base_dn 格式錯誤(例:OU=VPN Group,DC=gsmc,DC=com,DC=tw;空白 = 網域根)".into(),
+        );
+    }
+    Ok(DirectoryConfig {
+        enabled: raw.enabled,
+        incremental_minutes: raw.incremental_minutes,
+        full_hour: raw.full_hour,
+        base_dn,
+        page_size: raw.page_size,
+    })
 }
 
 impl std::fmt::Debug for Config {
@@ -93,6 +196,7 @@ impl std::fmt::Debug for Config {
             .field("token", &"***")
             .field("state_dir", &self.state_dir)
             .field("channels", &self.channels)
+            .field("directory", &self.directory)
             .finish_non_exhaustive()
     }
 }
@@ -174,6 +278,7 @@ impl Config {
         if channels.is_empty() {
             return Err("channels 不可為空".into());
         }
+        let directory = parse_directory(raw.directory)?;
         let abs = |p: &Path| {
             if p.is_absolute() {
                 p.to_path_buf()
@@ -214,6 +319,7 @@ impl Config {
             max_batch_events: raw.max_batch_events,
             heartbeat_interval_sec: raw.heartbeat_interval_sec,
             channels,
+            directory,
         })
     }
 
@@ -257,6 +363,42 @@ mod tests {
         assert_eq!(c.channels.len(), 4);
         assert_eq!(c.token, TOKEN);
         assert!(!format!("{c:?}").contains(TOKEN), "Debug 不可印出 Token");
+    }
+
+    #[test]
+    fn directory預設關閉_可設定_範圍檢查() {
+        let d = tempfile::tempdir().unwrap();
+        write_token(d.path(), TOKEN);
+        let c = Config::parse(&base(""), d.path()).unwrap();
+        assert_eq!(c.directory, DirectoryConfig::default());
+        assert!(!c.directory.enabled);
+        assert_eq!(c.directory.incremental_minutes, 15);
+        assert_eq!(c.directory.full_hour, 3);
+        assert_eq!(c.directory.page_size, 500);
+        let c = Config::parse(
+            &base("[directory]\nenabled = true\nincremental_minutes = 30\nfull_hour = 4\nbase_dn = \"OU=VPN Group,DC=gsmc,DC=com,DC=tw\"\npage_size = 200\n"),
+            d.path(),
+        )
+        .unwrap();
+        assert!(c.directory.enabled);
+        assert_eq!(c.directory.incremental_minutes, 30);
+        assert_eq!(c.directory.full_hour, 4);
+        assert_eq!(c.directory.base_dn, "OU=VPN Group,DC=gsmc,DC=com,DC=tw");
+        assert_eq!(c.directory.page_size, 200);
+        for bad in [
+            "incremental_minutes = 1",
+            "full_hour = 24",
+            "page_size = 0",
+            "page_size = 5000",
+            "base_dn = \"(objectClass=*)\"",
+            "base_dn = \"gsmc.com.tw\"",
+            "attributes = [\"unicodePwd\"]",
+        ] {
+            assert!(
+                Config::parse(&base(&format!("[directory]\n{bad}\n")), d.path()).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

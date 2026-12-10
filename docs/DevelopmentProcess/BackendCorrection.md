@@ -2,6 +2,16 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-10 AO-2b AD 目錄快照接收端(`POST /ad/v1/directory`)、心跳 `directoryResync` 與 Redis Stream
+- 工作項目:AO-2b(`feature/ao-2b-directory-receiver`;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§4.3、§5.1 規則 1–3、§11 Q16)
+- 內容:
+  - `backend/src/infra/redis/ad-receiver.ts`:`AD_KEYS` 新增 `directory`（`netops:ad:dir`）、`directorySegment`（`netops:ad:dir:seg:{dc}:{run}:{seg}`，TTL 2 天）、`directoryResync`（`netops:ad:dir:resync:{domain}`）與 `directoryResyncCooldown`（供 AO-2c 共用）；新增 `acceptDirectorySegment` Lua 腳本（先檢 `EXISTS` 再 `XADD MINID ~ 2 天` 最後 `SET EX`，兼顧並行冪等與 OOM 不誤標）與 `consumeDirectoryResync` 原子讀取刪除 Lua 腳本。
+  - `backend/src/ad-receiver/directory-payload.ts`:實作 `gunzipLimited`（Node.js `zlib.gunzipSync` `maxOutputLength` 限制解壓後 ≤ 8 MB，防壓縮炸彈）與 `parseDirectoryPayload`（依物件類別重建白名單物件、丟棄白名單以外與禁止屬性、保留 `user.lockoutTime` 三態、單段上限 500 筆、錯誤訊息不含物件內容）。
+  - `backend/src/ad-receiver/payload.ts` 與 `app.ts`:`POST /ad/v1/directory` 以獨立封裝 plugin 處理 gzip / identity（先驗 Token 再解壓，核對 `computer` / `domain` 與 Token 一致，日誌只記筆數與 `runId`）；`POST /ad/v1/heartbeat` 接受並白名單正規化 `directory` 狀態物件，且只在 `directory.enabled === true` 時原子消耗並帶回 `directoryResync: true`。
+  - 新增單元測試 `backend/test/unit/ad-directory-receiver.test.ts`（9 項）與真 Redis Lua 整合測試 `backend/test/integration/ad.int.test.ts`；同步更新 `docs/API.md` §6.5、`docs/PROJECT-MAP.md` 與測試報告 `docs/test-reports/2026-12-10-ao-2b-directory-receiver.md`。
+- 檔案:`backend/src/infra/redis/ad-receiver.ts`、`backend/src/ad-receiver/{app.ts,payload.ts,directory-payload.ts}`、`backend/test/{fixtures/fake-ad-receiver.ts,unit/ad-directory-receiver.test.ts,integration/ad.int.test.ts}`、`docs/{API.md,PROJECT-MAP.md,test-reports/2026-12-10-ao-2b-directory-receiver.md}`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（942 通過 / 0 失敗 / 0 略過；含新增 `ad-directory-receiver.test.ts` 9 項）。
+
 ## 2026-12-10 AO-2a AD 網域目錄快照資料庫層(5 張表 migration + `infra/db/ad-directory.ts`)
 - 工作項目:AO-2a(`feature/ao-2a-directory-schema`;`docs/AD-OBJECT-VPN-PLAN.md` §5.2、§5.3、§11 Q16;含 MR !294 Claude 審查 M1 修正)
 - 內容:

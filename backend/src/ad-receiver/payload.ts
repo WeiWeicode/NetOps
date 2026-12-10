@@ -23,7 +23,7 @@ const CHANNEL_ALIASES: Record<string, AdChannel> = { 'Directory Service': 'Direc
 
 export class PayloadError extends Error {
   constructor(
-    readonly status: 400 | 403,
+    readonly status: 400 | 403 | 413 | 415,
     readonly code: string,
     message: string,
   ) {
@@ -111,6 +111,40 @@ export function parseLogs(body: Record<string, unknown>, dc: DcIdentity): Parsed
 export interface ParsedHeartbeat {
   fields: Record<string, string>;
   agentEvents: string[];
+  /** 此 DC 是否啟用目錄同步(directory.enabled === true);只有啟用者才會消耗 directoryResync 旗標 */
+  directoryEnabled: boolean;
+}
+
+const VALID_SYNC_KINDS = new Set(['', 'full', 'incremental']);
+
+function parseHeartbeatDirectory(raw: unknown): Record<string, unknown> {
+  if (!isObj(raw)) throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', 'directory 必須是物件');
+  if (typeof raw.enabled !== 'boolean') throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', 'directory.enabled 必須是布林值');
+  const out: Record<string, unknown> = { enabled: raw.enabled };
+  for (const k of ['lastSyncAt', 'lastFullSyncAt'] as const) {
+    if (raw[k] !== undefined) {
+      if (typeof raw[k] !== 'string' || raw[k].length > 40 || (raw[k] !== '' && parseIsoTime(raw[k]) === null))
+        throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', `directory.${k} 必須是空字串或含時區的 ISO 8601`);
+      out[k] = raw[k];
+    }
+  }
+  if (raw.lastSyncKind !== undefined) {
+    if (typeof raw.lastSyncKind !== 'string' || !VALID_SYNC_KINDS.has(raw.lastSyncKind))
+      throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', 'directory.lastSyncKind 格式錯誤');
+    out.lastSyncKind = raw.lastSyncKind;
+  }
+  if (raw.lastError !== undefined) {
+    if (typeof raw.lastError !== 'string') throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', 'directory.lastError 格式錯誤');
+    out.lastError = raw.lastError.slice(0, 300);
+  }
+  for (const k of ['objectCount', 'pendingSegments', 'skippedObjects'] as const) {
+    if (raw[k] !== undefined) {
+      if (typeof raw[k] !== 'number' || !Number.isSafeInteger(raw[k]) || raw[k] < 0)
+        throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', `directory.${k} 必須是非負整數`);
+      out[k] = raw[k];
+    }
+  }
+  return out;
 }
 
 /** POST /ad/v1/heartbeat(已通過 checkIdentity)→ 心跳 Hash 欄位與 Watchdog 事件(JSON 字串) */
@@ -121,13 +155,16 @@ export function parseHeartbeat(body: Record<string, unknown>, dc: DcIdentity, no
     throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', 'reportedAt 必須是含時區的 ISO 8601');
   if (body.agent !== undefined && !isObj(body.agent)) throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', 'agent 必須是物件');
   if (body.channels !== undefined && !isObj(body.channels)) throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', 'channels 必須是物件');
+  const directory = body.directory !== undefined ? parseHeartbeatDirectory(body.directory) : undefined;
+  const directoryEnabled = directory?.enabled === true;
   const wd = body.watchdogEvents ?? [];
   if (!Array.isArray(wd) || wd.length > MAX_WATCHDOG_EVENTS || !wd.every(isObj)) throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', `watchdogEvents 必須是物件陣列(最多 ${MAX_WATCHDOG_EVENTS} 筆)`);
   const receivedAt = new Date(now).toISOString();
   const agentEvents = wd.map((ev) => JSON.stringify({ computer: dc.computer, domain: dc.domain, receivedAt, event: ev }));
   if (agentEvents.some((s) => Buffer.byteLength(s) > MAX_WATCHDOG_EVENT_BYTES)) throw new PayloadError(400, 'NETOPS_AD_BAD_REQUEST', 'watchdogEvents 單筆過大');
-  // 心跳內容整份存(已由 bodyLimit 限 64 KB);computer / domain 以對應表為準
-  const data = JSON.stringify({ ...body, computer: dc.computer, domain: dc.domain });
+  // 心跳內容整份存(已由 bodyLimit 限 64 KB);computer / domain 以對應表為準;directory 經白名單正規化
+  const normalizedBody = directory ? { ...body, directory, computer: dc.computer, domain: dc.domain } : { ...body, computer: dc.computer, domain: dc.domain };
+  const data = JSON.stringify(normalizedBody);
   return {
     fields: {
       data,
@@ -135,7 +172,9 @@ export function parseHeartbeat(body: Record<string, unknown>, dc: DcIdentity, no
       domain: dc.domain,
       agentVersion: (body.agentVersion as string | undefined) ?? '',
       reportedAt: (body.reportedAt as string | undefined) ?? '',
+      ...(directory ? { directoryEnabled: directoryEnabled ? '1' : '0' } : {}),
     },
     agentEvents,
+    directoryEnabled,
   };
 }

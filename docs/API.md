@@ -769,19 +769,20 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 
 錯誤:ClickHouse 無法使用或未設定 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`;FTP 這一天還沒匯入 409 `NETOPS_RECON_PENDING`;沒有缺口 409 `NETOPS_BACKFILL_NOTHING`;佇列已滿 409 `NETOPS_BACKFILL_BUSY`;工作不存在或已超過 7 天 404 `NETOPS_BACKFILL_NOT_FOUND`;Redis 讀寫失敗 424 `NETOPS_REDIS_UNAVAILABLE`;日子不在可對帳範圍 400 `VALIDATION_FAILED`。
 
-### 6.5 DC Agent 上傳介面(`netops-ad-receiver`,AD-1)
+### 6.5 DC Agent 上傳介面(`netops-ad-receiver`,AD-1、AO-2b)
 
 **不是 `/api/netops/*`,也不是 Gateway 上游**(D24):`netops-ad-receiver` 只供 DC 上的 Agent 直連(明文 HTTP,`:51295`),不接內部 Token。對外開放方式見 `AD-AGENT-PLAN.md` §4.1。
 
 | 方法 | 路徑 | 說明 |
 | --- | --- | --- |
 | POST | `/ad/v1/logs` | 批次事件(≤ 1,000 筆、≤ 4 MB);依水位去重後寫 Stream `netops:ad:log:events`。回 `{ accepted, duplicates, rejected, rejectedItems, requestId }` |
-| POST | `/ad/v1/heartbeat` | 每 15 秒心跳(≤ 64 KB)。回 `{ ok, serverTime, channels, requestId }`:`channels` 是接收端的各記錄水位,Agent 沒有本機水位時以它決定起點 |
+| POST | `/ad/v1/directory` | AD 目錄快照分段(≤ 500 筆、支援 `Content-Encoding: gzip`,壓縮前 ≤ 4 MB、解壓上限 8 MB;AO-2b);屬性白名單再過濾、保留 `lockoutTime` 三態、同一 `runId` + `segment` 冪等寫 Stream `netops:ad:dir`(TTL 2 天)。回 `{ ok, accepted, duplicate, runId, segment, segmentCount, objects, strippedFields, requestId }` |
+| POST | `/ad/v1/heartbeat` | 每 15 秒心跳(≤ 64 KB,支援 AO-1 `directory` 狀態物件)。回 `{ ok, serverTime, channels, directoryResync?, requestId }`:`channels` 是接收端的各記錄水位;當網域有「立即同步」旗標且心跳帶 `directory.enabled: true` 時原子消耗並帶 `directoryResync: true` |
 | GET | `/healthz` | 容器健康檢查(不需 Token、不碰 Redis) |
 
-- 認證:標頭 `X-NetOps-Ad-Token`,每台 DC 一把;在讀 body 之前檢查。內容的 `computer` / `domain` 和 Token 對應的 DC 不一致回 403 `NETOPS_AD_IDENTITY_MISMATCH`。每台 DC 每分鐘最多 120 個請求,超過回 429 `NETOPS_AD_RATE_LIMITED`(`Retry-After: 60`),Agent 退避後重送同一批。
-- **心跳讀 Redis 水位失敗回 `503 NETOPS_AD_UNAVAILABLE`**(需求方 2026-11-24 同意回報錯誤):不可回空的 `channels`,否則本機水位檔遺失的 Agent 會把 `{}` 當成「後端沒有紀錄」而從世代 0 重讀。Agent 收到 503 **不決定起點、不送事件,等下一次心跳**;接收端先讀水位再寫心跳,失敗時什麼都沒寫(Watchdog 事件不會重複)。`/ad/v1/logs` 寫 Redis 失敗同回 503,Agent 不移水位、退避後重送同一批。
-- 其他錯誤:401 `NETOPS_AD_TOKEN_INVALID`、400 `NETOPS_AD_BAD_REQUEST` / `NETOPS_AD_TOO_MANY_EVENTS`、404 `NETOPS_AD_NOT_FOUND`、413 `NETOPS_AD_PAYLOAD_TOO_LARGE`、415 `NETOPS_AD_UNSUPPORTED_MEDIA_TYPE`、500 `NETOPS_AD_INTERNAL`。格式 `{ code, message, requestId }`,不回堆疊。
+- 認證:標頭 `X-NetOps-Ad-Token`,每台 DC 一把;在讀 body / 解壓縮之前檢查。內容的 `computer` / `domain` 和 Token 對應的 DC 不一致回 403 `NETOPS_AD_IDENTITY_MISMATCH`。每台 DC 每分鐘最多 120 個請求,超過回 429 `NETOPS_AD_RATE_LIMITED`(`Retry-After: 60`),Agent 退避後重送同一批。
+- **心跳讀 Redis 水位失敗回 `503 NETOPS_AD_UNAVAILABLE`**(需求方 2026-11-24 同意回報錯誤):不可回空的 `channels`,否則本機水位檔遺失的 Agent 會把 `{}` 當成「後端沒有紀錄」而從世代 0 重讀。Agent 收到 503 **不決定起點、不送事件,等下一次心跳**;接收端先讀水位再寫心跳,失敗時什麼都沒寫(Watchdog 事件不會重複)。`/ad/v1/logs` 與 `/ad/v1/directory` 寫 Redis 失敗同回 503,Agent 不移水位、退避後重送同一批。
+- 其他錯誤:401 `NETOPS_AD_TOKEN_INVALID`、400 `NETOPS_AD_BAD_REQUEST` / `NETOPS_AD_TOO_MANY_EVENTS` / `NETOPS_AD_TOO_MANY_OBJECTS`、404 `NETOPS_AD_NOT_FOUND`、413 `NETOPS_AD_PAYLOAD_TOO_LARGE`、415 `NETOPS_AD_UNSUPPORTED_MEDIA_TYPE`、500 `NETOPS_AD_INTERNAL`。格式 `{ code, message, requestId }`,不回堆疊。日誌只記筆數與 `runId`,不印出目錄物件內容。
 
 ### 6.6 AD 圖表(AV-2、AV-4;`docs/AD-VIZ-PLAN.md` §3)
 

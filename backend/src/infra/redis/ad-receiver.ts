@@ -2,6 +2,10 @@
  * netops-ad-receiver 用的 Redis 存取(AD-1;docs/AD-AGENT-PLAN.md §4.1、§4.2、ARCHITECTURE D49)。鍵只在這裡組(AGENT.md §7.2)。
  *
  *   netops:ad:log:events          Stream,AD 事件(一筆一個條目,欄位 d = JSON);XADD MINID ~ 2 天前(AD7)
+ *   netops:ad:dir                 Stream,AD 目錄快照分段(一段一個條目,欄位 d = JSON);XADD MINID ~ 2 天前(AO-2b)
+ *   netops:ad:dir:seg:{dc}:{run}:{seg} String(TTL 2 天),同一 runId + segment 重送冪等鍵(AO-2b)
+ *   netops:ad:dir:resync:{domain} String,「立即同步」一次性旗標(心跳回應 directoryResync: true 時原子消耗,AO-2b)
+ *   netops:ad:dir:resync:cooldown:{domain} String,「立即同步」5 分鐘冷卻鍵(AO-2c)
  *   netops:ad:heartbeat:{computer} Hash,該台 DC 最新心跳(data = JSON、updatedAt = 伺服器收到時間、received = 累計接受筆數)
  *   netops:ad:computers           Set,回報過的 DC(下線由維運以 redis-cli 清除,計畫 §4.2 L3)
  *   netops:ad:recv:hwm:{computer} Hash,每個「channel:logEpoch」已接受的最大 RecordID(重送去重,M2;AD-1 新增)
@@ -14,14 +18,21 @@
  */
 import { Redis } from 'ioredis';
 
-/** Stream 保留 2 天(AD7) */
+/** Stream 保留 2 天(AD7;AO-2b 目錄 Stream 同樣保留 2 天) */
 export const AD_STREAM_RETENTION_MS = 2 * 86_400_000;
+export const AD_DIRECTORY_RETENTION_MS = 2 * 86_400_000;
+/** 目錄分段去重鍵 TTL:與 Stream 保留期一致(2 天) */
+export const AD_DIRECTORY_DEDUP_TTL_SECONDS = 2 * 86_400;
 /** 水位 Hash 的 TTL:DC 停送超過 30 天就清掉(Agent 只送水位之後的事件,清掉後不會重複) */
 export const AD_HWM_TTL_SECONDS = 30 * 86_400;
 export const AGENT_EVENTS_MAX = 1000;
 
 export const AD_KEYS = {
   log: 'netops:ad:log:events',
+  directory: 'netops:ad:dir',
+  directorySegment: (computer: string, runId: string, segment: number) => `netops:ad:dir:seg:${computer}:${runId}:${segment}`,
+  directoryResync: (domain: string) => `netops:ad:dir:resync:${domain.toLowerCase()}`,
+  directoryResyncCooldown: (domain: string) => `netops:ad:dir:resync:cooldown:${domain.toLowerCase()}`,
   heartbeat: (computer: string) => `netops:ad:heartbeat:${computer}`,
   computers: 'netops:ad:computers',
   hwm: (computer: string) => `netops:ad:recv:hwm:${computer}`,
@@ -42,9 +53,18 @@ export interface AcceptResult {
   duplicates: number;
 }
 
+export interface DirectoryAcceptResult {
+  accepted: boolean;
+  duplicate: boolean;
+}
+
 export interface AdReceiverRedis {
   /** 依水位去重後寫 Stream;events 要先依 (channel, logEpoch, recordId) 排序 */
   acceptEvents(computer: string, events: readonly AdStreamEvent[], now?: number): Promise<AcceptResult>;
+  /** 目錄快照分段冪等寫入 Stream netops:ad:dir(同一 computer + runId + segment 重送忽略;TTL 2 天) */
+  acceptDirectorySegment(computer: string, runId: string, segment: number, json: string, now?: number): Promise<DirectoryAcceptResult>;
+  /** 原子讀取並清除指定網域的「立即同步」旗標(只有 directory.enabled=true 的 DC 心跳才呼叫) */
+  consumeDirectoryResync(domain: string): Promise<boolean>;
   /** 寫最新心跳(整個換新,保留 received 計數)、加進 computers,Watchdog 事件推進清單 */
   writeHeartbeat(computer: string, fields: Record<string, string>, agentEvents: readonly string[]): Promise<void>;
   /** 每個 channel 目前最大的 log_epoch 與該世代的水位(心跳回應帶回,AD-2 bookmarks 遺失時可參考) */
@@ -79,11 +99,43 @@ end
 return {accepted, dup}
 `;
 
-type Client = Redis & { adAccept(numKeys: number, ...args: (string | number)[]): Promise<[number, number]> };
+/**
+ * 目錄快照分段原子去重寫入(AO-2b;§5.1 規則 3):
+ * 先檢 EXISTS、再 XADD、最後 SET EX — 若 Redis OOM 導致 XADD 失敗不會誤標已收,Agent 可退避重送。
+ * KEYS: 1 Stream(netops:ad:dir)、2 去重鍵(netops:ad:dir:seg:{dc}:{run}:{seg})、3 computers Set
+ * ARGV: 1 MINID(2 天前)、2 去重鍵 TTL 秒、3 computer、4 payload JSON
+ */
+const ACCEPT_DIR_LUA = `
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return 0
+end
+redis.call('XADD', KEYS[1], 'MINID', '~', ARGV[1], '*', 'd', ARGV[4])
+redis.call('SET', KEYS[2], '1', 'EX', ARGV[2])
+redis.call('SADD', KEYS[3], ARGV[3])
+return 1
+`;
+
+/** 原子讀取並清除「立即同步」旗標(AO-2b;§4.2 第 5 點) */
+const CONSUME_RESYNC_LUA = `
+local v = redis.call('GET', KEYS[1])
+if v then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+return 0
+`;
+
+type Client = Redis & {
+  adAccept(numKeys: number, ...args: (string | number)[]): Promise<[number, number]>;
+  adDirAccept(numKeys: number, ...args: (string | number)[]): Promise<number>;
+  adDirConsumeResync(numKeys: number, key: string): Promise<number>;
+};
 
 export function createAdReceiverRedis(redis: Redis): AdReceiverRedis {
   const r = redis as Client;
   if (typeof r.adAccept !== 'function') r.defineCommand('adAccept', { lua: ACCEPT_LUA });
+  if (typeof r.adDirAccept !== 'function') r.defineCommand('adDirAccept', { lua: ACCEPT_DIR_LUA });
+  if (typeof r.adDirConsumeResync !== 'function') r.defineCommand('adDirConsumeResync', { lua: CONSUME_RESYNC_LUA });
   return {
     async acceptEvents(computer, events, now = Date.now()) {
       if (!events.length) return { accepted: 0, duplicates: 0 };
@@ -91,6 +143,25 @@ export function createAdReceiverRedis(redis: Redis): AdReceiverRedis {
       for (const e of events) args.push(`${e.channel}:${e.logEpoch}`, String(e.recordId), e.json);
       const [accepted, duplicates] = await r.adAccept(4, AD_KEYS.log, AD_KEYS.hwm(computer), AD_KEYS.heartbeat(computer), AD_KEYS.computers, ...args);
       return { accepted: Number(accepted), duplicates: Number(duplicates) };
+    },
+
+    async acceptDirectorySegment(computer, runId, segment, json, now = Date.now()) {
+      const added = await r.adDirAccept(
+        3,
+        AD_KEYS.directory,
+        AD_KEYS.directorySegment(computer, runId, segment),
+        AD_KEYS.computers,
+        String(now - AD_DIRECTORY_RETENTION_MS),
+        AD_DIRECTORY_DEDUP_TTL_SECONDS,
+        computer,
+        json,
+      );
+      return Number(added) === 1 ? { accepted: true, duplicate: false } : { accepted: false, duplicate: true };
+    },
+
+    async consumeDirectoryResync(domain) {
+      const hit = await r.adDirConsumeResync(1, AD_KEYS.directoryResync(domain));
+      return Number(hit) === 1;
     },
 
     async writeHeartbeat(computer, fields, agentEvents) {

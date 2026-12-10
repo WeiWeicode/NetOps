@@ -1,6 +1,6 @@
 # NetOps AD 網域物件與 VPN 群組連動企劃(AO)
 
-> 狀態:**已定案(需求方 2026-12-10:§11 Q1–Q10 全部照建議;Q11 已確認;SmartIT 串接 Q12–Q15 照建議)**,待開工(2026-12-10 Claude 撰寫;同日補 GSMC-DC1 唯讀實測,§2)。目錄同步的 ad-agent 之後也是 Windows 更新派送的執行者(工作通道見 [WINUPDATE-KB-PLAN.md](WINUPDATE-KB-PLAN.md) §4)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
+> 狀態:**已定案(需求方 2026-12-10:§11 Q1–Q10 全部照建議;Q11 已確認;SmartIT 串接 Q12–Q15 照建議;Q16–Q18 已定)**,AO-1 完成(!292)、AO-2 待 Gemini 開工(2026-12-10 Claude 撰寫;同日補 GSMC-DC1 唯讀實測,§2)。目錄同步的 ad-agent 之後也是 Windows 更新派送的執行者(工作通道見 [WINUPDATE-KB-PLAN.md](WINUPDATE-KB-PLAN.md) §4)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
 > 需求來源:需求方 2026-12-10:「AD 上的 Agent 能撈取網域物件,目標是撈取 VPN Group 與 PA 的 VPN 做連動」(1-1 VPN 使用紀錄 Tab 與 AD 群組連動;1-2 AD 網域新增看物件的頁面,VPN 群組物件可連到 PA VPN 使用紀錄)。附 GSMC-DC1「Active Directory 使用者和電腦」截圖(`VPN Group` OU)。
 > 相關文件:[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(AD Agent、`netops-ad-receiver`,ARCHITECTURE D49)、[VPN-REPORT-PLAN.md](VPN-REPORT-PLAN.md)(VPN 使用紀錄,帳號正規化 §3-6)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單、SQL Server `netops` schema,D51)、[AD-VIZ-PLAN.md](AD-VIZ-PLAN.md)(IP 對照表、NaNa 對照)。
 
@@ -77,7 +77,7 @@ page_size = 500
 | 類別 | 屬性 |
 | --- | --- |
 | 共通 | `objectGUID`(主鍵)、`distinguishedName`、`objectClass`、`name`、`description`、`whenCreated`、`whenChanged`、`uSNChanged` |
-| user | `sAMAccountName`、`userPrincipalName`、`displayName`、`department`、`title`、`mail`、`userAccountControl`(只取停用、鎖定、密碼永不過期、不需密碼四個旗標)、`lastLogonTimestamp`、`pwdLastSet`、`accountExpires`、`memberOf` |
+| user | `sAMAccountName`、`userPrincipalName`、`displayName`、`department`、`title`、`mail`、`userAccountControl`(只取停用、密碼永不過期、不需密碼三個旗標;**AD 不會維護 UAC 的鎖定位元**,鎖定改看 `lockoutTime`,Q16)、`lockoutTime`、`lastLogonTimestamp`、`pwdLastSet`、`accountExpires`、`memberOf` |
 | group | `sAMAccountName`、`groupType`(安全性 / 發布、網域本機 / 全域 / 萬用)、`member`(大群組用範圍取值 `member;range=`)、`managedBy` |
 | computer | `sAMAccountName`、`dNSHostName`、`operatingSystem`、`operatingSystemVersion`、`lastLogonTimestamp`、`userAccountControl`(停用) |
 | OU | `ou`、`gPLink` 只取「有無」 |
@@ -90,11 +90,20 @@ page_size = 500
 
 `netops-ad-receiver` 新增 `POST /ad/v1/directory`:驗 Token(同一把,Token 對應的 `domain` 必須等於 payload 的網域)、檢查屬性白名單(多的欄位直接丟掉)、寫 Redis Stream `netops:ad:dir`(TTL 2 天)。`netops-api` 背景工作讀 Stream,把一次增量 / 一個完整快照在**一個交易**內寫進 SQL Server。
 
+**資料格式以 AO-1 為準**(MR !292):型別 `ad-agent/src/directory/payload.rs`、範例 `ad-agent/tests/fixtures/directory-payload.json`(`schemaVersion: 1`;`sync.kind` full / incremental、`runId`、`snapshotId`、`segment` / `segmentCount` / `totalObjects`、`invocationId`、`highestCommittedUsn`)。AO-1 審查提出、receiver 與寫入工作必須做到:
+
+1. 解 gzip 並**限制解壓後大小**(防壓縮炸彈);白名單在 receiver 再過濾一次。
+2. Token 的網域 ≠ payload `domain` 一律拒絕。
+3. 同一 `runId` + `segment` 重送(Agent 重啟後會重送)要冪等忽略。
+4. 一次執行(`runId`)**收齊所有分段才套用**;逾時沒收齊的整批丟棄,不部分套用。
+5. 完整快照的物件數**比上次少很多**(門檻可設定,預設 20%)時不標記刪除,記錄警告等人工確認,避免讀取異常誤刪。
+6. 「目前是否鎖定」由後端依 `lockoutTime` + 網域鎖定時間判斷(`lockoutTime` 缺省 = 不明,不當成未鎖定)。
+
 ### 5.2 資料表(SQL Server `netops` schema,沿用 D51 的 `netops_app` / `netops_migrate`)
 
 | 表 | 內容 |
 | --- | --- |
-| `ad_object` | 目前狀態:`object_guid`(PK)、`domain`、`object_class`、`dn`、`ou_path`、`sam`(大寫)、`display_name`、`department`、`description`、`flags`(停用 / 鎖定 / 密碼永不過期 / 不需密碼)、`last_logon_at`、`pwd_last_set_at`、`created_at`、`changed_at`、`deleted_at`(完整快照沒看到才填)、`synced_at` |
+| `ad_object` | 目前狀態:`object_guid`(PK)、`domain`、`object_class`、`dn`、`ou_path`、`sam`(大寫)、`display_name`、`department`、`description`、`flags`(停用 / 密碼永不過期 / 不需密碼)、`lockout_at`、`account_expires_at`、`last_logon_at`、`pwd_last_set_at`、`created_at`、`changed_at`、`deleted_at`(完整快照沒看到才填)、`synced_at` |
 | `ad_group_member` | 目前成員:`group_guid`、`member_guid`(PK 兩欄);巢狀群組保留原樣,展開成「有效成員」在查詢時做(遞迴 CTE,深度上限 10) |
 | `ad_object_change` | 異動歷史:時間、物件、種類(新增 / 修改 / 刪除 / 加入群組 / 移出群組)、改了哪些屬性(舊值 → 新值,只記白名單欄位)、來源(`snapshot` 或事件 4728 等);**只能新增**,保留 3 年 |
 | `ad_vpn_group` | VPN 群組:`group_guid`、種類(`base` 基本權限 / `access` 存取目標)、對應的 PA 規則名稱(由規則快照自動算)、AD 說明欄與規則是否一致、網管備註 |
@@ -136,7 +145,7 @@ page_size = 500
 | 左側 OU 樹 | 依 `ou_path` 組成(網域 → OU),顯示物件數;可收合 |
 | 右側清單 | 分頁籤:使用者 / 群組 / 電腦 / OU;欄位依類別(使用者:帳號、姓名、部門、OU、狀態、最後登入約、密碼最後設定;群組:名稱、種類、說明、成員數、是否 VPN 群組);關鍵字搜尋(帳號 / 姓名 / 說明 / DN);匯出 CSV(上限 10,000) |
 | 物件明細抽屜 | 屬性、隸屬群組(含巢狀來源)、群組成員(群組)、異動歷史;**跳轉**:使用者 → VPN 連線紀錄(帶帳號篩選)、AD 事件查詢(帶帳號)、SmartIT 端點(`smartit.userid` = 帳號);電腦 → SmartIT 端點明細(電腦名稱);VPN 群組 → VPN 使用紀錄「VPN 群組」分頁(帶群組) |
-| 盤點報表(分頁籤「健康檢查」) | 停用帳號仍在群組、久未登入(使用者 / 電腦 90 天,可調)、密碼永不過期、不需密碼、空群組、特權群組成員(Domain Admins、Enterprise Admins、Administrators、Account Operators 等,清單可設定)、近 30 天群組異動 |
+| 盤點報表(分頁籤「健康檢查」) | 停用帳號仍在群組、久未登入(使用者 / 電腦 90 天,可調)、密碼永不過期、不需密碼、空群組、特權群組成員(Domain Admins、Enterprise Admins、Administrators、Account Operators 等,清單可設定)、近 30 天群組異動、**說明欄疑似含密碼**(Q17:比對「密碼」`pwd` `password` `pw:` `pass:` 等關鍵字,命中的說明在清單、明細與 CSV 一律遮罩,只列帳號,請網管到 ADUC 清掉) |
 
 ## 7.1 和 SmartIT 串接(AO-7,需求方 2026-12-10 決定)
 
@@ -177,15 +186,15 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 | 批 | 內容 | 依賴 |
 | --- | --- | --- |
 | AO-0 | 物件數、VPN 群組、PA 規則、Group Mapping、Allow List(Q11)、wholesun(Q10)**已於 2026-12-10 確認**(§2、§11);剩 `SYSTEM` 可讀屬性抽樣,併入 AO-1 在 GSMC-DC1 升級前做 | 需求方 |
-| AO-1 | Agent 目錄同步(`ad-agent/src/directory.rs`、設定、心跳欄位、單元測試);Agent 改版、S1 簽章、GSMC-DC1 升級(需求方執行) | AO-0 |
-| AO-2 | receiver `/ad/v1/directory`、SQL migration、`netops-api` 寫入工作與差異比對、同步狀態 API | AO-1(可用 fixture 先做) |
+| AO-1 | Agent 目錄同步(`ad-agent/src/directory.rs`、設定、心跳欄位、單元測試)— **程式完成,MR !292(Agent 0.2.0,Claude)**;tag、S1 簽章、GSMC-DC1 升級由需求方在 AO-2 上線後執行 | AO-0 |
+| AO-2 | receiver `/ad/v1/directory`、SQL migration、`netops-api` 寫入工作與差異比對、同步狀態 API — **Gemini 做、Claude 審查**(Q18;提示詞 `docs/GEMINI-PROMPT-AO2.md`) | AO-1(可用 fixture 先做) |
 | AO-3 | 網域物件頁(API + 前端)、健康檢查 | AO-2 |
 | AO-4 | VPN 連動 V1–V5 | AO-2 |
 | AO-5 | 驗收(測試區)、文件(API.md、DATABASE.md、ARCHITECTURE 新決策、RUNBOOK-ad、手冊)、正式區上架 | AO-3、AO-4 |
 | AO-6 | V6、V7(TRAFFIC `src_user` 已有,不需再確認轉送) | AO-4 |
 | AO-7 | SmartIT 串接 S1–S3(§7.1),無 migration | AO-3、AO-4 |
 
-分工建議比照近期慣例:Agent、後端、migration 由 Claude 子任務做,前端可交 Gemini;敏感變更(migration、compose、RBAC、CI)互相審查(§11 Q7)。
+分工(需求方 2026-12-10 調整 Q7):**Claude 只做 Rust Agent(AO-1)**;AO-2 交 Gemini、Claude 審查;AO-3、AO-4 之後 Claude 額度不夠就交 Gemini。敏感變更(migration、compose、RBAC、CI)互相審查。
 
 ## 10. 風險與限制
 
@@ -217,6 +226,9 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 | Q13 | VPN 主機名稱不在 SmartIT | **已定案**:列為 V3-⑥ 盤點異常,可開事件單;連線紀錄加「SmartIT 納管」欄 |
 | Q14 | 「AD 有、SmartIT 沒納管」的範圍 | **已定案**:啟用且 90 天內有登入;Server 另列、DC 排除 |
 | Q15 | 「停用帳號仍是電腦使用者」的範圍 | **已定案**:AD 停用、帳號到期、離職 OU 都算 |
+| Q16 | 帳號鎖定怎麼判斷(AD 不維護 UAC 鎖定位元) | **已定案(2026-12-10)**:白名單加 `lockoutTime`,拿掉 UAC 鎖定旗標;後端依網域鎖定時間判斷(已做進 !292) |
+| Q17 | `description` 可能被寫入密碼 | **已定案**:AO-3 健康檢查標示「說明欄疑似含密碼」並遮罩;Agent 不改 |
+| Q18 | AO-2 分工 | **已定案**:Gemini 做、Claude 審查(migration 審查紀錄由 Claude 留) |
 
 > Q6 高權限群組清單照預設開工(可設定),網管確認後只改設定,不擋開發。
 

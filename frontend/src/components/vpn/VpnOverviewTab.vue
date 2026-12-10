@@ -156,9 +156,9 @@ function buildBruteDraft(ip: VpnFailureTopIp): MarkEvidenceDraft {
         <GCard class="vpn-kpi-card">
           <div class="vpn-kpi-label">登入失敗次數</div>
           <div class="vpn-kpi-val c-danger" data-testid="vpn-kpi-failures">
-            {{ overview.metrics.failures === null ? '暫時無法取得' : overview.metrics.failures.toLocaleString() }}
+            {{ overview.metrics.failures === null ? '暫時無法取得' : overview.meta.hasData || overview.metrics.failures > 0 ? overview.metrics.failures.toLocaleString() : '—' }}
           </div>
-          <div class="vpn-kpi-sub">{{ deltaText(overview.metrics.failures, overview.prev?.failures, ' 次') }}</div>
+          <div class="vpn-kpi-sub">{{ overview.metrics.failures === null ? deltaText(null, null) : overview.meta.hasData || overview.metrics.failures > 0 ? deltaText(overview.metrics.failures, overview.prev?.failures, ' 次') : '無前期資料' }}</div>
         </GCard>
       </section>
 

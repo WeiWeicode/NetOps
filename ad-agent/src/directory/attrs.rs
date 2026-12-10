@@ -316,6 +316,16 @@ impl View<'_> {
     }
 }
 
+/// user 的 lockoutTime:0 或沒有這個屬性(從未鎖定過的帳號)→ Some(None) 送 null;有值 → 時間;
+/// 值無法解析 → None(整個欄位省略,不把壞值當成「已解除鎖定」)
+fn lockout_time(v: &View) -> Option<Option<String>> {
+    let Some(text) = v.text("lockouttime") else {
+        return Some(None);
+    };
+    let n: i64 = text.parse().ok()?;
+    Some(filetime_iso(n))
+}
+
 /// 一筆 LDAP 物件 → 送出的物件。不是四種類別之一時回 Ok(None)(略過);缺 objectGUID 或格式錯誤時回 Err
 /// (`member;range=` 必須已由呼叫端取完並合併成 `member`)
 pub fn to_object(e: &RawEntry) -> Result<Option<DirObject>, String> {
@@ -364,8 +374,7 @@ pub fn to_object(e: &RawEntry) -> Result<Option<DirObject>, String> {
             o.flags = uac.map(user_flags);
             o.last_logon_timestamp = v.filetime("lastlogontimestamp");
             o.pwd_last_set = v.filetime("pwdlastset");
-            // 0 = 未鎖定 → null(欄位仍送);沒有這個屬性(從未鎖定過的帳號 AD 也可能不回)同樣送 null
-            o.lockout_time = Some(v.filetime("lockouttime"));
+            o.lockout_time = lockout_time(&v);
             o.account_expires = v.filetime("accountexpires");
             // 沒有群組時送空陣列(同 member)
             o.member_of = Some(v.dn_list("memberof").unwrap_or_default());

@@ -3,7 +3,8 @@
 //! - 一次同步(完整快照或增量)切成多段,每段 ≤ [`super::MAX_SEGMENT_OBJECTS`] 筆;送出時 gzip(`Content-Encoding: gzip`)
 //! - 每段都帶同一個 `sync.runId`、`sync.segment`(1 起算)、`sync.segmentCount`、`sync.totalObjects`,receiver 收齊才算完成;
 //!   完整快照另帶 `sync.snapshotId`(= `runId`),後端以它比對出被刪除的物件
-//! - 欄位只出現在對應的類別;值不存在(未設定、0、永不過期)時整個欄位省略
+//! - 欄位只出現在對應的類別;值不存在(未設定、0、永不過期)時整個欄位省略。
+//!   例外:user 的 `lockoutTime` 為 0 或沒有這個屬性時仍送出,值為 null(見欄位說明)
 //! - `deny_unknown_fields`:fixture 測試確保 Agent 不會多送白名單以外的欄位
 
 use serde::{Deserialize, Deserializer, Serialize};

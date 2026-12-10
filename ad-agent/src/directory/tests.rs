@@ -1077,6 +1077,21 @@ fn lockout_time轉utc_0或缺少時送null_只有user有() {
     assert_eq!(back.lockout_time, Some(None));
     e.attrs.remove("lockouttime");
     assert_eq!(to_object(&e).unwrap().unwrap().lockout_time, Some(None));
+    // 無法解析的值:整個欄位省略(不當成未鎖定);i64::MAX / 負數 → null
+    e.attrs
+        .insert("lockouttime".into(), vec![b"garbage".to_vec()]);
+    let o = to_object(&e).unwrap().unwrap();
+    assert_eq!(o.lockout_time, None);
+    assert!(
+        serde_json::to_value(&o)
+            .unwrap()
+            .get("lockoutTime")
+            .is_none()
+    );
+    for raw in [i64::MAX.to_string(), "-5".to_string()] {
+        e.attrs.insert("lockouttime".into(), vec![raw.into_bytes()]);
+        assert_eq!(to_object(&e).unwrap().unwrap().lockout_time, Some(None));
+    }
     // 其他類別沒有這個欄位(電腦帶了也不送)
     let mut c = sample_entries().remove(2);
     c.add("lockoutTime", vec![b"134098632000000000".to_vec()]);

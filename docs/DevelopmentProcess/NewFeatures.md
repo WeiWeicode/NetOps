@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-10 AD receiver 正式區非同步轉送一份到測試區(D52)
+- 工作項目:AD receiver 正式區轉送測試區(`feature/ad-receiver-mirror`;需求方 2026-12-10 決定,`docs/ARCHITECTURE.md` D52)
+- 內容:GSMC-DC1 的 Agent 僅送正式區,不改 DC 與 Agent;由正式區 `netops-ad-receiver` 在寫入 Redis 成功後於背景非同步轉送一份已驗證與白名單過濾的 `/ad/v1/logs`、`/ad/v1/heartbeat`、`/ad/v1/directory`(再 gzip)到測試區 `netops-ad-receiver`。僅 `GW_ENV=prod` 可開啟轉送並防循環,僅 `GW_ENV=test` 可憑專用轉送 Token(`*_FILE`,接收端存 SHA-256)與允許 DC 名單接受轉送(身分以測試區 Token 對應表為準);測試區回應(含 `directoryResync` 立即同步)不回傳給 Agent;去重沿用既有機制。
+- 檔案:見 `BackendCorrection.md` 同日紀錄
+- 驗證:見 `docs/test-reports/2026-12-10-ad-receiver-mirror.md`
+
 ## 2026-12-10 VP-6 VPN 登入失敗 AI 撞密碼研判(`kind: "vpn"`)
 - 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/VPN-REPORT-PLAN.md` §5.4、§7、`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
 - 內容:`POST /api/netops/ai/explanations` 新增 `kind: "vpn"`，後端 `vpnQuerySvc.failuresForAi()` 僅向 ClickHouse 讀取彙整統計（期間、整體失敗 KPI、來源 IP 失敗次數、嘗試不同帳號數、是否曾成功、地區、每日趨勢），完全不呼叫 `failureEventsPage`，且不附 IP 對照表與知識庫筆記，嚴格確保不送帳號原文、個資與原始 log。前端 VPN 使用紀錄 › 登入失敗分頁掛上共用 `AiExplainPanel`（「AI 判斷撞密碼」），沿用既有權限節點 `netops.vpn-page.ai`（不動 `deploy/gateway-rbac.yaml`）。

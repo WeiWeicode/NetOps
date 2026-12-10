@@ -6,6 +6,7 @@
 import { connectAdReceiverRedis } from '../infra/redis/ad-receiver.js';
 import { buildAdReceiverApp, type Log } from './app.js';
 import { AD_RECEIVER_PORT, loadAdReceiverConfig } from './config.js';
+import { createAdMirror } from './mirror.js';
 
 const log: Log = (level, msg, extra = {}) =>
   // 一行 JSON(同 netops-ingest);不含 Token 與事件內容
@@ -20,17 +21,37 @@ async function main(): Promise<void> {
       log('warn', 'Redis 連線錯誤', { error: e.message });
     }
   });
-  const app = buildAdReceiverApp({ tokens: cfg.tokens, redis, log });
+  const mirror = cfg.mirror
+    ? createAdMirror({
+        baseUrl: cfg.mirror.url,
+        token: cfg.mirror.token,
+        queueMaxItems: cfg.mirror.queueMaxItems,
+        queueMaxBytes: cfg.mirror.queueMaxBytes,
+        timeoutMs: cfg.mirror.timeoutMs,
+        log,
+      })
+    : null;
+  const app = buildAdReceiverApp({ tokens: cfg.tokens, redis, log, mirror, mirrorAccept: cfg.mirrorAccept });
   const stop = async () => {
     await app.close().catch(() => undefined);
+    await mirror?.close().catch(() => undefined);
     await redis.quit();
     log('info', 'netops-ad-receiver 已停止');
     process.exit(0);
   };
   for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => void stop());
   await app.listen({ host: '0.0.0.0', port: AD_RECEIVER_PORT });
-  // 只記 DC 台數與名稱(不記 Token 或雜湊)
-  log('info', 'netops-ad-receiver 啟動', { gwEnv: cfg.gwEnv, release: cfg.release, port: AD_RECEIVER_PORT, dcs: cfg.tokens.computers });
+  // 只記 DC 台數與名稱、轉送開關與目標位址(絕不記 Token 或雜湊)
+  log('info', 'netops-ad-receiver 啟動', {
+    gwEnv: cfg.gwEnv,
+    release: cfg.release,
+    port: AD_RECEIVER_PORT,
+    dcs: cfg.tokens.computers,
+    mirrorEnabled: Boolean(cfg.mirror),
+    ...(cfg.mirror ? { mirrorUrl: cfg.mirror.url } : {}),
+    mirrorAcceptEnabled: Boolean(cfg.mirrorAccept),
+    ...(cfg.mirrorAccept ? { mirrorAllowedComputers: [...cfg.mirrorAccept.allowedComputers] } : {}),
+  });
 }
 
 if (process.argv[1] && /ad-receiver[\\/]main\.(js|ts)$/.test(process.argv[1])) {

@@ -20,8 +20,17 @@ import {
   gunzipLimited,
   parseDirectoryPayload,
 } from './directory-payload.js';
+import type { MirrorAcceptConfig } from './config.js';
+import {
+  buildMirrorDirectoryBody,
+  buildMirrorHeartbeatBody,
+  buildMirrorLogsBody,
+  MIRROR_COMPUTER_HEADER,
+  MIRROR_TOKEN_HEADER,
+  type AdMirror,
+} from './mirror.js';
 import { checkIdentity, HEARTBEAT_BODY_LIMIT, LOGS_BODY_LIMIT, parseHeartbeat, parseLogs, PayloadError } from './payload.js';
-import type { DcIdentity, TokenTable } from './tokens.js';
+import { verifyMirrorToken, type DcIdentity, type TokenTable } from './tokens.js';
 
 export type Log = (level: 'info' | 'warn' | 'error', msg: string, extra?: Record<string, unknown>) => void;
 
@@ -32,6 +41,10 @@ export interface AdReceiverDeps {
   now?: () => number;
   /** 每台 DC 每分鐘最多幾個請求(測試用;預設 MAX_REQUESTS_PER_MINUTE) */
   maxRequestsPerMinute?: number;
+  /** 正式區背景轉送器(僅 GW_ENV=prod 且啟用時設定) */
+  mirror?: AdMirror | null;
+  /** 測試區轉送接收驗證(僅 GW_ENV=test 且啟用時設定) */
+  mirrorAccept?: MirrorAcceptConfig | null;
 }
 
 export const TOKEN_HEADER = 'x-netops-ad-token';
@@ -116,11 +129,39 @@ export function buildAdReceiverApp(deps: AdReceiverDeps): FastifyInstance {
   // 預設拒絕:只有 /healthz 不驗 Token(依路由比對的結果判斷,不看原始 URL:/%61d/… 這類編碼路徑會被路由器解碼,資安審查 H1)
   app.addHook('onRequest', async (req, reply) => {
     if (req.method === 'GET' && req.routeOptions.url === '/healthz') return;
-    const raw = req.headers[TOKEN_HEADER];
-    const dc = deps.tokens.lookup(Array.isArray(raw) ? undefined : raw);
-    if (!dc) {
-      warn('token', 'DC Token 無效或缺少,拒收', { requestId: req.id, path: req.routeOptions.url ?? '' });
-      return send(reply, req, 401, 'NETOPS_AD_TOKEN_INVALID', 'X-NetOps-Ad-Token 無效或缺少');
+    const rawMirrorToken = req.headers[MIRROR_TOKEN_HEADER];
+    let dc: DcIdentity | null = null;
+
+    if (rawMirrorToken !== undefined) {
+      // 轉送模式(僅測試區 GW_ENV=test 且已設定 NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE 時開放)
+      if (!deps.mirrorAccept) {
+        warn('mirror:disabled', '未啟用轉送接收,拒收轉送請求', { requestId: req.id, path: req.routeOptions.url ?? '' });
+        return send(reply, req, 403, 'NETOPS_AD_MIRROR_FORBIDDEN', '此環境不接受轉送請求');
+      }
+      const mirrorToken = Array.isArray(rawMirrorToken) ? undefined : rawMirrorToken;
+      if (!verifyMirrorToken(mirrorToken, deps.mirrorAccept.tokenHash)) {
+        warn('mirror:token', '轉送 Token 無效,拒收', { requestId: req.id, path: req.routeOptions.url ?? '' });
+        return send(reply, req, 401, 'NETOPS_AD_TOKEN_INVALID', 'X-NetOps-Ad-Mirror-Token 無效或缺少');
+      }
+      const rawComputer = req.headers[MIRROR_COMPUTER_HEADER];
+      const computer = Array.isArray(rawComputer) ? undefined : rawComputer?.trim();
+      if (!computer || !deps.mirrorAccept.allowedComputers.has(computer.toUpperCase())) {
+        warn('mirror:computer', '轉送 DC 不在允許清單內,拒收', { requestId: req.id, path: req.routeOptions.url ?? '' });
+        return send(reply, req, 403, 'NETOPS_AD_MIRROR_FORBIDDEN', '轉送目標 DC 不在允許清單內');
+      }
+      // 身分(computer / domain)一律以測試區 DC Token 對應表為準
+      dc = deps.tokens.byComputer(computer);
+      if (!dc) {
+        warn('mirror:unknown-dc', '轉送 DC 不在測試區 Token 對應表內,拒收', { requestId: req.id, path: req.routeOptions.url ?? '' });
+        return send(reply, req, 403, 'NETOPS_AD_MIRROR_FORBIDDEN', '轉送目標 DC 未在對應表登記');
+      }
+    } else {
+      const raw = req.headers[TOKEN_HEADER];
+      dc = deps.tokens.lookup(Array.isArray(raw) ? undefined : raw);
+      if (!dc) {
+        warn('token', 'DC Token 無效或缺少,拒收', { requestId: req.id, path: req.routeOptions.url ?? '' });
+        return send(reply, req, 401, 'NETOPS_AD_TOKEN_INVALID', 'X-NetOps-Ad-Token 無效或缺少');
+      }
     }
     // 每台 DC 每分鐘的請求數上限(Token 外洩時限制灌入量,保護和 netops-pa 共用的 netops-redis;資安審查 M1)
     if (!limiter(dc.computer)) {
@@ -165,6 +206,16 @@ export function buildAdReceiverApp(deps: AdReceiverDeps): FastifyInstance {
       const parsed = parseLogs(body, dc);
       const r = await redisCall(() => deps.redis.acceptEvents(dc.computer, parsed.events, now()));
       if (parsed.rejectedCount) warn(`rejected:${dc.computer}`, 'AD 事件有格式錯誤的筆數(已略過)', { requestId: req.id, computer: dc.computer, rejected: parsed.rejectedCount, first: parsed.rejected[0] });
+      // 只在正式區成功寫入 Redis 後非同步轉送已通過驗證的事件
+      if (deps.mirror && parsed.events.length > 0) {
+        const agentVersion = typeof body.agentVersion === 'string' ? body.agentVersion : undefined;
+        deps.mirror.enqueue({
+          kind: 'logs',
+          computer: dc.computer,
+          count: parsed.events.length,
+          json: buildMirrorLogsBody(dc, agentVersion, parsed.events),
+        });
+      }
       return { accepted: r.accepted, duplicates: r.duplicates, rejected: parsed.rejectedCount, rejectedItems: parsed.rejected, requestId: req.id };
     }),
   );
@@ -177,6 +228,15 @@ export function buildAdReceiverApp(deps: AdReceiverDeps): FastifyInstance {
       // Agent 重送的 Watchdog 事件不會在 netops:ad:agent-events 重複
       const channels = await redisCall(() => deps.redis.watermarks(dc.computer));
       await redisCall(() => deps.redis.writeHeartbeat(dc.computer, hb.fields, hb.agentEvents));
+      // 正式區寫入 Redis 成功後在背景轉送心跳;測試區的回應(含 directoryResync)不會回傳給 Agent
+      if (deps.mirror && hb.fields.data) {
+        deps.mirror.enqueue({
+          kind: 'heartbeat',
+          computer: dc.computer,
+          count: 1,
+          json: buildMirrorHeartbeatBody(dc, hb.fields.data),
+        });
+      }
       // 只有啟用目錄同步的 DC(directory.enabled === true)才消耗該網域的「立即同步」旗標,避免同網域未啟用 DC 吃掉旗標。
       // 心跳已寫入成功;此處若 Redis 瞬斷則記 warn 並回 false,不回 503 以免 Agent 重送重複的 Watchdog 事件(旗標保留至下次心跳)
       let directoryResync = false;
@@ -264,6 +324,15 @@ export function buildAdReceiverApp(deps: AdReceiverDeps): FastifyInstance {
           objects: parsed.objectCount,
           duplicate: res.duplicate,
         });
+        // 正式區寫入 Redis 成功後以白名單過濾後的資料在背景轉送(送出前會再 gzip)
+        if (deps.mirror) {
+          deps.mirror.enqueue({
+            kind: 'directory',
+            computer: dc.computer,
+            count: parsed.objectCount,
+            json: buildMirrorDirectoryBody(dc, parsed.message),
+          });
+        }
         return {
           ok: true,
           accepted: res.accepted,

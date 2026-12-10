@@ -18,6 +18,7 @@ import { after, before, describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { Redis } from 'ioredis';
 import { buildAdReceiverApp } from '../../src/ad-receiver/app.js';
+import { createAdMirror } from '../../src/ad-receiver/mirror.js';
 import { parseTokenTable, sha256Hex } from '../../src/ad-receiver/tokens.js';
 import { AD_ARCHIVE_KIND_LIST, addDays, createArchiveWriterClient, createColdFileClient, taipeiDay } from '../../src/infra/clickhouse/archive.js';
 import { createClickHouseWriter } from '../../src/infra/clickhouse/index.js';
@@ -347,6 +348,114 @@ describe('AD 冷歸檔(真 ClickHouse,ad-archive)', () => {
       assert.ok(Number(inFile[0]!.c) <= e.rows);
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('AD 正式區轉送測試區(真 Redis 去重)', () => {
+  it('正式區轉送事件與目錄分段到測試區;重送同一筆依真 Redis Lua 冪等去重不重複', async () => {
+    const mirrorDc = `ITM-${randomBytes(4).toString('hex').toUpperCase()}`;
+    const dcTok = randomBytes(32).toString('hex');
+    const mirrorTok = randomBytes(32).toString('hex');
+    const mirrorTokens = parseTokenTable(`${mirrorDc} it.local ${sha256Hex(dcTok)}\n`);
+
+    const testApp = buildAdReceiverApp({
+      tokens: mirrorTokens,
+      redis: recv,
+      log: () => undefined,
+      mirrorAccept: {
+        tokenHash: Buffer.from(sha256Hex(mirrorTok), 'hex'),
+        allowedComputers: new Set([mirrorDc]),
+      },
+    });
+    const testAddr = await testApp.listen({ host: '127.0.0.1', port: 0 });
+
+    const mirror = createAdMirror({
+      baseUrl: testAddr,
+      token: mirrorTok,
+      queueMaxItems: 20,
+      queueMaxBytes: 4 * 1024 * 1024,
+      timeoutMs: 5000,
+      retryDelayMs: 20,
+      log: () => undefined,
+    });
+    // 測試區與正式區各自共用同一個一次性 Redis,改用不同鍵前綴太複雜;這裡用 FakeAdReceiverRedis 模擬正式區、真 Redis 跑測試區接收端
+    const { FakeAdReceiverRedis } = await import('../fixtures/fake-ad-receiver.js');
+    const prodApp = buildAdReceiverApp({
+      tokens: mirrorTokens,
+      redis: new FakeAdReceiverRedis(),
+      log: () => undefined,
+      mirror,
+    });
+
+    try {
+      await r1.del(AD_KEYS.hwm(mirrorDc), AD_KEYS.heartbeat(mirrorDc));
+      const logBefore = await r1.xlen(AD_KEYS.log);
+      const dirBefore = await r1.xlen(AD_KEYS.directory);
+      const batch = JSON.stringify({ computer: mirrorDc, domain: 'it.local', events: [ev(501), ev(502)] });
+
+      // 送兩次同樣事件:正式區第 2 次重送也會轉送,測試區真 Redis Lua 必須去重
+      assert.equal(
+        (await prodApp.inject({ method: 'POST', url: '/ad/v1/logs', headers: { 'content-type': 'application/json', 'x-netops-ad-token': dcTok }, payload: batch })).statusCode,
+        200,
+      );
+      assert.equal(
+        (await prodApp.inject({ method: 'POST', url: '/ad/v1/logs', headers: { 'content-type': 'application/json', 'x-netops-ad-token': dcTok }, payload: batch })).statusCode,
+        200,
+      );
+
+      // 目錄分段轉送兩次:測試區真 Redis Lua runId+segment 必須去重
+      const runId = `${mirrorDc}-20261210T030000Z-M1`;
+      const dirGz = gzipSync(
+        Buffer.from(
+          JSON.stringify({
+            schemaVersion: 1,
+            computer: mirrorDc,
+            domain: 'it.local',
+            agentVersion: '0.2.0',
+            sync: {
+              kind: 'full',
+              runId,
+              snapshotId: runId,
+              startedAt: '2026-12-10T03:00:00.000Z',
+              namingContext: 'DC=it,DC=local',
+              baseDn: 'DC=it,DC=local',
+              dcDnsHostName: `${mirrorDc}.it.local`,
+              invocationId: '6f1d2c3b-4a59-4e68-8f7a-0b1c2d3e4f50',
+              highestCommittedUsn: 10,
+              segment: 1,
+              segmentCount: 1,
+              totalObjects: 1,
+            },
+            objects: [{ objectGuid: '13121110-1514-1716-1819-1a1b1c1d1e1f', objectClass: 'user', dn: 'CN=M1,DC=it,DC=local', samAccountName: 'M1' }],
+          }),
+          'utf8',
+        ),
+      );
+      for (let i = 0; i < 2; i++) {
+        assert.equal(
+          (
+            await prodApp.inject({
+              method: 'POST',
+              url: '/ad/v1/directory',
+              headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'x-netops-ad-token': dcTok },
+              payload: dirGz,
+            })
+          ).statusCode,
+          200,
+        );
+      }
+
+      await mirror.drain();
+      assert.equal(mirror.stats().sent, 4);
+      assert.equal((await r1.xlen(AD_KEYS.log)) - logBefore, 2, '真 Redis 水位去重後只寫入 2 筆事件');
+      assert.equal((await r1.xlen(AD_KEYS.directory)) - dirBefore, 1, '真 Redis runId+segment 去重後只寫入 1 筆目錄分段');
+      assert.equal(await r1.hget(AD_KEYS.hwm(mirrorDc), 'Security:0'), '502');
+    } finally {
+      await mirror.close();
+      await prodApp.close();
+      await testApp.close();
+      await r1.del(AD_KEYS.hwm(mirrorDc), AD_KEYS.heartbeat(mirrorDc));
     }
   });
 });

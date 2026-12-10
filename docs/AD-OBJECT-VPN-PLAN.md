@@ -1,6 +1,6 @@
 # NetOps AD 網域物件與 VPN 群組連動企劃(AO)
 
-> 狀態:**已定案(需求方 2026-12-10:§11 Q1–Q10 全部照建議;Q11 已確認)**,待開工(2026-12-10 Claude 撰寫;同日補 GSMC-DC1 唯讀實測,§2)。目錄同步的 ad-agent 之後也是 Windows 更新派送的執行者(工作通道見 [WINUPDATE-KB-PLAN.md](WINUPDATE-KB-PLAN.md) §4)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
+> 狀態:**已定案(需求方 2026-12-10:§11 Q1–Q10 全部照建議;Q11 已確認;SmartIT 串接 Q12–Q15 照建議)**,待開工(2026-12-10 Claude 撰寫;同日補 GSMC-DC1 唯讀實測,§2)。目錄同步的 ad-agent 之後也是 Windows 更新派送的執行者(工作通道見 [WINUPDATE-KB-PLAN.md](WINUPDATE-KB-PLAN.md) §4)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
 > 需求來源:需求方 2026-12-10:「AD 上的 Agent 能撈取網域物件,目標是撈取 VPN Group 與 PA 的 VPN 做連動」(1-1 VPN 使用紀錄 Tab 與 AD 群組連動;1-2 AD 網域新增看物件的頁面,VPN 群組物件可連到 PA VPN 使用紀錄)。附 GSMC-DC1「Active Directory 使用者和電腦」截圖(`VPN Group` OU)。
 > 相關文件:[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(AD Agent、`netops-ad-receiver`,ARCHITECTURE D49)、[VPN-REPORT-PLAN.md](VPN-REPORT-PLAN.md)(VPN 使用紀錄,帳號正規化 §3-6)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單、SQL Server `netops` schema,D51)、[AD-VIZ-PLAN.md](AD-VIZ-PLAN.md)(IP 對照表、NaNa 對照)。
 
@@ -13,8 +13,9 @@
 3. **快照寫 SQL Server `netops` schema**(沿用 IR / RP 的 D51 帳號與 Drizzle),保存「目前狀態 + 異動歷史」;群組成員要和 VPN 連線紀錄 join,用關聯式資料庫最直接。
 4. **VPN 群組的辨識用設定**:預設「`VPN Group` OU 底下的群組」,說明欄 `VPN for X to Y(IP)` 自動解析出「目標系統 + IP」,網管可在畫面上修正。
 5. **群組能連哪裡以 PA 安全原則為準**(NetOps 已有規則快照),AD 說明欄只當參考——實測兩者有多處不一致。**實際使用直接看 TRAFFIC 的 `src_user` 與命中規則**(VPN 規則都已轉送 NetOps),所以「名單盤點」與「實際使用 vs 授權」可以一起做。
-7. **PA 還對應了 `wholesun.com.tw` 的 11 個 VPN 群組**,第一版只同步 gsmc,wholesun 要另裝 Agent(Q10)。
 6. **第一版群組成員以「目前」為準**,歷史時點靠異動紀錄(快照差異 + 已收集的 4728 / 4729 / 4732 / 4733 / 4756 / 4757 事件)補,不追溯 Agent 上線前。
+7. **PA 還對應了 `wholesun.com.tw` 的 11 個 VPN 群組**,第一版只同步 gsmc,wholesun 要另裝 Agent(Q10)。
+8. **和 SmartIT 串接三項**(AO-7,§7.1):VPN 主機名稱對 SmartIT(非公司電腦連 VPN)、AD 電腦沒被 SmartIT 納管、停用帳號仍是電腦使用者。
 
 ## 1. 目標與範圍
 
@@ -116,7 +117,7 @@ page_size = 500
 | --- | --- | --- |
 | V1 | 連線紀錄加「VPN 群組」欄與篩選 | 依 `vpn_session.user`(大寫)對 `ad_object.sam` → 該帳號的有效 VPN 群組;篩選「群組 = X」時列出 X 的成員的連線 |
 | V2 | 新增分頁「VPN 群組」 | 一列一個群組:種類、目標系統 / IP、成員數、期間內有登入的成員數、總時數、最後使用時間、**90 天未使用成員數**;點開看成員清單(工號、姓名、部門、帳號狀態、最後 VPN 登入、期間時數) |
-| V3 | 權限盤點(異常清單) | ① 帳號已停用、到期或在「離職」OU 卻仍在 VPN 群組;② VPN 群組成員超過 90 天沒有 VPN 登入(建議移除);③ 有 VPN 成功登入,但不在任何 VPN 群組(PA 不以群組限制登入,這類帳號登入後只會被預設規則擋下,多半是誤用或帳號外洩;另列「登入了但不在 `VPNuse`」);④ VPN 登入帳號在 AD 找不到;⑤ 非台灣地區登入且屬於高權限群組(`VPN-*-ALL`、`*-mgmt`、`*-RDP`,清單可設定) |
+| V3 | 權限盤點(異常清單) | ① 帳號已停用、到期或在「離職」OU 卻仍在 VPN 群組;② VPN 群組成員超過 90 天沒有 VPN 登入(建議移除);③ 有 VPN 成功登入,但不在任何 VPN 群組(PA 不以群組限制登入,這類帳號登入後只會被預設規則擋下,多半是誤用或帳號外洩;另列「登入了但不在 `VPNuse`」);④ VPN 登入帳號在 AD 找不到;⑤ 非台灣地區登入且屬於高權限群組(`VPN-*-ALL`、`*-mgmt`、`*-RDP`,清單可設定);⑥ VPN 連線的主機名稱(`pa_globalprotect.machine`)在 SmartIT 找不到,疑似非公司電腦(AO-7,§7.1 S1) |
 | V4 | 一鍵開事件單 | 異常列可「建立 / 加到事件單」(IR 來源擴充介面新增 `ad-object`,key 類型 `account` / `group`) |
 | V5 | 人員時間軸加群組 | VP 人員時間軸(§5.3)多選時可「依群組選人」 |
 | V6 | 實際使用 vs 授權 | **直接用 ClickHouse TRAFFIC 的 `src_user` + `rule`**(`from_zone = sslvpn`,不用再以 IP 對應人):每個帳號 × 每條 VPN 規則的連線數、最後使用時間 → 「群組有授權但 30 天沒用到」(TRAFFIC 原始只留 30 天,長期改看每日彙總)、「規則從未命中」、「依 deny 規則被擋的 VPN 使用者」;一條規則多個群組時,以帳號所屬群組歸屬 |
@@ -136,6 +137,16 @@ page_size = 500
 | 右側清單 | 分頁籤:使用者 / 群組 / 電腦 / OU;欄位依類別(使用者:帳號、姓名、部門、OU、狀態、最後登入約、密碼最後設定;群組:名稱、種類、說明、成員數、是否 VPN 群組);關鍵字搜尋(帳號 / 姓名 / 說明 / DN);匯出 CSV(上限 10,000) |
 | 物件明細抽屜 | 屬性、隸屬群組(含巢狀來源)、群組成員(群組)、異動歷史;**跳轉**:使用者 → VPN 連線紀錄(帶帳號篩選)、AD 事件查詢(帶帳號)、SmartIT 端點(`smartit.userid` = 帳號);電腦 → SmartIT 端點明細(電腦名稱);VPN 群組 → VPN 使用紀錄「VPN 群組」分頁(帶群組) |
 | 盤點報表(分頁籤「健康檢查」) | 停用帳號仍在群組、久未登入(使用者 / 電腦 90 天,可調)、密碼永不過期、不需密碼、空群組、特權群組成員(Domain Admins、Enterprise Admins、Administrators、Account Operators 等,清單可設定)、近 30 天群組異動 |
+
+## 7.1 和 SmartIT 串接(AO-7,需求方 2026-12-10 決定)
+
+只用查詢比對 `ad_object` 快照與 SmartIT(190 庫,沿用 SmartIT 端點資訊的唯讀連線),**不新增資料表、不需 migration**。結果併入既有畫面,異常列都可「建立 / 加到事件單」(V4)。
+
+| # | 項目 | 規則(Q12–Q15 定案) | 畫面 |
+| --- | --- | --- | --- |
+| S1 | VPN 主機名稱 ↔ SmartIT | `pa_globalprotect.machine`(不分大小寫、去網域尾碼)在 SmartIT 端點找不到 → **列為 V3-⑥ 盤點異常**(只標示,不擋連線) | V3 異常清單;VPN 連線紀錄加「SmartIT 納管:是 / 否」欄 |
+| S2 | AD 電腦沒被 SmartIT 納管 | AD 電腦帳號**啟用且 `lastLogonTimestamp` 在 90 天內**(門檻可設定)、SmartIT 找不到同名電腦;作業系統為 Server 的另列一區;**DC 排除** | 網域物件「健康檢查」分頁 |
+| S3 | 停用帳號仍是電腦使用者 | SmartIT 端點的使用者帳號(`smartit.userid`)在 AD 為**停用、帳號到期,或位於「離職員工」OU** 都算;附 SmartIT 最後回報時間,可跳端點明細 | 網域物件「健康檢查」分頁 |
 
 ## 8. 權限與 API
 
@@ -165,13 +176,14 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 
 | 批 | 內容 | 依賴 |
 | --- | --- | --- |
-| AO-0 | 物件數、VPN 群組、PA 規則與 Group Mapping **已於 2026-12-10 確認**(§2);剩:Authentication Profile Allow List(Q11)、`SYSTEM` 可讀屬性抽樣、wholesun 是否納入(Q10) | 需求方 / 網管 |
+| AO-0 | 物件數、VPN 群組、PA 規則、Group Mapping、Allow List(Q11)、wholesun(Q10)**已於 2026-12-10 確認**(§2、§11);剩 `SYSTEM` 可讀屬性抽樣,併入 AO-1 在 GSMC-DC1 升級前做 | 需求方 |
 | AO-1 | Agent 目錄同步(`ad-agent/src/directory.rs`、設定、心跳欄位、單元測試);Agent 改版、S1 簽章、GSMC-DC1 升級(需求方執行) | AO-0 |
 | AO-2 | receiver `/ad/v1/directory`、SQL migration、`netops-api` 寫入工作與差異比對、同步狀態 API | AO-1(可用 fixture 先做) |
 | AO-3 | 網域物件頁(API + 前端)、健康檢查 | AO-2 |
 | AO-4 | VPN 連動 V1–V5 | AO-2 |
 | AO-5 | 驗收(測試區)、文件(API.md、DATABASE.md、ARCHITECTURE 新決策、RUNBOOK-ad、手冊)、正式區上架 | AO-3、AO-4 |
 | AO-6 | V6、V7(TRAFFIC `src_user` 已有,不需再確認轉送) | AO-4 |
+| AO-7 | SmartIT 串接 S1–S3(§7.1),無 migration | AO-3、AO-4 |
 
 分工建議比照近期慣例:Agent、後端、migration 由 Claude 子任務做,前端可交 Gemini;敏感變更(migration、compose、RBAC、CI)互相審查(§11 Q7)。
 
@@ -201,6 +213,12 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 | Q9 | 異常要不要每週自動寄給網管 | 第一版不寄,畫面 + 事件單;要寄再沿用 SMTP(逐人寄) |
 | Q10 | **wholesun.com.tw 的 VPN 群組**(PA 有 11 個 `vpn-wholesun-*`,DC `10.10.152.100`) | 第一版只同步 gsmc;wholesun 帳號在畫面標「網域未納管」;要納入就在 wholesun DC 裝 ad-agent(目錄同步模式) |
 | Q11 | VPN 登入資格由誰決定 | **已確認(2026-12-10)**:Allow List 全為 `all`,登入只看 AD 帳密 + OTP,不看群組;V3-③ 已改寫。是否要請網管把 Allow List 改成 `VPNuse`(收緊登入)屬 PA 設定變更,另議 |
+| Q12 | SmartIT 串接排在哪一批 | **已定案(2026-12-10)**:新增 AO-7,排在 AO-4 之後 |
+| Q13 | VPN 主機名稱不在 SmartIT | **已定案**:列為 V3-⑥ 盤點異常,可開事件單;連線紀錄加「SmartIT 納管」欄 |
+| Q14 | 「AD 有、SmartIT 沒納管」的範圍 | **已定案**:啟用且 90 天內有登入;Server 另列、DC 排除 |
+| Q15 | 「停用帳號仍是電腦使用者」的範圍 | **已定案**:AD 停用、帳號到期、離職 OU 都算 |
+
+> Q6 高權限群組清單照預設開工(可設定),網管確認後只改設定,不擋開發。
 
 ## 12. 會議提案(不在本企劃範圍,需求方下週會議提出)
 

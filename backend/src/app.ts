@@ -690,9 +690,15 @@ export async function buildApp(
           onDayFinalized: dailyMetricStore
             ? async (day) => {
                 await rollupSvc.runDay(day, { sources: ['vpn'], force: true });
-                // V5-M3:重算後自動重新產生含該日的未發布草稿(週 / 月 / 季 / 年),已發布報告不動
+                // V5-M3 / VP-6:重算後自動重新產生含該日的未發布草稿(週 / 月 / 季 / 年),單份失敗不中斷其餘草稿,已發布報告不動
                 if (reportStore && incidentStore) {
-                  await reportSvc.regenerateDraftsContainingDay(day);
+                  const res = await reportSvc.regenerateDraftsContainingDay(day);
+                  if (res.updated.length) {
+                    app.log.info({ day, updated: res.updated }, 'VPN 定案後已重算管理報告草稿');
+                  }
+                  if (res.failed.length) {
+                    app.log.warn({ day, updated: res.updated, failed: res.failed }, 'VPN 定案後部分管理報告草稿重算失敗');
+                  }
                 }
               }
             : undefined,

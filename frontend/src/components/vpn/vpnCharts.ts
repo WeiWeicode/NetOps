@@ -40,7 +40,10 @@ export function buildG3TrendOption(data: VpnOverviewData, tokens: ChartThemeToke
         const idx = (list[0] as { dataIndex?: number } | undefined)?.dataIndex ?? 0;
         const r = rows[idx];
         if (!r) return '';
-        if (r.users === null) return `<div><strong>${escapeHtml(r.day)}</strong></div><div>資料缺漏（不計為 0）</div>`;
+        if (r.users === null) {
+          const reason = r.status === 'nodata' ? '無原始資料（不計為 0）' : '資料缺漏（不計為 0）';
+          return `<div><strong>${escapeHtml(r.day)}</strong></div><div>${reason}</div>`;
+        }
         return [
           `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(r.day)}</div>`,
           `<div>使用人數：${r.users} 人</div>`,
@@ -266,6 +269,10 @@ export function buildG9SuccessFailOption(
   rows: { day: string; success: number | null; portalAuth: number | null; gatewayAuth: number | null; otherFail: number | null }[],
   tokens: ChartThemeTokens,
 ): Record<string, unknown> {
+  const hasAny = rows.some((r) => r.success !== null || r.portalAuth !== null || r.gatewayAuth !== null || r.otherFail !== null);
+  if (!rows.length || !hasAny) {
+    return emptyChartOption(tokens);
+  }
   return {
     tooltip: {
       trigger: 'axis',

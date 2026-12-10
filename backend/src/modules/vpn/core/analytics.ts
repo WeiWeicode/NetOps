@@ -201,7 +201,7 @@ export function buildDayStatuses(
   todayLiveOk: boolean,
   earliestDay: string | null,
   failuresUnavailable = false,
-  todayHasData = true,
+  todayDataAvailable = true,
 ): { items: VpnDayStatusItem[]; validDays: Set<string>; meta: VpnDataMeta } {
   const days = enumerateDays(from, to);
   const byDay = new Map(dbDays.map((r) => [r.day, r]));
@@ -216,7 +216,7 @@ export function buildDayStatuses(
   for (const d of days) {
     if (d === today) {
       if (todayLiveOk) {
-        if (todayHasData) {
+        if (todayDataAvailable) {
           todayLive = true;
           validDays.add(d);
           partialDays.push(d);
@@ -595,9 +595,9 @@ export function computeOverview(input: {
     };
   });
 
-  // G2 目前在線人數(不含帳號)
-  const onlineCount = todayOpenSessions !== null ? new Set(todayOpenSessions.map((s) => s.account)).size : null;
-  const onlineSessions = todayOpenSessions !== null ? todayOpenSessions.length : null;
+  // G2 目前在線人數(不含帳號;僅今日為有效 live 資料時顯示,若今日為 nodata 則回 null 不誤當 0)
+  const onlineCount = meta.todayLive && todayOpenSessions !== null ? new Set(todayOpenSessions.map((s) => s.account)).size : null;
+  const onlineSessions = meta.todayLive && todayOpenSessions !== null ? todayOpenSessions.length : null;
 
   const sortDesc = <T extends { count: number }>(arr: T[], key: (x: T) => string) =>
     arr.sort((a, b) => b.count - a.count || key(a).localeCompare(key(b)));

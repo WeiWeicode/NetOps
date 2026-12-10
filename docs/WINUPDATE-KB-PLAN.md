@@ -1,6 +1,6 @@
 # Windows 更新合規:KB 目錄、微軟連動與 ad-agent 分批派送 / 移除企劃(KB)
 
-> 狀態:**已定案(需求方 2026-12-10:§11 Q3、Q5–Q11 全部照建議;Q1、Q2、Q4 由需求方向系統工程師確認 WSUS 現況)**,KB-0 完成後開工(2026-12-10 Claude 撰寫;同日依需求方決定改寫:**不使用 RustIt,由 NetOps `ad-agent` 派送;安裝走 WSUS 核准(A)、移除走 GPO + 排程工作(B)**)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
+> 狀態:**已定案(需求方 2026-12-10:§11 全部照建議;Q1、Q2、Q4 同日經 WSUS 實測確認)**,KB-0(WSUS 納管)與 KB-1 可先開工(2026-12-10 Claude 撰寫;同日依需求方決定改寫:**不使用 RustIt,由 NetOps `ad-agent` 派送;安裝走 WSUS 核准(A)、移除走 GPO + 排程工作(B)**)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
 > 需求來源:需求方 2026-12-10:「SmartIT 與 Agent 新增功能,目標是能更方便使用微軟更新」(2-1 Windows 更新合規:KB 列表、微軟連動、安裝分布與適用 OS、標記與事件、分批派送;2-2 Agent:派發更新包、移除更新包)。
 > 範圍:**只動 NetOps**(`backend/`、`frontend/`、`ad-agent/`、`netops-ad-receiver`);不動 RustIt、GigaItApp。WSUS 與 GPO 的一次性設定由需求方 / 網管在主控台手動做(§6.3、§7.3)。
 > 相關文件:[SMARTIT-PLAN.md](SMARTIT-PLAN.md)(SI / P1–P11,已上正式區)、[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(ad-agent、receiver,D49)、[AD-OBJECT-VPN-PLAN.md](AD-OBJECT-VPN-PLAN.md)(AD 物件同步,供「依物件分批」)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單 IR,D51)。
@@ -9,7 +9,7 @@
 
 ## 0. 建議摘要
 
-1. **公司其實有 WSUS**(2026-12-10 DC 唯讀查詢,§2.2):`GSMC-Wsus`(`10.10.130.213:8530`)由 3 個 GPO 套到各部門電腦 OU。先確認 WSUS 是否還在同步與核准(§11 Q1)——若停擺,這些電腦根本收不到更新,這可能就是 SmartIT「更新落後」多的原因。
+1. **WSUS 有在運作但幾乎沒管到電腦**(2026-12-10 實測,§2.2;**主因是 WSUS 內容磁碟 E: 已滿**,861 個已核准更新沒有檔案;另有約 149 台活躍電腦所在 OU 沒套 WSUS GPO):每天同步正常、**所有更新自動核准**,但只登記 101 台、近 7 天回報只有 18 台(AD 有 372 台活躍電腦)。所以第一步是 **KB-0「WSUS 納管」**:查清楚為什麼 GPO 套了卻沒回報、把電腦接回 WSUS、關掉全自動核准改由 NetOps 分環核准;**沒接回 WSUS 的電腦,方案 A 管不到**。
 2. **安裝(A)= NetOps 代替網管在 WSUS 按「核准」**:ad-agent 的 WSUS 模組依 NetOps 的派送計畫,對指定的 WSUS 電腦群組核准 KB;電腦照原本 GPO 排程自己裝。**沒核准 = 不會裝**,所以「暫緩」在 WSUS 管理的電腦上是真的擋得住。
 3. **移除(B)= GPO 排程工作 + 共用資料夾的工作清單**:網管一次性建好 GPO(只套在 AD 群組 `NetOps-KB-Remove`);ad-agent 把要移除的電腦加進該群組、寫工作清單,電腦上的排程工作用 DISM 移除並回寫結果;同時在 WSUS 對該 KB 取消核准,避免裝回來。
 4. **ad-agent 改成「也能收工作」**:Agent 每 30 秒向 receiver 拉工作(只接受固定幾種工作類型,參數驗證),做完回報結果;NetOps 不直接連 WSUS、不直接寫 AD。
@@ -47,7 +47,11 @@
 | 電腦物件 | 439(啟用中 30 天內登入 372);Windows 11 專業版 209 + Pro 14、Windows 10 專業版 149、Windows 7 26(已停止支援,WSUS 也不會再有更新)、Server 數台 |
 | WSUS 伺服器 | `GSMC-Wsus` `http://10.10.130.213:8530`(DC 連得到);DC 沒有 WSUS 管理模組,**同步與核准狀況未知** |
 | WSUS GPO | `S05-WSUS-Apply-Lv4`、`G05-WSUS-Apply-Lv4`(`AUOptions=4` 自動安裝,每週二 12:00;重開機前提醒 30 分鐘)、`G01-WSUS-Apply-Lv3`(`AUOptions=3` 下載後通知;連結 `Computers_mnt` 各 OU);`UseWUServer=1`。連結到 `GigaSolar_Computer_List/Computers/Computers-S1300 … S6100` 等部門 OU |
-| 用戶端目標 | GPO 中沒看到 `TargetGroupEnabled`,推測 WSUS 用**伺服器端指派群組**(要在 WSUS 主控台確認,Q2) |
+| 用戶端目標 | GPO 中沒看到 `TargetGroupEnabled`;WSUS 實測為**伺服器端指派群組**(Q2 已確認) |
+| **WSUS 實測(2026-12-10 GSMC-Wsus 唯讀 PowerShell)** | Windows Server 2019(WSUS 10.0.17763)、port 8530;**每天自動同步 1 次,最後同步 2026-12-09 04:13 成功**;分類:安全性更新、更新、更新彙總套件、重大更新;產品:Windows 10、Windows 11、Office 2010 / 2013 / 2016、.NET 5 / 6 / 7 |
+| WSUS 電腦 | **只登記 101 台,全部在「尚未指派的電腦」**(沒有自訂群組);**近 7 天有回報只有 18 台**(S1400、S35xx、S41xx–S415x 等),83 台超過 30 天沒回報;65 台需要更新、25 台有安裝錯誤(以 WSUS 資料為準)。AD 啟用中、30 天內登入的電腦有 372 台 → **大多數電腦實際上沒有在用 WSUS**(直連微軟或 GPO 未生效),這和需求方「自行連到微軟更新」的認知一致 |
+| WSUS 核准 | 自動核准規則 `update security patches` **啟用、套用所有電腦、沒有限制分類與產品** → 同步進來的更新**全部自動核准**(近 45 天 48 個全部已核准,含 2026-12 累積更新 KB5135566,12-09 同步當天核准);預設規則停用。共 19,681 個更新,已核准 7,091、拒絕 1,247 |
+| **WSUS 沒接到電腦的原因(2026-12-10 排查,唯讀)** | ① **WSUS 內容磁碟 E:(`E:\WSUS`,1.32 TB)只剩約 1.6 MB**:事件 364「內容檔案下載失敗,原因:磁碟的空間不足」、10042「內容磁碟可用空間少於 200 MB」、10032「無法下載某些更新」;**861 個已核准更新缺檔案**,電腦掃得到但下載不到。全自動核准(含 Office、.NET、所有分類)把磁碟塞滿是主因。② 事件 13032「78 台超過 30 天未回報」、13001「安裝失敗率 > 10%」;抽樣 30 秒內沒有任何用戶端連到 8530。③ GPO 涵蓋:AD 30 天內活躍的用戶端 362 台中,約 **213 台所在 OU 有連結 WSUS GPO**,約 **149 台沒有**(`Certone-Computer-USB-RO` 109、`尚未歸類` 13、預設 `CN=Computers` 11、`CHT-THA` 6、`Certone-Computer-USB-RW` 5、`CA-US` 4、`it-test-gpo` 3 等)。④ WSUS 裡 101 筆中很多是舊網域 `gsc.com.tw` 的電腦名稱(舊紀錄,未清理);近 7 天回報的 18 台都是 gsmc。⑤ WSUS 主機是 **WORKGROUP**(沒加入網域),同機另有 FTP 與 `gigasolar` 網站;WSUS 網站沒有 IIS 記錄檔可查 |
 | 未套 WSUS 的電腦 | 不在上述 OU 的電腦直連微軟,A 管不到(畫面列「未受 WSUS 管理」) |
 
 ## 3. 微軟資料來源
@@ -240,7 +244,7 @@ flowchart LR
 
 | 批 | 內容 | 依賴 |
 | --- | --- | --- |
-| KB-0 | 確認 WSUS:最後同步、是否還在核准、群組指派方式、自動核准規則、有幾台電腦在 WSUS 登記(需求方在 WSUS 主控台看,或 Claude 經 RDP 唯讀查) | 需求方 |
+| KB-0 | **WSUS 納管**(現況與原因已於 2026-12-10 查明,§2.2):① **先救磁碟**:WSUS 主控台「伺服器清理精靈」(拒絕已取代與過期更新、刪除不需要的更新檔案)、自動核准規則限縮產品與分類(先拿掉不需要的 Office 2010 / 2013、.NET 5 / 6 / 7 等)、必要時擴充 E: 或改「只在核准後才下載」,清到缺檔 861 → 0;② 清掉 WSUS 中 `gsc.com.tw` 舊紀錄;WSUS GPO 連到還沒涵蓋的 OU(`Certone-Computer-*`、`尚未歸類`、`CHT-THA`、`CA-US`;放在預設 `CN=Computers` 的 11 台要先移到 OU);抽 2–3 台「有 GPO 卻沒回報」的電腦跑 `gpresult /r`、看 WindowsUpdate 原則機碼與 `Get-WindowsUpdateLog`;③ 目標:近 7 天回報台數接近 AD 活躍電腦數;④ 建 `NetOps-R0/R1/R2` 群組;⑤ 在 KB-4 上線前把 `update security patches` 規則改為只核准定義檔等非品質更新(或停用),品質更新改由 NetOps 分環核准 | 需求方 / 網管(Claude 可唯讀協助查) |
 | KB-1 | 微軟資料(MSRC)、KB 主檔、migration;KB 目錄先用 SmartIT + MSRC 上線(唯讀) | KB-0 |
 | KB-2 | ad-agent 工作通道(receiver `/ad/v1/jobs`、`job-results`;Agent pull、白名單、驗證);WSUS 模組 `wsus.sync-report`(唯讀) | AD-AGENT 現有架構 |
 | KB-3 | KB 目錄改以 WSUS 狀態為主;公司狀態、標記、事件單連動 | KB-1、KB-2 |
@@ -253,14 +257,14 @@ flowchart LR
 
 ## 11. 待決事項
 
-**需求方 2026-12-10 決定:Q3、Q5–Q11 全部照建議;Q1、Q2、Q4(WSUS 現況)需求方向系統工程師確認後補記。**
+**需求方 2026-12-10 決定:Q3、Q5–Q11 全部照建議;Q1、Q2、Q4 同日經 GSMC-Wsus 唯讀實測確認(見下表與 §2.2)。**
 
 | # | 問題 | 建議 |
 | --- | --- | --- |
-| Q1 | WSUS 現況(最後同步、是否核准、有幾台登記) | **KB-0 先查**;若 WSUS 已停擺,先恢復同步再談派送,否則 A 無效 |
-| Q2 | WSUS 群組指派方式 | 伺服器端指派(NetOps 才能用 API 移電腦到 `NetOps-R*`);若是用戶端指派,改由 ad-agent 改 AD 群組 + GPO 的 `TargetGroup` |
+| Q1 | WSUS 現況 | **已確認**:同步與核准正常,但只登記 101 台、近 7 天回報 18 台 → 先做 KB-0 WSUS 納管 |
+| Q2 | WSUS 群組指派方式 | **已確認:伺服器端指派**,NetOps 可用 API 把電腦移到 `NetOps-R*` |
 | Q3 | WSUS 模組裝在哪 | **W1**:GSMC-Wsus 主機另裝一份 ad-agent |
-| Q4 | 現有自動核准規則與原群組核准 | 關閉對 Windows 品質更新的自動核准,改由 NetOps 依環核准;其他分類(定義檔)維持 |
+| Q4 | 現有自動核准規則 | **已確認**:`update security patches` 對所有電腦自動核准全部更新;KB-4 上線前改為只核准非品質更新(或停用),品質更新由 NetOps 分環核准。調整時機由需求方決定(改了之後,沒被 NetOps 核准的更新就不會裝) |
 | Q5 | 移除用的共用資料夾位置 | DC 的 `NetOps$`(只放小檔);或 NAS(要確認 Domain Computers 可讀) |
 | Q6 | 觀察天數、環、放行條件 | 觀察 7 天;R0 S18 ≤ 10 台 / R1 20% / R2 其餘;成功率 ≥ 95% 且過 2 天 |
 | Q7 | 第二人核可門檻 | 安裝 > 20 台、所有移除、所有 `wsus.decline` |

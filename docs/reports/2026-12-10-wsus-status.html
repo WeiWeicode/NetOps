@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>WSUS 現況與電腦未更新原因報告(2026-12-10)</title>
+<style>
+  body { font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif; max-width: 920px; margin: 32px auto; padding: 0 20px; color: #1f2933; line-height: 1.7; }
+  h1 { font-size: 24px; border-bottom: 3px solid #0f766e; padding-bottom: 8px; }
+  h2 { font-size: 19px; color: #0f766e; margin-top: 32px; }
+  h3 { font-size: 16px; margin-top: 20px; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #f1f5f9; }
+  .meta { color: #52606d; font-size: 14px; }
+  .box { background: #fef3c7; border-left: 5px solid #d97706; padding: 10px 16px; margin: 16px 0; }
+  .ok { background: #ecfdf5; border-left: 5px solid #059669; padding: 10px 16px; margin: 16px 0; }
+  code { background: #f1f5f9; padding: 1px 5px; border-radius: 3px; font-size: 13px; }
+  .num { font-weight: bold; color: #b91c1c; }
+  @media print { body { margin: 0; } h2 { page-break-after: avoid; } table { page-break-inside: avoid; } }
+</style>
+</head>
+<body>
+
+<h1>WSUS 現況與電腦未更新原因報告</h1>
+<p class="meta">日期:2026-12-10 ・ 範圍:gsmc.com.tw 網域、WSUS 伺服器 GSMC-Wsus(10.10.130.213)<br>
+查詢方式:在 GSMC-DC1 與 GSMC-Wsus 以系統管理員 PowerShell <b>唯讀查詢</b>(未變更任何設定)</p>
+
+<h2>一、摘要</h2>
+<div class="box">
+<p><b>公司有 WSUS,也每天正常同步微軟更新,但實際上幾乎沒有電腦從 WSUS 拿到更新。</b></p>
+<ol>
+  <li><b>WSUS 存放更新檔的磁碟(E:,1.32 TB)已滿</b>,只剩約 1.6 MB。<span class="num">861 個</span>已核准的更新下載不到檔案,電腦掃描得到更新卻無法下載安裝。</li>
+  <li>目前的自動核准規則「全部核准、不分產品與分類」,連公司用不到的舊版 Office、.NET 也一起下載,是磁碟被塞滿的主因。</li>
+  <li>AD 中近 30 天有登入的用戶端電腦 362 台,<b>約 149 台所在的 OU 沒有套用 WSUS 群組原則</b>,這些電腦直接連微軟更新,公司無法控管。</li>
+  <li>WSUS 登記 101 台,<b>近 7 天有回報的只有 18 台</b>;其餘多為舊網域(gsc.com.tw)留下的紀錄或長期未回報。</li>
+</ol>
+<p>這可以解釋 SmartIT 統計中「更新落後」電腦偏多的現象,也代表目前無法有計畫地「先試點、再全面」派送更新,或在更新出問題時暫緩安裝。</p>
+</div>
+
+<h2>二、現況數據</h2>
+<table>
+  <tr><th>項目</th><th>結果</th></tr>
+  <tr><td>WSUS 伺服器</td><td>GSMC-Wsus,Windows Server 2019,WSUS 10.0.17763,port 8530;<b>未加入網域(WORKGROUP)</b>;同一台主機另有 FTP 與 gigasolar 網站</td></tr>
+  <tr><td>與微軟同步</td><td>每天自動 1 次;最後一次 2026-12-09 04:13,成功</td></tr>
+  <tr><td>同步的產品 / 分類</td><td>Windows 10、Windows 11、Office 2010 / 2013 / 2016、.NET 5 / 6 / 7;安全性更新、更新、更新彙總套件、重大更新</td></tr>
+  <tr><td>更新數</td><td>共 19,681 個;已核准 7,091、已拒絕 1,247、未核准 11,343;<span class="num">缺檔案 861 個</span></td></tr>
+  <tr><td>自動核准規則</td><td>「update security patches」啟用,套用所有電腦,<b>未限制產品與分類</b>(近 45 天同步的 48 個更新全部自動核准,含 2026-12 累積更新 KB5135566)</td></tr>
+  <tr><td>電腦群組</td><td>只有預設群組,101 台全部在「尚未指派的電腦」;採伺服器端指派</td></tr>
+  <tr><td>電腦回報</td><td>近 7 天回報 <span class="num">18 台</span>;超過 30 天未回報 83 台;65 台需要更新、25 台有安裝錯誤</td></tr>
+  <tr><td>存放磁碟 E:</td><td>容量 1.32 TB,<span class="num">剩約 1.6 MB</span>(<code>E:\WSUS</code>)</td></tr>
+  <tr><td>AD 用戶端電腦</td><td>近 30 天有登入、非伺服器 362 台;全部啟用中的電腦物件以 Windows 11(約 223 台)、Windows 10(約 156 台)為主,另有 Windows 7 26 台(已停止支援)</td></tr>
+</table>
+
+<h3>WSUS 事件記錄(近 7 天)</h3>
+<table>
+  <tr><th>事件</th><th>次數</th><th>內容</th></tr>
+  <tr><td>364(錯誤)</td><td>14</td><td>內容檔案下載失敗,原因:磁碟的空間不足</td></tr>
+  <tr><td>10042(錯誤)</td><td>28</td><td>內容磁碟上的可用磁碟空間少於 200 MB</td></tr>
+  <tr><td>10032(錯誤)</td><td>14</td><td>此伺服器無法下載某些更新</td></tr>
+  <tr><td>13032(錯誤)</td><td>28</td><td>許多用戶端電腦在過去 30 天內未向伺服器回報(78 台)</td></tr>
+  <tr><td>13001(警告)</td><td>28</td><td>用戶端電腦安裝更新的失敗率高於 10%</td></tr>
+</table>
+
+<h3>群組原則(GPO)涵蓋情形</h3>
+<p>WSUS 設定由 3 個 GPO 套用:<code>S05-WSUS-Apply-Lv4</code>、<code>G05-WSUS-Apply-Lv4</code>(每週二 12:00 自動安裝)、<code>G01-WSUS-Apply-Lv3</code>(下載後通知使用者安裝),指向 <code>http://10.10.130.213:8530</code>。</p>
+<table>
+  <tr><th>範圍</th><th>近 30 天活躍用戶端</th><th>說明</th></tr>
+  <tr><td>有套 WSUS GPO</td><td>約 213 台</td><td>GigaSolar_Computer_List 下各部門 OU(S1300–S6100、Computers_mnt 等)</td></tr>
+  <tr><td>沒套 WSUS GPO</td><td>約 149 台</td><td>Certone-Computer-USB-RO 109、尚未歸類 13、預設 Computers 容器 11、CHT-THA 6、Certone-Computer-USB-RW 5、CA-US 4、it-test-gpo 3 等</td></tr>
+</table>
+<p>即使有套 GPO 的約 213 台,因為 WSUS 下載不到檔案,實際上也無法順利更新;且查詢當下 30 秒內沒有任何電腦連到 WSUS。</p>
+
+<h2>三、影響</h2>
+<ul>
+  <li><b>電腦更新落後</b>:有套 GPO 的電腦被指定向 WSUS 拿更新,但 WSUS 給不出檔案;SmartIT 顯示多數電腦超過 45 天未裝作業系統更新。</li>
+  <li><b>無法控管更新</b>:沒有分群、全自動核准,無法「先試點、觀察後再全面」;微軟更新造成問題時也無法暫停或撤回。</li>
+  <li><b>149 台電腦不在 WSUS 管理內</b>:直接連微軟更新,公司無法得知或控制安裝時間。</li>
+  <li><b>資安風險</b>:WSUS 主機未加入網域,且同機提供 FTP 與網站服務,用途混雜。</li>
+</ul>
+
+<h2>四、建議處理(依優先順序)</h2>
+<table>
+  <tr><th>#</th><th>項目</th><th>做法</th><th>注意</th></tr>
+  <tr><td>1</td><td><b>清出 WSUS 磁碟空間</b></td><td>WSUS 主控台「伺服器清理精靈」:拒絕已被取代與過期的更新、刪除不需要的更新檔;清理後再看缺檔數</td><td>會刪除 WSUS 上的更新檔,建議先確認 E: 是否有其他資料;清理可能要數小時,排下班時間</td></tr>
+  <tr><td>2</td><td><b>限縮自動核准與同步範圍</b></td><td>產品拿掉公司未使用的 Office 2010 / 2013、.NET 5 / 6 / 7;自動核准只留必要分類(或暫停,改人工核准);考慮改為「只在核准後才下載」</td><td>限縮後,未核准的更新不會再自動派送</td></tr>
+  <tr><td>3</td><td>空間仍不足時擴充 E:</td><td>擴充磁碟或搬移內容目錄</td><td>—</td></tr>
+  <tr><td>4</td><td>清理 WSUS 舊紀錄</td><td>刪除 gsc.com.tw 舊網域與長期未回報的電腦紀錄</td><td>電腦重新回報時會自動再登記</td></tr>
+  <tr><td>5</td><td><b>擴大 GPO 涵蓋</b></td><td>WSUS GPO 連結到 Certone-Computer-*、尚未歸類、CHT-THA、CA-US 等 OU;放在預設 Computers 容器的 11 台先移到正確 OU</td><td>先選一個 OU 試行,確認電腦有回報再擴大</td></tr>
+  <tr><td>6</td><td>抽樣確認電腦端</td><td>清理完成後,抽 2–3 台有 GPO 卻未回報的電腦執行 <code>gpresult /r</code>,並看 Windows Update 記錄(<code>Get-WindowsUpdateLog</code>)</td><td>確認原因只有磁碟,或還有其他問題</td></tr>
+  <tr><td>7</td><td>建立分批群組</td><td>WSUS 建立「試點 / 第一批 / 全部」電腦群組,搭配 NetOps 規劃中的「Windows 更新合規」功能分批核准</td><td>在第 1–6 項完成、多數電腦正常回報後再做</td></tr>
+  <tr><td>8</td><td>評估 WSUS 主機安全</td><td>加入網域或至少限制管理介面;評估 FTP、網站服務是否移出</td><td>需另排時程</td></tr>
+</table>
+
+<div class="ok">
+<p><b>目標</b>:WSUS 缺檔數降到 0;近 7 天回報台數接近 AD 活躍電腦數(約 360 台);之後才能用「試點 → 全面」的方式派送更新,並在更新出問題時暫緩或撤回。</p>
+</div>
+
+<h2>五、後續:與 NetOps 的關係</h2>
+<p>NetOps 已規劃「Windows 更新合規」功能:整理公司內的更新(KB)清單、對照微軟公告與已知問題、標記觀察,並由網域控制站上的 Agent 依批次在 WSUS 核准安裝;移除有問題的更新則以群組原則排程執行。<b>此功能需要 WSUS 先恢復正常並涵蓋大多數電腦</b>,所以上述第 1–6 項是前置工作。</p>
+
+<h2>附錄:查詢方法(皆為唯讀)</h2>
+<ul>
+  <li>GSMC-Wsus:<code>Get-WsusServer</code> 取得同步、狀態、電腦、核准規則;<code>Get-WinEvent</code> 讀「Windows Server Update Services」事件;<code>Get-Volume</code> 看磁碟。</li>
+  <li>GSMC-DC1:<code>Get-GPO</code>、<code>Get-GPRegistryValue</code> 讀 WSUS GPO 設定;<code>Get-GPInheritance</code> 依 OU 檢查 GPO 套用;<code>Get-ADComputer</code> 取近 30 天登入的電腦。</li>
+</ul>
+
+</body>
+</html>

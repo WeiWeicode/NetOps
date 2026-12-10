@@ -893,4 +893,77 @@ describe('SI-5 SmartIT 端點資訊前端元件與事件單綁定', () => {
     expect(drTo.query?.to).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     expect(Date.parse(drTo.query!.to!) - Date.parse(drTo.query!.from!)).toBe(24 * 3600_000);
   });
+
+  it('O3 已知問題篩選說明與 429 retryAfter 冷卻提示', async () => {
+    const { ApiError } = await import('@/api/gateway');
+    const { toast } = await import('@/ui/feedback');
+    epMocks.summary.mockResolvedValue(
+      sampleSummary({
+        knownIssues: {
+          state: 'ready',
+          fetchedAt: '2026-12-08T01:00:00Z',
+          lastError: null,
+          lastErrorAt: null,
+          sourcesTotal: 7,
+          sourcesOk: 7,
+          matchedPcs: 1,
+          items: [
+            {
+              id: 'ki-1',
+              title: '列印異常',
+              summary: '安裝 KB5041234 後可能影響列印',
+              status: 'confirmed',
+              rawStatus: 'Confirmed',
+              affectedVersions: ['Windows 11 24H2'],
+              kbs: ['KB5041234'],
+              resolvedByKbs: [],
+              lastUpdated: '2026-12-07',
+              sourceUrl: 'https://learn.microsoft.com/en-us/windows/release-health/',
+              affectedPcs: 1,
+              affectedComputers: ['PC-01'],
+            },
+          ],
+          byKb: {},
+        },
+      }),
+    );
+    epMocks.list.mockResolvedValue({
+      items: [sampleItem()],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      generatedAt: '2026-12-08T01:00:00Z',
+      lastError: null,
+    });
+    epMocks.advice.mockResolvedValue({
+      enabled: true,
+      state: 'idle',
+      runningBy: null,
+      runningStartedAt: null,
+      lastError: null,
+      latest: null,
+      history: [],
+    });
+
+    const w = mount(WinUpdate, {
+      global: { plugins: [ui], stubs: { RouterLink: RouterLinkStub, teleport: true } },
+    });
+    await flushPromises();
+    expect(w.text()).toContain('已知問題篩選是依電腦已裝');
+    expect(w.text()).toContain('影響版本');
+
+    // 點擊已知問題列套用篩選，篩選區下方出現 O3 說明
+    const kiRow = w.findAll('tbody tr.click').find((tr) => tr.text().includes('列印異常'));
+    expect(kiRow).toBeTruthy();
+    await kiRow!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('說明：已知問題篩選是依電腦已裝');
+
+    // 重新整理回 429 帶 details.retryAfter 時顯示剩餘秒數
+    epMocks.refresh.mockRejectedValueOnce(new ApiError(429, 'NETOPS_ENDPOINT_TOO_SOON', '冷卻中', 'req-429', { retryAfter: 37 }));
+    const refreshBtn = w.findAll('button').find((b) => b.text().includes('重新整理'));
+    await refreshBtn!.trigger('click');
+    await flushPromises();
+    expect(toast.info).toHaveBeenCalledWith('剛重新整理過', '請於 37 秒後再試');
+  });
 });

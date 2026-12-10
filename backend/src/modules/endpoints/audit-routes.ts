@@ -70,7 +70,7 @@ const endpointAuditRoutes: FastifyPluginAsync<{ svc: EndpointAuditService }> = a
       schema: {
         operationId: 'netops.endpoint-audit.usb-export',
         summary: '匯出端點 USB / 周邊異動稽核(CSV)',
-        description: '依期間與條件匯出 USB / Portable 異動明細(UTF-8 含 BOM)，最多 10,000 筆；超過上限回 400 NETOPS_EXPORT_TOO_LARGE（不靜默截斷）。內容含個資。',
+        description: '依期間與條件匯出 USB / Portable 異動明細(UTF-8 含 BOM)，最多 10,000 筆；超過上限回 422 NETOPS_EXPORT_TOO_LARGE（不靜默截斷）。內容含個資。',
         tags: TAG,
         produces: ['text/csv'],
         'x-permission': 'netops.endpoint-audit.read',
@@ -81,6 +81,11 @@ const endpointAuditRoutes: FastifyPluginAsync<{ svc: EndpointAuditService }> = a
           '  假如 使用者擁有 netops.endpoint-audit.read',
           '  當 呼叫 GET /api/netops/endpoint-audit/usb/export',
           '  那麼 回應 200 且 content-type 為 text/csv',
+          '',
+          '場景: 匯出筆數超過 10,000 筆上限',
+          '  假如 使用者擁有 netops.endpoint-audit.read',
+          '  當 符合條件的 USB 異動紀錄超過 10,000 筆',
+          '  那麼 回應 422 NETOPS_EXPORT_TOO_LARGE',
         ].join('\n'),
         querystring: {
           type: 'object',
@@ -157,7 +162,7 @@ const endpointAuditRoutes: FastifyPluginAsync<{ svc: EndpointAuditService }> = a
       schema: {
         operationId: 'netops.endpoint-audit.software-changes-export',
         summary: '匯出端點軟體異動稽核(CSV)',
-        description: '依期間與關鍵字匯出軟體安裝 / 移除明細(UTF-8 含 BOM)，最多 10,000 筆；超過上限回 400 NETOPS_EXPORT_TOO_LARGE（不靜默截斷）。內容含個資。',
+        description: '依期間與關鍵字匯出軟體安裝 / 移除明細(UTF-8 含 BOM)，最多 10,000 筆；超過上限回 422 NETOPS_EXPORT_TOO_LARGE（不靜默截斷）。內容含個資。',
         tags: TAG,
         produces: ['text/csv'],
         'x-permission': 'netops.endpoint-audit.read',
@@ -168,6 +173,11 @@ const endpointAuditRoutes: FastifyPluginAsync<{ svc: EndpointAuditService }> = a
           '  假如 使用者擁有 netops.endpoint-audit.read',
           '  當 呼叫 GET /api/netops/endpoint-audit/software-changes/export',
           '  那麼 回應 200 且 content-type 為 text/csv',
+          '',
+          '場景: 匯出筆數超過 10,000 筆上限',
+          '  假如 使用者擁有 netops.endpoint-audit.read',
+          '  當 符合條件的軟體異動紀錄超過 10,000 筆',
+          '  那麼 回應 422 NETOPS_EXPORT_TOO_LARGE',
         ].join('\n'),
         querystring: {
           type: 'object',
@@ -297,7 +307,7 @@ const endpointAuditRoutes: FastifyPluginAsync<{ svc: EndpointAuditService }> = a
         operationId: 'netops.endpoint-audit.licenses',
         summary: '查詢軟體授權與未歸類軟體盤點',
         description:
-          '回傳已歸類虛擬軟體(含授權類型、安裝台數、已指派授權數、授權數；授權數為 0 或空標示未維護且不判超用)與未歸類軟體分頁清單(獨立快取 15 分鐘)。',
+          '回傳已歸類虛擬軟體(含授權類型、安裝台數、已指派授權數、授權數；授權數為 0 或空標示未維護且不判超用)與未歸類軟體分頁清單(獨立快取 15 分鐘)；refresh=true 在 60 秒冷卻內回 429 NETOPS_ENDPOINT_TOO_SOON(details.retryAfter 秒)。',
         tags: TAG,
         'x-permission': 'netops.endpoint-audit.read',
         'x-timeout-ms': 60000,
@@ -307,6 +317,11 @@ const endpointAuditRoutes: FastifyPluginAsync<{ svc: EndpointAuditService }> = a
           '  假如 使用者擁有 netops.endpoint-audit.read',
           '  當 呼叫 GET /api/netops/endpoint-audit/licenses',
           '  那麼 回應 200 且含 authorized 與 uncategorized',
+          '',
+          '場景: 冷卻期間內強制重整授權快照',
+          '  假如 距離上次讀取授權快照未滿 60 秒',
+          '  當 呼叫 GET /api/netops/endpoint-audit/licenses?refresh=true',
+          '  那麼 回應 429 NETOPS_ENDPOINT_TOO_SOON 且 details.retryAfter 為剩餘秒數',
         ].join('\n'),
         querystring: {
           type: 'object',

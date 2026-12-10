@@ -27,9 +27,11 @@ token_file = "secrets/ad_agent.token"
 # 以 DC 電腦帳號(LocalSystem)經 LDAP 讀本機 localhost:389 的使用者、群組、電腦、OU(只讀 §4.3 白名單屬性,不讀任何密碼、LAPS、憑證、BitLocker 資訊),
 # 送到 POST /ad/v1/directory。每個網域只在一台 DC 開啟;receiver(AO-2)上線前不要開啟。
 # 關閉時(預設)完全不讀 LDAP、心跳內容不變;目錄同步出錯不影響事件收集。水位存在 state\directory.json,未送完的段落存在 state\directory-outbox.json
+# [directory] 的欄位打錯或超出範圍時,即使 enabled = false 也會啟動失敗(與其他設定相同,不加預設值繞過檢查)
 # [directory]
 # enabled = false            # 每個網域只在一台 DC 開啟,避免重複
 # incremental_minutes = 15   # 增量:uSNChanged >= 上次水位(5–1440)
 # full_hour = 3              # 每天本機時間 03:xx 之後做一次完整快照(也用來偵測刪除;0–23)
 # base_dn = ""               # 空白 = 網域根(defaultNamingContext);非空白時必須在網域根之下
+#                            # 不接受 \ ; " ( ) *(名稱含跳脫逗號的 OU 無法指定,改用上一層)
 # page_size = 500            # LDAP 分頁大小(1–1000)

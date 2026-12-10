@@ -136,6 +136,20 @@ impl LdapDirectory {
         Ok(())
     }
 
+    fn require_on(&self, opt: u32, name: &str) -> Result<(), String> {
+        let mut v: u32 = 0;
+        // SAFETY:ld 有效;布林選項輸出到 u32
+        let rc =
+            unsafe { ldap_get_optionW(self.ld, opt as i32, &mut v as *mut u32 as *mut c_void) };
+        if rc != LDAP_SUCCESS as u32 {
+            return Err(format!("讀取 {name} 失敗:{}", err_text(rc)));
+        }
+        if v == 0 {
+            return Err(format!("{name} 未開啟,中止目錄查詢"));
+        }
+        Ok(())
+    }
+
     fn connect(&mut self) -> Result<(), String> {
         if !self.ld.is_null() {
             return Ok(());
@@ -196,6 +210,9 @@ impl LdapDirectory {
                     err_text(rc)
                 ));
             }
+            // bind 後確認簽章與加密確實開啟(只看 set_option 的回傳值不夠)
+            self.require_on(LDAP_OPT_SIGN, "LDAP_OPT_SIGN")?;
+            self.require_on(LDAP_OPT_ENCRYPT, "LDAP_OPT_ENCRYPT")?;
             Ok(())
         })();
         if r.is_err() {

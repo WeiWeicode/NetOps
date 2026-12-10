@@ -823,7 +823,11 @@ fn 壞掉的水位檔改名保留並做完整快照() {
     let (l, b) = (FakeLdap::new(100, sample_entries()), Backend::default());
     let (mut s, _) = sync(d.path(), &l, &b, t0());
     assert!(d.path().join("directory.json.corrupt").exists());
-    assert!(d.path().join("directory-outbox.json.corrupt").exists());
+    assert!(
+        !d.path().join("directory-outbox.json.corrupt").exists()
+            && !d.path().join(OUTBOX_FILE).exists(),
+        "outbox 含目錄資料:壞檔直接刪除,不保留"
+    );
     s.step(t0());
     assert_eq!(b.bodies()[0].sync.kind, SyncKind::Full);
 }
@@ -901,5 +905,153 @@ fn base_dn必須在網域根之下() {
     assert_eq!(
         b.bodies()[0].sync.base_dn,
         "OU=VPN Group,DC=gsmc,DC=com,DC=tw"
+    );
+}
+
+#[test]
+fn 格式異常的輸入不panic() {
+    // release 為 panic = abort:任何 panic 都會讓事件收集一起停
+    for t in [
+        "",
+        "2023",
+        "２０２３１０１５０８３０００.0Z",
+        "2023101508300é.0Z",
+        "20231015083000",
+        "abcdefghijklmnZ",
+    ] {
+        let _ = generalized_iso(t);
+    }
+    for n in [i64::MIN, -1, 1, i64::MAX - 1] {
+        let _ = filetime_iso(n);
+    }
+    let _ = group_scope(i64::MIN);
+    let _ = parse_range_attr("member;range=-");
+    let _ = parse_range_attr("member;range=99999999999-*");
+    assert_eq!(format_guid(&[0; 17]), None);
+    let mut e = sample_entries().remove(0);
+    e.attrs.insert("objectguid".into(), vec![vec![0xff; 15]]);
+    assert!(to_object(&e).is_err());
+    let mut e = sample_entries().remove(0);
+    for k in [
+        "displayname",
+        "usnchanged",
+        "useraccountcontrol",
+        "whencreated",
+        "lastlogontimestamp",
+    ] {
+        e.attrs
+            .insert(k.into(), vec![vec![0xff, 0xfe, 0xe4, 0xb8], vec![]]);
+    }
+    let o = to_object(&e).unwrap().unwrap();
+    assert_eq!(o.usn_changed, None);
+    assert_eq!(o.flags, None);
+    assert_eq!(o.when_created, None);
+    // 多位元組字元的長字串截斷在字元邊界
+    let mut e = sample_entries().remove(0);
+    e.attrs
+        .insert("description".into(), vec!["說".repeat(5000).into_bytes()]);
+    assert_eq!(
+        to_object(&e)
+            .unwrap()
+            .unwrap()
+            .description
+            .unwrap()
+            .chars()
+            .count(),
+        1024
+    );
+    // 壞掉的 outbox(時間極端值)不 panic
+    let d = tempfile::tempdir().unwrap();
+    let (l, b) = (FakeLdap::new(100, sample_entries()), Backend::default());
+    b.0.lock().unwrap().down = true;
+    let (mut s, _) = sync(d.path(), &l, &b, t0());
+    s.step(t0());
+    let path = d.path().join(OUTBOX_FILE);
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v["createdAtMs"] = json!(i64::MIN);
+    std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+    b.0.lock().unwrap().down = false;
+    let (mut s2, _) = sync(d.path(), &l, &b, t0());
+    s2.step(t0() + 400 * 24 * HOUR);
+    assert!(s2.pending().is_none());
+}
+
+#[test]
+fn 無法解析的物件略過並在心跳計數() {
+    let d = tempfile::tempdir().unwrap();
+    let mut entries = sample_entries();
+    entries[0].attrs.remove("objectguid");
+    let (l, b) = (FakeLdap::new(100, entries), Backend::default());
+    let (mut s, shared) = sync(d.path(), &l, &b, t0());
+    s.step(t0());
+    assert_eq!(b.bodies()[0].sync.total_objects, 3);
+    assert_eq!(shared.heartbeat_json()["skippedObjects"], 1);
+    // 下一次沒有略過時歸零
+    l.0.lock().unwrap().entries = sample_entries();
+    s.step(t0() + 15 * MIN);
+    assert_eq!(shared.heartbeat_json()["skippedObjects"], 0);
+}
+
+#[test]
+fn 連續確定性拒收5次後每30分鐘才重送() {
+    let d = tempfile::tempdir().unwrap();
+    let (l, b) = (FakeLdap::new(100, sample_entries()), Backend::default());
+    b.0.lock().unwrap().codes = vec![404; 100].into();
+    let (mut s, shared) = sync(d.path(), &l, &b, t0());
+    let mut now = t0();
+    s.step(now);
+    // 退避 2、4、8、16 秒後重送,第 5 次拒收後改成 30 分鐘
+    for _ in 0..200 {
+        now += 1_000;
+        s.step(now);
+        if b.0.lock().unwrap().posts.len() >= 5 {
+            break;
+        }
+    }
+    assert_eq!(b.0.lock().unwrap().posts.len(), 5);
+    assert!(shared.snapshot().last_error.contains("需人工處理"));
+    s.step(now + 29 * MIN);
+    assert_eq!(b.0.lock().unwrap().posts.len(), 5);
+    b.0.lock().unwrap().codes.clear();
+    s.step(now + 30 * MIN);
+    assert_eq!(b.0.lock().unwrap().posts.len(), 6);
+    assert!(s.pending().is_none());
+    assert!(s.state().is_some());
+}
+
+#[test]
+fn ldap失敗時保留立即同步要求_增量也等5分鐘() {
+    let d = tempfile::tempdir().unwrap();
+    let (l, b) = (FakeLdap::new(100, sample_entries()), Backend::default());
+    let (mut s, shared) = sync(d.path(), &l, &b, t0());
+    s.step(t0());
+    l.0.lock().unwrap().fail = Some("LDAP 錯誤 0x51".into());
+    shared.request_resync();
+    s.step(t0() + 5 * MIN);
+    assert!(shared.snapshot().last_error.contains("0x51"));
+    l.0.lock().unwrap().fail = None;
+    s.step(t0() + 9 * MIN);
+    assert_eq!(l.search_count(), 1, "失敗後 5 分鐘內不重試");
+    s.step(t0() + 10 * MIN);
+    assert_eq!(l.search_count(), 2, "立即同步要求保留到重試");
+}
+
+#[test]
+fn member續取超過上限時中止() {
+    let l = FakeLdap::new(1, vec![]);
+    let dn = "CN=VPN-GSMC-Notes,OU=VPN Group,DC=gsmc,DC=com,DC=tw".to_string();
+    l.0.lock().unwrap().ranges.insert(
+        (dn, 1),
+        RangeChunk {
+            values: vec![vec![b'x']; MAX_RANGE_VALUES],
+            end: Some(MAX_RANGE_VALUES as u32 + 1),
+        },
+    );
+    let mut src = l.clone();
+    let mut e = sample_entries().remove(1);
+    assert!(
+        complete_ranges(&mut src, &mut e)
+            .unwrap_err()
+            .contains("超過")
     );
 }

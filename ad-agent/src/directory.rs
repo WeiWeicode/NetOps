@@ -41,6 +41,11 @@ pub const MAX_PENDING_AGE_MS: i64 = 24 * 3_600_000;
 pub const MAX_OBJECTS: usize = 200_000;
 /// `member;range=` 最多續取幾次(每次 1,500 筆 → 上限約 150 萬筆)
 const MAX_RANGE_ROUNDS: usize = 1_000;
+/// 單一屬性續取後的值數上限(防記憶體暴增;release 為 panic = abort,OOM 會連事件收集一起停)
+pub const MAX_RANGE_VALUES: usize = 500_000;
+/// 同一段連續被確定性拒收(4xx,429 以外)幾次後改成每 [`REJECT_HOLD_MS`] 才重送一次(要人處理)
+pub const REJECT_HOLD_AFTER: u32 = 5;
+pub const REJECT_HOLD_MS: i64 = 30 * 60_000;
 
 /// 只查這四種類別(computer 也是 user 的子類別,轉換時再分)
 pub const CLASS_FILTER: &str = "(|(objectClass=user)(objectClass=group)(objectClass=computer)(objectClass=organizationalUnit))";
@@ -129,6 +134,8 @@ pub struct DirStatus {
     pub object_count: u64,
     /// 尚未送出的段落數
     pub pending_segments: usize,
+    /// 最近一次同步因無法解析而略過的物件數(下一次完整快照會再讀一次)
+    pub skipped_objects: u64,
 }
 
 /// 目錄執行緒與事件主迴圈共用:心跳帶狀態、心跳回應的 `directoryResync` 交給目錄執行緒
@@ -170,6 +177,7 @@ impl DirectoryShared {
             "lastError": s.last_error,
             "objectCount": s.object_count,
             "pendingSegments": s.pending_segments,
+            "skippedObjects": s.skipped_objects,
         })
     }
 }
@@ -218,12 +226,22 @@ fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Str
         .map_err(|e| format!("{} 格式錯誤:{e}", path.display()))
 }
 
-/// 壞掉的檔案改名保留(`.corrupt`),從頭開始
+/// 壞掉的水位檔改名保留(`.corrupt`,只有水位、不含目錄資料),從頭開始
 fn quarantine(path: &Path, why: &str) {
     let mut bad = path.as_os_str().to_owned();
     bad.push(".corrupt");
     let _ = std::fs::rename(path, PathBuf::from(bad));
     log::warn!("{why};已改名為 .corrupt 保留,目錄同步改做完整快照");
+}
+
+/// 刪除 outbox(含姓名、部門、群組成員等目錄資料,不保留壞檔;目錄同步關閉時也呼叫,不留殘檔)
+pub fn remove_outbox(state_dir: &Path) -> Result<(), String> {
+    let path = state_dir.join(OUTBOX_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("無法刪除 {}:{e}", path.display())),
+    }
 }
 
 /// base_dn 是否在網域根之下(不分大小寫);空白 = 網域根
@@ -301,6 +319,9 @@ pub fn complete_ranges<S: DirectorySource + ?Sized>(
                 return Err(format!("{attr} 範圍取值沒有前進"));
             }
             all.extend(chunk.values);
+            if all.len() > MAX_RANGE_VALUES {
+                return Err(format!("{attr} 超過 {MAX_RANGE_VALUES} 個值,中止"));
+            }
             end = chunk.end;
         }
         e.attrs.entry(attr).or_default().extend(all);
@@ -335,6 +356,8 @@ pub struct DirectorySync<L: DirectorySource, T: Transport> {
     /// 上一次開始同步的時間(冷卻用)
     last_run_ms: Option<i64>,
     resync_pending: bool,
+    /// 連續確定性拒收後,這個時間之前不重送
+    hold_until_ms: i64,
     seq: u32,
 }
 
@@ -358,7 +381,10 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
         let pending = match load_json::<PendingRun>(&outbox_path) {
             Ok(p) => p.filter(|p| p.format_version == FORMAT_VERSION),
             Err(e) => {
-                quarantine(&outbox_path, &e);
+                log::warn!("{e};刪除後重讀目錄");
+                if let Err(e) = remove_outbox(&cfg.state_dir) {
+                    log::warn!("{e}");
+                }
                 None
             }
         };
@@ -376,6 +402,7 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
             retry_at_ms: now_ms,
             last_run_ms: None,
             resync_pending: false,
+            hold_until_ms: 0,
             seq: 0,
         };
         s.publish();
@@ -421,11 +448,7 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
                 let text = serde_json::to_vec(p).map_err(|e| e.to_string())?;
                 write_atomic(&path, &text)
             }
-            None => match std::fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("無法刪除 {}:{e}", path.display())),
-            },
+            None => remove_outbox(&self.cfg.state_dir),
         }
     }
 
@@ -444,7 +467,8 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
             self.resync_pending = true;
         }
         if let Some(p) = &self.pending {
-            if now_ms - p.created_at_ms > MAX_PENDING_AGE_MS || now_ms < p.created_at_ms - 60_000 {
+            let age = now_ms.saturating_sub(p.created_at_ms);
+            if !(-60_000..=MAX_PENDING_AGE_MS).contains(&age) {
                 log::warn!(
                     "目錄同步 {} 超過 24 小時仍未送完,丟棄重做",
                     p.commit.last_sync_kind.as_str()
@@ -456,7 +480,7 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
                 }
                 self.publish();
             } else {
-                if self.backoff.ready(now_ms) {
+                if self.backoff.ready(now_ms) && now_ms >= self.hold_until_ms {
                     self.send_pending(now_ms);
                 }
                 return;
@@ -486,7 +510,10 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
                 }
             }
             Err(e) => {
+                // 讀 LDAP 失敗:5 分鐘後再試(增量與完整快照都是);「立即同步」要求保留到下次
                 self.retry_at_ms = now_ms + RETRY_AFTER_FAILURE_MS;
+                self.next_incremental_ms = self.retry_at_ms;
+                self.resync_pending |= resync_due;
                 log::warn!("目錄同步失敗:{e}");
                 self.set_error(&e);
             }
@@ -571,8 +598,9 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
             }
         }
         if skipped > 0 {
-            log::warn!("這次目錄同步共略過 {skipped} 筆無法解析的物件");
+            log::warn!("這次目錄同步共略過 {skipped} 筆無法解析的物件(心跳 skippedObjects)");
         }
+        self.shared.update(|d| d.skipped_objects = skipped as u64);
         let total = objects.len();
         let commit = DirState {
             format_version: FORMAT_VERSION,
@@ -699,6 +727,7 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
                     p.sent += 1;
                     self.backoff.reset();
                     self.reject_streak = 0;
+                    self.hold_until_ms = 0;
                     if self.pending.as_ref().is_some_and(|p| p.segments.is_empty()) {
                         self.finish();
                         return;
@@ -720,6 +749,11 @@ impl<L: DirectorySource, T: Transport> DirectorySync<L, T> {
                             "{msg}(第 {segment}/{count} 段連續拒收 {} 次)",
                             self.reject_streak
                         );
+                        if self.reject_streak >= REJECT_HOLD_AFTER {
+                            // 確定性拒收重送也不會成功:降低頻率,等人處理(receiver 未支援、內容超過上限等)
+                            self.hold_until_ms = now_ms.saturating_add(REJECT_HOLD_MS);
+                            msg = format!("{msg},需人工處理,每 30 分鐘重試一次");
+                        }
                     }
                     let delay = self
                         .backoff

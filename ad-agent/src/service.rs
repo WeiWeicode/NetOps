@@ -289,6 +289,9 @@ fn run_agent(cfg: &Config, stop: &Arc<AtomicBool>) -> i32 {
         let shared = Arc::new(DirectoryShared::default());
         spawn_directory(cfg, shared.clone(), stop.clone());
         agent = agent.with_directory(shared);
+    } else if let Err(e) = crate::directory::remove_outbox(&cfg.state_dir) {
+        // 關閉後不留未送出的目錄資料(含個資)
+        log::warn!("{e}");
     }
     let mut next_reverse = now_ms() + REVERSE_WATCH_MS;
     while !stop.load(Ordering::SeqCst) {

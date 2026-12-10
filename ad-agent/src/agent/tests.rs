@@ -801,6 +801,7 @@ fn 目錄同步開啟時心跳帶directory_回應directory_resync時轉交() {
             last_error: "目錄同步:後端回應 HTTP 404".into(),
             object_count: 1594,
             pending_segments: 1,
+            skipped_objects: 0,
         }
     });
     let mut a =

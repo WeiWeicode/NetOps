@@ -27,6 +27,7 @@ import {
 } from './core/analytics.js';
 import { buildVpnExcelWorkbook, vpnExcelFilename } from './core/excel.js';
 import { pairSessions, taipeiDay, taipeiDayStart } from './core/pairing.js';
+import type { VpnExplainData } from '../ai/core/vpn-explain.js';
 import {
   classifyFailureReason,
   cleanPaText,
@@ -253,6 +254,8 @@ export interface VpnQueryService {
     page?: number;
     pageSize?: number;
   }): Promise<VpnFailureResponse<VpnFailureItemPersonal>>;
+  /** VP-6:供 POST /ai/explanations(kind: 'vpn')使用,只查彙整統計,完全不讀原始事件列與帳號 */
+  failuresForAi(q: { from?: string; to?: string; region?: string }): Promise<VpnExplainData>;
   exportExcel(q: {
     from?: string;
     to?: string;
@@ -891,6 +894,69 @@ export function createVpnQueryService(deps: {
         page: res.page,
         pageSize: res.pageSize,
         meta: res.meta,
+      };
+    },
+
+    async failuresForAi(q) {
+      const r = parseVpnRange(q.from, q.to, VPN_QUERY_MAX_DAYS);
+      const region = q.region?.trim() || undefined;
+      const reader = needReader();
+      const nowMs = now();
+      const today = taipeiDay(nowMs);
+
+      const [summary, dailyRaw, topIpsRaw, earliestMs, dbDays] = await withClickHouse(() =>
+        Promise.all([
+          reader.failureSummary(r.fromMs, r.toEndMs, { region }),
+          reader.failureDailyStats(r.fromMs, r.toEndMs),
+          reader.failureTopIps(r.fromMs, r.toEndMs, { limit: 15, region }),
+          reader.earliest().catch(() => null),
+          deps.store && r.from < today ? deps.store.readDays(r.from, r.to < today ? r.to : shiftDay(today, -1)).catch(() => []) : Promise.resolve([]),
+        ]),
+      );
+
+      const earliestDay = earliestMs !== null ? taipeiDay(earliestMs) : null;
+      const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, true, earliestDay);
+      if (summary.totalFailures > 0 || dailyRaw.length > 0) meta.hasData = true;
+
+      return {
+        from: r.from,
+        to: r.to,
+        region,
+        summary: {
+          totalFailures: summary.totalFailures,
+          uniqueIps: summary.uniqueIps,
+          companyFailures: summary.companyFailures,
+          nonCompanyFailures: summary.nonCompanyFailures,
+          topCountries: summary.topCountries.map((c) => ({ region: cleanPaText(c.region), count: c.count })),
+        },
+        daily: dailyRaw.map((d) => ({
+          day: d.day,
+          success: d.loginSuccess,
+          portalAuth: d.portalAuth,
+          gatewayAuth: d.gatewayAuth,
+          otherFail: d.otherFail,
+          totalFail: d.totalFail,
+        })),
+        topIps: topIpsRaw.map((ip) => ({
+          publicIp: cleanPaText(ip.publicIp),
+          region: cleanPaText(ip.region),
+          failCount: ip.failCount,
+          distinctAccounts: ip.distinctAccounts,
+          everSucceeded: ip.everSucceeded,
+          suspicious: ip.everSucceeded && ip.failCount >= VPN_SUSPICIOUS_FAIL_MIN,
+        })),
+        meta: {
+          from: meta.from,
+          to: meta.to,
+          days: meta.days,
+          hasData: meta.hasData,
+          incomplete: meta.incomplete,
+          earliestDay: meta.earliestDay,
+          partialDays: meta.partialDays,
+          missingDays: meta.missingDays,
+          failedDays: meta.failedDays,
+          nodataDays: meta.nodataDays,
+        },
       };
     },
 

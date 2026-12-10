@@ -79,6 +79,7 @@ import {
   adSliceContext,
   type AdInsightForAi,
 } from './core/ad-explain.js';
+import { VPN_EXPLAIN_PROMPT, VPN_EXPLAIN_TASK, vpnContext, type VpnExplainData } from './core/vpn-explain.js';
 
 /** 語意搜尋(kb/core/vector.js searchVectors) */
 export interface VectorSearch {
@@ -141,9 +142,12 @@ export interface ExplainSources {
   adAccount?: (q: AdAccountQuery) => Promise<AdAccountActivity>;
   /** AV-3:同 AdHeatService.slice(200 = 結果,202 = 工作狀態) */
   adSlice?: (owner: string, q: AdSliceQuery, waitMs: number) => Promise<{ status: 200 | 202; body: unknown }>;
+  /** VP-6:VPN(GlobalProtect)登入失敗統計(只送統計,不含帳號原文與原始 log) */
+  vpn?: (q: VpnExplainParams) => Promise<VpnExplainData>;
 }
 export type PaPolicyParams = { unusedDays?: number };
 export type PaSignatureParams = { days?: SigDays };
+export type VpnExplainParams = { from: string; to: string; region?: string };
 export interface PaPolicyForAi {
   text: string;
   clipped: boolean;
@@ -170,7 +174,8 @@ export type ExplainInput =
   | { kind: 'pa-signature'; params: PaSignatureParams }
   | { kind: 'ad-insight'; params: AdInsightQuery }
   | { kind: 'ad-account'; params: AdAccountQuery }
-  | { kind: 'ad-slice'; params: AdSliceQuery };
+  | { kind: 'ad-slice'; params: AdSliceQuery }
+  | { kind: 'vpn'; params: VpnExplainParams };
 /** 時段明細工作最多等多久(工作本身 120 秒逾時;再加排隊的餘裕) */
 export const EXPLAIN_SLICE_WAIT_MS = 180_000;
 /** 等時段明細工作時每次等多久 */
@@ -537,7 +542,8 @@ export function createAiService(deps: {
     | { kind: 'pa-signature'; days: SigDays; data: PaSignatureForAi }
     | { kind: 'ad-insight'; data: AdInsightForAi }
     | { kind: 'ad-account'; data: AdAccountActivity }
-    | { kind: 'ad-slice'; owner: string; params: AdSliceQuery; first: { status: 200 | 202; body: unknown } };
+    | { kind: 'ad-slice'; owner: string; params: AdSliceQuery; first: { status: 200 | 202; body: unknown } }
+    | { kind: 'vpn'; data: VpnExplainData };
 
   const noSource = () => new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'PA log 資料庫(ClickHouse)暫時無法使用,請稍後再試');
 
@@ -586,6 +592,10 @@ export function createAiService(deps: {
     if (input.kind === 'ad-slice') {
       if (!src?.adSlice) throw adUnavailable();
       return { kind: 'ad-slice', owner, params: input.params, first: await src.adSlice(owner, input.params, 0) };
+    }
+    if (input.kind === 'vpn') {
+      if (!src?.vpn) throw noSource();
+      return { kind: 'vpn', data: await src.vpn(input.params) };
     }
     if (input.kind === 'events') {
       const q = dayRange(input.params);
@@ -714,6 +724,43 @@ ${d.text}` },
 以下是系統彙整的威脅特徵碼統計資料（不含 IP、姓名或原始 log）：
 
 ${d.text}`,
+        },
+      ]);
+      return;
+    }
+    if (ctx.kind === 'vpn') {
+      // VP-6:只送 VPN 登入失敗統計(期間、來源 IP 失敗次數、嘗試帳號數、是否曾成功、地區、每日趨勢);不送帳號原文、不送原始 log、不附 IP 對照表與知識庫
+      const d = ctx.data;
+      const { text: vpnText, clipped: vpnClipped } = vpnContext(d);
+      const model = await llm.model();
+      s.send('meta', {
+        kind: 'vpn',
+        model,
+        source: 'clickhouse',
+        from: d.from,
+        to: d.to,
+        region: d.region ?? '',
+        totalFailures: d.summary.totalFailures,
+        uniqueIps: d.summary.uniqueIps,
+        suspiciousIps: d.topIps.filter((ip) => ip.suspicious).length,
+        partial: d.meta.incomplete,
+        gapsKnown: true,
+        contextChars: vpnText.length,
+        clipped: vpnClipped,
+        notes: [],
+        vectorError: false,
+      });
+      if (s.signal.aborted) return;
+      await streamAnswer(s, llm, input.think, [
+        { role: 'system', content: VPN_EXPLAIN_PROMPT },
+        {
+          role: 'user',
+          content: `${VPN_EXPLAIN_TASK}
+
+---
+以下是系統彙整的 VPN（GlobalProtect）登入失敗統計資料（不含帳號原文、個人姓名或原始 log）：
+
+${vpnText}`,
         },
       ]);
       return;

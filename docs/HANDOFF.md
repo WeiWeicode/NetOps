@@ -4,6 +4,26 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-10 收工:AO-1 / AO-2a / AO-2b 合併,AO-2c 待審,receiver 轉送開發中
+
+- **已完成**:
+  - **AO-1** Rust Agent 目錄同步(Agent 0.2.0,Claude)!292 已合併:LDAP 讀 user / group / computer / OU,屬性白名單(企劃 §4.3),鎖定改送 `lockoutTime`(Q16);目錄同步預設關閉。**還沒打 tag、沒簽章、GSMC-DC1 沒升級**。
+  - **AO-2a** 5 張表 migration `20261210071320_ao2a-ad-directory` + `infra/db/ad-directory.ts`(Gemini)!294 已合併;Claude 審查 M1(群組成員外鍵會讓整次同步失敗 → 寫入前檢查並回傳 `skippedMembers`)已修。`test:db-int` 6 / 6(`giganexus_gw_poc_test`),**migration 已套 `giganexus_gw_test`**(Claude 唯讀確認表 / 索引 / 外鍵 / `ad_object_change` DENY),develop pipeline 1683 部署成功。**正式區 `giganexus_gw` 尚未套**。
+  - **AO-2b** receiver `POST /ad/v1/directory`、心跳 `directory` 欄位與 `directoryResync`(Gemini)!295 已合併;Claude 逐欄核對 Agent `payload.rs` 與白名單一致。
+  - 企劃決策 Q12–Q18 記在 `docs/AD-OBJECT-VPN-PLAN.md` §11(!291、!293);AO-2 提示詞 `docs/GEMINI-PROMPT-AO2.md`。分工:Claude 只做 Rust Agent,AO-2 起由 Gemini 做、Claude 審查;AO-3 / AO-4 Claude 額度不夠就交 Gemini。
+  - **需求方決定(2026-12-10)**:GSMC-DC1 Agent 只送正式區;改由**正式區 `netops-ad-receiver` 在背景轉送一份到測試區**(事件、心跳、目錄全部),主機 3 環境變數 `NETOPS_AD_MIRROR_ENABLED` 開關,測試區用轉送專用 Token + 允許 DC 名單,主機 2 防火牆 51295 要加放行 `10.10.130.122`。轉送模式下測試區的「立即同步」無效。Gemini 開發中(本機分支 `feature/ad-receiver-mirror`)。
+- **下一步**(依序):
+  1. **Claude 審查 AO-2c !296**(`feature/ao-2c-directory-writer`):寫入工作(consumer group、收齊分段才套用、逾時丟棄、刪除門檻 20%)、`GET /ad/directory-status`、`POST /ad/directory-resyncs`、`gateway-rbac.yaml`(敏感)、文件,並核對 !294 / !295 審查留下的 N1–N5。
+  2. Claude 審查 Gemini 的 receiver 轉送 MR(compose、env 範本、機密腳本屬敏感)。
+  3. 兩個 MR 合併後:需求方照 `RUNBOOK-ad.md` 新章節設定轉送(主機 2 產生 Token 放主機 3、防火牆、主機 3 env;要 develop → main 上正式區)。
+  4. 正式區上架 AO-2:`giganexus_gw` 套 migration `ao2a`(需求方,`netops_prod_migrate`)→ develop → main。
+  5. 需求方打 `netops-ad-v0.2.0` tag → S1 簽章 → 升級 GSMC-DC1 → 只在 GSMC-DC1 開 `[directory] enabled = true` → Claude 唯讀確認第一次完整快照寫入(正式區與測試區)。
+  6. 之後 AO-3 / AO-4(畫面),再 AO-6 / AO-7,最後 AO-5 驗收與文件。
+- **注意**:
+  - 本機沒有 `backend/.env`;`test:db-int` 與 `db:migrate` 用隱藏輸入的 pwsh 腳本設暫時環境變數。`backend/.env.example` 的 `NETOPS_DB_MIGRATE_*` 與程式讀的 `NETOPS_MIGRATE_*` 不符(AO-2c 會修)。
+  - 主機 2 WSL swap 快滿(3.4 / 4 GB)時 CI 的 `docker exec` 會卡住:12-10 job 5975 卡在 `test-upgrade.sh` 的 INSERT,取消後佔住 `concurrent = 1` 的 runner,後面的 job 一直 pending。處理方式是結束卡住的 `docker exec`;根本解決要排維護時段調 `.wslconfig`。
+  - 需求方要清理:已停下的 Claude 子任務(已封存);下週會議提 AO §12 M1–M3;網管確認高權限 VPN 群組清單(Q6)。
+
 ## 2026-12-10 SmartIT §11 後續修正與 VPN VP-6 上正式區(收尾)
 
 - **已完成**:

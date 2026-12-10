@@ -1,6 +1,6 @@
 # NetOps AD 網域物件與 VPN 群組連動企劃(AO)
 
-> 狀態:**草案,待需求方決定 §11**(2026-12-10 Claude 撰寫;同日補 GSMC-DC1 唯讀實測,§2)。目錄同步的 ad-agent 之後也是 Windows 更新派送的執行者(工作通道見 [WINUPDATE-KB-PLAN.md](WINUPDATE-KB-PLAN.md) §4)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
+> 狀態:**已定案(需求方 2026-12-10:§11 Q1–Q10 全部照建議;Q11 已確認)**,待開工(2026-12-10 Claude 撰寫;同日補 GSMC-DC1 唯讀實測,§2)。目錄同步的 ad-agent 之後也是 Windows 更新派送的執行者(工作通道見 [WINUPDATE-KB-PLAN.md](WINUPDATE-KB-PLAN.md) §4)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
 > 需求來源:需求方 2026-12-10:「AD 上的 Agent 能撈取網域物件,目標是撈取 VPN Group 與 PA 的 VPN 做連動」(1-1 VPN 使用紀錄 Tab 與 AD 群組連動;1-2 AD 網域新增看物件的頁面,VPN 群組物件可連到 PA VPN 使用紀錄)。附 GSMC-DC1「Active Directory 使用者和電腦」截圖(`VPN Group` OU)。
 > 相關文件:[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(AD Agent、`netops-ad-receiver`,ARCHITECTURE D49)、[VPN-REPORT-PLAN.md](VPN-REPORT-PLAN.md)(VPN 使用紀錄,帳號正規化 §3-6)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單、SQL Server `netops` schema,D51)、[AD-VIZ-PLAN.md](AD-VIZ-PLAN.md)(IP 對照表、NaNa 對照)。
 
@@ -186,6 +186,8 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 
 ## 11. 待決事項
 
+**需求方 2026-12-10 決定:Q1–Q10 全部照建議**(表中「建議」欄即定案內容)。
+
 | # | 問題 | 建議 |
 | --- | --- | --- |
 | Q1 | 誰讀 AD:Agent(A)或 `netops-api` LDAPS(B) | **A**(照需求,不用服務帳號) |
@@ -199,3 +201,11 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 | Q9 | 異常要不要每週自動寄給網管 | 第一版不寄,畫面 + 事件單;要寄再沿用 SMTP(逐人寄) |
 | Q10 | **wholesun.com.tw 的 VPN 群組**(PA 有 11 個 `vpn-wholesun-*`,DC `10.10.152.100`) | 第一版只同步 gsmc;wholesun 帳號在畫面標「網域未納管」;要納入就在 wholesun DC 裝 ad-agent(目錄同步模式) |
 | Q11 | VPN 登入資格由誰決定 | **已確認(2026-12-10)**:Allow List 全為 `all`,登入只看 AD 帳密 + OTP,不看群組;V3-③ 已改寫。是否要請網管把 Allow List 改成 `VPNuse`(收緊登入)屬 PA 設定變更,另議 |
+
+## 12. 會議提案(不在本企劃範圍,需求方下週會議提出)
+
+| # | 議題 | 現況 | 建議討論 |
+| --- | --- | --- | --- |
+| M1 | GlobalProtect 登入資格收緊 | 5 個 Authentication Profile 的 Allow List 都是 `all`:任何 AD 帳號 + OTP 通過就能連上 VPN,`VPNuse` 只管登入後能連什麼 | 把入口網站 / 閘道用的 Profile(或 Sequence 內各 Profile)Allow List 改為 `gsmctwpnuse`、`gsmctwpnuse-ameri`、`wholesunpnuse-wholesun`;屬 PA 設定變更,由網管排時段 Commit,先在測試帳號確認不在群組的人會被拒絕 |
+| M2 | AD 說明欄與 PA 規則不一致 | 例:`VPN-GSMC-Notes`、`VPN-GSMC-Leave System`、`VPN-GSMC-D-Security` 的說明欄 IP 與規則目的不同 | 以 PA 規則為準更新 AD 說明欄,或說明欄改寫「見 PA 規則 <名稱>」 |
+| M3 | 未命中與停用的 VPN 規則 | 10 條規則從未命中、`VPN-GSMC-All` 已停用、`VPN-GSMC-ALL` / `HRM` / `Internet` 群組 0 人 | 確認是否保留;不用的規則與群組一併清掉 |

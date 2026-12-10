@@ -1,6 +1,6 @@
 # Windows 更新合規:KB 目錄、微軟連動與 ad-agent 分批派送 / 移除企劃(KB)
 
-> 狀態:**草案,待需求方決定 §11**(2026-12-10 Claude 撰寫;同日依需求方決定改寫:**不使用 RustIt,由 NetOps `ad-agent` 派送;安裝走 WSUS 核准(A)、移除走 GPO + 排程工作(B)**)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
+> 狀態:**已定案(需求方 2026-12-10:§11 Q3、Q5–Q11 全部照建議;Q1、Q2、Q4 由需求方向系統工程師確認 WSUS 現況)**,KB-0 完成後開工(2026-12-10 Claude 撰寫;同日依需求方決定改寫:**不使用 RustIt,由 NetOps `ad-agent` 派送;安裝走 WSUS 核准(A)、移除走 GPO + 排程工作(B)**)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
 > 需求來源:需求方 2026-12-10:「SmartIT 與 Agent 新增功能,目標是能更方便使用微軟更新」(2-1 Windows 更新合規:KB 列表、微軟連動、安裝分布與適用 OS、標記與事件、分批派送;2-2 Agent:派發更新包、移除更新包)。
 > 範圍:**只動 NetOps**(`backend/`、`frontend/`、`ad-agent/`、`netops-ad-receiver`);不動 RustIt、GigaItApp。WSUS 與 GPO 的一次性設定由需求方 / 網管在主控台手動做(§6.3、§7.3)。
 > 相關文件:[SMARTIT-PLAN.md](SMARTIT-PLAN.md)(SI / P1–P11,已上正式區)、[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(ad-agent、receiver,D49)、[AD-OBJECT-VPN-PLAN.md](AD-OBJECT-VPN-PLAN.md)(AD 物件同步,供「依物件分批」)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單 IR,D51)。
@@ -252,6 +252,8 @@ flowchart LR
 - 分工建議:Agent、後端、migration、腳本由 Claude;前端可交 Gemini;migration、compose、RBAC、CI、GPO 設定手冊互相審查。
 
 ## 11. 待決事項
+
+**需求方 2026-12-10 決定:Q3、Q5–Q11 全部照建議;Q1、Q2、Q4(WSUS 現況)需求方向系統工程師確認後補記。**
 
 | # | 問題 | 建議 |
 | --- | --- | --- |

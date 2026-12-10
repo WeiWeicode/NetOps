@@ -306,6 +306,8 @@ export interface ApplyAdSyncBatchInput {
 export interface ApplyAdSyncBatchResult {
   applied: boolean;
   duplicateRun: boolean;
+  /** memberAdds 中因 group_guid 或 member_guid 不存在於 netops.ad_object(例跨網域 FSP、contact)而略過的筆數 */
+  skippedMembers: number;
 }
 
 export interface AdDirectoryDomainSummary {
@@ -781,7 +783,7 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
           `SELECT 1 AS ok FROM netops.ad_sync_run WITH (UPDLOCK, HOLDLOCK) WHERE run_id = @runId`,
         );
         if (existing.recordset.length > 0) {
-          return { applied: false, duplicateRun: true };
+          return { applied: false, duplicateRun: true, skippedMembers: 0 };
         }
 
         // 1. 先寫入所有物件(滿足 ad_group_member 外鍵)
@@ -820,19 +822,30 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
           );
         }
 
-        // 4. 加入群組成員(冪等檢查)
+        // 4. 加入群組成員(先確認 group_guid 與 member_guid 皆存在於 ad_object,避免跨網域 FSP / contact 觸發外鍵失敗;審查 M1)
+        let skippedMembers = 0;
         for (const edge of batch.memberAdds) {
           const add = new sql.Request(tx);
           add.input('groupGuid', sql.VarChar(36), cut(edge.groupGuid.toLowerCase(), 36));
           add.input('memberGuid', sql.VarChar(36), cut(edge.memberGuid.toLowerCase(), 36));
           add.input('syncedAt', sql.DateTime2(3), batch.syncedAt);
-          await add.query(
-            `IF NOT EXISTS (
-               SELECT 1 FROM netops.ad_group_member WHERE group_guid = @groupGuid AND member_guid = @memberGuid
-             )
-             INSERT INTO netops.ad_group_member (group_guid, member_guid, synced_at)
-             VALUES (@groupGuid, @memberGuid, @syncedAt)`,
+          const addRes = await add.query<{ skipped: number }>(
+            `IF EXISTS (SELECT 1 FROM netops.ad_object WHERE object_guid = @memberGuid)
+                AND EXISTS (SELECT 1 FROM netops.ad_object WHERE object_guid = @groupGuid)
+             BEGIN
+               IF NOT EXISTS (
+                 SELECT 1 FROM netops.ad_group_member WHERE group_guid = @groupGuid AND member_guid = @memberGuid
+               )
+                 INSERT INTO netops.ad_group_member (group_guid, member_guid, synced_at)
+                 VALUES (@groupGuid, @memberGuid, @syncedAt);
+               SELECT 0 AS skipped;
+             END
+             ELSE
+             BEGIN
+               SELECT 1 AS skipped;
+             END`,
           );
+          if (Number(addRes.recordset[0]?.skipped ?? 0) === 1) skippedMembers++;
         }
 
         // 5. 寫入異動歷史(只 INSERT)
@@ -861,7 +874,7 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
         bindSyncRun(insRun, batch.run);
         await insRun.query(INSERT_SYNC_RUN_SQL);
 
-        return { applied: true, duplicateRun: false };
+        return { applied: true, duplicateRun: false, skippedMembers };
       });
     },
 

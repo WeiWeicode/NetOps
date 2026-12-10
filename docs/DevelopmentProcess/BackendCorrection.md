@@ -3,14 +3,15 @@
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
 ## 2026-12-10 AO-2a AD 網域目錄快照資料庫層(5 張表 migration + `infra/db/ad-directory.ts`)
-- 工作項目:AO-2a(`feature/ao-2a-directory-schema`;`docs/AD-OBJECT-VPN-PLAN.md` §5.2、§5.3、§11 Q16)
+- 工作項目:AO-2a(`feature/ao-2a-directory-schema`;`docs/AD-OBJECT-VPN-PLAN.md` §5.2、§5.3、§11 Q16;含 MR !294 Claude 審查 M1 修正)
 - 內容:
   - `backend/src/infra/db/schema.ts` 新增 5 張 SQL Server 2012 `netops` schema 資料表:`ad_object`(含 `lockout_at` + `lockout_known` 三態欄位與 `account_expires_at`,Q16)、`ad_group_member`、`ad_object_change`、`ad_vpn_group`(含 `row_ver` 樂觀鎖)、`ad_sync_run`(`run_id` 主鍵兼冪等鍵)。
   - 產生並人工檢查 Drizzle migration `backend/db/migrations/20261210071320_ao2a-ad-directory/migration.sql`,補齊 SQL Server 2012 冪等保護(`IF OBJECT_ID` / `sys.foreign_keys` / `sys.indexes`)與 `netops_app_role` 對 `ad_object_change` 的 `DENY UPDATE, DELETE`(比照 IR 稽核表);所有索引鍵皆 ≤ 900 bytes,僅寫不套。
   - 新增 `backend/src/infra/db/ad-directory.ts` 具名存取函式(`createAdDirectoryDbStore`、`applySyncBatch` 單一交易原子套用與 `run_id` 冪等、`listEffectiveGroupMembers` 遞迴 CTE 防循環且深度上限 10、`listDomainStatuses`、`upsertVpnGroup` 樂觀鎖、`encodeAdFlags` / `decodeAdFlags` / `isAccountLockedOut` / `extractOuPath`)並自 `infra/db/index.ts` 匯出。
-  - 複製 AO-1 fixture 至 `backend/test/fixtures/directory-payload.json`,補齊單元測試 `backend/test/unit/ad-directory-db.test.ts` 與整合測試 `backend/test/integration/db.int.test.ts`;同步更新 `docs/DATABASE.md` §5、`docs/PROJECT-MAP.md` 與測試報告 `docs/test-reports/2026-12-10-ao-2a-directory-schema.md`。
+  - **MR !294 審查 M1 修正**:`applySyncBatch` 第 4 步加入成員前先檢查 `member_guid`(及 `group_guid`)是否存在於 `netops.ad_object`,不存在時略過該邊並在 `ApplyAdSyncBatchResult` 回傳 `skippedMembers`,避免跨網域 FSP 或 contact 觸發外鍵失敗導致整批回滾;`docs/DATABASE.md` §5.2 註明第一版不含跨網域(FSP)與 contact 成員。
+  - 複製 AO-1 fixture 至 `backend/test/fixtures/directory-payload.json`,補齊單元測試 `backend/test/unit/ad-directory-db.test.ts` 與整合測試 `backend/test/integration/db.int.test.ts`(含 M1 不存在成員略過案例);同步更新 `docs/DATABASE.md` §5、`docs/PROJECT-MAP.md` 與測試報告 `docs/test-reports/2026-12-10-ao-2a-directory-schema.md`。
 - 檔案:`backend/src/infra/db/{schema.ts,ad-directory.ts,index.ts}`、`backend/db/migrations/20261210071320_ao2a-ad-directory/*`、`backend/test/{fixtures/directory-payload.json,unit/ad-directory-db.test.ts,integration/db.int.test.ts}`、`docs/{DATABASE.md,PROJECT-MAP.md,test-reports/2026-12-10-ao-2a-directory-schema.md}`
-- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(932 通過 / 0 失敗 / 0 略過);`npm run test:db-int`(本機無 `.env`,依設計略過,待需求方於 `giganexus_gw_poc_test` 執行)。
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(933 通過 / 0 失敗 / 0 略過);`npm run test:db-int`(本機無 `.env`,依設計略過,待需求方於 `giganexus_gw_poc_test` 執行)。
 
 ## 2026-12-10 VP-6 `POST /v1/ai/explanations` 新增 `kind: "vpn"`（僅送統計、不含個資與原始 log）
 - 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)

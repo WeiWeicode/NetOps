@@ -253,4 +253,10 @@ describe('AO-2a AdDirectoryStore 查詢語法(SQL 2012 合規與分批參數保�
     assert.equal(list[0]!.lastRun?.runId, 'run-inc-2');
     assert.equal(list[0]!.lastFullRun?.runId, 'run-full-1');
   });
+
+  it('M1:ad-directory.ts applySyncBatch 成員寫入 SQL 確認 member_guid 存在於 ad_object 且符合 SQL 2012', () => {
+    const src = readFileSync(path.resolve(process.cwd(), 'src/infra/db/ad-directory.ts'), 'utf8');
+    assert.match(src, /IF EXISTS \(SELECT 1 FROM netops\.ad_object WHERE object_guid = @memberGuid\)/);
+    assert.match(src, /skippedMembers/);
+  });
 });

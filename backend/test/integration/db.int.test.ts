@@ -351,10 +351,70 @@ describe('NetOps SQL Server 2012(schema netops,giganexus_gw_poc_test)', { skip: 
     };
 
     const r1 = await store.applySyncBatch(firstBatch);
-    assert.deepEqual(r1, { applied: true, duplicateRun: false });
+    assert.deepEqual(r1, { applied: true, duplicateRun: false, skippedMembers: 0 });
     // 同 runId 重送必須冪等略過
     const r2 = await store.applySyncBatch(firstBatch);
-    assert.deepEqual(r2, { applied: false, duplicateRun: true });
+    assert.deepEqual(r2, { applied: false, duplicateRun: true, skippedMembers: 0 });
+
+    // M1:memberAdds 含不存在於 ad_object 的成員(例跨網域 FSP、contact),交易成功、該邊略過並回傳 skippedMembers
+    const missingMemberGuid = '99999999-9999-9999-9999-999999999999';
+    const tSkip = new Date('2026-12-10T03:05:00.000Z');
+    const rSkip = await store.applySyncBatch({
+      run: {
+        ...firstBatch.run,
+        runId: 'GSMC-DC1-20261210T030500Z-I0',
+        kind: 'incremental',
+        snapshotId: null,
+        usnFrom: 120011,
+        highestCommittedUsn: 120012,
+        totalObjects: 0,
+        upsertedCount: 0,
+        deletedCount: 0,
+        changeCount: 0,
+        startedAt: tSkip,
+        finishedAt: tSkip,
+      },
+      syncedAt: tSkip,
+      upserts: [],
+      deleteGuids: [],
+      memberAdds: [
+        { groupGuid: grpAGuid, memberGuid: missingMemberGuid },
+        { groupGuid: grpAGuid, memberGuid: userGuid },
+      ],
+      memberRemoves: [],
+      changes: [],
+    });
+    assert.deepEqual(rSkip, { applied: true, duplicateRun: false, skippedMembers: 1 });
+    const grpAMembersAfterSkip = await store.listGroupMembersByGroups([grpAGuid]);
+    assert.deepEqual(
+      grpAMembersAfterSkip.map((m) => m.memberGuid).sort(),
+      [userGuid, grpBGuid].sort(),
+      '不存在的成員邊應略過,有效成員邊應寫入',
+    );
+    // 清除測試新增的 grpA -> user 邊,保留原本 grpA -> grpB -> user 巢狀結構供下方深度測試驗證
+    const tCleanup = new Date('2026-12-10T03:06:00.000Z');
+    await store.applySyncBatch({
+      run: {
+        ...firstBatch.run,
+        runId: 'GSMC-DC1-20261210T030600Z-I0',
+        kind: 'incremental',
+        snapshotId: null,
+        usnFrom: 120013,
+        highestCommittedUsn: 120013,
+        totalObjects: 0,
+        upsertedCount: 0,
+        deletedCount: 0,
+        changeCount: 0,
+        startedAt: tCleanup,
+        finishedAt: tCleanup,
+      },
+      syncedAt: tCleanup,
+      upserts: [],
+      deleteGuids: [],
+      memberAdds: [],
+      memberRemoves: [{ groupGuid: grpAGuid, memberGuid: userGuid }],
+      changes: [],
+    });
 
     // 巢狀展開含防循環:grpA 展開應得 grpB(depth 1)與 user(depth 2),不含自己且不爆遞迴
     const effective = await store.listEffectiveGroupMembers(grpAGuid, 10);

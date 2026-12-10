@@ -160,6 +160,7 @@ npm run test:db-int
 - 外鍵:`group_guid → netops.ad_object(object_guid)` (`fk_ad_group_member_group`)、`member_guid → netops.ad_object(object_guid)` (`fk_ad_group_member_member`)
 - 欄位:`synced_at DATETIME2(3)`
 - 索引:`ix_ad_group_member_member (member_guid)`(反查成員所屬群組;巢狀群組保留原樣,查詢時以遞迴 CTE 展開,深度上限 10)
+- 範圍限制:**第一版不含跨網域(ForeignSecurityPrincipal,FSP)與 `contact` 成員**(`ad_object` 僅同步本網域 `user` / `group` / `computer` / `organizationalUnit`;`applySyncBatch` 寫入成員前會確認 `member_guid` 存在於 `ad_object`,不存在時略過並累計於 `skippedMembers`)。
 
 ### 5.3 `netops.ad_object_change` — AD 物件異動歷史(**只 INSERT,禁止 UPDATE / DELETE**)
 - 主鍵:`id BIGINT IDENTITY(1,1)` (`pk_ad_object_change`)

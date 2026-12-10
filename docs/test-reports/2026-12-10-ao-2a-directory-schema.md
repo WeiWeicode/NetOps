@@ -18,7 +18,7 @@
 | `npm run typecheck` | 1 | 0 | 0 | TypeScript 嚴格模式無錯誤 |
 | `npm run db:check-2012` | 3 檔 | 0 | 0 | 檢查全部 3 支 migration SQL,無 SQL Server 2012 違規或 schema 越界 |
 | `npm run build` | 1 | 0 | 0 | `tsconfig.build.json` 建置通過 |
-| `npm test` | 932 | 0 | 0 | 含新增 `ad-directory-db.test.ts` 8 項測試全數通過 |
+| `npm test` | 933 | 0 | 0 | 含新增 `ad-directory-db.test.ts` 9 項測試(含 M1 成員存在性檢查)全數通過 |
 | `npm run test:db-int` | 0 | 0 | 2 suites | 本機無 `NETOPS_TEST_DB_NAME`(避免存取實庫與機密檔),待需求方以 `giganexus_gw_poc_test` 實測 |
 
 ## 3. 失敗項目

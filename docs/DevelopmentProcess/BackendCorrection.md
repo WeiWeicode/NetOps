@@ -2,6 +2,20 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-10 AO-2c AD 目錄背景寫入工作、`GET /ad/directory-status`、`POST /ad/directory-resyncs` 與 RBAC
+- 工作項目:AO-2c(`feature/ao-2c-directory-writer`;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§5.1 規則 4–6、§5.2、§8、§11 Q16–Q18;含 !294 / !295 審查待辦 N1–N5)
+- 內容:
+  - `backend/src/infra/redis/ad-directory.ts`:新增 `createAdDirectoryRedis`（consumer group `dir-writer` / `api-1`、獨立阻塞 reader 連線、自動重試 `NOGROUP`）與原子 `REQUEST_RESYNC_LUA`（5 分鐘冷卻 + 10 分鐘立即同步旗標）。
+  - `backend/src/modules/ad-directory/core/diff.ts`:純函式差異計算（`toAdObjectInput`、`computeDirectoryDiff`），保留 `lockoutTime` 三態、白名單屬性舊值→新值比對、完整快照刪除與 20% 減少門檻防護（`status='warning'`）、**N1** 刪除物件時補齊相關 `member_remove` 異動、**N4** 略過 DN 無法對應納管物件（跨網域 FSP / contact）的成員邊不寫 `member_add` 異動並將略過筆數寫入 `ad_sync_run.message`。
+  - `backend/src/infra/db/ad-directory.ts`:`applySyncBatch` 若於 DB 層仍有 `skippedMembers > 0` 亦併入 `ad_sync_run.message`（雙層防禦 N4）。
+  - `backend/src/modules/ad-directory/writer.ts`:單一容器背景工作，依 `runId` 暫存分段，收齊 `segmentCount` 段後單一交易呼叫 `applySyncBatch`、成功後才 `XACK`；逾時未收齊（預設 30 分鐘，`NETOPS_AD_DIR_SEGMENT_TIMEOUT_MIN`）整批丟棄寫 `ad_sync_run status='discarded'`（列出缺少段號，供 N5 診斷）；重啟先 `drainPending` 並沿用原 `receivedAt` 計算逾時；日誌絕不印出物件內容。
+  - `backend/src/modules/ad-directory/{service,routes}.ts`、`openapi.ts`、`config.ts`、`app.ts`:新增 `GET /v1/ad/directory-status`（`netops.ad-object.read`，尚無快照回 424 `NETOPS_AD_DIRECTORY_NOT_SYNCED`）與 `POST /v1/ad/directory-resyncs`（`netops.ad-object.write`，冷卻中回 429 `NETOPS_AD_RESYNC_COOLDOWN` 帶 `details.retryAfter`），兩支皆設 `x-audit-level: meta` 與完整 OpenAPI `x-gherkin`。
+  - `deploy/gateway-rbac.yaml`（**敏感變更，審查者：Claude**）:登記 `netops.ad-object.read` / `netops.ad-object.write` 並僅授予 `netops-admin`（網域物件選單與按鈕節點留到 AO-3）。
+  - `backend/.env.example`:修正 `NETOPS_DB_MIGRATE_USER` / `PASSWORD` 為程式實際讀取的 `NETOPS_MIGRATE_USER` / `NETOPS_MIGRATE_PASSWORD`，並補 AO-2c 可選環境變數說明。
+  - 測試與文件:新增 `backend/test/unit/ad-directory-writer.test.ts`（8 項）、`db.int.test.ts` 補 N3（1,600 物件 + 3,000 成員邊交易耗時基準）與 N4 驗證、`ad.int.test.ts` 補 `AdDirectoryRedis` 真 Redis 測試；同步更新 `docs/{API.md,DATABASE.md,PROJECT-MAP.md,HANDOFF.md}`、`deploy/RUNBOOK-ad.md` §10、`NewFeatures.md` 與測試報告。
+- 檔案:`backend/src/{infra/redis/ad-directory.ts,infra/db/ad-directory.ts,modules/ad-directory/*,app.ts,config.ts,openapi.ts}`、`backend/.env.example`、`backend/test/{unit/ad-directory-writer.test.ts,integration/db.int.test.ts,integration/ad.int.test.ts}`、`deploy/{gateway-rbac.yaml,RUNBOOK-ad.md}`、`docs/{API.md,DATABASE.md,PROJECT-MAP.md,HANDOFF.md,DevelopmentProcess/NewFeatures.md,test-reports/2026-12-10-ao-2c-directory-writer.md}`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（950 通過 / 0 失敗 / 0 略過）。
+
 ## 2026-12-10 AO-2b AD 目錄快照接收端(`POST /ad/v1/directory`)、心跳 `directoryResync` 與 Redis Stream
 - 工作項目:AO-2b(`feature/ao-2b-directory-receiver`;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§4.3、§5.1 規則 1–3、§11 Q16)
 - 內容:

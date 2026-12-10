@@ -869,9 +869,11 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
           );
         }
 
-        // 6. 寫入同步執行紀錄
+        // 6. 寫入同步執行紀錄(審查 N4:若有被略過的成員邊,併入 message)
+        const skipNote = skippedMembers > 0 ? `略過 ${skippedMembers} 筆不存在物件的群組成員` : null;
+        const runMessage = skipNote ? (batch.run.message ? `${batch.run.message}；${skipNote}` : skipNote) : batch.run.message;
         const insRun = new sql.Request(tx);
-        bindSyncRun(insRun, batch.run);
+        bindSyncRun(insRun, { ...batch.run, message: runMessage });
         await insRun.query(INSERT_SYNC_RUN_SQL);
 
         return { applied: true, duplicateRun: false, skippedMembers };

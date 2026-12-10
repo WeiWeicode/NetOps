@@ -543,5 +543,108 @@ describe('NetOps SQL Server 2012(schema netops,giganexus_gw_poc_test)', { skip: 
     assert.equal(gsmc.lastFullRun?.runId, 'GSMC-DC1-20261210T030000Z-F1');
     // grpB 軟刪除後其群組成員邊已清掉
     assert.deepEqual(await store.listGroupMembersByGroups([grpAGuid, grpBGuid]), []);
+    // N4:檢驗 skippedMembers 寫入 ad_sync_run.message
+    const skipRun = await store.getRunById('GSMC-DC1-20261210T030500Z-I0');
+    assert.match(skipRun?.message ?? '', /略過 1 筆/);
+  });
+
+  it('AO-2c N3 效能基準:第一次完整快照(1,600 物件 + 3,000 群組成員邊)單一交易耗時量測', async () => {
+    const store = createAdDirectoryDbStore({ withDb: (fn) => fn(db, pool), ping: async () => true, close: async () => undefined });
+    const t0 = new Date('2026-12-10T04:00:00.000Z');
+    const domain = 'bench.gsmc.local';
+    const mkGuid = (prefix: string, idx: number) => `${prefix}-0000-4000-8000-${String(idx).padStart(12, '0')}`;
+
+    const upserts: AdObjectInput[] = [];
+    const base = (objectGuid: string, objectClass: AdObjectInput['objectClass'], dn: string, sam: string | null): AdObjectInput => ({
+      objectGuid,
+      domain,
+      objectClass,
+      dn,
+      ouPath: 'Bench',
+      name: sam,
+      sam,
+      upn: null,
+      displayName: null,
+      department: null,
+      title: null,
+      mail: null,
+      description: null,
+      flags: 0,
+      lockoutAt: null,
+      lockoutKnown: objectClass === 'user' ? true : null,
+      accountExpiresAt: null,
+      lastLogonAt: null,
+      pwdLastSetAt: null,
+      groupScope: objectClass === 'group' ? 'global' : null,
+      groupSecurity: objectClass === 'group' ? true : null,
+      managedBy: null,
+      dnsHostName: null,
+      os: null,
+      osVersion: null,
+      hasGpLink: objectClass === 'organizationalUnit' ? false : null,
+      usnChanged: 1,
+      createdAt: t0,
+      changedAt: t0,
+      deletedAt: null,
+      syncedAt: t0,
+    });
+
+    // 貼近 GSMC 實況:533 user + 406 group + 439 computer + 222 OU = 1,600 物件
+    for (let i = 1; i <= 533; i++) upserts.push(base(mkGuid('10000001', i), 'user', `CN=U${i},OU=Bench,DC=bench,DC=local`, `U${i}`));
+    for (let i = 1; i <= 406; i++) upserts.push(base(mkGuid('20000002', i), 'group', `CN=G${i},OU=Bench,DC=bench,DC=local`, `G${i}`));
+    for (let i = 1; i <= 439; i++) upserts.push(base(mkGuid('30000003', i), 'computer', `CN=PC${i},OU=Bench,DC=bench,DC=local`, `PC${i}$`));
+    for (let i = 1; i <= 222; i++) upserts.push(base(mkGuid('40000004', i), 'organizationalUnit', `OU=O${i},DC=bench,DC=local`, null));
+
+    const memberAdds: { groupGuid: string; memberGuid: string }[] = [];
+    for (let g = 1; g <= 100; g++) {
+      const groupGuid = mkGuid('20000002', g);
+      for (let m = 1; m <= 30; m++) {
+        const userIdx = ((g * 7 + m) % 533) + 1;
+        memberAdds.push({ groupGuid, memberGuid: mkGuid('10000001', userIdx) });
+      }
+    }
+    const changes = upserts.map((u) => ({
+      occurredAt: t0,
+      domain,
+      objectGuid: u.objectGuid,
+      objectClass: u.objectClass,
+      changeType: 'create' as const,
+      source: 'snapshot',
+    }));
+
+    const start = performance.now();
+    const res = await store.applySyncBatch({
+      run: {
+        runId: 'BENCH-FULL-1600',
+        domain,
+        computer: 'BENCH-DC1',
+        dcDnsHostName: 'BENCH-DC1.bench.local',
+        invocationId: '00000000-0000-4000-8000-000000000001',
+        kind: 'full',
+        snapshotId: 'BENCH-FULL-1600',
+        usnFrom: null,
+        highestCommittedUsn: 999999,
+        segmentCount: 4,
+        totalObjects: upserts.length,
+        upsertedCount: upserts.length,
+        deletedCount: 0,
+        changeCount: changes.length,
+        startedAt: t0,
+        finishedAt: t0,
+        status: 'ok',
+        message: null,
+      },
+      syncedAt: t0,
+      upserts,
+      deleteGuids: [],
+      memberAdds,
+      memberRemoves: [],
+      changes,
+    });
+    const elapsedMs = Math.round(performance.now() - start);
+    console.log(`[AO-2c N3] 第一次完整快照(${upserts.length} 物件 + ${memberAdds.length} 成員邊 + ${changes.length} 異動)單一交易耗時: ${elapsedMs} ms`);
+    assert.deepEqual(res, { applied: true, duplicateRun: false, skippedMembers: 0 });
+    const summary = (await store.listDomainStatuses()).find((d) => d.domain === domain);
+    assert.equal(summary?.counts.total, 1600);
   });
 });

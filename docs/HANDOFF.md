@@ -4,6 +4,20 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-10 AO-1(Agent 0.2.0)與 AO-2(AD 目錄快照接收、資料庫與寫入工作)完成
+
+- **已完成**:
+  - **AO-1**(`!292`,Claude,已合併 `develop`):`ad-agent` 升級至 **0.2.0**,新增本機 LDAP 目錄同步(`ad-agent/src/{directory.rs,directory/{attrs,payload,ldap,tests}.rs}`),支援 `agent.toml` `[directory]`(預設關閉)、屬性白名單(含 `lockoutTime` 三態與 `accountExpires`,Q16)、分段 gzip 上傳 `/ad/v1/directory`、心跳 `directory` 狀態與 `directoryResync`。
+  - **AO-2a**(`!294`,Gemini 開發 / Claude 審查 M1 複審通過,已合併 `develop`):SQL Server 2012 schema `netops` 新增 5 張表(`ad_object`、`ad_group_member`、`ad_object_change`〔`DENY UPDATE, DELETE`〕、`ad_vpn_group`、`ad_sync_run`)、migration `20261210071320_ao2a-ad-directory`(只寫不套)、`infra/db/ad-directory.ts` 具名函式(單一交易原子套用、成員存在性檢查與 `skippedMembers`、遞迴 CTE 展開巢狀群組防循環上限 10)。
+  - **AO-2b**(`!295`,Gemini 開發 / Claude 審查通過,已合併 `develop`):`netops-ad-receiver` 新增 `POST /ad/v1/directory`(gzip 防壓縮炸彈 ≤ 8 MB、屬性白名單再過濾、Token 網域核對、`runId+segment` 原子 Lua 冪等寫入 Redis Stream `netops:ad:dir` TTL 2 天)與心跳 `directory` / 原子消耗 `directoryResync`。
+  - **AO-2c**(`feature/ao-2c-directory-writer`,Gemini 開發 / 待 Claude 審查):`netops-api` 背景寫入工作(`infra/redis/ad-directory.ts` consumer group `dir-writer`、`modules/ad-directory/{core/diff,writer,service,routes}.ts`),含收齊分段單一交易套用、30 分鐘逾時整批丟棄寫 `discarded`、重啟 pending 接續、20% 完整快照刪除防護、審查 N1–N5 處理;`GET /v1/ad/directory-status`(424 `NETOPS_AD_DIRECTORY_NOT_SYNCED`)與 `POST /v1/ad/directory-resyncs`(5 分鐘冷卻 429 帶 `details.retryAfter`);`deploy/gateway-rbac.yaml` 登記 `netops.ad-object.{read,write}`(只給 `netops-admin`);文件與 `deploy/RUNBOOK-ad.md` §10、`backend/.env.example` 同步更新。
+- **下一步(需求方)**:
+  1. 請 Claude 審查 AO-2c MR(含敏感變更 `deploy/gateway-rbac.yaml`)。
+  2. 於開發機對專用整合測試庫 `giganexus_gw_poc_test` 執行 `cd backend && npm run test:db-int`,驗證 5 張表、M1 / N4、`DENY` 與 N3(1,600 物件 + 3,000 成員邊交易耗時)。
+  3. 合併 AO-2c 前(或上測試區前),於開發機以 `netops_migrate` 對 `giganexus_gw_test` 執行 `npm run db:migrate`;合併後確認 CI `check:ingest-int`、`deploy-api-test`、`rbac-test` 通過,並於 GigaItApp 測試區發佈 `GET /api/netops/ad/directory-status` 與 `POST /api/netops/ad/directory-resyncs` 路由草稿。
+  4. 依 `deploy/RUNBOOK-ad.md` §10 建立受保護 tag `netops-ad-v0.2.0` 建置簽章,於 `GSMC-DC1` 升級 Agent 0.2.0 並僅在 `GSMC-DC1` 開啟 `[directory] enabled = true` 驗證首次完整快照與立即同步。
+  5. 繼續 **AO-3**(網域物件頁 API + 前端 + 選單/按鈕 RBAC + 健康檢查)與 **AO-4**(VPN 使用紀錄與 AD 群組連動 V1–V5)。
+
 ## 2026-12-10 SmartIT §11 後續修正與 VPN VP-6 上正式區(收尾)
 
 - **已完成**:

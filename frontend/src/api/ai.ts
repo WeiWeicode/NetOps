@@ -185,7 +185,9 @@ export type ExplainInput =
   /** AV-3:AD 單一帳號 AI 解析(期間內登入失敗 / 鎖定彙整,不送事件原文) */
   | { kind: 'ad-account'; params: { account: string; from: string; to: string } }
   /** AV-3:AD 熱力圖 / 儀表板時段明細 AI 解讀(同 GET /ad/slice 條件,不送事件列) */
-  | { kind: 'ad-slice'; params: AdSliceQuery };
+  | { kind: 'ad-slice'; params: AdSliceQuery }
+  /** VP-6:VPN 登入失敗撞密碼研判(只送期間統計、來源 IP 失敗次數、嘗試帳號數、是否曾成功與地區,不含帳號與原始 log) */
+  | { kind: 'vpn'; params: { from: string; to: string; region?: string } };
 
 /** AC6 安全事件 meta.types:四類各自的筆數與狀態 */
 export interface ExplainEventType {
@@ -211,7 +213,7 @@ export interface ExplainCell {
 
 /** AI 解讀的 meta 事件(docs/API.md §10.3) */
 export interface ExplainMeta {
-  kind: 'slice' | 'insight' | 'threat' | 'heatmap' | 'events' | 'pa-policy' | 'pa-signature' | 'ad-insight' | 'ad-account' | 'ad-slice';
+  kind: 'slice' | 'insight' | 'threat' | 'heatmap' | 'events' | 'pa-policy' | 'pa-signature' | 'ad-insight' | 'ad-account' | 'ad-slice' | 'vpn';
   model: string;
   source: 'clickhouse' | 'pa-policy' | 'pa-signature';
   /** 資料落在已知缺口(對帳發現少資料)或 AD 原始事件保留期限 / 截斷限制 */
@@ -281,6 +283,11 @@ export interface ExplainMeta {
   countsLowerBound?: boolean;
   truncated?: boolean;
   total?: number;
+  /** VP-6 vpn */
+  region?: string;
+  totalFailures?: number;
+  uniqueIps?: number;
+  suspiciousIps?: number;
 }
 
 /** AC7 / AV-3 每日摘要(GET /ai/daily-summary、GET /ai/ad-daily-summary;docs/API.md §10.4) */

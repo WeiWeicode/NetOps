@@ -2,6 +2,15 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-10 VP-6 `POST /v1/ai/explanations` 新增 `kind: "vpn"`（僅送統計、不含個資與原始 log）
+- 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
+- 內容:
+  - 新增純函式模組 `backend/src/modules/ai/core/vpn-explain.ts`（`vpnContext`、`VPN_EXPLAIN_PROMPT`、`VPN_EXPLAIN_TASK`），只整理期間、整體失敗統計、前 15 名來源 IP（失敗次數、嘗試帳號數、是否曾成功、地區）與每日成功 vs 失敗趨勢，清理控制字元 / 零寬字元 / Markdown 分隔符並限制 8,000 字上限。
+  - `modules/vpn/query-service.ts` 新增 `failuresForAi`，僅查 ClickHouse 統計（`failureSummary`、`failureDailyStats`、`failureTopIps`、`earliest`），完全不呼叫 `failureEventsPage`，從架構上杜絕帳號原文與原始 log 進入 AI 路徑。
+  - `modules/ai/service.ts` 與 `routes.ts` 接入 `kind: 'vpn'`（`params: { from, to, region? }`）、不附 `deps.ipNames` 與知識庫筆記，補齊 OpenAPI `x-gherkin` 與 `docs/API.md` §10.3；`app.ts` 將 `vpnStore` / `gpReader` / `vpnQuerySvc` 初始化提前以注入 `explain.vpn`。
+- 檔案:`backend/src/modules/ai/{core/vpn-explain.ts,service.ts,routes.ts}`、`backend/src/modules/vpn/query-service.ts`、`backend/src/app.ts`、`backend/test/{helpers.ts,unit/vpn-ai.test.ts}`、`docs/API.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run build`、`npm test`（920 通過 / 0 失敗 / 0 略過）；新增 9 項單元與 API 測試驗證 SSE 串流與無個資/無原始 log 檢查。
+
 ## 2026-12-10 VPN VP-6 審查保留項目修正(串流 Excel、92 天量測、`catchUp` 重試上限、草稿逐份 try/catch、!275 L1/L2)
 - 工作項目:VPN VP-6 審查保留項目(`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第 3 批)
 - 內容:

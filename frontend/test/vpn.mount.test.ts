@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 /**
- * VP-4 VPN 使用紀錄頁 mount 測試(docs/VPN-REPORT-PLAN.md §5、§5.5、§7):
- *   - 權限分層:admin 可看四個分頁、G2 在線名單、G6 Top 10、匯出 Excel;viewer 只看總覽(G2 只顯示人數、無 G6)與去識別化登入失敗
+ * VP-4 / VP-6 VPN 使用紀錄頁 mount 測試(docs/VPN-REPORT-PLAN.md §5、§5.5、§7):
+ *   - 權限分層:admin 可看四個分頁、G2 在線名單、G6 Top 10、匯出 Excel、登入失敗 AI 判斷撞密碼;viewer 只看總覽(G2 只顯示人數、無 G6)與去識別化登入失敗(無 AI 按鈕)
  *   - 資料不完整標示(meta.incomplete)
  *   - 匯出期間超過 1 年先在前端擋下,不送出下載請求
  *   - 「列印 / 存 PDF」按鈕呼叫 window.print()
- *   - VP-6 AI 按鈕本批不顯示
+ *   - VP-6 登入失敗分頁 AI 按鈕呼叫 POST /api/netops/ai/explanations kind='vpn'(僅送期間與地區)
  */
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +13,7 @@ import type { VpnFailuresData, VpnOverviewData, VpnPeopleData } from '@/api/vpn'
 import Vpn from '@/pages/firewall/Vpn.vue';
 import ui from '@/ui';
 
-const perms = vi.hoisted(() => ({ personal: true, export: true, incidentWrite: true }));
+const perms = vi.hoisted(() => ({ personal: true, export: true, incidentWrite: true, vpnAi: true, aiUse: true }));
 
 vi.mock('@/api/gateway', async (orig) => {
   const real = await orig<typeof import('@/api/gateway')>();
@@ -22,8 +22,22 @@ vi.mock('@/api/gateway', async (orig) => {
     can: (code: string) => {
       if (code === 'netops.vpn-page.personal' || code === 'netops.vpn-session.read') return perms.personal;
       if (code === 'netops.vpn-page.export') return perms.export;
+      if (code === 'netops.vpn-page.ai') return perms.vpnAi;
+      if (code === 'netops.ai.use') return perms.aiUse;
       if (code === 'netops.incident-page.write' || code === 'netops.incident.write') return perms.incidentWrite;
       return true;
+    },
+  };
+});
+
+const aiExplainMock = vi.hoisted(() => vi.fn());
+vi.mock('@/api/ai', async (orig) => {
+  const real = await orig<typeof import('@/api/ai')>();
+  return {
+    ...real,
+    ai: {
+      ...real.ai,
+      explain: aiExplainMock,
     },
   };
 });
@@ -154,6 +168,9 @@ beforeEach(() => {
   perms.personal = true;
   perms.export = true;
   perms.incidentWrite = true;
+  perms.vpnAi = true;
+  perms.aiUse = true;
+  aiExplainMock.mockResolvedValue(undefined);
   apiMocks.overview.mockResolvedValue(SAMPLE_OVERVIEW);
   apiMocks.people.mockResolvedValue(SAMPLE_PEOPLE);
   apiMocks.sessions.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20, meta: SAMPLE_OVERVIEW.meta });
@@ -164,7 +181,7 @@ beforeEach(() => {
 });
 
 describe('VP-4 VPN 使用紀錄頁元件測試', () => {
-  it('網管權限:顯示四個分頁、G2 在線名單按鈕、G6 Top 10、匯出 Excel、資料不完整提示,不顯示 VP-6 AI 按鈕', async () => {
+  it('網管權限:顯示四個分頁、G2 在線名單按鈕、G6 Top 10、匯出 Excel、資料不完整提示;總覽頁不顯示登入失敗 AI 面板', async () => {
     const w = mountPage();
     await flushPromises();
 
@@ -428,5 +445,70 @@ describe('VP-4 VPN 使用紀錄頁元件測試', () => {
     expect(w.find('[data-testid="vpn-online-count"]').exists()).toBe(false);
     expect(w.find('[data-testid="vpn-kpi-failures"]').text().trim()).toBe('—');
     expect(w.find('[data-testid="vpn-incomplete-alert"]').text()).toContain('所選期間尚無 VPN 統計資料');
+  });
+
+  it('VP-6: 網管進入登入失敗分頁顯示「AI 判斷撞密碼」面板並以 kind=vpn 呼叫 AI 解讀(只送期間/地區)', async () => {
+    aiExplainMock.mockImplementationOnce(async (_body, onEvent: (e: { event: string; data: unknown }) => void) => {
+      onEvent({
+        event: 'meta',
+        data: {
+          kind: 'vpn',
+          model: 'test-model',
+          source: 'clickhouse',
+          from: '2026-12-07',
+          to: '2026-12-09',
+          totalFailures: 42,
+          uniqueIps: 3,
+          suspiciousIps: 1,
+          partial: false,
+          gapsKnown: true,
+          contextChars: 300,
+          clipped: false,
+          notes: [],
+          vectorError: false,
+        },
+      });
+      onEvent({ event: 'content', data: { text: '## 整體研判\n198.51.100.7 高度疑似撞密碼並曾成功登入。' } });
+      onEvent({ event: 'done', data: { finish: 'stop', truncated: false } });
+    });
+
+    const w = mountPage();
+    await flushPromises();
+
+    const failBtn = w.find('[data-testid="vpn-tabs"]').findAll('button').find((b) => b.text().includes('登入失敗'))!;
+    await failBtn.trigger('click');
+    await flushPromises();
+
+    const aiPanel = w.find('[data-testid="vpn-ai-panel"]');
+    expect(aiPanel.exists()).toBe(true);
+    const runBtn = aiPanel.findAll('button').find((b) => b.text().includes('AI 判斷撞密碼'))!;
+    expect(runBtn).toBeTruthy();
+
+    await runBtn.trigger('click');
+    await flushPromises();
+
+    expect(aiExplainMock).toHaveBeenCalledTimes(1);
+    const reqBody = aiExplainMock.mock.calls[0]![0];
+    expect(reqBody.kind).toBe('vpn');
+    expect(reqBody.params).toHaveProperty('from');
+    expect(reqBody.params).toHaveProperty('to');
+    expect(reqBody.params).not.toHaveProperty('account');
+    expect(aiPanel.text()).toContain('198.51.100.7 高度疑似撞密碼並曾成功登入');
+  });
+
+  it('VP-6: 無 netops.vpn-page.ai 權限(檢視者)於登入失敗分頁隱藏 AI 判斷撞密碼面板', async () => {
+    perms.personal = false;
+    perms.export = false;
+    perms.vpnAi = false;
+
+    const w = mountPage();
+    await flushPromises();
+
+    const failBtn = w.find('[data-testid="vpn-tabs"]').findAll('button').find((b) => b.text().includes('登入失敗'))!;
+    await failBtn.trigger('click');
+    await flushPromises();
+
+    expect(w.find('[data-testid="vpn-ai-panel"]').exists()).toBe(false);
+    expect(w.text()).not.toContain('AI 判斷撞密碼');
   });
 });

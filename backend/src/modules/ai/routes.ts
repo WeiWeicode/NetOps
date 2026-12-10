@@ -92,7 +92,18 @@ const AD_ACCOUNT_PARAMS = {
     to: DAY,
   },
 } as const;
-const KINDS = ['slice', 'insight', 'threat', 'heatmap', 'events', 'pa-policy', 'pa-signature', 'ad-insight', 'ad-account', 'ad-slice'] as const;
+/** VP-6:VPN 登入失敗 AI 撞密碼研判(只送統計,不送帳號原文與原始 log) */
+const VPN_PARAMS = {
+  type: 'object',
+  required: ['from', 'to'],
+  additionalProperties: false,
+  properties: {
+    from: DAY,
+    to: DAY,
+    region: { type: 'string', maxLength: 64, pattern: '^[^\\u0000-\\u001f]*$', description: '選填地區篩選(例 DE、US)' },
+  },
+} as const;
+const KINDS = ['slice', 'insight', 'threat', 'heatmap', 'events', 'pa-policy', 'pa-signature', 'ad-insight', 'ad-account', 'ad-slice', 'vpn'] as const;
 const PARAMS_OF = {
   slice: SLICE_QUERY,
   insight: INSIGHT_PARAMS,
@@ -104,6 +115,7 @@ const PARAMS_OF = {
   'ad-insight': AD_INSIGHT_PARAMS,
   'ad-account': AD_ACCOUNT_PARAMS,
   'ad-slice': AD_SLICE_QUERY,
+  vpn: VPN_PARAMS,
 } as const;
 
 const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySummaryScheduler | null; adDaily?: DailySummaryScheduler | null }> = async (app, { ai, hub, daily, adDaily }) => {
@@ -364,11 +376,11 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
         operationId: 'netops.ai.explain',
         summary: 'AI 解讀畫面上的統計(SSE)',
         description:
-          'PA 頁面的 AI 按鈕共用(AC4–AC6,ARCHITECTURE D44 ③;細節見 docs/API.md §10.3)。後端依 params 自己取資料(不接受前端送來的統計),只送統計與排行給模型,以 SSE 回答;不送原始 log。' +
-          'kind:slice = 時段明細(params 同 GET /pa/slice,重用同一人同條件的工作);insight = 分析儀表板(params { view, from, to },用儀表板快取);' +
-          'threat = 威脅說明與處理建議(params { name, from, to }:名稱完全相同,或只有數字時當威脅 ID 比對名稱結尾;最長 31 天);heatmap = 熱力圖異常格(params 同 GET /pa/heatmap,metric 不含 ad;只送統計與異常格,meta.cells 列出異常時段);events = 安全事件摘要(params { from, to? } 同 GET /pa-events/overview,威脅、URL 過濾、資料過濾、WildFire 四類一起;meta.types 為各類筆數與是否不完整);pa-policy = 安全規則排序判讀(只送檢查結果與相關規則);pa-signature = 威脅特徵碼 AI 摘要(params { days?: 7|30|90 },只送統計與前 50 筆新增高危特徵,不含 IP 與姓名)。' +
-          'AD(AV-3,AD-VIZ-PLAN §3.3,不送事件原文):ad-insight 同 GET /ad/insight;ad-account { account, from, to };ad-slice 同 GET /ad/slice。' +
-          '事件:open、meta、scan、thinking、content、done、error、heartbeat。錯誤:參數 400;時段明細照 GET /pa/slice;儀表板 429 NETOPS_INSIGHT_BUSY;威脅整段(events 為四類都)超過保留期限 404 NETOPS_PA_OUT_OF_RETENTION;日視圖超過 1 年 422;ClickHouse 503;未設定 AI 409 NETOPS_AI_DISABLED;名額 429 NETOPS_STREAM_BUSY。',
+          '各頁 AI 按鈕共用(AC4–AC6、PR-5、TS-3、AV-3、VP-6;細節見 docs/API.md §10.3)。後端依 params 自己取資料,只送統計與排行給模型,以 SSE 回答,不送原始 log。' +
+          'kind:slice(時段明細,同 GET /pa/slice);insight(儀表板 { view, from, to });threat(威脅說明 { name, from, to },最長 31 天);heatmap(熱力圖異常格,同 GET /pa/heatmap,meta.cells 列異常時段);events(四類安全事件 { from, to? });pa-policy(規則排序判讀);pa-signature(威脅特徵碼摘要 { days?: 7|30|90 },不含 IP/姓名);' +
+          'ad-insight(同 GET /ad/insight);ad-account({ account, from, to });ad-slice(同 GET /ad/slice);' +
+          'vpn(VPN 登入失敗撞密碼研判 { from, to, region? },只送統計與來源 IP 排行,不含帳號原文/個資/原始 log)。' +
+          '事件:open、meta、scan、thinking、content、done、error、heartbeat。錯誤:400 參數;404 超過保留期限;422 超過上限;409 AI 未設;429 名額/忙碌;503 ClickHouse 不可用。',
         tags: ['AI'],
         'x-permission': 'netops.ai.use',
         'x-audit-level': 'meta',
@@ -445,6 +457,14 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
           '  當 呼叫 POST /api/netops/ai/explanations 帶 { kind: "ad-slice", params: 同樣的條件 }',
           '  那麼 送給模型的資料只有摘要與 Top 10,沒有事件列',
           '',
+          '場景: VPN 登入失敗 AI 撞密碼研判只送統計不含帳號與原始 log',
+          '  假如 使用者擁有 netops.ai.use(VPN 登入失敗分頁按鈕 netops.vpn-page.ai)',
+          '  當 呼叫 POST /api/netops/ai/explanations 帶 { kind: "vpn", params: { from: "2026-12-07", to: "2026-12-09" } }',
+          '  那麼 回應 200 且 Content-Type 為 text/event-stream',
+          '  而且 meta 事件包含 totalFailures、uniqueIps、suspiciousIps',
+          '  而且 送給模型的資料只有期間、來源 IP 失敗次數、嘗試帳號數、是否曾成功、地區與每日趨勢',
+          '  而且 不含帳號原文、員工姓名、部門或原始 log',
+          '',
           '場景: 資料有字數上限',
           '  假如 排行的名稱很長',
           '  當 呼叫 POST /api/netops/ai/explanations',
@@ -459,8 +479,8 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
           required: ['kind', 'params'],
           additionalProperties: false,
           properties: {
-            kind: { type: 'string', enum: KINDS, description: 'slice = 時段明細;insight = 分析儀表板;threat = 威脅說明(AC5);heatmap = 熱力圖異常格(AC5);events = 安全事件摘要(AC6);pa-policy = PA 安全規則排序 AI 判讀(PR-5);pa-signature = PA 威脅特徵碼 AI 摘要(TS-3);ad-insight = AD 儀表板 AI 摘要、ad-account = AD 帳號 AI 解析、ad-slice = AD 時段明細 AI 解讀(AV-3)' },
-            params: { type: 'object', description: 'slice 同 GET /pa/slice 的條件;insight { view, from, to };threat { name, from, to };heatmap 同 GET /pa/heatmap;events { from, to? };pa-policy { unusedDays? };pa-signature { days?: 7|30|90 };ad-insight { from, to, includeMachine? };ad-account { account, from, to };ad-slice 同 GET /ad/slice' },
+            kind: { type: 'string', enum: KINDS, description: 'slice = 時段明細;insight = 分析儀表板;threat = 威脅說明(AC5);heatmap = 熱力圖異常格(AC5);events = 安全事件摘要(AC6);pa-policy = PA 安全規則排序 AI 判讀(PR-5);pa-signature = PA 威脅特徵碼 AI 摘要(TS-3);ad-insight = AD 儀表板 AI 摘要、ad-account = AD 帳號 AI 解析、ad-slice = AD 時段明細 AI 解讀(AV-3);vpn = VPN 登入失敗撞密碼研判(VP-6)' },
+            params: { type: 'object', description: 'slice 同 GET /pa/slice 的條件;insight { view, from, to };threat { name, from, to };heatmap 同 GET /pa/heatmap;events { from, to? };pa-policy { unusedDays? };pa-signature { days?: 7|30|90 };ad-insight { from, to, includeMachine? };ad-account { account, from, to };ad-slice 同 GET /ad/slice;vpn { from, to, region? }' },
             think: { type: 'boolean', default: false, description: '深入思考(比較久)' },
           },
           allOf: KINDS.map((k) => ({ if: { properties: { kind: { const: k } } }, then: { properties: { params: PARAMS_OF[k] } } })),

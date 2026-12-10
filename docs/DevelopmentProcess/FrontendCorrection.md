@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-10 VP-6 VPN 登入失敗分頁新增「AI 判斷撞密碼」面板
+- 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
+- 內容:
+  - `frontend/src/api/ai.ts` 擴充 `ExplainInput` 與 `ExplainMeta` 支援 `kind: 'vpn'`（`params: { from, to, region? }`、`meta` 含 `totalFailures`、`uniqueIps`、`suspiciousIps`、`region`）。
+  - `frontend/src/composables/useAiExplain.ts` 於 `explainNotices` 補上 `kind === 'vpn'` 的資料不完整與無失敗紀錄提示。
+  - `frontend/src/composables/useVpn.ts` 新增 `canAi = can(UI.vpnAi) && can(API.aiUse)`（沿用既有 `netops.vpn-page.ai`），`Vpn.vue` 傳入 `canAi` / `from` / `to`，`VpnFailuresTab.vue` 以共用 `AiExplainPanel` 顯示「AI 判斷撞密碼」按鈕與串流結果，無權限（檢視者）完全隱藏。
+- 檔案:`frontend/src/api/ai.ts`、`frontend/src/composables/{useAiExplain.ts,useVpn.ts}`、`frontend/src/pages/firewall/Vpn.vue`、`frontend/src/components/vpn/VpnFailuresTab.vue`、`frontend/test/vpn.mount.test.ts`
+- 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`（62 檔 / 503 測試通過 / 0 失敗）。
+
 ## 2026-12-10 VPN VP-6 審查保留項目(!275 L2 `nodata` 顯示防誤判)
 - 工作項目:VPN VP-6 審查保留項目(`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第 3 批 #6)
 - 內容:

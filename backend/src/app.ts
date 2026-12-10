@@ -572,6 +572,11 @@ export async function buildApp(
     t.unref();
     app.addHook('onClose', async () => clearInterval(t));
   }
+  // VP-2 / VP-3 / VP-5 / VP-6:VPN 連線紀錄儲存與查詢(供日結、VP-3 API、VP-6 AI 撞密碼研判與 RP 每日統計共用)
+  const vpnStore = deps.vpn?.store !== undefined ? deps.vpn.store : dbClient ? createVpnSessionDbStore(dbClient) : null;
+  const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
+  const vpnQuerySvc = createVpnQueryService({ store: vpnStore, reader: gpReader, now: deps.vpn?.now, log: app.log });
+
   // AI 分析、問答、語意搜尋、外部 IP 自動學習(IMPL-PLAN A1;deps.ai 只給測試注入假 AI 主機)
   // AC4:AI 解讀用時段明細(同一人同條件重用 pa-slice 工作)與儀表板快取;AC5:熱力圖(同 GET /pa/heatmap 快取)與威脅彙總
   // AC6:安全事件頁四類總覽(同 GET /pa-events/overview 快取)
@@ -593,6 +598,8 @@ export async function buildApp(
           adSlice: adHeatSvc.slice,
         }
       : {}),
+    // VP-6:VPN 登入失敗 AI 撞密碼研判(只送統計,不送帳號原文與原始 log;沒有 ClickHouse gpReader 時不提供,AI 回 503)
+    ...(gpReader ? { vpn: (q: { from: string; to: string; region?: string }) => vpnQuerySvc.failuresForAi(q) } : {}),
   };
   // 每日同步這一輪結束(完成 / 停止重試 / 未啟用),或沒有要同步的類型(沒有啟用 PA 三類也沒有 AD)
   const syncReady = () => {
@@ -644,9 +651,6 @@ export async function buildApp(
       },
     }),
   });
-  // VP-2 / VP-3 / VP-5:VPN 連線紀錄儲存與查詢(供日結、VP-3 API 與 RP 每日統計共用)
-  const vpnStore = deps.vpn?.store !== undefined ? deps.vpn.store : dbClient ? createVpnSessionDbStore(dbClient) : null;
-  const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
   // RP-1 / RP-2 / VP-5:每日統計與管理報告 API(SQL Server netops.daily_* / netops.report*)
   const dailyMetricStore =
     deps.dailyMetricStore !== undefined ? deps.dailyMetricStore : dbClient ? createDailyMetricDbStore(dbClient) : null;
@@ -725,7 +729,6 @@ export async function buildApp(
           scheduleEnabled: deps.vpn?.schedule ?? deps.reportSchedule ?? true,
         })
       : null;
-  const vpnQuerySvc = createVpnQueryService({ store: vpnStore, reader: gpReader, now: deps.vpn?.now, log: app.log });
   await app.register(vpnRoutes, { svc: vpnQuerySvc });
   app.addHook('onReady', async () => {
     rollupSvc.start();

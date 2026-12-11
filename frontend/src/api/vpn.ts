@@ -7,7 +7,7 @@ export type VpnEndReason = 'logout' | 'expired' | 'relogin' | 'unknown' | 'open'
 export type VpnDayStatus = 'final' | 'partial' | 'failed' | 'nodata' | 'live' | 'missing';
 export type VpnFailureReason = 'bad-credential' | 'existing-session' | 'client-error' | 'cert-error' | 'auth-other' | 'other';
 export type VpnPreset = 'today' | '7d' | '30d' | 'thisMonth' | 'lastMonth' | 'thisYear' | 'lastYear' | 'custom';
-export type VpnTab = 'overview' | 'sessions' | 'groups' | 'review' | 'timeline' | 'failures';
+export type VpnTab = 'overview' | 'sessions' | 'groups' | 'review' | 'usage' | 'timeline' | 'failures';
 export type VpnSessionSort = 'loginAt:desc' | 'loginAt:asc' | 'durationSec:desc' | 'durationSec:asc' | 'account:asc' | 'account:desc';
 
 /** 一般查詢 API 期間上限(92 天,配合後端 V3-M4;年度請看管理報告年報或匯出 Excel) */
@@ -377,6 +377,178 @@ export interface VpnPermissionReviewResponse {
   meta: VpnDataMeta;
 }
 
+export interface VpnUsageGroupSummary {
+  groupGuid: string;
+  domain: string;
+  name: string;
+  sam: string;
+  kind: 'base' | 'access';
+  paRuleNames: string[];
+  targetSummary: string;
+  memberCount: number;
+  usedMemberCount: number;
+  unusedMemberCount: number;
+  totalSessions: number;
+  totalBytes: number;
+  lastUsedAt: string | null;
+}
+
+export interface VpnUnusedAuthorizedItem {
+  objectGuid: string;
+  domain: string;
+  account: string;
+  displayName: string | null;
+  department: string | null;
+  ouPath: string;
+  disabled: boolean;
+  resignedOu: boolean;
+  groupGuid: string;
+  groupName: string;
+  groupKind: 'base' | 'access';
+  paRuleNames: string[];
+  targetSummary: string;
+}
+
+export interface VpnNeverHitRuleItem {
+  ruleName: string;
+  position: number;
+  action: string;
+  fromZones: string[];
+  toZones: string[];
+  destinations: string[];
+  sourceUsers: string[];
+  linkedGroups: { groupGuid: string; name: string; domain: string; memberCount: number }[];
+  schedule: string | null;
+  description: string | null;
+}
+
+export interface VpnDeniedUserItem {
+  objectGuid: string | null;
+  domain: string | null;
+  account: string;
+  accountRaw: string;
+  displayName: string | null;
+  department: string | null;
+  ruleName: string;
+  action: string;
+  sessions: number;
+  bytes: number;
+  lastBlockedAt: string;
+  vpnGroups: VpnSessionGroupRef[];
+}
+
+export interface VpnUsageAuditResponse {
+  days: number;
+  from: string;
+  to: string;
+  policyAvailable: boolean;
+  trafficTtlDays: number | null;
+  retentionShorterThanDays: boolean;
+  retentionNotice: string | null;
+  truncated: boolean;
+  summary: {
+    authorizedGroupsChecked: number;
+    unusedAuthorizedCount: number;
+    neverHitRulesCount: number;
+    deniedEventsCount: number;
+    deniedUsersCount: number;
+    totalTrafficSessions: number;
+  };
+  groupUsageSummary: VpnUsageGroupSummary[];
+  unusedAuthorizedGroups: VpnUnusedAuthorizedItem[];
+  neverHitRules: VpnNeverHitRuleItem[];
+  deniedVpnUsers: VpnDeniedUserItem[];
+  topAccountRuleUsage: {
+    objectGuid: string | null;
+    domain: string | null;
+    account: string;
+    displayName: string | null;
+    ruleName: string;
+    attributedGroups: { groupGuid: string; name: string }[];
+    sessions: number;
+    bytes: number;
+    lastUsedAt: string;
+  }[];
+}
+
+export interface VpnConsistencyCheckResponse {
+  checkedAt: string;
+  policyAvailable: boolean;
+  policyFetchedAt: string | null;
+  managedDomains: string[];
+  summary: {
+    descPolicyMismatch: number;
+    disabledRuleWithMembers: number;
+    membersWithoutRules: number;
+    groupMappingPaOnlyNotFound: number;
+    groupMappingPaOnlyUnmanaged: number;
+    groupMappingAdOnly: number;
+    totalAnomalies: number;
+  };
+  descPolicyMismatch: {
+    groupGuid: string;
+    domain: string;
+    name: string;
+    sam: string;
+    description: string | null;
+    descIpHints: string[];
+    paRuleNames: string[];
+    policyDestinations: string[];
+    memberCount: number;
+  }[];
+  disabledRuleWithMembers: {
+    ruleName: string;
+    position: number;
+    action: string;
+    destinations: string[];
+    groupGuid: string;
+    groupName: string;
+    groupSam: string;
+    domain: string;
+    memberCount: number;
+    activeRuleCount: number;
+  }[];
+  membersWithoutRules: {
+    groupGuid: string;
+    domain: string;
+    name: string;
+    sam: string;
+    kind: 'base' | 'access';
+    ouPath: string;
+    memberCount: number;
+    reason: 'no-pa-rule' | 'all-rules-disabled';
+    disabledRuleNames: string[];
+  }[];
+  groupMappingDiff: {
+    available: boolean;
+    notice: string | null;
+    mappings: {
+      name: string;
+      disabled: boolean;
+      userDomain: string | null;
+      serverProfile: string | null;
+      includeCount: number;
+      mode: 'include-list' | 'all-groups';
+    }[];
+    paOnly: {
+      mappingName: string;
+      entryRaw: string;
+      extractedName: string;
+      detectedDomain: string | null;
+      classification: 'not-found' | 'unmanaged-domain';
+    }[];
+    adOnly: {
+      groupGuid: string;
+      domain: string;
+      name: string;
+      sam: string;
+      dn: string;
+      memberCount: number;
+      paRuleNames: string[];
+    }[];
+  };
+}
+
 export interface VpnFailureTopIp {
   publicIp: string;
   region: string;
@@ -580,6 +752,10 @@ export const vpnApi = {
     http.get<VpnGroupMembersResponse>(`/api/netops/vpn/groups/${encodeURIComponent(guid)}/members`, { query: q }),
   permissionReview: (q: { from: string; to: string; domain?: string; inactiveDays?: number }) =>
     http.get<VpnPermissionReviewResponse>('/api/netops/vpn/permission-review', { query: q }),
+  usageAudit: (q: { days?: number; domain?: string }) =>
+    http.get<VpnUsageAuditResponse>('/api/netops/vpn/usage-audit', { query: q }),
+  consistency: (q?: { domain?: string }) =>
+    http.get<VpnConsistencyCheckResponse>('/api/netops/vpn/consistency', { query: q }),
   failures: (q: { from: string; to: string; region?: string; ip?: string; nonCompanyOnly?: boolean; page?: number; pageSize?: number }) =>
     http.get<VpnFailuresData>('/api/netops/vpn/failures', { query: q }),
   failureDetails: (q: {

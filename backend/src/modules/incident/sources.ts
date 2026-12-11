@@ -426,6 +426,9 @@ const AD_OBJECT_FIELDS = new Set([
   'groupName',
   'groupKind',
   'rule',
+  'action',
+  'mappingName',
+  'memberCount',
   'checkType',
   'reason',
   'classification',
@@ -434,8 +437,12 @@ const AD_OBJECT_FIELDS = new Set([
   'region',
   'publicIp',
   'machine',
+  'computerName',
+  'serial',
   'lastLogonAt',
   'lastVpnLoginAt',
+  'lastBlockedAt',
+  'agentLastCheckAt',
   'inactiveDays',
   'sessionsCount',
   'disabled',
@@ -510,8 +517,12 @@ const adObjectSource: IncidentSource = {
         if (v) keys.push({ type: 'group', value: v });
       }
     }
-    const host = strVal(o.machine);
-    if (host) keys.push({ type: 'host', value: host });
+    for (const f of ['machine', 'computerName'] as const) {
+      const host = strVal(o[f]);
+      if (host) keys.push({ type: 'host', value: host });
+    }
+    const serial = strVal(o.serial);
+    if (serial) keys.push({ type: 'serial', value: serial });
     const ip = strVal(o.publicIp);
     if (ip && !isPrivateIpv4(ip)) keys.push({ type: 'ip', value: ip });
     return dedupeKeys(keys);

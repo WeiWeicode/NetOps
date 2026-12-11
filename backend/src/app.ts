@@ -635,8 +635,11 @@ export async function buildApp(
   const vpnQuerySvc = createVpnQueryService({
     store: vpnStore,
     reader: gpReader,
+    chReader,
     adDirectory: adDirSvc,
     adDirStore,
+    policySnapshot: async () => (readPaPolicySnapshot ? readPaPolicySnapshot() : null),
+    trafficTtlDays: config.paTtlDays.traffic,
     now: deps.vpn?.now,
     log: app.log,
   });

@@ -147,6 +147,12 @@ export interface ClickHouseReader {
     toMs: number,
     signal?: AbortSignal,
   ): Promise<{ ip: string; sessions: number; bytes: number; lastSeenMs: number }[]>;
+  /** AO-6 V6: 查詢原始 TRAFFIC 表中 from_zone = 'sslvpn' 的 (src_user, rule, action) 統計(最長 30 天,不另建彙總表) */
+  vpnTrafficByUserRule?(
+    fromMs: number,
+    toMs: number,
+    opts?: { maxSeconds?: number; limit?: number; signal?: AbortSignal },
+  ): Promise<{ rows: VpnTrafficUserRuleRow[]; truncated: boolean }>;
   /**
    * TRAFFIC 明細查詢(C3,工作模式內執行;docs/API.md §4.3):依時間由舊到新最多 limit 筆;more = 還有更多符合的。
    * scanned 為 ClickHouse 讀過的列數(X-ClickHouse-Summary;沒有時為 0)。maxSeconds ≤ 50(帳號 constraints)
@@ -191,6 +197,16 @@ export interface ClickHouseReader {
     toMs: number,
     opts: { includeIps: boolean; signal?: AbortSignal },
   ): Promise<SignatureHitRow[]>;
+}
+
+/** AO-6 V6: VPN TRAFFIC 原始表依 (src_user, rule, action) 統計結果 */
+export interface VpnTrafficUserRuleRow {
+  srcUser: string;
+  rule: string;
+  action: string;
+  sessions: number;
+  bytes: number;
+  lastSeenMs: number;
 }
 
 /** TS-2 單一特徵碼在期間內的命中統計(includeIps=false 時無 topSrc / topDst 欄位) */
@@ -1030,6 +1046,58 @@ export function createClickHouseReader(cfg: ClickHouseConfig, fetchImpl: Fetch =
           bytes: Number(x.b) || 0,
           lastSeenMs: (Number(x.last_h) || 0) * 1000,
         }));
+    },
+    async vpnTrafficByUserRule(fromMs, toMs, opts = {}) {
+      const cap = Math.min(Math.max(1, Math.trunc(opts.limit ?? 50_000)), 50_000);
+      const secLimit = Math.min(Math.max(1, Math.trunc(opts.maxSeconds ?? 25)), 50);
+      const params: Record<string, Param> = {
+        from: sec(fromMs),
+        to: Math.ceil(toMs / 1000),
+        zone: 'sslvpn',
+        lim: cap + 1,
+      };
+      const res = await request(
+        `SELECT src_user, rule, action, count() AS n, sum(bytes) AS b, toUnixTimestamp(max(event_time)) AS last_ts
+         FROM ${READ_TABLES.traffic}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND lower(from_zone) = {zone:String}
+           AND rule != ''
+         GROUP BY src_user, rule, action
+         ORDER BY n DESC
+         LIMIT {lim:UInt32}
+         FORMAT JSONEachRow`,
+        params,
+        opts.signal,
+        { max_execution_time: String(secLimit), cancel_http_readonly_queries_on_client_close: '1' },
+        Math.min((secLimit + 5) * 1000, timeoutMs),
+      );
+      let text: string;
+      try {
+        text = await res.text();
+      } catch (e) {
+        throw connectError(e, timeoutMs);
+      }
+      let parsed: { src_user: string; rule: string; action: string; n: number; b: number; last_ts: number }[];
+      try {
+        parsed = parseLines(text).map(
+          (l) => JSON.parse(l) as { src_user: string; rule: string; action: string; n: number; b: number; last_ts: number },
+        );
+      } catch {
+        throw new ClickHouseError('ClickHouse 查詢中斷', Number(/Code: (\d+)/.exec(text)?.[1]) || undefined, 200);
+      }
+      const truncated = parsed.length > cap;
+      const slice = truncated ? parsed.slice(0, cap) : parsed;
+      return {
+        truncated,
+        rows: slice.map((x) => ({
+          srcUser: x.src_user ?? '',
+          rule: x.rule ?? '',
+          action: x.action ?? '',
+          sessions: Number(x.n) || 0,
+          bytes: Number(x.b) || 0,
+          lastSeenMs: (Number(x.last_ts) || 0) * 1000,
+        })),
+      };
     },
   };
 }

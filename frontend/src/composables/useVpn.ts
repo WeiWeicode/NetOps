@@ -11,6 +11,7 @@ import {
   validateVpnQueryRange,
   vpnApi,
   VPN_TIMELINE_MAX,
+  type VpnConsistencyCheckResponse,
   type VpnEndReason,
   type VpnFailuresData,
   type VpnGroupMembersResponse,
@@ -26,6 +27,7 @@ import {
   type VpnSessionsPage,
   type VpnTab,
   type VpnTimelineData,
+  type VpnUsageAuditResponse,
 } from '@/api/vpn';
 
 export function useVpn() {
@@ -62,6 +64,13 @@ export function useVpn() {
   const sessionsPage = ref<VpnSessionsPage | null>(null);
   const groupsData = ref<VpnGroupsResponse | null>(null);
   const reviewData = ref<VpnPermissionReviewResponse | null>(null);
+  const usageAuditData = ref<VpnUsageAuditResponse | null>(null);
+  const usageAuditLoading = ref(false);
+  const usageAuditError = ref<string | null>(null);
+  const usageDays = ref(30);
+  const consistencyData = ref<VpnConsistencyCheckResponse | null>(null);
+  const consistencyLoading = ref(false);
+  const consistencyError = ref<string | null>(null);
   const timeline = ref<VpnTimelineData | null>(null);
   const failures = ref<VpnFailuresData | null>(null);
   const adNotSynced = ref(false);
@@ -83,6 +92,8 @@ export function useVpn() {
   let groupsSeq = 0;
   let groupMembersSeq = 0;
   let reviewSeq = 0;
+  let usageAuditSeq = 0;
+  let consistencySeq = 0;
   let groupOptionsSeq = 0;
 
   // 單次連線原始事件對話框
@@ -106,6 +117,7 @@ export function useVpn() {
     if (canAdObjects.value) {
       list.push({ value: 'groups', label: 'VPN 群組' });
       list.push({ value: 'review', label: '權限盤點' });
+      list.push({ value: 'usage', label: '使用與一致性' });
     }
     if (canPersonal.value) {
       list.push({ value: 'timeline', label: '人員時間軸' });
@@ -119,7 +131,7 @@ export function useVpn() {
       activeTab.value = 'overview';
       return;
     }
-    if ((tab === 'groups' || tab === 'review') && !canAdObjects.value) {
+    if ((tab === 'groups' || tab === 'review' || tab === 'usage') && !canAdObjects.value) {
       activeTab.value = 'overview';
       return;
     }
@@ -350,7 +362,62 @@ export function useVpn() {
     }
   }
 
+  async function loadUsageAudit(daysOverride?: number) {
+    if (!canAdObjects.value) return;
+    if (daysOverride !== undefined) usageDays.value = daysOverride;
+    const seq = ++usageAuditSeq;
+    usageAuditLoading.value = true;
+    usageAuditError.value = null;
+    try {
+      const res = await vpnApi.usageAudit({ days: usageDays.value });
+      if (seq !== usageAuditSeq) return;
+      adNotSynced.value = false;
+      usageAuditData.value = res;
+    } catch (e) {
+      if (seq !== usageAuditSeq) return;
+      if (isNotSyncedError(e)) {
+        adNotSynced.value = true;
+        usageAuditData.value = null;
+      } else {
+        usageAuditError.value = describeError(e);
+      }
+    } finally {
+      if (seq === usageAuditSeq) usageAuditLoading.value = false;
+    }
+  }
+
+  async function loadConsistency() {
+    if (!canAdObjects.value) return;
+    const seq = ++consistencySeq;
+    consistencyLoading.value = true;
+    consistencyError.value = null;
+    try {
+      const res = await vpnApi.consistency();
+      if (seq !== consistencySeq) return;
+      adNotSynced.value = false;
+      consistencyData.value = res;
+    } catch (e) {
+      if (seq !== consistencySeq) return;
+      if (isNotSyncedError(e)) {
+        adNotSynced.value = true;
+        consistencyData.value = null;
+      } else {
+        consistencyError.value = describeError(e);
+      }
+    } finally {
+      if (seq === consistencySeq) consistencyLoading.value = false;
+    }
+  }
+
+  async function loadUsageAndConsistency() {
+    if (!canAdObjects.value) return;
+    error.value = null;
+    adNotSynced.value = false;
+    await Promise.all([loadUsageAudit(), loadConsistency()]);
+  }
+
   async function loadActiveTab() {
+    if (activeTab.value === 'usage') return loadUsageAndConsistency();
     if (rangeError.value) return;
     if (activeTab.value === 'overview') return loadOverview();
     if (activeTab.value === 'sessions') return loadSessions();
@@ -448,6 +515,13 @@ export function useVpn() {
     sessionsPage,
     groupsData,
     reviewData,
+    usageAuditData,
+    usageAuditLoading,
+    usageAuditError,
+    usageDays,
+    consistencyData,
+    consistencyLoading,
+    consistencyError,
     timeline,
     failures,
     adNotSynced,
@@ -478,6 +552,9 @@ export function useVpn() {
     loadGroups,
     openGroupMembers,
     loadPermissionReview,
+    loadUsageAudit,
+    loadConsistency,
+    loadUsageAndConsistency,
     loadTimeline,
     pickTimelineGroup,
     loadFailures,

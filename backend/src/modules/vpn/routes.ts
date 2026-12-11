@@ -13,6 +13,7 @@ import {
   VPN_PAGE_MAX,
   VPN_QUERY_MAX_DAYS,
   VPN_TIMELINE_MAX_ACCOUNTS,
+  VPN_USAGE_AUDIT_MAX_DAYS,
   type VpnQueryService,
 } from './query-service.js';
 
@@ -444,6 +445,67 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
       },
     },
     async (req) => svc.permissionReview(req.query),
+  );
+
+  app.get<{ Querystring: { days?: number; domain?: string } }>(
+    '/v1/vpn/usage-audit',
+    {
+      schema: {
+        operationId: 'netops.vpn.usage-audit',
+        tags: ['VPN 使用紀錄'],
+        summary: '查詢 VPN 實際使用 vs 授權稽核(AO-6 V6)',
+        description: `比對 ClickHouse 原始 TRAFFIC 表(from_zone = 'sslvpn',最長 ${VPN_USAGE_AUDIT_MAX_DAYS} 天)與 AD VPN 群組授權及 PA 安全規則:列出群組有授權但近 N 天未用到、啟用中的 VPN 規則從未命中、依 deny 規則被擋的 VPN 使用者;超過 ${VPN_USAGE_AUDIT_MAX_DAYS} 天回 422 NETOPS_VPN_RANGE_EXCEEDED,ClickHouse 無法連線或逾時回 503 NETOPS_CLICKHOUSE_UNAVAILABLE。`,
+        'x-permission': 'netops.ad-object.read',
+        'x-audit-level': 'meta',
+        'x-timeout-ms': 30000,
+        'x-gherkin': [
+          '場景: 網管查詢近 30 天 VPN 實際使用與授權稽核',
+          '  假設 已同步 AD 目錄快照與 PA 安全規則快照且使用者持有 netops.ad-object.read',
+          '  當 呼叫 GET /api/netops/vpn/usage-audit?days=30',
+          '  則 回應 200 並包含 unusedAuthorizedGroups、neverHitRules 與 deniedVpnUsers',
+        ].join('\n'),
+        querystring: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            days: { type: 'integer', minimum: 1, maximum: 365, default: VPN_USAGE_AUDIT_MAX_DAYS },
+            domain: { type: 'string', maxLength: 253 },
+          },
+        },
+        response: { 200: looseObject('VPN 實際使用 vs 授權稽核結果') },
+      },
+    },
+    async (req) => svc.usageAudit(req.query),
+  );
+
+  app.get<{ Querystring: { domain?: string } }>(
+    '/v1/vpn/consistency',
+    {
+      schema: {
+        operationId: 'netops.vpn.consistency',
+        tags: ['VPN 使用紀錄'],
+        summary: '查詢 VPN 設定一致性檢查(AO-6 V7)',
+        description:
+          '比對 AD VPN 群組與 PA 安全規則、PA Group Mapping 快照:列出 AD 說明欄 IP 與 PA 規則目的不符、PA 規則已停用但對應群組仍有成員、AD VPN 群組有成員但無啟用 PA 規則、以及 PA Group Mapping 與 AD 群組差異。',
+        'x-permission': 'netops.ad-object.read',
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 網管查詢 VPN 設定一致性檢查',
+          '  假設 已同步 AD 目錄快照與 PA 安全規則快照且使用者持有 netops.ad-object.read',
+          '  當 呼叫 GET /api/netops/vpn/consistency',
+          '  則 回應 200 並包含 descPolicyMismatch、disabledRuleWithMembers、membersWithoutRules 與 groupMappingDiff',
+        ].join('\n'),
+        querystring: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            domain: { type: 'string', maxLength: 253 },
+          },
+        },
+        response: { 200: looseObject('VPN 設定一致性檢查結果') },
+      },
+    },
+    async (req) => svc.consistency(req.query),
   );
 
   app.get<{ Querystring: { from: string; to: string } }>(

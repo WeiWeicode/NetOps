@@ -109,7 +109,7 @@ export function isVpnPolicyRule(rule: PolicyRule): boolean {
 }
 
 /** 從說明欄提取 IPv4 或簡寫尾段(例 10.10.10.161、130.147、10.162),用於比對 PA 規則目的 */
-function extractDescIpHints(desc: string): string[] {
+export function extractDescIpHints(desc: string): string[] {
   const hints: string[] = [];
   const fullRe = /\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g;
   const fullSet = new Set<string>();

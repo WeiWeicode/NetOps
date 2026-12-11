@@ -16,12 +16,15 @@ from netops_pa.config import ConfigError, PolicyConfig, load_config
 from netops_pa.pa_query import CPU_CMD
 from netops_pa.policies import (
     ALLOWED_CMDS,
+    GROUP_MAPPING_CMD,
     HITS_CMD,
     RULES_CMD,
     PolicyApi,
     PolicyWorker,
+    TooLargeError,
     config_cmd,
     content_hash,
+    parse_group_mappings,
     parse_hits,
     parse_objects,
     parse_rules,
@@ -61,6 +64,11 @@ OBJECTS = {
 <entry name="AG_Mail"><members><member>smtp</member><member>imap</member></members></entry></application-group></result></response>""",
     "tag": """<response status="success"><result><tag><entry name="Web"><color>color3</color></entry></tag></result></response>""",
 }
+GROUP_MAPPINGS = """<response status="success"><result><group-mapping>
+<entry name="AD-GSMC"><server-profile>LDAP-GSMC</server-profile><user-domain>gsmctw</user-domain>
+<group-include-list><member>cn=vpn-gsmc-erp,ou=vpn,dc=gsmc,dc=com,dc=tw</member><member>cn=vpnuse,ou=vpn,dc=gsmc,dc=com,dc=tw</member></group-include-list></entry>
+<entry name="AD-Disabled"><disabled>yes</disabled><server-profile>LDAP-Old</server-profile><user-domain>old</user-domain></entry>
+</group-mapping></result></response>"""
 HITS = """<response status="success"><result><rule-hit-count><vsys><entry name="vsys1"><rule-base><entry name="security"><rules>
 <entry name="Allow-Web"><latest>yes</latest><hit-count>1234</hit-count><last-hit-timestamp>1763452800</last-hit-timestamp>
 <last-reset-timestamp>0</last-reset-timestamp><first-hit-timestamp>1700000000</first-hit-timestamp>
@@ -107,6 +115,8 @@ class FakePolicyPa:
             return '<response status="error" code="13"><msg>boom</msg></response>' if self.fail_rules else self.rules
         if cmd == HITS_CMD:
             return HITS
+        if cmd == GROUP_MAPPING_CMD:
+            return GROUP_MAPPINGS
         for tag, xml in OBJECTS.items():
             if cmd == config_cmd(tag):
                 return xml
@@ -192,7 +202,23 @@ def test_whitelist_rejects_other_commands(pa):
         with pytest.raises(ValueError):
             w.api.op(cmd)
     assert pa.requests == []
-    assert CPU_CMD in ALLOWED_CMDS and len(ALLOWED_CMDS) == 9
+    assert CPU_CMD in ALLOWED_CMDS and GROUP_MAPPING_CMD in ALLOWED_CMDS and len(ALLOWED_CMDS) == 10
+
+
+def test_parse_group_mappings(monkeypatch):
+    gms = parse_group_mappings(ET.fromstring(GROUP_MAPPINGS))
+    assert [g["name"] for g in gms] == ["AD-Disabled", "AD-GSMC"]
+    assert gms[0]["disabled"] is True and gms[0]["includeGroups"] == []
+    assert gms[1]["disabled"] is False and gms[1]["userDomain"] == "gsmctw" and gms[1]["serverProfile"] == "LDAP-GSMC"
+    assert gms[1]["includeGroups"] == [
+        "cn=vpn-gsmc-erp,ou=vpn,dc=gsmc,dc=com,dc=tw",
+        "cn=vpnuse,ou=vpn,dc=gsmc,dc=com,dc=tw",
+    ]
+    assert parse_group_mappings(ET.fromstring('<response status="success"><result/></response>')) == []
+    import netops_pa.policies as pol
+    monkeypatch.setattr(pol, "MAX_ITEMS", 1)
+    with pytest.raises(TooLargeError):
+        parse_group_mappings(ET.fromstring(GROUP_MAPPINGS))
 
 
 def test_run_once_writes_snapshot_hits_status(pa):
@@ -201,6 +227,7 @@ def test_run_once_writes_snapshot_hits_status(pa):
     snap = json.loads(r.get(keys.POLICY_SNAPSHOT))
     assert [x["name"] for x in snap["rules"]] == ["Allow-Web", "Old-Rule", "Deny-All"]
     assert set(snap["objects"]) == {"addresses", "addressGroups", "services", "serviceGroups", "applicationGroups", "tags"}
+    assert [g["name"] for g in snap["groupMappings"]] == ["AD-Disabled", "AD-GSMC"]
     assert len(snap["hash"]) == 64 and snap["fetchedAt"].endswith("Z")
     assert 0 < r.ttl(keys.POLICY_SNAPSHOT) <= keys.POLICY_TTL
     assert json.loads(r.get(keys.POLICY_HITS))["items"]["Allow-Web"]["hitCount"] == 1234
@@ -209,7 +236,7 @@ def test_run_once_writes_snapshot_hits_status(pa):
     # 只送 type=op 的白名單指令;Key 只在標頭,不在網址與內容
     assert all(p["type"] == "op" and p["cmd"] in ALLOWED_CMDS for p in pa.requests)
     assert all(KEY not in p["_url"] and KEY not in json.dumps({k: v for k, v in p.items() if k != "_key"}) for p in pa.requests)
-    assert len(pa.requests) == 1 + 1 + 6 + 1
+    assert len(pa.requests) == 1 + 1 + 6 + 1 + 1
 
 
 def test_hash_ignores_hits_and_changes_with_rules(pa):

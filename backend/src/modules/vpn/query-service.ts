@@ -8,8 +8,10 @@
 import { PassThrough, type Readable } from 'node:stream';
 import { AppError } from '../../errors.js';
 import { ClickHouseError } from '../../infra/clickhouse/index.js';
+import type { ClickHouseReader } from '../../infra/clickhouse/reader.js';
 import type { GpFailureDailyRow, GpQueryReader } from '../../infra/clickhouse/gp-reader.js';
 import type { AdDirectoryStore } from '../../infra/db/ad-directory.js';
+import type { Snapshot as PolicySnapshot } from '../pa-policy/core.js';
 import type {
   AccountLastLoginRow,
   EndReason,
@@ -32,6 +34,12 @@ import {
   type VpnHistoryInfo,
   type VpnPermissionReviewResult,
 } from './core/ad-linkage.js';
+import {
+  computeVpnConsistencyCheck,
+  computeVpnUsageAudit,
+  type VpnConsistencyCheckResult,
+  type VpnUsageAuditResult,
+} from './core/usage-consistency.js';
 import {
   buildDayStatuses,
   compute15MinConcurrency,
@@ -74,6 +82,8 @@ export const VPN_EXPORT_MAX_ROWS = 100_000;
 export const VPN_TIMELINE_MAX_ACCOUNTS = 20;
 /** 分頁每頁上限(AGENT.md §8) */
 export const VPN_PAGE_MAX = 100;
+/** AO-6 V6: VPN 實際使用 vs 授權查詢上限(只讀 ClickHouse 原始 TRAFFIC 表,最多 30 天) */
+export const VPN_USAGE_AUDIT_MAX_DAYS = 30;
 /** 撞密碼「失敗很多又曾成功」標記門檻 */
 export const VPN_SUSPICIOUS_FAIL_MIN = 5;
 
@@ -307,6 +317,10 @@ export interface VpnQueryService {
   permissionReview(q: { from?: string; to?: string; domain?: string; inactiveDays?: number }): Promise<
     VpnPermissionReviewResult & { meta: VpnDataMeta }
   >;
+  /** AO-6 V6:VPN 實際使用 vs 授權(ClickHouse 原始 TRAFFIC,最多 30 天) */
+  usageAudit(q: { days?: number; domain?: string }): Promise<VpnUsageAuditResult>;
+  /** AO-6 V7:VPN 設定一致性檢查(AD 說明 / 停用規則 / 無規則群組 / PA Group Mapping) */
+  consistency(q: { domain?: string }): Promise<VpnConsistencyCheckResult>;
   failures(q: {
     from?: string;
     to?: string;
@@ -417,8 +431,11 @@ function sortSessionsInMem(list: VpnSessionRow[], sort: VpnSessionSort): VpnSess
 export function createVpnQueryService(deps: {
   store: VpnSessionQueryStore | null;
   reader: GpQueryReader | null;
+  chReader?: Partial<Pick<ClickHouseReader, 'vpnTrafficByUserRule'>> | null;
   adDirectory?: AdDirectoryService | null;
   adDirStore?: AdDirectoryStore | null;
+  policySnapshot?: (() => Promise<PolicySnapshot | null>) | null;
+  trafficTtlDays?: number | null;
   now?: () => number;
   log?: { warn(o: object, m: string): void };
   exportMaxRows?: number;
@@ -541,10 +558,19 @@ export function createVpnQueryService(deps: {
       return await run();
     } catch (err) {
       if (err instanceof AppError) throw err;
-      if (err instanceof ClickHouseError) {
-        throw Object.assign(new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'ClickHouse 查詢失敗,請稍後再試'), { cause: err });
+      if (err instanceof ClickHouseError || (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'))) {
+        throw Object.assign(new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'ClickHouse 查詢失敗或逾時,請稍後再試'), { cause: err });
       }
       throw err;
+    }
+  }
+
+  async function safePolicySnapshot(): Promise<PolicySnapshot | null> {
+    if (!deps.policySnapshot) return null;
+    try {
+      return await deps.policySnapshot();
+    } catch {
+      return null;
     }
   }
 
@@ -1246,6 +1272,54 @@ export function createVpnQueryService(deps: {
       });
 
       return { ...review, meta: cur.meta };
+    },
+
+    async usageAudit(q) {
+      const days = q.days === undefined ? VPN_USAGE_AUDIT_MAX_DAYS : Number(q.days);
+      if (!Number.isInteger(days) || days < 1) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'days 必須為大於 0 的整數');
+      }
+      if (days > VPN_USAGE_AUDIT_MAX_DAYS) {
+        throw new AppError(
+          422,
+          'NETOPS_VPN_RANGE_EXCEEDED',
+          `VPN 實際使用稽核只查原始流量表,查詢上限為 ${VPN_USAGE_AUDIT_MAX_DAYS} 天(目前為 ${days} 天)`,
+          { maxDays: VPN_USAGE_AUDIT_MAX_DAYS, days },
+        );
+      }
+      const ad = await requireSyncedAdSnapshot(q.domain);
+      if (!deps.chReader?.vpnTrafficByUserRule) {
+        throw new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', '尚未設定 ClickHouse,無法查詢 VPN 實際流量');
+      }
+      const nowMs = now();
+      const to = taipeiDay(nowMs);
+      const from = shiftDay(to, -(days - 1));
+      const fromMs = taipeiDayStart(from);
+      const [trafficRes, policySnap] = await Promise.all([
+        withClickHouse(() => deps.chReader!.vpnTrafficByUserRule!(fromMs, nowMs, { maxSeconds: 25 })),
+        safePolicySnapshot(),
+      ]);
+      return computeVpnUsageAudit({
+        ad,
+        policySnap,
+        trafficRows: trafficRes.rows,
+        truncated: trafficRes.truncated,
+        days,
+        from,
+        to,
+        trafficTtlDays: deps.trafficTtlDays ?? null,
+        nowMs,
+      });
+    },
+
+    async consistency(q) {
+      const ad = await requireSyncedAdSnapshot(q.domain);
+      const policySnap = await safePolicySnapshot();
+      return computeVpnConsistencyCheck({
+        ad,
+        policySnap,
+        nowMs: now(),
+      });
     },
 
     async failures(q) {

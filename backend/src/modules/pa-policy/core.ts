@@ -57,11 +57,21 @@ export interface HitInfo {
   modified: string | null;
 }
 
+export interface GroupMappingEntry {
+  name: string;
+  disabled: boolean;
+  userDomain: string | null;
+  serverProfile: string | null;
+  includeGroups: string[];
+}
+
 export interface Snapshot {
   fetchedAt: string;
   hash: string;
   rules: PolicyRule[];
   objects: PolicyObjects;
+  /** AO-6 V7:PA Group Mapping 設定(舊快照未收集時為 undefined) */
+  groupMappings?: GroupMappingEntry[];
 }
 
 /* ───────── 快照驗證 ───────── */
@@ -118,11 +128,29 @@ export function toObjects(v: unknown): PolicyObjects {
   };
 }
 
+export function toGroupMappings(v: unknown): GroupMappingEntry[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  return objs(v).map((g) => ({
+    name: str(g.name),
+    disabled: g.disabled === true,
+    userDomain: strOrNull(g.userDomain),
+    serverProfile: strOrNull(g.serverProfile),
+    includeGroups: strs(g.includeGroups),
+  }));
+}
+
 /** Redis 快照 → Snapshot;格式不符回 null(呼叫端當成沒有快照) */
 export function parseSnapshot(raw: Record<string, unknown> | null): Snapshot | null {
   if (!raw || typeof raw.hash !== 'string' || !/^[0-9a-f]{12,128}$/i.test(raw.hash) || !Array.isArray(raw.rules)) return null;
   const rules = objs(raw.rules).map(toRule).sort((a, b) => a.position - b.position);
-  return { fetchedAt: str(raw.fetchedAt), hash: raw.hash.toLowerCase(), rules, objects: toObjects(raw.objects) };
+  const groupMappings = toGroupMappings(raw.groupMappings);
+  return {
+    fetchedAt: str(raw.fetchedAt),
+    hash: raw.hash.toLowerCase(),
+    rules,
+    objects: toObjects(raw.objects),
+    ...(groupMappings !== undefined ? { groupMappings } : {}),
+  };
 }
 
 export function parseHits(raw: Record<string, unknown> | null): { fetchedAt: string | null; items: Record<string, HitInfo> } {

@@ -5,6 +5,7 @@ PR-0 結果:現有 API Key(Operational Requests + Log)用 op 指令 `show config
   show system resources                                  管理平面 CPU(送出前檢查,超過門檻不讀)
   show config running xpath <vsys1>/rulebase/security    安全規則(依 PA 由上往下的順序)
   show config running xpath <vsys1>/{address, address-group, service, service-group, application-group, tag}
+  show config running xpath <vsys1>/group-mapping        AD Group Mapping 對應(AO-6 V7)
   show rule-hit-count vsys vsys1 rule-base security rules all
 不送 type=config、不 Commit、不改設定。
 
@@ -58,10 +59,11 @@ def config_cmd(path: str) -> str:
 
 
 RULES_CMD = config_cmd("rulebase/security")
+GROUP_MAPPING_CMD = config_cmd("group-mapping")
 HITS_CMD = ("<show><rule-hit-count><vsys><vsys-name><entry name='vsys1'><rule-base><entry name='security'>"
             "<rules><all/></rules></entry></rule-base></entry></vsys-name></vsys></rule-hit-count></show>")
 # 唯讀白名單(完全比對;D22)
-ALLOWED_CMDS = frozenset({CPU_CMD, RULES_CMD, HITS_CMD, *(config_cmd(x) for x, _ in OBJECT_KINDS.values())})
+ALLOWED_CMDS = frozenset({CPU_CMD, RULES_CMD, GROUP_MAPPING_CMD, HITS_CMD, *(config_cmd(x) for x, _ in OBJECT_KINDS.values())})
 # 解析用的 PAN-OS 版本(pan-os-python 依版本選欄位對應;PR-0 實機為 12.1.7,SDK 1.13.1 支援到的欄位與 11.x 相同)
 PARSE_VERSION = (11, 1, 0)
 # 單一欄位、陣列長度上限(防護;PA-560 實際 166 條規則、302 個位址物件)。
@@ -213,6 +215,31 @@ def parse_objects(kind: str, root: ET.Element) -> list[dict[str, Any]]:
     return sorted(items, key=lambda x: x["name"])
 
 
+def parse_group_mappings(root: ET.Element) -> list[dict[str, Any]]:
+    """show config running xpath <vsys1>/group-mapping → Group Mapping 設定清單(AO-6 V7)。
+    節點不存在或空時回空陣列(不影響規則與物件快照)。"""
+    el = _section(root, "group-mapping")
+    if el is None:
+        return []
+    entries = el.findall("entry")
+    if len(entries) > MAX_ITEMS:
+        raise TooLargeError(f"group-mapping 超過 {MAX_ITEMS} 筆")
+    out: list[dict[str, Any]] = []
+    for e in entries:
+        name = _text(e.get("name"))
+        if not name:
+            continue
+        members = [m.text for m in e.findall("./group-include-list/member") if m.text]
+        out.append({
+            "name": name,
+            "disabled": _bool(e.findtext("disabled")),
+            "userDomain": _text(e.findtext("user-domain")),
+            "serverProfile": _text(e.findtext("server-profile")),
+            "includeGroups": _list(members),
+        })
+    return sorted(out, key=lambda x: x["name"])
+
+
 def _ts(v: str | None) -> str | None:
     """命中數的時間是 Unix 秒;0 或空 = 沒有(從未命中)。"""
     if not v or not v.strip().isdigit() or int(v) <= 0:
@@ -328,6 +355,7 @@ class PolicyWorker:
             if not rules:
                 return self._fail("PA-560 回傳的安全規則是空的,保留上一份快照", trigger, cpu)
             objects = {k: parse_objects(k, self.api.op(config_cmd(x))) for k, (x, _) in OBJECT_KINDS.items()}
+            group_mappings = parse_group_mappings(self.api.op(GROUP_MAPPING_CMD))
             hits = parse_hits(self.api.op(HITS_CMD))
         except PaApiError as e:
             return self._fail(str(e), trigger, cpu)
@@ -337,7 +365,14 @@ class PolicyWorker:
             return self._fail(f"解析 PA 回應失敗:{type(e).__name__}", trigger, cpu)
         now = iso()
         digest = content_hash(rules, objects)
-        snapshot = {"fetchedAt": now, "hash": digest, "vsys": "vsys1", "rules": rules, "objects": objects}
+        snapshot = {
+            "fetchedAt": now,
+            "hash": digest,
+            "vsys": "vsys1",
+            "rules": rules,
+            "objects": objects,
+            "groupMappings": group_mappings,
+        }
         with self.r.pipeline() as p:
             p.set(keys.POLICY_SNAPSHOT, json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), ex=keys.POLICY_TTL)
             p.set(keys.POLICY_HITS, json.dumps({"fetchedAt": now, "items": hits}, ensure_ascii=False, separators=(",", ":")), ex=keys.POLICY_TTL)

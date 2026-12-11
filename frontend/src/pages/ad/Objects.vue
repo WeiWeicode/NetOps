@@ -151,16 +151,15 @@ async function onResync() {
   else toast.error(res.message);
 }
 
-async function onAckWarning(domain: string) {
+async function onAckWarning(domain: string, runId: string) {
   const ok = await confirm({
     title: `確認 ${domain} 大量刪除警告`,
-    message:
-      '確認後系統會將最近一次完整快照的物件數記為新的正常基準（status=ok），下一次完整快照將會正常標記被刪除的物件。確定此次大量減少為合法 AD 變更？',
+    message: `即將確認批次 ${runId}：確認後系統會將該批次的物件數記為新的正常基準（status=ok），下一次完整快照將會正常標記被刪除的物件。確定此次大量減少為合法 AD 變更？`,
     confirmText: '確認更新基準',
     tone: 'danger',
   });
   if (!ok) return;
-  const res = await ad.ackWarning(domain);
+  const res = await ad.ackWarning(runId);
   if (res.ok) toast.success(res.message);
   else toast.error(res.message);
 }
@@ -235,12 +234,12 @@ onMounted(async () => {
         <div class="warn-row">
           <span>{{ wd.lastFullRun?.message || '物件數減少超過門檻，已暫停標記刪除。若確認屬正常清理，請點擊更新基準。' }}</span>
           <GButton
-            v-if="ad.canResync.value"
+            v-if="ad.canResync.value && wd.lastFullRun"
             size="sm"
             variant="secondary"
             :loading="ad.ackingWarning.value"
             data-testid="ad-ack-warning-btn"
-            @click="onAckWarning(wd.domain)"
+            @click="onAckWarning(wd.domain, wd.lastFullRun.runId)"
           >
             確認更新刪除基準
           </GButton>

@@ -32,6 +32,7 @@ import {
   type AdVpnGroupRow,
   type ApplyAdSyncBatchInput,
   type ApplyAdSyncBatchResult,
+  type ConfirmDeletionWarningResult,
 } from '../../src/infra/db/ad-directory.js';
 import type { PaPolicyRedis } from '../../src/infra/redis/pa-policy.js';
 import {
@@ -99,6 +100,7 @@ class MemoryAdDirectoryStore implements AdDirectoryStore {
   changes: AdObjectChangeRow[] = [];
   runs = new Map<string, AdSyncRunRow>();
   vpnGroups = new Map<string, AdVpnGroupRow>();
+  listAllActiveObjectsCalls = 0;
   private verSeq = 1;
 
   async getRunById(runId: string) {
@@ -114,6 +116,7 @@ class MemoryAdDirectoryStore implements AdDirectoryStore {
     return [...this.objects.values()].filter((o) => o.domain === domain.toLowerCase() && o.deletedAt === null);
   }
   async listAllActiveObjects(domain?: string) {
+    this.listAllActiveObjectsCalls++;
     if (domain) return this.listActiveObjectsByDomain(domain);
     return [...this.objects.values()].filter((o) => o.deletedAt === null);
   }
@@ -153,6 +156,57 @@ class MemoryAdDirectoryStore implements AdDirectoryStore {
       finishedAt: run.finishedAt.toISOString(),
     });
     return true;
+  }
+  async confirmDeletionWarning(input: {
+    targetRunId: string;
+    confirmRunId: string;
+    actorEmp: string;
+    now: Date;
+  }): Promise<ConfirmDeletionWarningResult> {
+    if (this.runs.has(input.confirmRunId)) {
+      return { ok: false, reason: 'already-confirmed' };
+    }
+    const target = this.runs.get(input.targetRunId);
+    if (!target) return { ok: false, reason: 'not-found' };
+    if (target.kind !== 'full' || target.status !== 'warning') {
+      return { ok: false, reason: 'not-latest-warning' };
+    }
+    const latestFull = [...this.runs.values()]
+      .filter((r) => r.domain === target.domain && r.kind === 'full')
+      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt) || Date.parse(b.finishedAt) - Date.parse(a.finishedAt))[0];
+    if (!latestFull || latestFull.runId !== target.runId || latestFull.status !== 'warning') {
+      return { ok: false, reason: 'not-latest-warning' };
+    }
+    const confirmMs = Math.max(input.now.getTime(), Date.parse(target.startedAt) + 1);
+    const confirmIso = new Date(confirmMs).toISOString();
+    this.runs.set(input.confirmRunId, {
+      runId: input.confirmRunId,
+      domain: target.domain,
+      computer: 'manual',
+      dcDnsHostName: target.dcDnsHostName,
+      invocationId: target.invocationId,
+      kind: 'full',
+      snapshotId: target.snapshotId,
+      usnFrom: null,
+      highestCommittedUsn: target.highestCommittedUsn,
+      segmentCount: 0,
+      totalObjects: target.totalObjects,
+      upsertedCount: 0,
+      deletedCount: 0,
+      changeCount: 0,
+      startedAt: confirmIso,
+      finishedAt: confirmIso,
+      status: 'ok',
+      message: `人工確認刪除警告，更新完整快照基準為 ${target.totalObjects} 筆（工號：${input.actorEmp}，原批次 ${target.runId}）`,
+    });
+    return {
+      ok: true,
+      domain: target.domain,
+      runId: input.confirmRunId,
+      targetRunId: target.runId,
+      baselineTotalObjects: target.totalObjects,
+      acknowledgedAt: confirmIso,
+    };
   }
   async listDomainStatuses(): Promise<AdDirectoryDomainSummary[]> {
     const map = new Map<string, AdDirectoryDomainSummary>();
@@ -314,11 +368,35 @@ const SAMPLE_POLICY: PolicySnapshot = {
 };
 
 describe('AO-3 純函式(Q17 遮罩、OU 樹、防循環群組展開、PA 規則對應)', () => {
-  it('Q17: hasSuspectedPassword 與 maskDescription / maskAttributeDiff 正確偵測與遮罩', () => {
-    assert.equal(hasSuspectedPassword('密碼:Abc12345'), true);
-    assert.equal(hasSuspectedPassword('init pwd 9999'), true);
-    assert.equal(hasSuspectedPassword('pw:secret!'), true);
-    assert.equal(hasSuspectedPassword('VPN for GSMC to BPM(130.190)'), false);
+  it('Q17(M1): hasSuspectedPassword 與 maskDescription / maskAttributeDiff 涵蓋變形寫法、全形字且不誤判 passport / bypass', () => {
+    // 應遮罩(含 M1 審查列舉所有變形)
+    for (const s of [
+      '密碼:Abc12345',
+      '密码=1234',
+      'Password1234',
+      'pwd123',
+      'passwd2024',
+      'PW 1234',
+      'pass 1234',
+      'ＰＷ:1234',
+      'ＰＷ：abc',
+      'init pwd 9999',
+      'pw:secret!',
+      'pass=xyz',
+    ]) {
+      assert.equal(hasSuspectedPassword(s), true, `應判為疑似密碼: ${s}`);
+    }
+    // 刻意不誤判的正常說明(passport / bypass 不符合 \b(?:pw|pass)[\s:=：])
+    for (const s of [
+      'passport',
+      'passport 1234',
+      'bypass',
+      'bypass 1234',
+      'VPN for GSMC to BPM(130.190)',
+      '資訊部系統工程師',
+    ]) {
+      assert.equal(hasSuspectedPassword(s), false, `不應誤判為密碼: ${s}`);
+    }
 
     const masked = maskDescription('預設密碼：123456');
     assert.equal(masked.masked, true);
@@ -334,8 +412,12 @@ describe('AO-3 純函式(Q17 遮罩、OU 樹、防循環群組展開、PA 規則
     assert.equal(diff?.department?.new, 'Infra');
   });
 
-  it('離職 OU 與高權限 VPN 群組萬用字元比對', () => {
+  it('S7 離職 OU 精確比對與高權限 VPN 群組萬用字元比對', () => {
     assert.equal(isResignedOu('離職員工/2026', ['離職員工', '離職']), true);
+    assert.equal(isResignedOu('HR/離職', ['離職員工', '離職']), true);
+    // S7: OU 名稱僅子字串包含關鍵字不應誤判
+    assert.equal(isResignedOu('離職交接中/IT', ['離職員工', '離職']), false);
+    assert.equal(isResignedOu('非離職部門', ['離職員工', '離職']), false);
     assert.equal(isResignedOu('IT/Infra', ['離職員工', '離職']), false);
     assert.equal(isHighPrivVpnGroup('VPN-GSMC-mgmt', ['VPN-*-ALL', 'VPN-*-mgmt']), true);
     assert.equal(isHighPrivVpnGroup('VPN-GSMC-BPM', ['VPN-*-ALL', 'VPN-*-mgmt']), false);
@@ -402,6 +484,164 @@ describe('AO-3 純函式(Q17 遮罩、OU 樹、防循環群組展開、PA 規則
     assert.equal(bpm.kind, 'access');
     assert.equal(bpm.targetSummary, '10.10.130.190');
     assert.equal(bpm.descMatchesPolicy, false, '說明寫 130.147 但規則是 10.10.130.190 → 不一致');
+  });
+
+  it('M5: base / access 分類排除名稱 database 與 ms-ds-smb,且混合群組判為 access', () => {
+    const G_DB = '20000000-0000-4000-8000-000000000011';
+    const G_SMB = '20000000-0000-4000-8000-000000000012';
+    const G_MIXED = '20000000-0000-4000-8000-000000000013';
+    const G_PURE_BASE = '20000000-0000-4000-8000-000000000014';
+
+    const objs = [
+      makeObj({ objectGuid: G_DB, objectClass: 'group', name: 'VPN-GSMC-DB', sam: 'VPN-GSMC-DB', ouPath: 'VPN Group' }),
+      makeObj({ objectGuid: G_SMB, objectClass: 'group', name: 'VPN-GSMC-FS', sam: 'VPN-GSMC-FS', ouPath: 'VPN Group' }),
+      makeObj({ objectGuid: G_MIXED, objectClass: 'group', name: 'VPN-GSMC-Mixed', sam: 'VPN-GSMC-MIXED', ouPath: 'VPN Group' }),
+      makeObj({ objectGuid: G_PURE_BASE, objectClass: 'group', name: 'VPN-GSMC-DCOnly', sam: 'VPN-GSMC-DCONLY', ouPath: 'VPN Group' }),
+    ];
+    const policy: PolicySnapshot = {
+      fetchedAt: '2026-12-10T03:00:00.000Z',
+      hash: 'm5test',
+      rules: [
+        {
+          position: 1,
+          name: 'VPN-GSMC-database-access',
+          uuid: 'r-db',
+          type: 'universal',
+          tags: ['VPN'],
+          groupTag: null,
+          fromZones: ['sslvpn'],
+          toZones: ['trust'],
+          sources: ['any'],
+          sourceUsers: ['gsmctw\\vpn-gsmc-db'],
+          sourceDevices: [],
+          negateSource: false,
+          destinations: ['DB-SRV'],
+          destinationDevices: [],
+          negateDestination: false,
+          applications: ['mssql-db'],
+          services: ['application-default'],
+          categories: ['any'],
+          action: 'allow',
+          profileGroup: null,
+          profiles: {},
+          logStart: false,
+          logEnd: true,
+          logSetting: null,
+          schedule: null,
+          disabled: false,
+          description: null,
+        },
+        {
+          position: 2,
+          name: 'VPN-GSMC-FS-SMB',
+          uuid: 'r-smb',
+          type: 'universal',
+          tags: ['VPN'],
+          groupTag: null,
+          fromZones: ['sslvpn'],
+          toZones: ['trust'],
+          sources: ['any'],
+          sourceUsers: ['gsmctw\\vpn-gsmc-fs'],
+          sourceDevices: [],
+          negateSource: false,
+          destinations: ['GSMC-DC1'],
+          destinationDevices: [],
+          negateDestination: false,
+          applications: ['ms-ds-smb'],
+          services: ['application-default'],
+          categories: ['any'],
+          action: 'allow',
+          profileGroup: null,
+          profiles: {},
+          logStart: false,
+          logEnd: true,
+          logSetting: null,
+          schedule: null,
+          disabled: false,
+          description: null,
+        },
+        {
+          position: 3,
+          name: 'VPN-DC-Base',
+          uuid: 'r-dc',
+          type: 'universal',
+          tags: ['VPN'],
+          groupTag: null,
+          fromZones: ['sslvpn'],
+          toZones: ['trust'],
+          sources: ['any'],
+          sourceUsers: ['gsmctw\\vpn-gsmc-mixed', 'gsmctw\\vpn-gsmc-dconly'],
+          sourceDevices: [],
+          negateSource: false,
+          destinations: ['GSMC-DC1'],
+          destinationDevices: [],
+          negateDestination: false,
+          applications: ['dns', 'kerberos', 'ldap'],
+          services: ['application-default'],
+          categories: ['any'],
+          action: 'allow',
+          profileGroup: null,
+          profiles: {},
+          logStart: false,
+          logEnd: true,
+          logSetting: null,
+          schedule: null,
+          disabled: false,
+          description: null,
+        },
+        {
+          position: 4,
+          name: 'VPN-Mixed-App',
+          uuid: 'r-app',
+          type: 'universal',
+          tags: ['VPN'],
+          groupTag: null,
+          fromZones: ['sslvpn'],
+          toZones: ['trust'],
+          sources: ['any'],
+          sourceUsers: ['gsmctw\\vpn-gsmc-mixed'],
+          sourceDevices: [],
+          negateSource: false,
+          destinations: ['DB-SRV'],
+          destinationDevices: [],
+          negateDestination: false,
+          applications: ['ssl'],
+          services: ['application-default'],
+          categories: ['any'],
+          action: 'allow',
+          profileGroup: null,
+          profiles: {},
+          logStart: false,
+          logEnd: true,
+          logSetting: null,
+          schedule: null,
+          disabled: false,
+          description: null,
+        },
+      ],
+      objects: {
+        addresses: [
+          { name: 'GSMC-DC1', type: 'ip-netmask', value: '10.10.130.3' },
+          { name: 'DB-SRV', type: 'ip-netmask', value: '10.10.20.50' },
+        ],
+        addressGroups: [],
+        services: [],
+        serviceGroups: [],
+        applicationGroups: [],
+        tags: [],
+      },
+    };
+    const resolved = resolveVpnGroups({
+      objects: objs,
+      savedVpnGroups: [],
+      policySnap: policy,
+      vpnOu: 'VPN Group',
+      netbiosMap: { gsmctw: 'gsmc.com.tw' },
+    });
+    assert.equal(resolved.find((g) => g.groupGuid === G_DB)?.kind, 'access', '規則名稱含 database 不應誤判為 base');
+    assert.equal(resolved.find((g) => g.groupGuid === G_SMB)?.kind, 'access', 'ms-ds-smb 檔案分享不應誤判為 base');
+    assert.equal(resolved.find((g) => g.groupGuid === G_MIXED)?.kind, 'access', '同時有 base 與 access 規則的混合群組應為 access');
+    assert.equal(resolved.find((g) => g.groupGuid === G_PURE_BASE)?.kind, 'base', '全部規則皆為 DC 基本協定則為 base');
   });
 });
 
@@ -622,20 +862,65 @@ describe('AO-3 HTTP API 整合測試(物件清單、CSV、明細、健康檢查�
         assert.equal(doc.paths[p].get['x-audit-level'], 'meta', p);
       }
       assert.equal(doc.paths['/v1/ad/vpn-groups/{guid}'].put['x-permission'], 'netops.ad-object.write');
-      assert.equal(doc.paths['/v1/ad/directory-warnings/ack'].post['x-permission'], 'netops.ad-object.write');
+      assert.equal(doc.paths['/v1/ad/directory-runs/{runId}/deletion-confirmations'].post['x-permission'], 'netops.ad-object.write');
+      assert.equal(doc.paths['/v1/ad/directory-runs/{runId}/deletion-confirmations'].post['x-audit-level'], 'body');
 
-      // 2. directory-status 顯示 deleteWarningPending = true,ack 後清除
+      // 2. M2: 確認刪除綁定 runId: 若 A 之後又進來較新的 warning 批 B,確認 A 回 409;確認 B 成功且 message 只記工號不記姓名;重複確認 B 回 409
+      store.runs.set('run-warn-2', {
+        runId: 'run-warn-2',
+        domain: 'gsmc.com.tw',
+        computer: 'GSMC-DC1',
+        dcDnsHostName: 'gsmc-dc1.gsmc.com.tw',
+        invocationId: 'inv-1',
+        kind: 'full',
+        snapshotId: 'snap-2',
+        usnFrom: null,
+        highestCommittedUsn: 100001,
+        segmentCount: 1,
+        totalObjects: 8,
+        upsertedCount: 8,
+        deletedCount: 0,
+        changeCount: 0,
+        startedAt: '2026-12-10T03:05:00.000Z',
+        finishedAt: '2026-12-10T03:05:10.000Z',
+        status: 'warning',
+        message: '物件數減少 40% 超過門檻 20%',
+      });
       const st1 = (await app.inject({ method: 'GET', url: '/v1/ad/directory-status', headers })).json();
       assert.equal(st1.domains[0].deleteWarningPending, true);
+      assert.equal(st1.domains[0].lastFullRun.runId, 'run-warn-2');
 
-      const ackRes = await app.inject({ method: 'POST', url: '/v1/ad/directory-warnings/ack', headers, payload: {} });
+      const confirmOldA = await app.inject({
+        method: 'POST',
+        url: '/v1/ad/directory-runs/run-warn-1/deletion-confirmations',
+        headers,
+      });
+      assert.equal(confirmOldA.statusCode, 409);
+      assert.equal(confirmOldA.json().code, 'NETOPS_AD_NO_PENDING_WARNING');
+
+      const ackRes = await app.inject({
+        method: 'POST',
+        url: '/v1/ad/directory-runs/run-warn-2/deletion-confirmations',
+        headers,
+      });
       assert.equal(ackRes.statusCode, 200);
-      assert.equal(ackRes.json().baselineTotalObjects, 11);
+      assert.equal(ackRes.json().runId, 'confirm-run-warn-2');
+      assert.equal(ackRes.json().baselineTotalObjects, 8);
+      const confirmRow = store.runs.get('confirm-run-warn-2')!;
+      assert.equal(confirmRow.computer, 'manual');
+      assert.equal(confirmRow.status, 'ok');
+      assert.match(confirmRow.message ?? '', /S112009/);
+      assert.doesNotMatch(confirmRow.message ?? '', /佳緯/, 'M2: message 只記工號不記姓名');
 
       const st2 = (await app.inject({ method: 'GET', url: '/v1/ad/directory-status', headers })).json();
       assert.equal(st2.domains[0].deleteWarningPending, false);
-      const ackAgain = await app.inject({ method: 'POST', url: '/v1/ad/directory-warnings/ack', headers, payload: {} });
+      const ackAgain = await app.inject({
+        method: 'POST',
+        url: '/v1/ad/directory-runs/run-warn-2/deletion-confirmations',
+        headers,
+      });
       assert.equal(ackAgain.statusCode, 409);
+      assert.equal(ackAgain.json().code, 'NETOPS_AD_NO_PENDING_WARNING');
 
       // 3. OU 樹
       const treeRes = await app.inject({ method: 'GET', url: '/v1/ad/ou-tree', headers });
@@ -723,6 +1008,78 @@ describe('AO-3 HTTP API 整合測試(物件清單、CSV、明細、健康檢查�
       });
       assert.equal(put2.statusCode, 200);
       assert.equal(put2.json().note, '正常更新');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('S3 快取命中與 finished_at 變更 / 逾 60 秒失效;expired 到期帳號篩選與健康檢查', async () => {
+    const store = seedStore();
+    const U_EXPIRED = '10000000-0000-4000-8000-000000000099';
+    store.objects.set(
+      U_EXPIRED,
+      makeObj({
+        objectGuid: U_EXPIRED,
+        objectClass: 'user',
+        name: 'S055555',
+        sam: 'S055555',
+        displayName: '已到期約聘',
+        ouPath: 'IT',
+        accountExpiresAt: '2026-12-01T00:00:00.000Z',
+      }),
+    );
+    store.members.push({ groupGuid: G_VPN_BASE, memberGuid: U_EXPIRED, syncedAt: '2026-12-10T03:00:00.000Z' });
+
+    let clock = Date.UTC(2026, 11, 10, 3, 20, 0);
+    const app = await buildApp(
+      loadConfig({ GW_ENV: 'dev', SERVICE_CODE: 'netops-api', GW_JWKS_URL: jwksUrl, LOG_LEVEL: 'silent', NETOPS_DATA_DIR: dataDir }),
+      { adDirectory: { store, redis: null, worker: false, now: () => clock } },
+    );
+    const token = await sign({ sub: '1', emp: 'S112009', name: '佳緯', dept: 'S1800', roles: ['netops-admin'] });
+    const headers = { 'x-internal-token': token };
+
+    try {
+      // 第一次查詢觸發 DB 載入
+      const expRes = (await app.inject({ method: 'GET', url: '/v1/ad/objects?objectClass=user&flag=expired', headers })).json();
+      assert.equal(expRes.total, 1);
+      assert.equal(expRes.items[0].sam, 'S055555');
+      assert.equal(expRes.items[0].expired, true);
+      assert.equal(store.listAllActiveObjectsCalls, 1);
+
+      // 60 秒內同 finished_at 再次查詢應命中記憶體快取(不重讀 DB)
+      clock += 30_000;
+      const hcRes = (await app.inject({ method: 'GET', url: '/v1/ad/health-checks', headers })).json();
+      assert.equal(store.listAllActiveObjectsCalls, 1, 'S3: 60 秒內相同 finished_at 應命中快取');
+      assert.ok(hcRes.disabledInGroups.some((x: { sam: string; expired: boolean }) => x.sam === 'S055555' && x.expired));
+
+      // 新同步批次進來(finished_at 改變)立即失效重載
+      store.runs.set('run-inc-new', {
+        runId: 'run-inc-new',
+        domain: 'gsmc.com.tw',
+        computer: 'GSMC-DC1',
+        dcDnsHostName: null,
+        invocationId: null,
+        kind: 'incremental',
+        snapshotId: null,
+        usnFrom: 100,
+        highestCommittedUsn: 120,
+        segmentCount: 1,
+        totalObjects: 1,
+        upsertedCount: 1,
+        deletedCount: 0,
+        changeCount: 1,
+        startedAt: '2026-12-10T03:20:35.000Z',
+        finishedAt: '2026-12-10T03:20:36.000Z',
+        status: 'ok',
+        message: null,
+      });
+      await app.inject({ method: 'GET', url: '/v1/ad/objects?objectClass=user', headers });
+      assert.equal(store.listAllActiveObjectsCalls, 2, 'S3: 新 ad_sync_run.finished_at 應立即使快取失效');
+
+      // 超過 60 秒 TTL 後也應重新載入
+      clock += 61_000;
+      await app.inject({ method: 'GET', url: '/v1/ad/objects?objectClass=user', headers });
+      assert.equal(store.listAllActiveObjectsCalls, 3, 'S3: 超過 60 秒 TTL 應失效重載');
     } finally {
       await app.close();
     }

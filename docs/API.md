@@ -829,7 +829,7 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 | --- | --- | --- | --- | --- |
 | GET | `/api/netops/ad/directory-status` | `netops.ad-object.read` | `meta` | 各網域物件計數(使用者啟用 / 停用、群組、電腦、OU)、最近一次同步與最近一次完整快照、`deleteWarningPending`(是否待人工確認刪除防護警告)、近期同步紀錄與 DC Agent 心跳 `directory` 狀態;逾 1 小時未成功同步標 `stale: true`;尚無任何同步快照回 424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` |
 | POST | `/api/netops/ad/directory-resyncs` | `netops.ad-object.write` | `meta` | 設定 `netops:ad:dir:resync:{domain}` 一次性旗標(請求 body `{ domain? }`,單一網域時可省略),由該網域啟用目錄同步的 DC Agent 在下一次心跳帶回 `directoryResync: true` 後執行增量同步;回 `202 { ok, domain, queued, cooldownSec, requestedAt }`。同網域冷卻 5 分鐘(可由 `NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC` 調整),冷卻中回 `429 NETOPS_AD_RESYNC_COOLDOWN` 並帶 `details.retryAfter`(秒) |
-| POST | `/api/netops/ad/directory-warnings/ack` | `netops.ad-object.write` | `meta` | 人工確認完整快照 20% 刪除防護警告(請求 body `{ domain? }`,操作者身分由 `X-Internal-Token` 取 `emp` + `name`),寫入一筆 `kind='full', status='ok'` 的新完整快照基準紀錄,讓後續完整快照可依新基準標記刪除;目前無待確認警告回 409 `NETOPS_AD_NO_PENDING_WARNING` |
+| POST | `/api/netops/ad/directory-runs/{runId}/deletion-confirmations` | `netops.ad-object.write` | `body` | 人工確認指定完整快照 warning 批次(`runId`)的 20% 刪除防護警告:單一交易內(`UPDLOCK, HOLDLOCK`)驗證該 `runId` 仍是該網域最新 `full` `warning` 批且尚未確認,才新增 `run_id = confirm-{runId}`、`computer = manual`、`kind = full`、`status = ok` 的新基準紀錄(`message` 只記操作者工號不記姓名);已被較新批次取代或重複確認皆回 409 `NETOPS_AD_NO_PENDING_WARNING` |
 | GET | `/api/netops/ad/ou-tree` | `netops.ad-object.read` | `meta` | 依網域(`?domain`)與 `ou_path` 建構階層式 OU 樹,每個節點含直屬與含子樹之各類別物件數與 `hasGpLink` 標記 |
 | GET | `/api/netops/ad/objects` | `netops.ad-object.read` | `meta` | 分頁查詢 AD 物件(`page`、`pageSize` ≤ 100),支援 `domain`、`objectClass`(`user`/`group`/`computer`/`organizationalUnit`)、`ouPath`、`q`(關鍵字;**不比對已遮罩的密碼疑慮說明欄**,防側通道猜測)、`flag`(`enabled`/`disabled`/`locked`/`pwd-never-expires`/`pwd-not-required`/`expired`/`stale`/`vpn-group`/`desc-pwd-suspect`)、`staleDays`(下限 30,預設 90)、`sort`。說明欄疑似含密碼(Q17)一律遮罩(`descriptionMasked: true`),鎖定狀態依 `lockoutKnown` + `lockoutAt` 採三態顯示(Q16) |
 | GET | `/api/netops/ad/objects/export` | `netops.ad-object.read` | `meta` | 依同上篩選條件匯出 UTF-8 BOM CSV(防公式注入、Q17 說明欄遮罩不輸出明文),上限 10,000 筆,超過回 422 `NETOPS_AD_EXPORT_TOO_LARGE` |
@@ -840,7 +840,7 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 | PUT | `/api/netops/ad/vpn-groups/{guid}` | `netops.ad-object.write` | `meta` | 修正 VPN 群組種類(`kind: base \| access`)、`isManualKind` 與網管備註(`note` ≤ 1000 字);已存在紀錄時支援 `version` 樂觀鎖,衝突回 409 `NETOPS_AD_VPN_GROUP_VERSION_CONFLICT` |
 
 - **RBAC 與權限隔離**(敏感變更,只授予 `netops-admin`,`netops-viewer` 完全不給):選單節點 `netops.ad-object-page.read`(掛在 `netops.group.ad`,涵蓋 `netops.ad-object.read`),按鈕節點 `netops.ad-object.resync` 與 `netops.ad-vpn-group.write`(皆涵蓋 `netops.ad-object.write`)。
-- **可選環境變數**(全部有安全預設值):`NETOPS_AD_LOCKOUT_DURATION_MIN`(30)、`NETOPS_AD_STALE_DAYS`(90)、`NETOPS_AD_VPN_OU`(`VPN Group`)、`NETOPS_AD_RESIGNED_OUS`(`離職員工,離職`)、`NETOPS_AD_PRIVILEGED_GROUPS`、`NETOPS_AD_HIGH_PRIV_VPN_GROUPS`(`VPN-*-ALL,VPN-*-mgmt,VPN-*-RDP,VPN-*-Special`)、`NETOPS_AD_NETBIOS_MAP`(`gsmctw=gsmc.com.tw,wholesun=wholesun.com.tw`)。
+- **可選環境變數**(全部有安全預設值):`NETOPS_AD_LOCKOUT_DURATION_MIN`(30)、`NETOPS_AD_STALE_DAYS`(90)、`NETOPS_AD_VPN_OU`(`VPN Group`)、`NETOPS_AD_RESIGNED_OUS`(`離職員工,離職`,精確比對 OU 名稱)、`NETOPS_AD_PRIVILEGED_GROUPS`、`NETOPS_AD_HIGH_PRIV_VPN_GROUPS`(`VPN-*-ALL,VPN-*-mgmt,VPN-*-RDP,VPN-*-Special`)、`NETOPS_AD_NETBIOS_MAP`(`gsmctw=gsmc.com.tw,wholesun=wholesun.com.tw`)、`NETOPS_AD_VPN_BASE_DESTINATIONS`(GSMC DC / SmartIT 目的清單)、`NETOPS_AD_VPN_BASE_GROUPS`(`VPNuse,VPNuse-Ameri,vpnuse-wholesun`)。
 - **錯誤代碼**:400 `VALIDATION_FAILED`、403 `NETOPS_AD_ACTOR_UNKNOWN`、404 `NETOPS_AD_OBJECT_NOT_FOUND`、409 `NETOPS_AD_NO_PENDING_WARNING` / `NETOPS_AD_VPN_GROUP_VERSION_CONFLICT`、422 `NETOPS_AD_EXPORT_TOO_LARGE`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE` / `NETOPS_REDIS_UNAVAILABLE`、429 `NETOPS_AD_RESYNC_COOLDOWN`(`details.retryAfter`)。
 
 ---
@@ -917,6 +917,11 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 400 | `NETOPS_AD_TOO_MANY_OBJECTS` | `netops-ad-receiver` 單段目錄物件超過上限 500 筆(§6.5) |
 | 424 | `NETOPS_AD_DIRECTORY_NOT_SYNCED` | 尚無任何 AD 目錄同步快照(§6.7) |
 | 429 | `NETOPS_AD_RESYNC_COOLDOWN` | AD 目錄立即同步仍在 5 分鐘冷卻中,附 `details.retryAfter`(秒;§6.7) |
+| 409 | `NETOPS_AD_NO_PENDING_WARNING` | 指定的 AD 完整快照 `runId` 不是該網域最新待確認的刪除防護 warning 批,或已重複確認(§6.7;依 Gateway `BACKEND-GUIDE.md` §5.3 命名) |
+| 404 | `NETOPS_AD_OBJECT_NOT_FOUND` | 找不到指定的 AD 物件、群組或同步批次(§6.7、§18) |
+| 403 | `NETOPS_AD_ACTOR_UNKNOWN` | 無法自 `X-Internal-Token` 識別操作者工號(§6.7) |
+| 422 | `NETOPS_AD_EXPORT_TOO_LARGE` | AD 網域物件 CSV 匯出超過 10,000 筆上限(§6.7) |
+| 409 | `NETOPS_AD_VPN_GROUP_VERSION_CONFLICT` | AD VPN 群組設定版本衝突(樂觀鎖;§6.7) |
 | 401 / 403 / 429 | `NETOPS_AD_TOKEN_INVALID` / `NETOPS_AD_IDENTITY_MISMATCH` / `NETOPS_AD_RATE_LIMITED` | DC Token 無效 / computer 與 Token 不一致 / 請求過於頻繁(§6.5) |
 | 409 | `NETOPS_IMPORT_QUEUE_FULL` | 分析佇列已滿 |
 | 409 | `NETOPS_KB_LIMIT` | 知識庫筆記已達上限 |
@@ -1421,7 +1426,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | POST | `/api/netops/incidents/{id}/entries` | `netops.incident.add-entry` | `netops.incident.write` | 新增處理紀錄(201,`type: note | action`,`text` ≤ 2000 字;`open` 新增 `action` 自動轉 `investigating`;`x-audit-level: meta`) |
 | POST | `/api/netops/incidents/{id}/evidence` | `netops.incident.add-evidence` | `netops.incident.write` | 附加證據快照(201,來源白名單清理、AD 不存 `message` 全文、log 上限 200 筆、單筆上限 256 KB 超過回 413;`x-audit-level: meta`) |
 
-- **來源白名單**:支援 `pa`、`ad`、`smartit`、`ad-object`(AO-4 V4 新增,`kinds: account | group | vpn-review | health-check`,白名單清理不存 `description` / `message`,自動抽取 `account`、`group`、`host`、`ip` key)。
+- **來源白名單**:支援 `pa`、`ad`、`smartit`、`ad-object`(AO-4 V4 新增,`kinds: account | group | vpn-review | health-check`,白名單清理不存 `description` / `message`,且 `query` / `stats` 亦套用子鍵白名單不存自由文字,自動抽取 `account`、`group`、`host`、`ip` key。**需求方 2026-12-11 決定**:`ad-object` 證據維持現狀,可存姓名、部門、OU、群組,`netops-viewer` 可自事件單檢視,比照 SmartIT `endpoint` 來源先例)。
 - **狀態轉換**(§3.5):`open` → `investigating` / `false-positive`;`investigating` → `resolved`(必填 `resolution` 與 `rootCause`)/ `false-positive`(必填 `resolution`);`resolved` / `false-positive` → `investigating`(重開,必填 `reopenReason`)。
 - **錯誤代碼**:400 `NETOPS_INCIDENT_SOURCE_UNKNOWN`、`VALIDATION_FAILED`;403 `NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_INCIDENT_NOT_FOUND`;409 `NETOPS_INCIDENT_VERSION_CONFLICT`、`NETOPS_INCIDENT_INVALID_TRANSITION`;413 `NETOPS_INCIDENT_TOO_LARGE`;424 `NETOPS_DB_UNAVAILABLE`。
 
@@ -1564,7 +1569,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 
 ## 18. VPN 使用紀錄與 AD 群組連動 — VP-3 / AO-4(V1–V5;`docs/VPN-REPORT-PLAN.md`、`docs/AD-OBJECT-VPN-PLAN.md` §6–§8)
 
-VPN 統計與個人明細分兩層權限(`netops.vpn.read` 與 `netops.vpn-session.read`);AO-4 新增的 AD 群組連動與權限盤點端點一律要求 `netops.ad-object.read`(僅納入網管專用按鈕 `netops.vpn-page.personal`,**不加入 `netops.vpn-page.read`**,確保 `netops-viewer` 零 AD 物件權限)。
+VPN 統計與個人明細分兩層權限(`netops.vpn.read` 與 `netops.vpn-session.read`);AO-4 新增的 AD 群組連動與權限盤點端點一律要求 `netops.ad-object.read`(僅納入網管專用按鈕 `netops.vpn-page.personal`,**不加入 `netops.vpn-page.read`**,確保 `netops-viewer` 零 AD 物件權限)。另因 Gateway `X-Internal-Token` 不帶個別權限清單且每條路由只支援單一 `x-permission`(見 `giga-api-gateway-bff/docs/BACKEND-GUIDE.md` §2.1 / §4.3 / §6.1),`/vpn/sessions`、`/vpn/people`、`/vpn/timeline` 維持以 `netops.vpn-session.read` 控管(目前僅 `netops-admin` 與 `netops.ad-object.read` 同步持有)。
 
 | 方法 | 路徑(對外 `/api/netops/*`) | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- |

@@ -5,7 +5,7 @@
  *         ④ VPN 登入帳號在 AD 找不到(區分「網域未納管」vs「AD 查無此帳號」) ⑤ 非台灣地區登入且屬高權限 VPN 群組
  */
 import { decodeAdFlags, isAccountLockedOut, type AdObjectRow } from '../../../infra/db/ad-directory.js';
-import type { VpnSessionRow } from '../../../infra/db/vpn-sessions.js';
+import type { AccountLastLoginRow, VpnSessionRow } from '../../../infra/db/vpn-sessions.js';
 import { isAccountExpired, isHighPrivVpnGroup, isResignedOu } from '../../ad-directory/core/mask.js';
 import type { ResolvedVpnGroup } from '../../ad-directory/core/vpn-groups.js';
 import type { AdVpnDirectorySnapshot } from '../../ad-directory/service.js';
@@ -185,6 +185,56 @@ export function buildHistoryInfo(
   };
 }
 
+/**
+ * M3:將 VPN 帳號(account + accountRaw)精確解析為對應網域的 AD 使用者:
+ *   1. accountRaw 有 NetBIOS 或 UPN 網域前綴時,只查該網域(絕不跨網域誤配到其他網域同名帳號)
+ *   2. accountRaw 無網域前綴時,僅在該 sam 恰好只出現於單一納管網域時才採用(多網域同名衝突時回 null + ambiguous: true)
+ */
+export function resolveAdUserForAccount(
+  ad: AdVpnDirectorySnapshot,
+  account: string,
+  accountRaw?: string | null,
+): { user: AdObjectRow | null; detectedDomain: string | null; ambiguous: boolean } {
+  const sam = account.trim().toUpperCase();
+  if (!sam) return { user: null, detectedDomain: null, ambiguous: false };
+  const ext = accountRaw ? extractAccountDomain(accountRaw, ad.settings.netbiosMap) : { domain: null, netbios: null };
+  if (ext.domain !== null) {
+    const hit = ad.usersByDomainSam.get(`${ext.domain.toLowerCase()}|${sam}`) ?? null;
+    return { user: hit, detectedDomain: ext.domain, ambiguous: false };
+  }
+  const candidates = ad.usersBySamAll.get(sam) ?? [];
+  if (candidates.length === 1) {
+    return { user: candidates[0]!, detectedDomain: null, ambiguous: false };
+  }
+  return { user: null, detectedDomain: null, ambiguous: candidates.length > 1 };
+}
+
+/** M3:依 (account, accountRaw) 精確解析並合併 SQL 歷史與今天即時的各 AD 使用者(objectGuid)最後登入時間 */
+export function buildLastLoginByUserGuid(
+  ad: AdVpnDirectorySnapshot,
+  dbRows: readonly AccountLastLoginRow[],
+  liveSessions: readonly VpnSessionRow[],
+): Map<string, number> {
+  const out = new Map<string, number>();
+  const record = (account: string, accountRaw: string, loginAt: number) => {
+    const { user } = resolveAdUserForAccount(ad, account, accountRaw);
+    if (!user) return;
+    const guid = user.objectGuid.toLowerCase();
+    const prev = out.get(guid);
+    if (prev === undefined || loginAt > prev) {
+      out.set(guid, loginAt);
+    }
+  };
+  for (const r of dbRows) {
+    record(r.account, r.accountRaw, r.lastLoginAt);
+  }
+  for (const s of liveSessions) {
+    if (s.endReason === 'unknown') continue;
+    record(s.account, s.accountRaw, s.loginAt);
+  }
+  return out;
+}
+
 /** 合併 SQL 歷史與今天即時的各帳號最後登入時間 */
 export function mergeLastLoginMaps(
   dbLastLogin: ReadonlyMap<string, number>,
@@ -202,13 +252,40 @@ export function mergeLastLoginMaps(
   return out;
 }
 
+/** M3:將期間連線依 (account, accountRaw) 精確歸屬到 AD 使用者 objectGuid 後計算每人時數與次數 */
+function computePerGuidStats(
+  ad: AdVpnDirectorySnapshot,
+  sessions: readonly VpnSessionRow[],
+  from: string,
+  to: string,
+  validDays: ReadonlySet<string>,
+) {
+  const mapped: VpnSessionRow[] = [];
+  const periodLastLoginByGuid = new Map<string, number>();
+  for (const s of sessions) {
+    if (s.endReason === 'unknown') continue;
+    const { user } = resolveAdUserForAccount(ad, s.account, s.accountRaw);
+    if (!user) continue;
+    const guid = user.objectGuid.toLowerCase();
+    mapped.push({ ...s, account: guid });
+    if (s.loginDay >= from && s.loginDay <= to) {
+      const prev = periodLastLoginByGuid.get(guid);
+      if (prev === undefined || s.loginAt > prev) periodLastLoginByGuid.set(guid, s.loginAt);
+    }
+  }
+  const stats = computePerUserStats(mapped, from, to, validDays);
+  const perGuidMap = new Map(stats.map((u) => [u.account.toLowerCase(), u]));
+  return { perGuidMap, periodLastLoginByGuid };
+}
+
 export function computeVpnGroupsSummary(input: {
   ad: AdVpnDirectorySnapshot;
   sessions: readonly VpnSessionRow[];
   from: string;
   to: string;
   validDays: ReadonlySet<string>;
-  lastLoginByAccount: ReadonlyMap<string, number>;
+  lastLoginByUserGuid?: ReadonlyMap<string, number>;
+  lastLoginByAccount?: ReadonlyMap<string, number>;
   inactiveDays: number;
   nowMs: number;
 }): {
@@ -222,16 +299,13 @@ export function computeVpnGroupsSummary(input: {
     inactive90dMembers: number;
   };
 } {
-  const perUser = computePerUserStats(input.sessions, input.from, input.to, input.validDays);
-  const perUserMap = new Map(perUser.map((u) => [u.account.toUpperCase(), u]));
-  const periodLastLogin = new Map<string, number>();
-  for (const s of input.sessions) {
-    if (s.endReason === 'unknown') continue;
-    if (s.loginDay < input.from || s.loginDay > input.to) continue;
-    const acc = s.account.toUpperCase();
-    const prev = periodLastLogin.get(acc);
-    if (prev === undefined || s.loginAt > prev) periodLastLogin.set(acc, s.loginAt);
-  }
+  const { perGuidMap, periodLastLoginByGuid } = computePerGuidStats(
+    input.ad,
+    input.sessions,
+    input.from,
+    input.to,
+    input.validDays,
+  );
 
   const cutoffMs = input.nowMs - input.inactiveDays * DAY_MS;
   const distinctMembers = new Set<string>();
@@ -239,7 +313,7 @@ export function computeVpnGroupsSummary(input: {
   const inactiveDistinct = new Set<string>();
 
   const items: VpnGroupStatsItem[] = input.ad.vpnGroups.map((vg) => {
-    const sams = input.ad.memberSamsByVpnGroup.get(vg.groupGuid) ?? new Set<string>();
+    const memberGuids = input.ad.memberGuidsByVpnGroup.get(vg.groupGuid) ?? new Set<string>();
     let activeMemberCount = 0;
     let totalSessions = 0;
     let totalHours = 0;
@@ -247,39 +321,42 @@ export function computeVpnGroupsSummary(input: {
     let inactive90dCount = 0;
     let disabledMemberCount = 0;
 
-    for (const sam of sams) {
-      distinctMembers.add(sam);
-      const u = input.ad.usersBySam.get(sam);
-      if (u) {
-        const flags = decodeAdFlags(u.flags);
-        if (
-          flags.disabled ||
-          isAccountExpired(u.accountExpiresAt, input.nowMs) ||
-          isResignedOu(u.ouPath, input.ad.settings.resignedOus)
-        ) {
-          disabledMemberCount++;
-        }
+    for (const uGuid of memberGuids) {
+      const u = input.ad.usersByGuid.get(uGuid);
+      if (!u || !u.sam) continue;
+      const sam = u.sam.toUpperCase();
+      distinctMembers.add(uGuid);
+      const flags = decodeAdFlags(u.flags);
+      if (
+        flags.disabled ||
+        isAccountExpired(u.accountExpiresAt, input.nowMs) ||
+        isResignedOu(u.ouPath, input.ad.settings.resignedOus)
+      ) {
+        disabledMemberCount++;
       }
-      const stat = perUserMap.get(sam);
+      const stat = perGuidMap.get(uGuid);
       if (stat && stat.sessions > 0) {
         activeMemberCount++;
-        activeDistinct.add(sam);
+        activeDistinct.add(uGuid);
         totalSessions += stat.sessions;
         totalHours += stat.totalHours;
       }
-      const lastMs = input.lastLoginByAccount.get(sam) ?? periodLastLogin.get(sam) ?? null;
+      const lastMs =
+        input.lastLoginByUserGuid !== undefined
+          ? (input.lastLoginByUserGuid.get(uGuid) ?? periodLastLoginByGuid.get(uGuid) ?? null)
+          : (input.lastLoginByAccount?.get(sam) ?? periodLastLoginByGuid.get(uGuid) ?? null);
       if (lastMs !== null && (lastUsedMs === null || lastMs > lastUsedMs)) {
         lastUsedMs = lastMs;
       }
       if (lastMs === null || lastMs < cutoffMs) {
         inactive90dCount++;
-        inactiveDistinct.add(sam);
+        inactiveDistinct.add(uGuid);
       }
     }
 
     return {
       ...vg,
-      memberCount: sams.size,
+      memberCount: memberGuids.size,
       activeMemberCount,
       totalSessions,
       totalHours: round1(totalHours),
@@ -310,12 +387,18 @@ export function computeVpnGroupMembers(input: {
   from: string;
   to: string;
   validDays: ReadonlySet<string>;
-  lastLoginByAccount: ReadonlyMap<string, number>;
+  lastLoginByUserGuid?: ReadonlyMap<string, number>;
+  lastLoginByAccount?: ReadonlyMap<string, number>;
   inactiveDays: number;
   nowMs: number;
 }): VpnGroupMemberDetail[] {
-  const perUser = computePerUserStats(input.sessions, input.from, input.to, input.validDays);
-  const perUserMap = new Map(perUser.map((u) => [u.account.toUpperCase(), u]));
+  const { perGuidMap, periodLastLoginByGuid } = computePerGuidStats(
+    input.ad,
+    input.sessions,
+    input.from,
+    input.to,
+    input.validDays,
+  );
   const byGuid = new Map(input.ad.objects.map((o) => [o.objectGuid.toLowerCase(), o]));
   const eff = input.ad.graph.effectiveMembers(input.groupGuid);
   const cutoffMs = input.nowMs - input.inactiveDays * DAY_MS;
@@ -325,10 +408,14 @@ export function computeVpnGroupMembers(input: {
   for (const [mGuid, minDepth] of eff.entries()) {
     const obj = byGuid.get(mGuid);
     if (!obj || obj.objectClass !== 'user' || !obj.sam) continue;
+    const uGuid = obj.objectGuid.toLowerCase();
     const sam = obj.sam.toUpperCase();
     const flags = decodeAdFlags(obj.flags);
-    const stat = perUserMap.get(sam);
-    const lastMs = input.lastLoginByAccount.get(sam) ?? null;
+    const stat = perGuidMap.get(uGuid);
+    const lastMs =
+      input.lastLoginByUserGuid !== undefined
+        ? (input.lastLoginByUserGuid.get(uGuid) ?? periodLastLoginByGuid.get(uGuid) ?? null)
+        : (input.lastLoginByAccount?.get(sam) ?? periodLastLoginByGuid.get(uGuid) ?? null);
 
     out.push({
       objectGuid: obj.objectGuid,
@@ -364,7 +451,8 @@ export function computeVpnPermissionReview(input: {
   sessions: readonly VpnSessionRow[];
   from: string;
   to: string;
-  lastLoginByAccount: ReadonlyMap<string, number>;
+  lastLoginByUserGuid?: ReadonlyMap<string, number>;
+  lastLoginByAccount?: ReadonlyMap<string, number>;
   historyInfo: VpnHistoryInfo;
   inactiveDays: number;
   nowMs: number;
@@ -376,14 +464,18 @@ export function computeVpnPermissionReview(input: {
   const disabledOrResignedInGroup: ReviewDisabledInGroup[] = [];
   const inactiveMembers: ReviewInactiveMember[] = [];
 
-  // ① & ② 掃描所有在 VPN 群組內的使用者
-  for (const [sam, groups] of input.ad.vpnGroupsByUserSam.entries()) {
-    const u: AdObjectRow | undefined = input.ad.usersBySam.get(sam);
-    if (!u) continue;
+  // ① & ② 掃描所有在 VPN 群組內的使用者(M3:依 objectGuid 逐一盤點,不同網域同名帳號各自獨立)
+  for (const [uGuid, groups] of input.ad.vpnGroupsByUserGuid.entries()) {
+    const u: AdObjectRow | undefined = input.ad.usersByGuid.get(uGuid);
+    if (!u || !u.sam) continue;
+    const sam = u.sam.toUpperCase();
     const flags = decodeAdFlags(u.flags);
     const expired = isAccountExpired(u.accountExpiresAt, input.nowMs);
     const resigned = isResignedOu(u.ouPath, resignedOus);
-    const lastMs = input.lastLoginByAccount.get(sam) ?? null;
+    const lastMs =
+      input.lastLoginByUserGuid !== undefined
+        ? (input.lastLoginByUserGuid.get(uGuid) ?? null)
+        : (input.lastLoginByAccount?.get(sam) ?? null);
     const groupRefs = groups.map((g) => ({ groupGuid: g.groupGuid, name: g.name, kind: g.kind }));
 
     const reasons: ('disabled' | 'expired' | 'resigned-ou')[] = [];
@@ -421,10 +513,11 @@ export function computeVpnPermissionReview(input: {
     }
   }
 
-  // 依期間內的成功連線彙整各帳號活動(③、④、⑤)
+  // 依期間內的成功連線彙整各 (domain, account) 活動(S2:排除 unknown;M3:區分不同網域同名帳號)
   interface PeriodAcctAgg {
     account: string;
     accountRaw: string;
+    detectedDomain: string | null;
     sessionsCount: number;
     lastLoginMs: number;
     regions: Set<string>;
@@ -434,16 +527,20 @@ export function computeVpnPermissionReview(input: {
     nonTwIps: Set<string>;
     nonTwLastMs: number;
   }
-  const periodByAcct = new Map<string, PeriodAcctAgg>();
+  const periodByKey = new Map<string, PeriodAcctAgg>();
   for (const s of input.sessions) {
+    if (s.endReason === 'unknown') continue;
     if (s.loginDay < input.from || s.loginDay > input.to) continue;
     const acc = s.account.toUpperCase();
     if (!acc) continue;
-    let agg = periodByAcct.get(acc);
+    const ext = extractAccountDomain(s.accountRaw, netbiosMap);
+    const key = `${ext.domain ?? ''}|${acc}`;
+    let agg = periodByKey.get(key);
     if (!agg) {
       agg = {
         account: acc,
         accountRaw: s.accountRaw,
+        detectedDomain: ext.domain,
         sessionsCount: 0,
         lastLoginMs: s.loginAt,
         regions: new Set(),
@@ -453,7 +550,7 @@ export function computeVpnPermissionReview(input: {
         nonTwIps: new Set(),
         nonTwLastMs: 0,
       };
-      periodByAcct.set(acc, agg);
+      periodByKey.set(key, agg);
     }
     agg.sessionsCount++;
     if (s.loginAt > agg.lastLoginMs) {
@@ -475,17 +572,17 @@ export function computeVpnPermissionReview(input: {
   const unknownAdAccounts: ReviewUnknownAdAccount[] = [];
   const nonTwHighPrivLogins: ReviewNonTwHighPriv[] = [];
 
-  for (const agg of periodByAcct.values()) {
-    const u = input.ad.usersBySam.get(agg.account);
+  for (const agg of periodByKey.values()) {
+    const resolved = resolveAdUserForAccount(input.ad, agg.account, agg.accountRaw);
+    const u = resolved.user;
     if (!u) {
-      // ④ AD 找不到:區分「網域未納管」vs「真的找不到」(企劃 §10)
-      const ext = extractAccountDomain(agg.accountRaw, netbiosMap);
-      const isUnmanaged = ext.domain !== null && !managedSet.has(ext.domain);
+      // ④ AD 找不到:區分「網域未納管」vs「真的找不到」(企劃 §10;M3 跨網域不誤配)
+      const isUnmanaged = resolved.detectedDomain !== null && !managedSet.has(resolved.detectedDomain);
       unknownAdAccounts.push({
         account: agg.account,
         accountRaw: agg.accountRaw,
         classification: isUnmanaged ? 'unmanaged-domain' : 'not-found',
-        detectedDomain: ext.domain,
+        detectedDomain: resolved.detectedDomain,
         sessionsCount: agg.sessionsCount,
         lastLoginAt: formatTaipeiIso(agg.lastLoginMs),
         regions: [...agg.regions].sort(),
@@ -494,7 +591,7 @@ export function computeVpnPermissionReview(input: {
       continue;
     }
 
-    const groups = input.ad.vpnGroupsByUserSam.get(agg.account) ?? [];
+    const groups = input.ad.vpnGroupsByUserGuid.get(u.objectGuid.toLowerCase()) ?? [];
     const hasBase = groups.some((g) => g.kind === 'base');
     // ③ 有 VPN 成功登入但不在任何 VPN 群組,或不在基本權限群組(VPNuse)
     if (groups.length === 0 || !hasBase) {

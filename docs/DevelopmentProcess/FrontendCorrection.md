@@ -2,6 +2,14 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-11 AO-3 / AO-4 Claude 審查修正(M2 綁定 runId、S4 獨立 seq 防護)
+- 工作項目:AO-3、AO-4(`feature/ao-3-4-objects-vpn`;Claude 2026-12-11 審查意見 M2、S4)
+- 內容:
+  - **M2(`api/adObjects.ts`、`composables/useAdObjects.ts`、`pages/ad/Objects.vue`)**:刪除警告確認按鈕改呼叫 `POST /api/netops/ad/directory-runs/{runId}/deletion-confirmations`,帶入畫面上顯示之 `wd.lastFullRun.runId`,確認對話框明列批次 `runId` 避免期間新進更差批次被誤確認。
+  - **S4(`composables/useAdObjects.ts`、`composables/useVpn.ts`)**:`openDetail`、`loadHealth`、`loadOuTree` 與 `openGroupMembers`、`loadGroups`、`loadPermissionReview`、`ensureGroupOptions` 各自配置獨立 seq 計數器,慢速舊回應不再覆蓋新結果或錯清載入狀態。
+- 檔案:`frontend/src/{api/adObjects.ts,composables/{useAdObjects,useVpn}.ts,pages/ad/Objects.vue}`、`frontend/test/{adObjects,vpnAdLinkage}.mount.test.ts`
+- 驗證:`frontend/` `typecheck`、`build`、`npm test`(64 檔 / 516 測試通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-11 AO-3「AD 網域 › 網域物件」頁與 AO-4 VPN 群組連動前端畫面(V1–V5)
 - 工作項目:AO-3、AO-4 V1–V5(`feature/ao-3-4-objects-vpn`;`docs/AD-OBJECT-VPN-PLAN.md` §6 V1–V5、§7、§8、§10)
 - 內容:

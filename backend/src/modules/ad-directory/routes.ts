@@ -2,7 +2,7 @@
  * AD 目錄同步與網域物件 API(AO-2c / AO-3;docs/AD-OBJECT-VPN-PLAN.md §7、§8;docs/API.md §6.7):
  *   - GET  /v1/ad/directory-status         (netops.ad-object.read,  x-audit-level: meta)
  *   - POST /v1/ad/directory-resyncs        (netops.ad-object.write, x-audit-level: meta)
- *   - POST /v1/ad/directory-warnings/ack   (netops.ad-object.write, x-audit-level: meta)
+ *   - POST /v1/ad/directory-runs/:runId/deletion-confirmations (netops.ad-object.write, x-audit-level: body)
  *   - GET  /v1/ad/ou-tree                  (netops.ad-object.read,  x-audit-level: meta)
  *   - GET  /v1/ad/objects                  (netops.ad-object.read,  x-audit-level: meta)
  *   - GET  /v1/ad/objects/export           (netops.ad-object.read,  x-audit-level: meta)
@@ -142,34 +142,39 @@ const adDirectoryRoutes: FastifyPluginAsync<AdDirectoryRouteOptions> = async (ap
     },
   );
 
-  app.post<{ Body?: { domain?: string } }>(
-    '/v1/ad/directory-warnings/ack',
+  app.post<{ Params: { runId: string } }>(
+    '/v1/ad/directory-runs/:runId/deletion-confirmations',
     {
       schema: {
         tags: ['AD'],
-        operationId: 'netops.ad-directory.ack-warning',
-        summary: '人工確認 AD 完整快照刪除警告並更新基準',
+        operationId: 'netops.ad-directory.confirm-deletion',
+        summary: '人工確認指定 AD 完整快照批次的刪除警告並更新基準',
         description:
-          '當完整快照物件數減少超過 20% 門檻而觸發刪除防護(status=warning)時,由網管確認該次大量刪除屬正常變更並寫入一筆 status=ok 的完整快照基準紀錄,讓後續完整快照可依新基準正常標記刪除。',
+          '針對畫面上顯示的指定 runId(完整快照刪除防護 warning 批次),於單一交易(UPDLOCK, HOLDLOCK)驗證該 runId 仍是該網域最新 full warning 批且尚未確認後,寫入 confirm-{runId} 的 ok 基準紀錄(message 只記工號不記姓名)。已被更新批次取代或重複確認回 409 NETOPS_AD_NO_PENDING_WARNING。',
         'x-permission': 'netops.ad-object.write',
-        'x-audit-level': 'meta',
+        'x-audit-level': 'body',
         'x-gherkin': [
-          '場景: 網管確認大量刪除警告並更新基準',
-          '  假設 網域最近一次完整快照處於刪除防護 warning 狀態且使用者持有 netops.ad-object.write',
-          '  當 呼叫 POST /api/netops/ad/directory-warnings/ack',
-          '  那麼 回傳 200 並寫入 status=ok 的新完整快照基準紀錄',
+          '場景: 網管確認指定 runId 的大量刪除警告並更新基準',
+          '  假設 runId 為該網域最新待確認的 full warning 批次且使用者持有 netops.ad-object.write',
+          '  當 呼叫 POST /api/netops/ad/directory-runs/{runId}/deletion-confirmations',
+          '  那麼 回傳 200 並寫入 run_id 為 confirm-{runId}、computer 為 manual、status 為 ok 的新基準紀錄',
+          '場景: 該 runId 已被較新批次取代或重複確認',
+          '  當 再次呼叫 POST /api/netops/ad/directory-runs/{runId}/deletion-confirmations',
+          '  那麼 回傳 409 NETOPS_AD_NO_PENDING_WARNING',
         ].join('\n'),
-        body: {
+        params: {
           type: 'object',
-          additionalProperties: false,
+          required: ['runId'],
           properties: {
-            domain: { type: 'string', maxLength: 253, description: '目標 AD 網域(只有單一警告網域時可省略)' },
+            runId: { type: 'string', minLength: 1, maxLength: 80, description: '欲確認的完整快照 warning 批次 runId' },
           },
         },
-        response: { 200: looseObject('{ ok, domain, runId, baselineTotalObjects, acknowledgedAt, acknowledgedBy }') },
+        response: {
+          200: looseObject('{ ok, domain, runId, targetRunId, baselineTotalObjects, acknowledgedAt, acknowledgedBy }'),
+        },
       },
     },
-    async (req) => svc.ackDeleteWarning(actorOf(req.identity), req.body?.domain),
+    async (req) => svc.confirmDeletionWarning(req.params.runId, actorOf(req.identity)),
   );
 
   app.get<{ Querystring: { domain?: string } }>(

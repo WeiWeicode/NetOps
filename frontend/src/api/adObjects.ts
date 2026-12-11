@@ -337,14 +337,15 @@ export const adObjectsApi = {
       '/api/netops/ad/directory-resyncs',
       domain ? { domain } : {},
     ),
-  ackDeleteWarning: (domain?: string) =>
+  confirmDeletion: (runId: string) =>
     http.post<{
       ok: true;
       domain: string;
       runId: string;
+      targetRunId: string;
       baselineTotalObjects: number;
       acknowledgedAt: string;
-    }>('/api/netops/ad/directory-warnings/ack', domain ? { domain } : {}),
+    }>(`/api/netops/ad/directory-runs/${encodeURIComponent(runId)}/deletion-confirmations`, {}),
   ouTree: (domain?: string) =>
     http.get<{ domains: OuTreeNode[]; totalObjects: number; checkedAt: string }>('/api/netops/ad/ou-tree', {
       query: domain ? { domain } : undefined,

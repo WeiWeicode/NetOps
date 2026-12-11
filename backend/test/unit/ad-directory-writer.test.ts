@@ -179,6 +179,9 @@ class FakeAdDirectoryStore implements AdDirectoryStore {
     });
     return true;
   }
+  async confirmDeletionWarning() {
+    return { ok: false as const, reason: 'not-found' as const };
+  }
   async listDomainStatuses(): Promise<AdDirectoryDomainSummary[]> {
     this.listDomainStatusesCalls++;
     const byDomain = new Map<string, AdDirectoryDomainSummary>();

@@ -346,4 +346,51 @@ describe('AO-4 VPN 群組連動前端掛載測試(V1–V5)', () => {
     expect(w.find('[data-testid="vpn-timeline-group-select"]').exists()).toBe(true);
     expect(w.text()).toContain('時間軸上限 20 人');
   });
+
+  it('S4: useVpn 的 openGroupMembers / loadGroups / loadPermissionReview 具獨立 seq 防護不互蓋', async () => {
+    const { useVpn } = await import('@/composables/useVpn');
+    const v = useVpn();
+
+    let resolveOldMember!: (val: VpnGroupMembersResponse) => void;
+    let resolveNewMember!: (val: VpnGroupMembersResponse) => void;
+    apiMocks.groupMembers
+      .mockImplementationOnce(() => new Promise((r) => { resolveOldMember = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveNewMember = r; }));
+
+    const m1 = v.openGroupMembers('grp-old');
+    const m2 = v.openGroupMembers('grp-new');
+    resolveNewMember({ ...SAMPLE_GROUP_MEMBERS, group: { ...SAMPLE_GROUP_MEMBERS.group, name: 'VPN-NEW' } });
+    await m2;
+    resolveOldMember({ ...SAMPLE_GROUP_MEMBERS, group: { ...SAMPLE_GROUP_MEMBERS.group, name: 'VPN-OLD' } });
+    await m1;
+    expect(v.groupDrawerData.value?.group.name).toBe('VPN-NEW');
+
+    let resolveOldGroups!: (val: VpnGroupsResponse) => void;
+    let resolveNewGroups!: (val: VpnGroupsResponse) => void;
+    apiMocks.groups
+      .mockImplementationOnce(() => new Promise((r) => { resolveOldGroups = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveNewGroups = r; }));
+
+    const g1 = v.loadGroups();
+    const g2 = v.loadGroups();
+    resolveNewGroups({ ...SAMPLE_GROUPS, summary: { ...SAMPLE_GROUPS.summary, totalGroups: 9 } });
+    await g2;
+    resolveOldGroups({ ...SAMPLE_GROUPS, summary: { ...SAMPLE_GROUPS.summary, totalGroups: 1 } });
+    await g1;
+    expect(v.groupsData.value?.summary.totalGroups).toBe(9);
+
+    let resolveOldRev!: (val: VpnPermissionReviewResponse) => void;
+    let resolveNewRev!: (val: VpnPermissionReviewResponse) => void;
+    apiMocks.permissionReview
+      .mockImplementationOnce(() => new Promise((r) => { resolveOldRev = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveNewRev = r; }));
+
+    const r1 = v.loadPermissionReview();
+    const r2 = v.loadPermissionReview();
+    resolveNewRev({ ...SAMPLE_REVIEW, inactiveDays: 60 });
+    await r2;
+    resolveOldRev({ ...SAMPLE_REVIEW, inactiveDays: 180 });
+    await r1;
+    expect(v.reviewData.value?.inactiveDays).toBe(60);
+  });
 });

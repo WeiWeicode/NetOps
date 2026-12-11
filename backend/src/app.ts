@@ -480,6 +480,8 @@ export async function buildApp(
     privilegedGroups: config.ad.dirPrivilegedGroups,
     highPrivVpnGroups: config.ad.dirHighPrivVpnGroups,
     netbiosMap: config.ad.dirNetbiosMap,
+    vpnBaseDestinations: config.ad.dirVpnBaseDestinations,
+    vpnBaseGroups: config.ad.dirVpnBaseGroups,
     policySnapshot: async () => (readPaPolicySnapshot ? readPaPolicySnapshot() : null),
     now: deps.adDirectory?.now ?? deps.ad?.now,
   });

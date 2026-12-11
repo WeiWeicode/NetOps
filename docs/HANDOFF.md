@@ -6,9 +6,9 @@
 
 ## 2026-12-11(紀錄,Gemini 寫):AO-3「AD 網域 › 網域物件」頁與 AO-4「VPN 使用紀錄與 AD 群組連動」V1–V5 開發完成(待 Claude 審查)
 
-- **已完成**(分支 `feature/ao-3-4-objects-vpn`,基於 `origin/develop` `d6c6147`,不含 DB migration):
+- **已完成**(分支 `feature/ao-3-4-objects-vpn`,基於 `origin/develop` `d6c6147`,不含 DB migration;已依 Claude 2026-12-11 審查修正 M1–M5、S1–S5、S7 並推送開 MR):
   - **AO-3 後端 + 前端**:
-    - 新增 `POST /v1/ad/directory-warnings/ack`(20% 刪除防護人工確認入口,寫入 `kind='full', status='ok'` 新基準,已解決前段交接待辦)、`GET /v1/ad/ou-tree`、`GET /v1/ad/objects`(分頁與篩選,關鍵字搜尋排除已遮罩密碼說明防側通道)、`GET /v1/ad/objects/export`(UTF-8 BOM CSV,上限 10,000 筆回 422,Q17 遮罩)、`GET /v1/ad/objects/:guid`、`GET /v1/ad/objects/:guid/changes`、`GET /v1/ad/health-checks`(9 大盤點,Q17 不回明文)、`GET /v1/ad/vpn-groups`、`PUT /v1/ad/vpn-groups/:guid`(樂觀鎖 409)。
+    - 新增 `POST /v1/ad/directory-runs/:runId/deletion-confirmations`(20% 刪除防護人工確認入口,單一交易 `UPDLOCK, HOLDLOCK` 綁定 `runId`,寫入 `confirm-{runId}`、`computer='manual'`、`status='ok'` 新基準,`message` 只記工號、`x-audit-level: body`)、`GET /v1/ad/ou-tree`、`GET /v1/ad/objects`(分頁與篩選,Q17 NFKC 遮罩且關鍵字搜尋排除已遮罩密碼說明防側通道)、`GET /v1/ad/objects/export`(UTF-8 BOM CSV,上限 10,000 筆回 422,Q17 遮罩)、`GET /v1/ad/objects/:guid`、`GET /v1/ad/objects/:guid/changes`、`GET /v1/ad/health-checks`(9 大盤點,Q17 不回明文)、`GET /v1/ad/vpn-groups`(依 DC/SmartIT 目的與協定判 `base`/`access`,排除 `database` 與 `ms-ds-smb`)、`PUT /v1/ad/vpn-groups/:guid`(樂觀鎖 409),並加 60 秒以 `finished_at` 失效的記憶體快取(S3)。
     - 順修 HANDOFF **N8**:`backend/src/print-openapi.ts` 傳入 `adDirectory: { worker: false }`,避免產生 OpenAPI 時啟動背景寫入工作。
     - 前端新增 `pages/ad/Objects.vue`(KPI 卡點選篩選、424 未同步引導、刪除警告確認橫幅與彈窗、立即同步與同步紀錄彈窗、左側 OU 樹 + 右側清單 + 匯出 + 明細抽屜 + 健康檢查分頁)與 `components/ad-objects/*`、`api/adObjects.ts`、`composables/useAdObjects.ts`。
   - **AO-4 V1–V5 後端 + 前端**:

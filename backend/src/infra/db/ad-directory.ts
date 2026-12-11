@@ -339,6 +339,20 @@ export interface AdDirectoryDomainSummary {
   lastFullRun: AdSyncRunRow | null;
 }
 
+export type ConfirmDeletionWarningResult =
+  | {
+      ok: true;
+      domain: string;
+      runId: string;
+      targetRunId: string;
+      baselineTotalObjects: number;
+      acknowledgedAt: string;
+    }
+  | {
+      ok: false;
+      reason: 'not-found' | 'not-latest-warning' | 'already-confirmed';
+    };
+
 export interface AdDirectoryStore {
   /** 依 runId 查同步紀錄(冪等檢查用) */
   getRunById(runId: string): Promise<AdSyncRunRow | null>;
@@ -364,6 +378,13 @@ export interface AdDirectoryStore {
   applySyncBatch(batch: ApplyAdSyncBatchInput): Promise<ApplyAdSyncBatchResult>;
   /** 只寫一筆同步紀錄(逾時丟棄 / 失敗 / 人工確認刪除基準用;同 runId 已存在時回 false) */
   recordSyncRun(run: AdSyncRunInput): Promise<boolean>;
+  /** M2:單一交易內(UPDLOCK, HOLDLOCK)驗證 targetRunId 為該網域最新 full warning 批後寫入 confirm-{runId} ok 基準 */
+  confirmDeletionWarning(input: {
+    targetRunId: string;
+    confirmRunId: string;
+    actorEmp: string;
+    now: Date;
+  }): Promise<ConfirmDeletionWarningResult>;
   /** 各網域物件數與最近同步 / 最近完整快照狀態(供 GET /ad/directory-status) */
   listDomainStatuses(): Promise<AdDirectoryDomainSummary[]>;
   /** 近期同步執行紀錄(依 started_at DESC) */
@@ -1032,6 +1053,91 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
         bindSyncRun(ins, run);
         await ins.query(INSERT_SYNC_RUN_SQL);
         return true;
+      });
+    },
+
+    async confirmDeletionWarning(input) {
+      return runTx(async (tx) => {
+        const targetRunId = cut(input.targetRunId.trim(), 80);
+        const confirmRunId = cut(input.confirmRunId.trim(), 80);
+        const actorEmp = cut(input.actorEmp.trim(), 20);
+
+        // 1. 鎖定檢查 confirm-{runId} 是否已存在(防同時重複確認)
+        const dupReq = new sql.Request(tx);
+        dupReq.input('confirmRunId', sql.VarChar(80), confirmRunId);
+        const dupRes = await dupReq.query<{ ok: number }>(
+          `SELECT 1 AS ok FROM netops.ad_sync_run WITH (UPDLOCK, HOLDLOCK) WHERE run_id = @confirmRunId`,
+        );
+        if (dupRes.recordset.length > 0) {
+          return { ok: false, reason: 'already-confirmed' };
+        }
+
+        // 2. 鎖定讀取目標批次
+        const targetReq = new sql.Request(tx);
+        targetReq.input('targetRunId', sql.VarChar(80), targetRunId);
+        const targetRes = await targetReq.query<DbAdSyncRun>(
+          `SELECT ${AD_SYNC_RUN_COLS}
+             FROM netops.ad_sync_run WITH (UPDLOCK, HOLDLOCK)
+            WHERE run_id = @targetRunId`,
+        );
+        const targetRow = targetRes.recordset[0];
+        if (!targetRow) {
+          return { ok: false, reason: 'not-found' };
+        }
+        const target = mapSyncRun(targetRow);
+        if (target.kind !== 'full' || target.status !== 'warning') {
+          return { ok: false, reason: 'not-latest-warning' };
+        }
+
+        // 3. 鎖定確認該 runId 仍是該網域最新一筆 full 批次且處於 warning
+        const latestReq = new sql.Request(tx);
+        latestReq.input('domain', sql.VarChar(253), cut(target.domain.toLowerCase(), 253));
+        const latestRes = await latestReq.query<{ run_id: string; status: string }>(
+          `SELECT TOP (1) run_id, status
+             FROM netops.ad_sync_run WITH (UPDLOCK, HOLDLOCK)
+            WHERE domain = @domain AND kind = 'full'
+            ORDER BY started_at DESC, finished_at DESC`,
+        );
+        const latest = latestRes.recordset[0];
+        if (!latest || latest.run_id !== target.runId || latest.status !== 'warning') {
+          return { ok: false, reason: 'not-latest-warning' };
+        }
+
+        // 4. 寫入新基準(時間至少比目標批晚 1ms,確保排在最新;message 只記工號不記姓名)
+        const targetMs = Date.parse(target.startedAt);
+        const confirmMs = Math.max(input.now.getTime(), Number.isFinite(targetMs) ? targetMs + 1 : input.now.getTime());
+        const confirmDate = new Date(confirmMs);
+        const ins = new sql.Request(tx);
+        bindSyncRun(ins, {
+          runId: confirmRunId,
+          domain: target.domain,
+          computer: 'manual',
+          dcDnsHostName: target.dcDnsHostName,
+          invocationId: target.invocationId,
+          kind: 'full',
+          snapshotId: target.snapshotId,
+          usnFrom: null,
+          highestCommittedUsn: target.highestCommittedUsn,
+          segmentCount: 0,
+          totalObjects: target.totalObjects,
+          upsertedCount: 0,
+          deletedCount: 0,
+          changeCount: 0,
+          startedAt: confirmDate,
+          finishedAt: confirmDate,
+          status: 'ok',
+          message: `人工確認刪除警告，更新完整快照基準為 ${target.totalObjects} 筆（工號：${actorEmp}，原批次 ${target.runId}）`,
+        });
+        await ins.query(INSERT_SYNC_RUN_SQL);
+
+        return {
+          ok: true,
+          domain: target.domain,
+          runId: confirmRunId,
+          targetRunId: target.runId,
+          baselineTotalObjects: target.totalObjects,
+          acknowledgedAt: confirmDate.toISOString(),
+        };
       });
     },
 

@@ -7,12 +7,19 @@ import type { AdAttributeDiff } from '../../../infra/db/ad-directory.js';
 
 export const MASKED_DESCRIPTION_TEXT = '【說明疑似含密碼，已遮罩，請至 ADUC 清除】';
 
-/** Q17: 比對說明欄是否疑似含密碼(不分大小寫) */
-const SUSPECTED_PASSWORD_RE = /密碼|密码|\b(?:password|passwd|pwd)\b|\b(?:pw|pass|pwd)\s*[:=：]/i;
+/**
+ * Q17(M1):比對說明欄是否疑似含密碼
+ *   - 先做 NFKC 正規化(還原全形英數與冒號如「ＰＷ：」)再轉小寫
+ *   - password / passwd / pwd 後面不要求字界(覆蓋 Password1234、pwd123、passwd2024)
+ *   - pw / pass 要求前有字界且後面接空白 / : / = / ：(覆蓋 PW 1234、pass 1234、ＰＷ:1234;刻意不誤判 passport、bypass)
+ *   - 中文「密碼」「密码」維持原樣
+ */
+const SUSPECTED_PASSWORD_RE = /密碼|密码|(?:password|passwd|pwd)|\b(?:pw|pass)[\s:=：]/;
 
 export function hasSuspectedPassword(text: string | null | undefined): boolean {
   if (!text) return false;
-  return SUSPECTED_PASSWORD_RE.test(text);
+  const norm = text.normalize('NFKC').toLowerCase();
+  return SUSPECTED_PASSWORD_RE.test(norm);
 }
 
 export function maskDescription(text: string | null | undefined): { text: string | null; masked: boolean } {
@@ -41,15 +48,15 @@ export function maskAttributeDiff(diff: AdAttributeDiff | null): AdAttributeDiff
   return changed ? out : diff;
 }
 
-/** 判斷 OU 路徑是否包含任一離職 OU 關鍵字(逐層比對,不分大小寫) */
+/** 判斷 OU 路徑是否包含任一離職 OU(S7:逐層比對 OU 名稱完全相等,不分大小寫,不用子字串) */
 export function isResignedOu(ouPath: string, resignedKeywords: readonly string[]): boolean {
   if (!ouPath || resignedKeywords.length === 0) return false;
   const segs = ouPath
     .split('/')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  const kws = resignedKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean);
-  return segs.some((seg) => kws.some((kw) => seg === kw || seg.includes(kw)));
+  const kws = new Set(resignedKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean));
+  return segs.some((seg) => kws.has(seg));
 }
 
 /** 判斷 OU 路徑是否位於指定根 OU(完全相等或為其子 OU,不分大小寫) */

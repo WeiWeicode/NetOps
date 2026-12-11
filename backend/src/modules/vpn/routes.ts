@@ -1,8 +1,9 @@
 /**
- * VPN(GlobalProtect)使用紀錄 API 路由(VP-3;docs/VPN-REPORT-PLAN.md §5、§5.5、§7):
- *   權限分兩層(完全由 BFF 依 x-permission 控管;GatewayIdentity 不帶權限清單,比照 report/routes.ts !231 M1):
+ * VPN(GlobalProtect)使用紀錄 API 路由(VP-3 / AO-4;docs/VPN-REPORT-PLAN.md §5、§5.5、§7;docs/AD-OBJECT-VPN-PLAN.md §6、§8):
+ *   權限分三層(完全由 BFF 依 x-permission 控管;Gateway X-Internal-Token 不帶個別權限清單且每條路由只支援單一 x-permission,比照 report/routes.ts !231 M1 與 pa-signature/routes.ts TS-Q8):
  *     - netops.vpn.read          統計與不含帳號的資料(/overview、/failures、/days)
- *     - netops.vpn-session.read  個人明細與匯出(/people、/sessions、/session-events、/timeline、/failure-details、/export.xlsx)
+ *     - netops.vpn-session.read  個人明細與匯出(/people、/sessions、/session-events、/timeline、/failure-details、/export.xlsx;目前僅 netops-admin 持有,與 netops.ad-object.read 同步綁定於網管角色)
+ *     - netops.ad-object.read    AD 群組統計與權限盤點(/groups、/groups/:guid/members、/permission-review;僅納入 netops.vpn-page.personal,絕不給 netops-viewer)
  */
 import type { FastifyPluginAsync } from 'fastify';
 import { DAY, looseObject } from '../../shared/schemas.js';

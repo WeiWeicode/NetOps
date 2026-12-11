@@ -179,6 +179,10 @@ export interface Config {
     dirHighPrivVpnGroups: string[];
     /** NetBIOS 前綴 → AD DNS 網域對照(§5.3;例 { gsmctw: 'gsmc.com.tw', wholesun: 'wholesun.com.tw' }) */
     dirNetbiosMap: Record<string, string>;
+    /** M5(§5.3):VPN 基本權限規則允許的目的 IP / 物件名稱清單(DC 與 SmartIT) */
+    dirVpnBaseDestinations: string[];
+    /** M5(§5.3):已知 VPN 基本權限群組名稱清單(不分大小寫精確比對) */
+    dirVpnBaseGroups: string[];
   };
   /**
    * VPN 連線紀錄(VP-2;docs/VPN-REPORT-PLAN.md §4):
@@ -575,6 +579,18 @@ export const DEFAULT_AD_NETBIOS_MAP: Readonly<Record<string, string>> = {
   gsmctw: 'gsmc.com.tw',
   wholesun: 'wholesun.com.tw',
 };
+/** M5(§5.3):預設 VPN-GSMC-default to GSMCAD 基本權限目的(GSMC-DC1/2/3 與 SmartIT 伺服器) */
+export const DEFAULT_AD_VPN_BASE_DESTINATIONS = [
+  '10.10.130.3',
+  '10.10.130.4',
+  '10.10.130.5',
+  '10.10.130.190',
+  'GSMCAD',
+  'GSMC-DC1',
+  'GSMC-DC2',
+  'GSMC-DC3',
+] as const;
+export const DEFAULT_AD_VPN_BASE_GROUPS = ['VPNuse', 'VPNuse-Ameri', 'vpnuse-wholesun'] as const;
 
 function parseCsvList(raw: string, fallback: readonly string[]): string[] {
   if (!raw) return [...fallback];
@@ -620,6 +636,8 @@ export function loadAd(env: NodeJS.ProcessEnv, gwEnv: GwEnv, hasClickHouse: bool
     dirPrivilegedGroups: parseCsvList(str(env, 'NETOPS_AD_PRIVILEGED_GROUPS'), DEFAULT_AD_PRIVILEGED_GROUPS),
     dirHighPrivVpnGroups: parseCsvList(str(env, 'NETOPS_AD_HIGH_PRIV_VPN_GROUPS'), DEFAULT_AD_HIGH_PRIV_VPN_GROUPS),
     dirNetbiosMap: parseNetbiosMap(str(env, 'NETOPS_AD_NETBIOS_MAP')),
+    dirVpnBaseDestinations: parseCsvList(str(env, 'NETOPS_AD_VPN_BASE_DESTINATIONS'), DEFAULT_AD_VPN_BASE_DESTINATIONS),
+    dirVpnBaseGroups: parseCsvList(str(env, 'NETOPS_AD_VPN_BASE_GROUPS'), DEFAULT_AD_VPN_BASE_GROUPS),
   };
 }
 

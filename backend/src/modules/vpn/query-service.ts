@@ -10,14 +10,23 @@ import { AppError } from '../../errors.js';
 import { ClickHouseError } from '../../infra/clickhouse/index.js';
 import type { GpFailureDailyRow, GpQueryReader } from '../../infra/clickhouse/gp-reader.js';
 import type { AdDirectoryStore } from '../../infra/db/ad-directory.js';
-import type { EndReason, VpnDayRow, VpnSessionQueryStore, VpnSessionRow, VpnSessionSort } from '../../infra/db/vpn-sessions.js';
+import type {
+  AccountLastLoginRow,
+  EndReason,
+  VpnDayRow,
+  VpnSessionQueryStore,
+  VpnSessionRow,
+  VpnSessionSort,
+} from '../../infra/db/vpn-sessions.js';
 import type { AdDirectoryService, AdVpnDirectorySnapshot } from '../ad-directory/service.js';
 import {
   buildHistoryInfo,
+  buildLastLoginByUserGuid,
   computeVpnGroupMembers,
   computeVpnGroupsSummary,
   computeVpnPermissionReview,
   mergeLastLoginMaps,
+  resolveAdUserForAccount,
   type VpnGroupMemberDetail,
   type VpnGroupStatsItem,
   type VpnHistoryInfo,
@@ -331,11 +340,16 @@ export interface VpnQueryService {
 
 const toApiSession = (s: VpnSessionRow, ad?: AdVpnDirectorySnapshot | null): VpnSessionApiItem => {
   const c = sanitizeSession(s);
-  const accUpper = c.account.toUpperCase();
-  const adUser = ad?.synced ? ad.usersBySam.get(accUpper) : undefined;
-  const vpnGroups: VpnSessionGroupRef[] = ad?.synced
-    ? (ad.vpnGroupsByUserSam.get(accUpper) ?? []).map((g) => ({ groupGuid: g.groupGuid, name: g.name, kind: g.kind }))
-    : [];
+  const resolved = ad?.synced ? resolveAdUserForAccount(ad, c.account, c.accountRaw) : null;
+  const adUser = resolved?.user ?? undefined;
+  const vpnGroups: VpnSessionGroupRef[] =
+    ad?.synced && adUser
+      ? (ad.vpnGroupsByUserGuid.get(adUser.objectGuid.toLowerCase()) ?? []).map((g) => ({
+          groupGuid: g.groupGuid,
+          name: g.name,
+          kind: g.kind,
+        }))
+      : [];
   return {
     account: c.account,
     accountRaw: c.accountRaw,
@@ -452,25 +466,45 @@ export function createVpnQueryService(deps: {
     return n;
   }
 
-  /** 查詢近 inactiveDays 天(含今天即時)各帳號最後成功登入時間 + 最早 VPN 紀錄日 */
-  async function loadLastLoginAndHistory(today: string, nowMs: number, inactiveDays: number) {
-    const sinceDay = shiftDay(today, -(inactiveDays - 1));
-    let dbLastLogin = new Map<string, number>();
+  /** 查詢近 inactiveDays 天(含今天即時)各帳號最後成功登入時間 + 最早 VPN 紀錄日(S1:用 -inactiveDays 與 cutoff 一致;M3:保留 accountRaw) */
+  async function loadLastLoginAndHistory(
+    today: string,
+    nowMs: number,
+    inactiveDays: number,
+    ad: AdVpnDirectorySnapshot,
+  ) {
+    const sinceDay = shiftDay(today, -inactiveDays);
+    let dbLastLoginRows: AccountLastLoginRow[] = [];
+    let dbLastLoginMap = new Map<string, number>();
     let earliestDbDay: string | null = null;
     if (deps.store) {
-      if (deps.store.readAccountLastLogin) {
-        dbLastLogin = await deps.store.readAccountLastLogin(sinceDay);
+      if (deps.store.readAccountLastLoginRows) {
+        dbLastLoginRows = await deps.store.readAccountLastLoginRows(sinceDay);
+      } else if (deps.store.readAccountLastLogin) {
+        dbLastLoginMap = await deps.store.readAccountLastLogin(sinceDay);
+        dbLastLoginRows = [...dbLastLoginMap.entries()].map(([account, lastLoginAt]) => ({
+          account,
+          accountRaw: '',
+          lastLoginAt,
+        }));
       } else {
-        // 相容只實作 readSessions 的測試假物件
+        // 相容只實作 readSessions 的測試假物件(同時保留 accountRaw 以利 M3 跨網域判斷)
         const pastTo = shiftDay(today, -1);
         if (sinceDay <= pastTo) {
           const rows = await deps.store.readSessions({ fromDay: sinceDay, toDay: pastTo });
+          const byKey = new Map<string, AccountLastLoginRow>();
           for (const row of rows) {
             if (row.endReason === 'unknown') continue;
             const acc = row.account.toUpperCase();
-            const prev = dbLastLogin.get(acc);
-            if (prev === undefined || row.loginAt > prev) dbLastLogin.set(acc, row.loginAt);
+            const key = `${acc}|${row.accountRaw}`;
+            const prev = byKey.get(key);
+            if (!prev || row.loginAt > prev.lastLoginAt) {
+              byKey.set(key, { account: acc, accountRaw: row.accountRaw, lastLoginAt: row.loginAt });
+            }
+            const prevAcc = dbLastLoginMap.get(acc);
+            if (prevAcc === undefined || row.loginAt > prevAcc) dbLastLoginMap.set(acc, row.loginAt);
           }
+          dbLastLoginRows = [...byKey.values()];
         }
       }
       if (deps.store.readEarliestDay) {
@@ -478,7 +512,9 @@ export function createVpnQueryService(deps: {
       }
     }
     const live = await loadTodayLive(today, nowMs);
-    const merged = mergeLastLoginMaps(dbLastLogin, live.ok ? live.todaySessions : []);
+    const liveSessions = live.ok ? live.todaySessions : [];
+    const lastLoginByUserGuid = buildLastLoginByUserGuid(ad, dbLastLoginRows, liveSessions);
+    const merged = mergeLastLoginMaps(dbLastLoginMap, liveSessions);
     const earliestClickhouseDay = await safeEarliestDay();
     const earliestVpnDay =
       earliestDbDay && earliestClickhouseDay
@@ -487,7 +523,7 @@ export function createVpnQueryService(deps: {
           : earliestClickhouseDay
         : (earliestDbDay ?? earliestClickhouseDay);
     const historyInfo = buildHistoryInfo(earliestVpnDay, today, inactiveDays);
-    return { lastLoginByAccount: merged, historyInfo };
+    return { lastLoginByUserGuid, lastLoginByAccount: merged, historyInfo };
   }
 
   function needStore(): VpnSessionQueryStore {
@@ -794,8 +830,13 @@ export function createVpnQueryService(deps: {
         meta: cur.meta,
       });
       if (!ad?.synced) return base;
+      const latestRawByAcc = new Map<string, string>();
+      for (const s of [...cur.sessions, ...(cur.todayOpenSessions ?? [])]) {
+        const key = s.account.toUpperCase();
+        if (s.accountRaw) latestRawByAcc.set(key, s.accountRaw);
+      }
       const fillName = (acc: string) => {
-        const u = ad.usersBySam.get(acc.toUpperCase());
+        const { user: u } = resolveAdUserForAccount(ad, acc, latestRawByAcc.get(acc.toUpperCase()));
         return { name: u?.displayName ?? u?.name ?? '', department: u?.department ?? '' };
       };
       return {
@@ -1062,9 +1103,13 @@ export function createVpnQueryService(deps: {
         nowMs: cur.nowMs,
         sessions: cur.sessions,
       });
+      const latestRawByAcc = new Map<string, string>();
+      for (const s of cur.sessions) {
+        if (s.accountRaw) latestRawByAcc.set(s.account.toUpperCase(), s.accountRaw);
+      }
       const people = ad?.synced
         ? rawPeople.map((p) => {
-            const u = ad.usersBySam.get(p.account.toUpperCase());
+            const { user: u } = resolveAdUserForAccount(ad, p.account, latestRawByAcc.get(p.account.toUpperCase()));
             return u ? { ...p, name: u.displayName ?? u.name ?? '', department: u.department ?? '' } : p;
           })
         : rawPeople;
@@ -1080,7 +1125,7 @@ export function createVpnQueryService(deps: {
 
       const [cur, hist] = await Promise.all([
         loadPeriodData(r, { includePrevDay: true }),
-        loadLastLoginAndHistory(today, nowMs, inactiveDays),
+        loadLastLoginAndHistory(today, nowMs, inactiveDays, ad),
       ]);
 
       const { items, summary } = computeVpnGroupsSummary({
@@ -1089,7 +1134,7 @@ export function createVpnQueryService(deps: {
         from: r.from,
         to: r.to,
         validDays: cur.validDays,
-        lastLoginByAccount: hist.lastLoginByAccount,
+        lastLoginByUserGuid: hist.lastLoginByUserGuid,
         inactiveDays,
         nowMs,
       });
@@ -1118,7 +1163,7 @@ export function createVpnQueryService(deps: {
 
       const [cur, hist, rawChanges] = await Promise.all([
         loadPeriodData(r, { includePrevDay: true }),
-        loadLastLoginAndHistory(today, nowMs, inactiveDays),
+        loadLastLoginAndHistory(today, nowMs, inactiveDays, ad),
         deps.adDirStore
           ? deps.adDirStore.listRecentGroupChanges({
               groupGuid: matched.groupGuid,
@@ -1134,7 +1179,7 @@ export function createVpnQueryService(deps: {
         from: r.from,
         to: r.to,
         validDays: cur.validDays,
-        lastLoginByAccount: hist.lastLoginByAccount,
+        lastLoginByUserGuid: hist.lastLoginByUserGuid,
         inactiveDays,
         nowMs,
       });
@@ -1146,7 +1191,7 @@ export function createVpnQueryService(deps: {
         from: r.from,
         to: r.to,
         validDays: cur.validDays,
-        lastLoginByAccount: hist.lastLoginByAccount,
+        lastLoginByUserGuid: hist.lastLoginByUserGuid,
         inactiveDays,
         nowMs,
       });
@@ -1186,7 +1231,7 @@ export function createVpnQueryService(deps: {
 
       const [cur, hist] = await Promise.all([
         loadPeriodData(r, { includePrevDay: false }),
-        loadLastLoginAndHistory(today, nowMs, inactiveDays),
+        loadLastLoginAndHistory(today, nowMs, inactiveDays, ad),
       ]);
 
       const review = computeVpnPermissionReview({
@@ -1194,7 +1239,7 @@ export function createVpnQueryService(deps: {
         sessions: cur.sessions,
         from: r.from,
         to: r.to,
-        lastLoginByAccount: hist.lastLoginByAccount,
+        lastLoginByUserGuid: hist.lastLoginByUserGuid,
         historyInfo: hist.historyInfo,
         inactiveDays,
         nowMs,

@@ -74,6 +74,9 @@ export function useAdObjects() {
   const healthStaleDays = ref(90);
 
   let listSeq = 0;
+  let ouTreeSeq = 0;
+  let healthSeq = 0;
+  let detailSeq = 0;
 
   const domainSummary = computed(() => {
     const list = status.value?.domains ?? [];
@@ -122,10 +125,13 @@ export function useAdObjects() {
 
   async function loadOuTree() {
     if (notSynced.value) return;
+    const seq = ++ouTreeSeq;
     try {
       const res = await adObjectsApi.ouTree(filters.domain || undefined);
+      if (seq !== ouTreeSeq) return;
       ouTree.value = res.domains;
     } catch (e) {
+      if (seq !== ouTreeSeq) return;
       if (isNotSyncedError(e)) {
         notSynced.value = true;
       }
@@ -168,23 +174,27 @@ export function useAdObjects() {
 
   async function loadHealth() {
     if (notSynced.value) return;
+    const seq = ++healthSeq;
     healthLoading.value = true;
     healthError.value = null;
     try {
       const days = Math.max(30, Math.min(3650, Math.trunc(Number(healthStaleDays.value) || 90)));
       healthStaleDays.value = days;
-      health.value = await adObjectsApi.healthChecks({
+      const res = await adObjectsApi.healthChecks({
         domain: filters.domain || undefined,
         staleDays: days,
       });
+      if (seq !== healthSeq) return;
+      health.value = res;
     } catch (e) {
+      if (seq !== healthSeq) return;
       if (isNotSyncedError(e)) {
         notSynced.value = true;
       } else {
         healthError.value = describeError(e);
       }
     } finally {
-      healthLoading.value = false;
+      if (seq === healthSeq) healthLoading.value = false;
     }
   }
 
@@ -238,15 +248,19 @@ export function useAdObjects() {
   }
 
   async function openDetail(guid: string) {
+    const seq = ++detailSeq;
     drawerOpen.value = true;
     detailLoading.value = true;
     detailError.value = null;
     try {
-      detail.value = await adObjectsApi.get(guid);
+      const res = await adObjectsApi.get(guid);
+      if (seq !== detailSeq) return;
+      detail.value = res;
     } catch (e) {
+      if (seq !== detailSeq) return;
       detailError.value = describeError(e);
     } finally {
-      detailLoading.value = false;
+      if (seq === detailSeq) detailLoading.value = false;
     }
   }
 
@@ -282,14 +296,14 @@ export function useAdObjects() {
     }
   }
 
-  async function ackWarning(domain: string): Promise<{ ok: boolean; message: string }> {
+  async function ackWarning(runId: string): Promise<{ ok: boolean; message: string }> {
     ackingWarning.value = true;
     try {
-      const res = await adObjectsApi.ackDeleteWarning(domain);
+      const res = await adObjectsApi.confirmDeletion(runId);
       await loadStatus();
       return {
         ok: true,
-        message: `已確認 ${res.domain} 刪除基準（新基準 ${res.baselineTotalObjects} 筆），下次完整快照將依新基準比對`,
+        message: `已確認 ${res.domain} 批次 ${res.targetRunId} 刪除基準（新基準 ${res.baselineTotalObjects} 筆），下次完整快照將依新基準比對`,
       };
     } catch (e) {
       return { ok: false, message: describeError(e) };

@@ -443,8 +443,32 @@ const AD_OBJECT_FIELDS = new Set([
   'resignedOu',
   'from',
   'to',
-  'query',
-  'stats',
+]);
+
+/** S5:ad-object 來源的 query / stats 子鍵白名單(嚴格排除 description、q、message 等任意自由文字) */
+const AD_OBJECT_QUERY_KEYS = new Set([
+  'domain',
+  'objectClass',
+  'ouPath',
+  'flag',
+  'staleDays',
+  'inactiveDays',
+  'from',
+  'to',
+  'group',
+  'groupGuid',
+]);
+
+const AD_OBJECT_STATS_KEYS = new Set([
+  'total',
+  'count',
+  'memberCount',
+  'activeMemberCount',
+  'inactive90dCount',
+  'sessionsCount',
+  'totalHours',
+  'inactiveDays',
+  'staleDays',
 ]);
 
 const adObjectSource: IncidentSource = {
@@ -453,11 +477,19 @@ const adObjectSource: IncidentSource = {
   kinds: ['account', 'group', 'vpn-review', 'health-check'],
   sanitize(_kind, data) {
     const raw = asObj(data);
-    const out = pickTopAllowed(raw, AD_OBJECT_FIELDS);
+    const out = pickAllowedPrimitives(raw, AD_OBJECT_FIELDS);
     if (Array.isArray(raw.groups)) {
       out.groups = raw.groups
         .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
         .slice(0, 50);
+    }
+    if (raw.query && typeof raw.query === 'object' && !Array.isArray(raw.query)) {
+      const cleanedQuery = pickAllowedPrimitives(asObj(raw.query), AD_OBJECT_QUERY_KEYS);
+      if (Object.keys(cleanedQuery).length > 0) out.query = cleanedQuery;
+    }
+    if (raw.stats && typeof raw.stats === 'object' && !Array.isArray(raw.stats)) {
+      const cleanedStats = pickAllowedPrimitives(asObj(raw.stats), AD_OBJECT_STATS_KEYS);
+      if (Object.keys(cleanedStats).length > 0) out.stats = cleanedStats;
     }
     return out;
   },

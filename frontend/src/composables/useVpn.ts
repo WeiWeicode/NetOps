@@ -80,6 +80,10 @@ export function useVpn() {
   const exportError = ref<string | null>(null);
 
   let loadSeq = 0;
+  let groupsSeq = 0;
+  let groupMembersSeq = 0;
+  let reviewSeq = 0;
+  let groupOptionsSeq = 0;
 
   // 單次連線原始事件對話框
   const eventsModalOpen = ref(false);
@@ -138,11 +142,14 @@ export function useVpn() {
   /** 靜默載入 VPN 群組選項(供 V1 篩選與 V5 時間軸依群組選人;AD 未同步或未授權時不阻斷頁面) */
   async function ensureGroupOptions() {
     if (!canAdObjects.value || groupOptions.value.length > 0 || rangeError.value) return;
+    const seq = ++groupOptionsSeq;
     try {
       const res = await vpnApi.groups({ from: from.value, to: to.value, inactiveDays: inactiveDays.value });
+      if (seq !== groupOptionsSeq) return;
       groupOptions.value = res.items;
       adNotSynced.value = false;
     } catch (e) {
+      if (seq !== groupOptionsSeq) return;
       if (isNotSyncedError(e)) adNotSynced.value = true;
     }
   }
@@ -207,7 +214,7 @@ export function useVpn() {
 
   async function loadGroups() {
     if (!canAdObjects.value || rangeError.value) return;
-    const seq = ++loadSeq;
+    const seq = ++groupsSeq;
     loading.value = true;
     error.value = null;
     adNotSynced.value = false;
@@ -217,43 +224,47 @@ export function useVpn() {
         to: to.value,
         inactiveDays: inactiveDays.value,
       });
-      if (seq !== loadSeq) return;
+      if (seq !== groupsSeq) return;
       groupsData.value = res;
       groupOptions.value = res.items;
     } catch (e) {
-      if (seq !== loadSeq) return;
+      if (seq !== groupsSeq) return;
       if (isNotSyncedError(e)) {
         adNotSynced.value = true;
         groupsData.value = null;
-      } else {
+      } else if (activeTab.value === 'groups') {
         error.value = describeError(e);
       }
     } finally {
-      if (seq === loadSeq) loading.value = false;
+      if (seq === groupsSeq && activeTab.value === 'groups') loading.value = false;
     }
   }
 
   async function openGroupMembers(groupGuid: string) {
     if (!canAdObjects.value || rangeError.value) return;
+    const seq = ++groupMembersSeq;
     groupDrawerOpen.value = true;
     groupDrawerLoading.value = true;
     groupDrawerError.value = null;
     try {
-      groupDrawerData.value = await vpnApi.groupMembers(groupGuid, {
+      const res = await vpnApi.groupMembers(groupGuid, {
         from: from.value,
         to: to.value,
         inactiveDays: inactiveDays.value,
       });
+      if (seq !== groupMembersSeq) return;
+      groupDrawerData.value = res;
     } catch (e) {
+      if (seq !== groupMembersSeq) return;
       groupDrawerError.value = describeError(e);
     } finally {
-      groupDrawerLoading.value = false;
+      if (seq === groupMembersSeq) groupDrawerLoading.value = false;
     }
   }
 
   async function loadPermissionReview() {
     if (!canAdObjects.value || rangeError.value) return;
-    const seq = ++loadSeq;
+    const seq = ++reviewSeq;
     loading.value = true;
     error.value = null;
     adNotSynced.value = false;
@@ -263,18 +274,18 @@ export function useVpn() {
         to: to.value,
         inactiveDays: inactiveDays.value,
       });
-      if (seq !== loadSeq) return;
+      if (seq !== reviewSeq) return;
       reviewData.value = res;
     } catch (e) {
-      if (seq !== loadSeq) return;
+      if (seq !== reviewSeq) return;
       if (isNotSyncedError(e)) {
         adNotSynced.value = true;
         reviewData.value = null;
-      } else {
+      } else if (activeTab.value === 'review') {
         error.value = describeError(e);
       }
     } finally {
-      if (seq === loadSeq) loading.value = false;
+      if (seq === reviewSeq && activeTab.value === 'review') loading.value = false;
     }
   }
 

@@ -176,13 +176,13 @@ export function computeAdHealthChecks(input: {
       const expired = isAccountExpired(o.accountExpiresAt, input.nowMs);
       const resigned = isResignedOu(o.ouPath, input.resignedOus);
 
-      // 1. 停用帳號仍在群組
-      if (flags.disabled) {
+      // 1. 停用 / 到期 / 離職 OU 帳號仍在群組
+      if (flags.disabled || expired || resigned) {
         const directGroups = graph.groupsByMember.get(guid) ?? [];
         if (directGroups.length > 0) {
           disabledInGroups.push({
             ...toRef(o),
-            disabled: true,
+            disabled: flags.disabled,
             expired,
             resignedOu: resigned,
             groups: directGroups

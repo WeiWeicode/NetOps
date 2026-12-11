@@ -26,7 +26,18 @@ import {
   type AdSyncRunRow,
   type AdVpnGroupRow,
 } from '../../src/infra/db/ad-directory.js';
-import type { VpnDayRow, VpnSessionPageFilter, VpnSessionQueryStore, VpnSessionRangeFilter, VpnSessionRow } from '../../src/infra/db/vpn-sessions.js';
+import {
+  chunkAccounts,
+  createVpnSessionDbStore,
+  VPN_ACCOUNTS_BATCH_SIZE,
+  type AccountLastLoginRow,
+  type VpnDayRow,
+  type VpnSessionPageFilter,
+  type VpnSessionQueryStore,
+  type VpnSessionRangeFilter,
+  type VpnSessionRow,
+} from '../../src/infra/db/vpn-sessions.js';
+import type { NetOpsDbClient } from '../../src/infra/db/client.js';
 import { buildMembershipGraph } from '../../src/modules/ad-directory/core/ou-tree.js';
 import { prepareEvidencePayload } from '../../src/modules/incident/sources.js';
 
@@ -94,19 +105,38 @@ class FakeAdStore implements AdDirectoryStore {
   async listEffectiveGroupMembers(g: string) { return [...buildMembershipGraph(this.members, new Set(this.objects.keys())).effectiveMembers(g).entries()].map(([memberGuid, minDepth]) => ({ memberGuid, minDepth })); }
   async applySyncBatch() { return { applied: true, duplicateRun: false, skippedMembers: 0 }; }
   async recordSyncRun() { return true; }
+  async confirmDeletionWarning() { return { ok: false as const, reason: 'not-found' as const }; }
   async listDomainStatuses(): Promise<AdDirectoryDomainSummary[]> {
     if (this.objects.size === 0) return [];
-    return [{
-      domain: 'gsmc.com.tw',
-      counts: { total: this.objects.size, users: 5, enabledUsers: 4, disabledUsers: 1, groups: 3, computers: 0, ous: 0 },
-      lastRun: {
-        runId: 'r1', domain: 'gsmc.com.tw', computer: 'GSMC-DC1', dcDnsHostName: null, invocationId: null, kind: 'full',
-        snapshotId: 's1', usnFrom: null, highestCommittedUsn: 100, segmentCount: 1, totalObjects: this.objects.size,
-        upsertedCount: this.objects.size, deletedCount: 0, changeCount: 0, startedAt: '2026-12-10T03:00:00.000Z',
-        finishedAt: '2026-12-10T03:00:05.000Z', status: 'ok', message: null,
-      },
-      lastFullRun: null,
-    }];
+    const byDomain = new Map<string, AdDirectoryDomainSummary>();
+    for (const o of this.objects.values()) {
+      if (o.deletedAt) continue;
+      let s = byDomain.get(o.domain);
+      if (!s) {
+        s = {
+          domain: o.domain,
+          counts: { total: 0, users: 0, enabledUsers: 0, disabledUsers: 0, groups: 0, computers: 0, ous: 0 },
+          lastRun: {
+            runId: `r-${o.domain}`, domain: o.domain, computer: 'DC1', dcDnsHostName: null, invocationId: null, kind: 'full',
+            snapshotId: 's1', usnFrom: null, highestCommittedUsn: 100, segmentCount: 1, totalObjects: 0,
+            upsertedCount: 0, deletedCount: 0, changeCount: 0, startedAt: '2026-12-10T03:00:00.000Z',
+            finishedAt: '2026-12-10T03:00:05.000Z', status: 'ok', message: null,
+          },
+          lastFullRun: null,
+        };
+        byDomain.set(o.domain, s);
+      }
+      s.counts.total++;
+      if (s.lastRun) s.lastRun.totalObjects = s.counts.total;
+      if (o.objectClass === 'user') {
+        s.counts.users++;
+        if ((o.flags & AD_FLAG_DISABLED) !== 0) s.counts.disabledUsers++;
+        s.counts.enabledUsers = s.counts.users - s.counts.disabledUsers;
+      } else if (o.objectClass === 'group') s.counts.groups++;
+      else if (o.objectClass === 'computer') s.counts.computers++;
+      else if (o.objectClass === 'organizationalUnit') s.counts.ous++;
+    }
+    return [...byDomain.values()].sort((a, b) => a.domain.localeCompare(b.domain));
   }
   async listRecentSyncRuns() { return []; }
   async listObjectChanges() { return [...this.changes]; }
@@ -129,14 +159,26 @@ class FakeVpnStore implements VpnSessionQueryStore {
     return this.days.filter((d) => d.day >= fromDay && d.day <= toDay);
   }
   async readSessions(filter: VpnSessionRangeFilter) {
+    // M4:FakeVpnStore 也採用與真實 DB 相同的 <= 500 分批合併語意(不靜默截斷)
+    if (filter.accounts !== undefined) {
+      const chunks = chunkAccounts(filter.accounts, VPN_ACCOUNTS_BATCH_SIZE);
+      if (chunks.length === 0) return [];
+      const merged: VpnSessionRow[] = [];
+      for (const chunk of chunks) {
+        assert.ok(chunk.length <= VPN_ACCOUNTS_BATCH_SIZE);
+        const set = new Set(chunk);
+        for (const s of this.sessions) {
+          if (s.loginDay < filter.fromDay || s.loginDay > filter.toDay) continue;
+          if (filter.account && !s.account.toLowerCase().includes(filter.account.toLowerCase())) continue;
+          if (!set.has(s.account.toUpperCase())) continue;
+          merged.push(s);
+        }
+      }
+      return merged;
+    }
     return this.sessions.filter((s) => {
       if (s.loginDay < filter.fromDay || s.loginDay > filter.toDay) return false;
       if (filter.account && !s.account.toLowerCase().includes(filter.account.toLowerCase())) return false;
-      if (filter.accounts !== undefined) {
-        if (filter.accounts.length === 0) return false;
-        const set = new Set(filter.accounts.map((a) => a.toUpperCase()));
-        if (!set.has(s.account.toUpperCase())) return false;
-      }
       return true;
     });
   }
@@ -154,6 +196,19 @@ class FakeVpnStore implements VpnSessionQueryStore {
       if (prev === undefined || s.loginAt > prev) map.set(acc, s.loginAt);
     }
     return map;
+  }
+  async readAccountLastLoginRows(fromDay: string): Promise<AccountLastLoginRow[]> {
+    const byKey = new Map<string, AccountLastLoginRow>();
+    for (const s of this.sessions) {
+      if (s.loginDay < fromDay || s.endReason === 'unknown') continue;
+      const acc = s.account.toUpperCase();
+      const key = `${acc}|${s.accountRaw}`;
+      const prev = byKey.get(key);
+      if (!prev || s.loginAt > prev.lastLoginAt) {
+        byKey.set(key, { account: acc, accountRaw: s.accountRaw, lastLoginAt: s.loginAt });
+      }
+    }
+    return [...byKey.values()];
   }
   async readEarliestDay() {
     const sorted = this.days.filter((d) => d.status === 'final' || d.status === 'partial').map((d) => d.day).sort();
@@ -182,6 +237,22 @@ describe('AO-4 V4: IncidentSource ad-object 白名單與 key 萃取', () => {
     assert.ok(res.keys.some((k) => k.type === 'account' && k.value === 'S112009'));
     assert.ok(res.keys.some((k) => k.type === 'group' && k.value === 'VPN-GSMC-mgmt'));
     assert.ok(res.keys.some((k) => k.type === 'ip' && k.value === '198.51.100.10'));
+  });
+
+  it('S5: query / stats 套用子鍵白名單,丟棄巢狀 description / q / password 等自由文字', () => {
+    const res = prepareEvidencePayload({
+      source: 'ad-object',
+      kind: 'health-check',
+      data: {
+        checkType: 'stale-users',
+        account: 'S0001',
+        query: { domain: 'gsmc.com.tw', staleDays: 90, q: 'secret-search', description: '密碼:1234', extra: 'drop' },
+        stats: { count: 12, sessionsCount: 3, password: 'drop-me', note: 'arbitrary text' },
+      },
+    });
+    assert.deepEqual(res.sanitizedData.query, { domain: 'gsmc.com.tw', staleDays: 90 });
+    assert.deepEqual(res.sanitizedData.stats, { count: 12, sessionsCount: 3 });
+    assert.doesNotMatch(res.serializedData, /secret-search|1234|drop-me|arbitrary/);
   });
 });
 
@@ -352,5 +423,254 @@ describe('AO-4 V1–V5 HTTP API 測試', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('M3 跨網域同名帳號隔離、S1 89/91 天邊界、S2 排除 unknown、巢狀群組有效成員、expired 與 missing-base-group', async () => {
+    const U_SAME_GSMC = '12000000-0000-4000-8000-000000000001';
+    const U_SAME_WS = '12000000-0000-4000-8000-000000000002';
+    const U_NESTED_MEM = '12000000-0000-4000-8000-000000000003';
+    const U_EXPIRED = '12000000-0000-4000-8000-000000000004';
+    const U_89D = '12000000-0000-4000-8000-000000000005';
+    const U_91D = '12000000-0000-4000-8000-000000000006';
+    const U_MISSING_BASE = '12000000-0000-4000-8000-000000000007';
+    const G_SUB = '22000000-0000-4000-8000-000000000009';
+    const G_WS_BASE = '22000000-0000-4000-8000-000000000010';
+
+    // 情境 A: 僅納管 gsmc.com.tw,未納管 wholesun.com.tw,但 WHOLESUN\S001 與 gsmc\S001 同名
+    const adStoreA = new FakeAdStore();
+    for (const o of [
+      makeObj({ objectGuid: U_SAME_GSMC, objectClass: 'user', domain: 'gsmc.com.tw', name: 'S001', sam: 'S001', displayName: '碩禾王一', department: '碩禾IT' }),
+      makeObj({ objectGuid: U_NESTED_MEM, objectClass: 'user', domain: 'gsmc.com.tw', name: 'S002', sam: 'S002', displayName: '巢狀成員', department: '研發' }),
+      makeObj({ objectGuid: U_EXPIRED, objectClass: 'user', domain: 'gsmc.com.tw', name: 'S003', sam: 'S003', displayName: '已到期帳號', accountExpiresAt: '2026-12-01T00:00:00.000Z' }),
+      makeObj({ objectGuid: U_89D, objectClass: 'user', domain: 'gsmc.com.tw', name: 'S089', sam: 'S089', displayName: '89天有登' }),
+      makeObj({ objectGuid: U_91D, objectClass: 'user', domain: 'gsmc.com.tw', name: 'S091', sam: 'S091', displayName: '91天未登' }),
+      makeObj({ objectGuid: U_MISSING_BASE, objectClass: 'user', domain: 'gsmc.com.tw', name: 'S004', sam: 'S004', displayName: '缺基本群組' }),
+      makeObj({ objectGuid: G_BASE, objectClass: 'group', domain: 'gsmc.com.tw', name: 'VPNuse', sam: 'VPNUSE', ouPath: 'VPN Group' }),
+      makeObj({ objectGuid: G_MGMT, objectClass: 'group', domain: 'gsmc.com.tw', name: 'VPN-GSMC-mgmt', sam: 'VPN-GSMC-MGMT', ouPath: 'VPN Group' }),
+      makeObj({ objectGuid: G_SUB, objectClass: 'group', domain: 'gsmc.com.tw', name: 'IT-Sub', sam: 'IT-SUB', ouPath: 'IT' }),
+    ]) {
+      adStoreA.objects.set(o.objectGuid, o);
+    }
+    adStoreA.members = [
+      { groupGuid: G_BASE, memberGuid: U_SAME_GSMC, syncedAt: '2026-12-10T03:00:00.000Z' },
+      // 巢狀群組: G_BASE -> G_SUB -> U_NESTED_MEM (minDepth = 2)
+      { groupGuid: G_BASE, memberGuid: G_SUB, syncedAt: '2026-12-10T03:00:00.000Z' },
+      { groupGuid: G_SUB, memberGuid: U_NESTED_MEM, syncedAt: '2026-12-10T03:00:00.000Z' },
+      { groupGuid: G_BASE, memberGuid: U_EXPIRED, syncedAt: '2026-12-10T03:00:00.000Z' },
+      { groupGuid: G_BASE, memberGuid: U_89D, syncedAt: '2026-12-10T03:00:00.000Z' },
+      { groupGuid: G_BASE, memberGuid: U_91D, syncedAt: '2026-12-10T03:00:00.000Z' },
+      // U_MISSING_BASE 只在 access 群組(G_MGMT),不在 base 群組(G_BASE)
+      { groupGuid: G_MGMT, memberGuid: U_MISSING_BASE, syncedAt: '2026-12-10T03:00:00.000Z' },
+    ];
+
+    // clock = 2026-12-10 14:00+08:00 (06:00 UTC)
+    // cutoff(90d) = 2026-09-11 14:00+08:00 → today(2026-12-10) - 90 = 2026-09-11
+    const clock = Date.parse('2026-12-10T14:00:00+08:00');
+    const login89_5d = Date.parse('2026-09-11T18:00:00+08:00'); // 89.8 天前(loginDay = 2026-09-11,落在 today-90 當天!)
+    const login91d = Date.parse('2026-09-10T10:00:00+08:00'); // 91.1 天前
+    const tRecent = Date.parse('2026-12-09T09:00:00+08:00');
+
+    const vpnStoreA = new FakeVpnStore();
+    vpnStoreA.days = [
+      { day: '2026-09-10', status: 'final', sessionCount: 1, openCount: 0, pairVersion: 1, error: null, computedAt: '2026-09-11T03:00:00.000Z' },
+      { day: '2026-09-11', status: 'final', sessionCount: 1, openCount: 0, pairVersion: 1, error: null, computedAt: '2026-09-12T03:00:00.000Z' },
+      { day: '2026-12-09', status: 'final', sessionCount: 4, openCount: 0, pairVersion: 1, error: null, computedAt: '2026-12-10T03:00:00.000Z' },
+    ];
+    vpnStoreA.sessions = [
+      // M3: 未納管網域 WHOLESUN\S001 登入 → 不可配到 gsmc 的 S001,必須進 ④ unmanaged-domain 且 gsmc\S001 仍算久未登入 ②
+      { loginDay: '2026-12-09', account: 'S001', accountRaw: 'WHOLESUN\\S001', machine: 'NB-WS1', loginAt: tRecent, logoutAt: tRecent + 3600_000, durationSec: 3600, endReason: 'logout', publicIp: '203.0.113.10', privateIp: '172.16.3.10', region: 'TW', clientVer: '6.2', os: 'Windows' },
+      // 巢狀成員正常登入
+      { loginDay: '2026-12-09', account: 'S002', accountRaw: 'GSMCTW\\S002', machine: 'NB-N1', loginAt: tRecent, logoutAt: tRecent + 3600_000, durationSec: 3600, endReason: 'logout', publicIp: '203.0.113.11', privateIp: '172.16.3.11', region: 'TW', clientVer: '6.2', os: 'Windows' },
+      // missing-base-group 子類型
+      { loginDay: '2026-12-09', account: 'S004', accountRaw: 'GSMCTW\\S004', machine: 'NB-MB', loginAt: tRecent, logoutAt: tRecent + 1800_000, durationSec: 1800, endReason: 'logout', publicIp: '203.0.113.12', privateIp: '172.16.3.12', region: 'TW', clientVer: '6.2', os: 'Windows' },
+      // S2: unknown 連線不可觸發 ③ ④ ⑤
+      { loginDay: '2026-12-09', account: 'UNKNOWN_GHOST', accountRaw: 'GSMCTW\\unknown_ghost', machine: 'NB-U', loginAt: tRecent, logoutAt: null, durationSec: null, endReason: 'unknown', publicIp: '198.51.100.99', privateIp: '172.16.3.99', region: 'US', clientVer: '6.2', os: 'Windows' },
+      // S1 邊界: 89.8 天前(today-90 當天)不算未使用; 91 天前算未使用
+      { loginDay: '2026-09-11', account: 'S089', accountRaw: 'GSMCTW\\S089', machine: 'NB-89', loginAt: login89_5d, logoutAt: login89_5d + 1800_000, durationSec: 1800, endReason: 'logout', publicIp: '203.0.113.89', privateIp: '172.16.3.89', region: 'TW', clientVer: '6.2', os: 'Windows' },
+      { loginDay: '2026-09-10', account: 'S091', accountRaw: 'GSMCTW\\S091', machine: 'NB-91', loginAt: login91d, logoutAt: login91d + 1800_000, durationSec: 1800, endReason: 'logout', publicIp: '203.0.113.91', privateIp: '172.16.3.91', region: 'TW', clientVer: '6.2', os: 'Windows' },
+    ];
+
+    const appA = await buildApp(
+      loadConfig({ GW_ENV: 'dev', SERVICE_CODE: 'netops-api', GW_JWKS_URL: jwksUrl, LOG_LEVEL: 'silent', NETOPS_DATA_DIR: dataDir }),
+      {
+        adDirectory: { store: adStoreA, redis: null, worker: false, now: () => clock },
+        vpn: { store: vpnStoreA, reader: null, schedule: false, now: () => clock },
+      },
+    );
+    const token = await sign({ sub: '1', emp: 'S112009', name: '佳緯', dept: 'S1800', roles: ['netops-admin'] });
+    const headers = { 'x-internal-token': token };
+
+    try {
+      // V2 成員抽屜確認巢狀成員 minDepth = 2
+      const memRes = (await appA.inject({ method: 'GET', url: `/v1/vpn/groups/${G_BASE}/members?from=2026-12-09&to=2026-12-09`, headers })).json();
+      const nestedMem = memRes.members.find((m: { sam: string }) => m.sam === 'S002');
+      assert.equal(nestedMem.minDepth, 2, '巢狀群組有效成員應展開並回傳 minDepth = 2');
+      assert.equal(nestedMem.periodSessions, 1);
+
+      // V3 權限盤點
+      const rv = (await appA.inject({ method: 'GET', url: '/v1/vpn/permission-review?from=2026-12-09&to=2026-12-09', headers })).json();
+      // expired 帳號進 ①
+      const expItem = rv.disabledOrResignedInGroup.find((x: { account: string }) => x.account === 'S003');
+      assert.ok(expItem, '到期帳號應進 ①');
+      assert.deepEqual(expItem.reasons, ['expired']);
+
+      // M3: WHOLESUN\S001 不可被當成 gsmc 的 S001 → 必須進 ④ unmanaged-domain,且 gsmc\S001 仍在 ② 未使用
+      const wsUnknown = rv.unknownAdAccounts.find((x: { account: string }) => x.account === 'S001');
+      assert.ok(wsUnknown, 'M3: 未納管網域 WHOLESUN\\S001 不可誤配為 gsmc\\S001');
+      assert.equal(wsUnknown.classification, 'unmanaged-domain');
+      assert.equal(wsUnknown.detectedDomain, 'wholesun.com.tw');
+      assert.ok(rv.inactiveMembers.some((x: { account: string; domain: string }) => x.account === 'S001' && x.domain === 'gsmc.com.tw'));
+
+      // S1: 89.8 天前(loginDay=today-90)不進 ②,91 天前進 ②
+      assert.equal(rv.inactiveMembers.some((x: { account: string }) => x.account === 'S089'), false, 'S1: 89.8 天前有登入不應判為 90 天未使用');
+      assert.equal(rv.inactiveMembers.some((x: { account: string }) => x.account === 'S091'), true, 'S1: 91 天前登入應判為 90 天未使用');
+
+      // missing-base-group 子類型
+      const mb = rv.loggedInWithoutVpnGroup.find((x: { account: string }) => x.account === 'S004');
+      assert.ok(mb, '只在 access 群組不在 base 群組應進 ③');
+      assert.equal(mb.subType, 'missing-base-group');
+
+      // S2: unknown 連線不可進入 ④
+      assert.equal(rv.unknownAdAccounts.some((x: { account: string }) => x.account === 'UNKNOWN_GHOST'), false, 'S2: unknown 連線應排除');
+
+      // V1: WHOLESUN\S001 的 session 不應誤帶 gsmc\S001 的姓名與群組
+      const sRes = (await appA.inject({ method: 'GET', url: '/v1/vpn/sessions?from=2026-12-09&to=2026-12-09', headers })).json();
+      const wsSess = sRes.items.find((x: { accountRaw: string }) => x.accountRaw === 'WHOLESUN\\S001');
+      assert.equal(wsSess.name, '', 'M3: 未納管網域同名帳號不可帶入 gsmc 姓名');
+      assert.deepEqual(wsSess.vpnGroups, []);
+    } finally {
+      await appA.close();
+    }
+
+    // 情境 B(M3 雙網域皆納管):gsmc.com.tw 與 wholesun.com.tw 皆有 S001,各自精確對應,無前綴 S001 不誤配
+    const adStoreB = new FakeAdStore();
+    for (const o of [
+      makeObj({ objectGuid: U_SAME_GSMC, objectClass: 'user', domain: 'gsmc.com.tw', name: 'S001', sam: 'S001', displayName: '碩禾S001', department: '碩禾部' }),
+      makeObj({ objectGuid: U_SAME_WS, objectClass: 'user', domain: 'wholesun.com.tw', name: 'S001', sam: 'S001', displayName: '和鑫S001', department: '和鑫部' }),
+      makeObj({ objectGuid: G_BASE, objectClass: 'group', domain: 'gsmc.com.tw', name: 'VPNuse', sam: 'VPNUSE', ouPath: 'VPN Group' }),
+      makeObj({ objectGuid: G_WS_BASE, objectClass: 'group', domain: 'wholesun.com.tw', name: 'vpnuse-wholesun', sam: 'VPNUSE-WHOLESUN', ouPath: 'VPN Group' }),
+    ]) {
+      adStoreB.objects.set(o.objectGuid, o);
+    }
+    adStoreB.members = [
+      { groupGuid: G_BASE, memberGuid: U_SAME_GSMC, syncedAt: '2026-12-10T03:00:00.000Z' },
+      { groupGuid: G_WS_BASE, memberGuid: U_SAME_WS, syncedAt: '2026-12-10T03:00:00.000Z' },
+    ];
+    const vpnStoreB = new FakeVpnStore();
+    vpnStoreB.days = [{ day: '2026-12-09', status: 'final', sessionCount: 3, openCount: 0, pairVersion: 1, error: null, computedAt: '2026-12-10T03:00:00.000Z' }];
+    vpnStoreB.sessions = [
+      { loginDay: '2026-12-09', account: 'S001', accountRaw: 'GSMCTW\\S001', machine: 'NB-G', loginAt: tRecent, logoutAt: tRecent + 3600_000, durationSec: 3600, endReason: 'logout', publicIp: '203.0.113.1', privateIp: '172.16.3.1', region: 'TW', clientVer: '6.2', os: 'Windows' },
+      { loginDay: '2026-12-09', account: 'S001', accountRaw: 'WHOLESUN\\S001', machine: 'NB-W', loginAt: tRecent + 100, logoutAt: tRecent + 3600_100, durationSec: 3600, endReason: 'logout', publicIp: '203.0.113.2', privateIp: '172.16.3.2', region: 'TW', clientVer: '6.2', os: 'Windows' },
+      { loginDay: '2026-12-09', account: 'S001', accountRaw: 'S001', machine: 'NB-NO-PREFIX', loginAt: tRecent + 200, logoutAt: tRecent + 3600_200, durationSec: 3600, endReason: 'logout', publicIp: '203.0.113.3', privateIp: '172.16.3.3', region: 'TW', clientVer: '6.2', os: 'Windows' },
+    ];
+    const appB = await buildApp(
+      loadConfig({ GW_ENV: 'dev', SERVICE_CODE: 'netops-api', GW_JWKS_URL: jwksUrl, LOG_LEVEL: 'silent', NETOPS_DATA_DIR: dataDir }),
+      {
+        adDirectory: { store: adStoreB, redis: null, worker: false, now: () => clock },
+        vpn: { store: vpnStoreB, reader: null, schedule: false, now: () => clock },
+      },
+    );
+    try {
+      const sB = (await appB.inject({ method: 'GET', url: '/v1/vpn/sessions?from=2026-12-09&to=2026-12-09', headers })).json();
+      const gRow = sB.items.find((x: { accountRaw: string }) => x.accountRaw === 'GSMCTW\\S001');
+      const wRow = sB.items.find((x: { accountRaw: string }) => x.accountRaw === 'WHOLESUN\\S001');
+      const ambigRow = sB.items.find((x: { accountRaw: string }) => x.accountRaw === 'S001');
+      assert.equal(gRow.name, '碩禾S001');
+      assert.equal(gRow.vpnGroups[0].name, 'VPNuse');
+      assert.equal(wRow.name, '和鑫S001');
+      assert.equal(wRow.vpnGroups[0].name, 'vpnuse-wholesun');
+      assert.equal(ambigRow.name, '', 'M3: 多網域同名且無前綴時不誤配給任一網域');
+    } finally {
+      await appB.close();
+    }
+  });
+
+  it('M4: createVpnSessionDbStore 群組超過 500 人(650 人)自動分批查詢並精確合併,不靜默截斷', async () => {
+    const allRows = [
+      {
+        login_day: '2026-12-09',
+        account: 'U0001',
+        account_raw: 'GSMCTW\\U0001',
+        machine: 'PC-1',
+        login_at: new Date('2026-12-09T01:00:00.000Z'),
+        logout_at: new Date('2026-12-09T02:00:00.000Z'),
+        duration_sec: 3600,
+        end_reason: 'logout',
+        public_ip: '203.0.113.1',
+        private_ip: '172.16.3.1',
+        region: 'TW',
+        client_ver: '6.2',
+        os: 'Windows',
+      },
+      {
+        login_day: '2026-12-09',
+        account: 'U0601',
+        account_raw: 'GSMCTW\\U0601',
+        machine: 'PC-601',
+        login_at: new Date('2026-12-09T03:00:00.000Z'),
+        logout_at: new Date('2026-12-09T04:00:00.000Z'),
+        duration_sec: 3600,
+        end_reason: 'logout',
+        public_ip: '203.0.113.2',
+        private_ip: '172.16.3.2',
+        region: 'TW',
+        client_ver: '6.2',
+        os: 'Windows',
+      },
+    ];
+    const batchSizes: number[] = [];
+    const mockClient: NetOpsDbClient = {
+      async withDb(fn) {
+        const fakePool = {
+          request() {
+            const params = new Map<string, unknown>();
+            return {
+              input(k: string, _type: unknown, val: unknown) {
+                params.set(k, val);
+                return this;
+              },
+              async query(sqlText: string) {
+                const accs = [...params.entries()]
+                  .filter(([k]) => k.startsWith('acc_'))
+                  .map(([, v]) => String(v).toUpperCase());
+                assert.ok(accs.length <= VPN_ACCOUNTS_BATCH_SIZE, `單批參數不可超過 ${VPN_ACCOUNTS_BATCH_SIZE}`);
+                if (sqlText.includes('COUNT(*)')) {
+                  batchSizes.push(accs.length);
+                  const set = new Set(accs);
+                  const cnt = allRows.filter((r) => set.has(r.account)).length;
+                  return { recordset: [{ total: cnt }] };
+                }
+                const set = new Set(accs);
+                const matched = allRows.filter((r) => set.has(r.account));
+                return { recordset: matched };
+              },
+            };
+          },
+        };
+        return fn({} as never, fakePool as never);
+      },
+      async ping() {
+        return true;
+      },
+      async close() {},
+    };
+
+    const dbStore = createVpnSessionDbStore(mockClient);
+    const accounts650 = Array.from({ length: 650 }, (_, i) => `U${String(i + 1).padStart(4, '0')}`);
+    const page = await dbStore.querySessionsPage({
+      fromDay: '2026-12-09',
+      toDay: '2026-12-09',
+      accounts: accounts650,
+      page: 1,
+      pageSize: 20,
+      sort: 'loginAt:desc',
+    });
+    assert.deepEqual(batchSizes, [500, 150], '650 人應切為 500 + 150 兩批查詢');
+    assert.equal(page.total, 2, '應包含第 601 號成員,不靜默截斷');
+    assert.deepEqual(
+      page.items.map((x) => x.account),
+      ['U0601', 'U0001'],
+      '跨批合併應維持 loginAt:desc 精確排序',
+    );
   });
 });

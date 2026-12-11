@@ -52,7 +52,7 @@ vi.mock('@/ui/feedback', async (orig) => {
 const apiMocks = vi.hoisted(() => ({
   status: vi.fn(),
   resync: vi.fn(),
-  ackDeleteWarning: vi.fn(),
+  confirmDeletion: vi.fn(),
   ouTree: vi.fn(),
   list: vi.fn(),
   exportCsv: vi.fn(),
@@ -270,7 +270,7 @@ beforeEach(() => {
   apiMocks.list.mockResolvedValue({ items: [SAMPLE_USER], total: 1, page: 1, pageSize: 50, domains: ['gsmc.com.tw'] });
   apiMocks.get.mockResolvedValue(SAMPLE_DETAIL);
   apiMocks.healthChecks.mockResolvedValue(SAMPLE_HEALTH);
-  apiMocks.ackDeleteWarning.mockResolvedValue({ ok: true, domain: 'gsmc.com.tw', runId: 'ack-1', baselineTotalObjects: 100, acknowledgedAt: '2026-12-10T03:15:00.000Z' });
+  apiMocks.confirmDeletion.mockResolvedValue({ ok: true, domain: 'gsmc.com.tw', runId: 'confirm-run-warn-1', targetRunId: 'run-warn-1', baselineTotalObjects: 100, acknowledgedAt: '2026-12-10T03:15:00.000Z' });
   apiMocks.resync.mockResolvedValue({ ok: true, domain: 'gsmc.com.tw', queued: true, cooldownSec: 300, requestedAt: '2026-12-10T03:15:00.000Z' });
 });
 
@@ -292,11 +292,11 @@ describe('AO-3 網域物件頁元件掛載測試', () => {
     expect(w.text()).toContain('S112009');
     expect(w.text()).toContain('密碼疑慮');
 
-    // 點擊確認刪除警告
+    // 點擊確認刪除警告(M2:應傳入畫面上該批的 runId 而非只傳 domain)
     await w.find('[data-testid="ad-ack-warning-btn"]').trigger('click');
     await flushPromises();
     expect(confirmMock).toHaveBeenCalledTimes(1);
-    expect(apiMocks.ackDeleteWarning).toHaveBeenCalledWith('gsmc.com.tw');
+    expect(apiMocks.confirmDeletion).toHaveBeenCalledWith('r1');
 
     // 點擊表格列開啟明細抽屜並點擊跳轉 VPN 連線紀錄(GDrawer 透過 Teleport 掛在 document.body)
     const row = w.find('tbody tr');
@@ -326,5 +326,38 @@ describe('AO-3 網域物件頁元件掛載測試', () => {
     expect(w.find('[data-testid="ad-health-checks-tab"]').exists()).toBe(true);
     expect(w.find('[data-testid="health-card-descriptionSuspectedPassword"]').text()).toContain('1');
     expect(w.text()).toContain('Q17 安全遮罩');
+  });
+
+  it('S4: openDetail / loadHealth / loadOuTree 具獨立 seq 防護,慢回應不覆蓋新結果', async () => {
+    const { useAdObjects } = await import('@/composables/useAdObjects');
+    const ad = useAdObjects();
+
+    let resolveOldDetail!: (v: AdObjectDetailResponse) => void;
+    let resolveNewDetail!: (v: AdObjectDetailResponse) => void;
+    apiMocks.get
+      .mockImplementationOnce(() => new Promise((r) => { resolveOldDetail = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveNewDetail = r; }));
+
+    const p1 = ad.openDetail('old-guid');
+    const p2 = ad.openDetail('new-guid');
+    resolveNewDetail({ ...SAMPLE_DETAIL, object: { ...SAMPLE_DETAIL.object, objectGuid: 'new-guid', sam: 'NEW_USER' } });
+    await p2;
+    resolveOldDetail({ ...SAMPLE_DETAIL, object: { ...SAMPLE_DETAIL.object, objectGuid: 'old-guid', sam: 'OLD_USER' } });
+    await p1;
+    expect(ad.detail.value?.object.sam).toBe('NEW_USER');
+
+    let resolveOldHealth!: (v: AdHealthChecksResponse) => void;
+    let resolveNewHealth!: (v: AdHealthChecksResponse) => void;
+    apiMocks.healthChecks
+      .mockImplementationOnce(() => new Promise((r) => { resolveOldHealth = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveNewHealth = r; }));
+
+    const h1 = ad.loadHealth();
+    const h2 = ad.loadHealth();
+    resolveNewHealth({ ...SAMPLE_HEALTH, staleDays: 60 });
+    await h2;
+    resolveOldHealth({ ...SAMPLE_HEALTH, staleDays: 180 });
+    await h1;
+    expect(ad.health.value?.staleDays).toBe(60);
   });
 });

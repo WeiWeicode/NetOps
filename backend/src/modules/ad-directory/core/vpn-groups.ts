@@ -47,9 +47,33 @@ export interface ResolvedVpnGroup {
   version: string | null;
 }
 
-const BASE_GROUP_NAME_RE = /^vpnuse(?:[-_].*)?$/i;
-const BASE_RULE_NAME_RE = /(?:default\s+to|vpnuse|gsmcad|base|dns|kerberos|ldap)/i;
-const BASE_APP_HINTS = new Set(['dns', 'kerberos', 'ldap', 'ms-ds-smb', 'ms-kms', 'active-directory', 'active-directory-base']);
+/** M5(§5.3):預設基本權限群組名稱與目的位址(DC DNS / Kerberos / LDAP / KMS 與 SmartIT) */
+export const DEFAULT_VPN_BASE_GROUPS = ['VPNuse', 'VPNuse-Ameri', 'vpnuse-wholesun'] as const;
+export const DEFAULT_VPN_BASE_DESTINATIONS = [
+  '10.10.130.3',
+  '10.10.130.4',
+  '10.10.130.5',
+  '10.10.130.190',
+  'GSMCAD',
+  'GSMC-DC1',
+  'GSMC-DC2',
+  'GSMC-DC3',
+] as const;
+
+/** M5:只包含 DC 基礎協定與 SmartIT,明確排除 ms-ds-smb 等檔案分享協定 */
+const BASE_APP_HINTS = new Set([
+  'dns',
+  'dns-base',
+  'kerberos',
+  'ldap',
+  'ldaps',
+  'ms-kms',
+  'active-directory',
+  'active-directory-base',
+]);
+
+/** DNS(53)、Kerberos(88,464)、LDAP/GC(389,636,3268,3269)、KMS(1688)、SmartIT Agent(9001) */
+const BASE_SERVICE_PORTS = new Set(['53', '88', '389', '464', '636', '1688', '3268', '3269', '9001']);
 
 /** 解析 PA 規則 sourceUsers 項目(例 "gsmctw\\vpn-gsmc-bpm" → { domain: 'gsmc.com.tw', sam: 'VPN-GSMC-BPM' }) */
 export function parsePolicySourceUser(
@@ -106,10 +130,58 @@ function extractDescIpHints(desc: string): string[] {
   return [...new Set(hints)];
 }
 
-/** 判斷一條 PA 規則是否為基本權限規則(DC / DNS / Kerberos / LDAP / KMS 等) */
-function isBasePolicyRule(rule: PolicyRule): boolean {
-  if (BASE_RULE_NAME_RE.test(rule.name)) return true;
-  if (rule.applications.some((a) => BASE_APP_HINTS.has(a.toLowerCase()))) return true;
+function normalizeDestToken(v: string): string {
+  const s = v.trim().toLowerCase();
+  return s.endsWith('/32') ? s.slice(0, -3) : s;
+}
+
+function isBaseServiceToken(raw: string): boolean {
+  const s = raw.trim().toLowerCase();
+  if (!s) return false;
+  if (s.includes('smartit')) return true;
+  // 格式如 "tcp/53"、"udp/88"、"tcp/389,636" 或 "service-dns"
+  const m = /^(?:tcp|udp)\/([\d,-]+)$/.exec(s);
+  if (!m) return false;
+  const parts = m[1]!.split(',').map((p) => p.trim()).filter(Boolean);
+  return parts.length > 0 && parts.every((p) => BASE_SERVICE_PORTS.has(p));
+}
+
+/**
+ * M5(§5.3):依規則的目的與服務/應用判斷是否為「VPN 基本權限」規則
+ *   - 目的不得為 any,且所有展開後的目的位址(或原始目的名稱)都必須在設定的基本權限目的清單(DC / SmartIT)內
+ *   - 應用 / 服務不可含非基本協定(例 ms-ds-smb 檔案分享、rdp、web-browsing 等),且至少命中一項基本協定(DNS/Kerberos/LDAP/KMS/SmartIT)
+ *   - 不再以規則名稱比對 "base"(避免 database / codebase 誤判)
+ */
+export function isBasePolicyRule(
+  rule: PolicyRule,
+  expandedDestinations: readonly string[],
+  expandedServices: readonly string[],
+  baseDestSet: ReadonlySet<string>,
+): boolean {
+  if (rule.destinations.length === 0 || expandedDestinations.length === 0) return false;
+  if (expandedDestinations.some((d) => d.trim().toLowerCase() === 'any')) return false;
+
+  const allDestInBase = expandedDestinations.every((d) => baseDestSet.has(normalizeDestToken(d)));
+  const rawDestInBase = rule.destinations.every((d) => baseDestSet.has(normalizeDestToken(d)));
+  if (!allDestInBase && !rawDestInBase) return false;
+
+  const apps = rule.applications.map((a) => a.trim().toLowerCase()).filter(Boolean);
+  const nonAnyApps = apps.filter((a) => a !== 'any');
+  const svcs = expandedServices.map((s) => s.trim().toLowerCase()).filter((s) => s && s !== 'application-default');
+  const nonAnySvcs = svcs.filter((s) => s !== 'any');
+
+  // 若明確指定應用程式:所有指定應用必須都屬於基本協定(出現 ms-ds-smb / rdp / ssl 等即非基本規則)
+  if (nonAnyApps.length > 0) {
+    if (!nonAnyApps.every((a) => BASE_APP_HINTS.has(a))) return false;
+    // 若同時指定特定服務 port,也必須皆為基本 port(或為 application-default)
+    if (nonAnySvcs.length > 0 && !nonAnySvcs.every(isBaseServiceToken)) return false;
+    return true;
+  }
+
+  // 若 application 為 any:必須明確指定基本 port / SmartIT 服務(不可 service=any)
+  if (nonAnySvcs.length > 0 && !svcs.includes('any')) {
+    return nonAnySvcs.every(isBaseServiceToken);
+  }
   return false;
 }
 
@@ -150,9 +222,17 @@ export function resolveVpnGroups(input: {
   policySnap: PolicySnapshot | null;
   vpnOu: string;
   netbiosMap: Readonly<Record<string, string>>;
+  baseDestinations?: readonly string[];
+  baseGroups?: readonly string[];
 }): ResolvedVpnGroup[] {
   const savedByGuid = new Map(input.savedVpnGroups.map((v) => [v.groupGuid.toLowerCase(), v]));
   const groups = input.objects.filter((o) => o.objectClass === 'group' && o.deletedAt === null);
+  const baseDestSet = new Set(
+    (input.baseDestinations ?? DEFAULT_VPN_BASE_DESTINATIONS).map(normalizeDestToken).filter(Boolean),
+  );
+  const baseGroupSet = new Set(
+    (input.baseGroups ?? DEFAULT_VPN_BASE_GROUPS).map((g) => g.trim().toUpperCase()).filter(Boolean),
+  );
 
   // 建立 (domain, sam) -> group 與 sam -> groups 索引
   const byDomainSam = new Map<string, AdObjectRow>();
@@ -195,7 +275,7 @@ export function resolveVpnGroups(input: {
         applications: r.applications,
         schedule: r.schedule,
       };
-      const baseFlag = isBasePolicyRule(r);
+      const baseFlag = isBasePolicyRule(r, destinations, info.services, baseDestSet);
 
       const matchedGuids = new Set<string>();
       for (const su of r.sourceUsers) {
@@ -229,8 +309,13 @@ export function resolveVpnGroups(input: {
     if (!inVpnOu && matched.length === 0 && !saved) continue;
 
     const sam = (g.sam ?? g.name ?? '').toUpperCase();
-    const autoKind: AdVpnGroupKind =
-      BASE_GROUP_NAME_RE.test(sam) || matched.some((m) => m.isBase) ? 'base' : 'access';
+    const gName = (g.name ?? '').trim().toUpperCase();
+    const isKnownBaseGroup = baseGroupSet.has(sam) || (gName !== '' && baseGroupSet.has(gName));
+    // M5:群組判 base 的條件為已知基本群組,或其對應規則「全部」都是 base 規則(混合群組判 access)
+    const activeMatched = matched.filter((m) => !m.info.disabled);
+    const rulesForKind = activeMatched.length > 0 ? activeMatched : matched;
+    const allRulesBase = rulesForKind.length > 0 && rulesForKind.every((m) => m.isBase);
+    const autoKind: AdVpnGroupKind = isKnownBaseGroup || allRulesBase ? 'base' : 'access';
     const kind: AdVpnGroupKind = saved?.isManualKind ? saved.kind : autoKind;
 
     const paRules = matched.map((m) => m.info);

@@ -39,10 +39,17 @@ import {
   maskDescription,
 } from './core/mask.js';
 import { buildMembershipGraph, buildOuTree, type MembershipGraph, type OuTreeNode } from './core/ou-tree.js';
-import { resolveVpnGroups, type ResolvedVpnGroup } from './core/vpn-groups.js';
+import {
+  DEFAULT_VPN_BASE_DESTINATIONS,
+  DEFAULT_VPN_BASE_GROUPS,
+  resolveVpnGroups,
+  type ResolvedVpnGroup,
+} from './core/vpn-groups.js';
 
 /** 超過 1 小時沒有成功同步標為 stale(企劃 §7) */
 export const DIRECTORY_STALE_MS = 60 * 60_000;
+/** S3:目錄資料集記憶體快取 TTL(60 秒,以最近一次 ad_sync_run.finished_at 當失效 key) */
+export const DIRECTORY_CACHE_TTL_MS = 60_000;
 /** CSV 匯出上限(企劃 §7) */
 export const AD_OBJECT_EXPORT_MAX = 10_000;
 /** 分頁每頁上限(AGENT.md §8) */
@@ -137,9 +144,10 @@ export interface DirectoryWarningAckResponse {
   ok: true;
   domain: string;
   runId: string;
+  targetRunId: string;
   baselineTotalObjects: number;
   acknowledgedAt: string;
-  acknowledgedBy: { emp: string; name: string };
+  acknowledgedBy: { emp: string };
 }
 
 export interface AdObjectListItem {
@@ -245,13 +253,24 @@ export interface AdVpnDirectorySnapshot {
   managedDomains: string[];
   policyAvailable: boolean;
   objects: AdObjectRow[];
+  /** objectGuid(小寫) -> AD 使用者 */
+  usersByGuid: Map<string, AdObjectRow>;
+  /** M3:`${domain.toLowerCase()}|${sam.toUpperCase()}` -> AD 使用者(跨網域同名帳號不互蓋) */
+  usersByDomainSam: Map<string, AdObjectRow>;
+  /** M3:大寫 sam -> 所有納管網域中同名之 AD 使用者清單(無前綴時只在長度 === 1 時採用) */
+  usersBySamAll: Map<string, AdObjectRow[]>;
+  /** 僅收錄於納管網域中唯一出現的 sam(跨網域衝突時不收錄,避免誤配) */
   usersBySam: Map<string, AdObjectRow>;
   groupsByGuid: Map<string, AdObjectRow>;
   vpnGroups: ResolvedVpnGroup[];
   vpnGroupsByGuid: Map<string, ResolvedVpnGroup>;
-  /** 大寫 sam -> 該帳號所屬的所有有效 VPN 群組 */
+  /** M3:objectGuid(小寫) -> 該 AD 使用者所屬的所有有效 VPN 群組 */
+  vpnGroupsByUserGuid: Map<string, ResolvedVpnGroup[]>;
+  /** 大寫 sam -> 僅限唯一網域使用者的有效 VPN 群組(向後相容) */
   vpnGroupsByUserSam: Map<string, ResolvedVpnGroup[]>;
-  /** groupGuid -> 展開後的所有有效使用者大寫 sam 清單 */
+  /** groupGuid(小寫) -> 展開後的所有有效使用者 objectGuid(小寫)清單 */
+  memberGuidsByVpnGroup: Map<string, Set<string>>;
+  /** groupGuid(小寫) -> 展開後的所有有效使用者大寫 sam 清單 */
   memberSamsByVpnGroup: Map<string, Set<string>>;
   graph: MembershipGraph;
   settings: {
@@ -276,6 +295,8 @@ export interface AdDirectoryServiceDeps {
   privilegedGroups?: readonly string[];
   highPrivVpnGroups?: readonly string[];
   netbiosMap?: Readonly<Record<string, string>>;
+  vpnBaseDestinations?: readonly string[];
+  vpnBaseGroups?: readonly string[];
   policySnapshot?: () => Promise<PolicySnapshot | null>;
   now?: () => number;
 }
@@ -283,7 +304,7 @@ export interface AdDirectoryServiceDeps {
 export interface AdDirectoryService {
   status(): Promise<DirectoryStatusResponse>;
   requestResync(domain?: string): Promise<DirectoryResyncResponse>;
-  ackDeleteWarning(actor: { emp: string; name: string }, domain?: string): Promise<DirectoryWarningAckResponse>;
+  confirmDeletionWarning(runId: string, actor: { emp: string; name: string }): Promise<DirectoryWarningAckResponse>;
   ouTree(domain?: string): Promise<{ domains: OuTreeNode[]; totalObjects: number; checkedAt: string }>;
   listObjects(q: AdObjectListQuery): Promise<{
     items: AdObjectListItem[];
@@ -405,6 +426,63 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
   ];
   const highPrivVpnGroups = deps.highPrivVpnGroups ?? ['VPN-*-ALL', 'VPN-*-mgmt', 'VPN-*-RDP', 'VPN-*-Special'];
   const netbiosMap = deps.netbiosMap ?? { gsmctw: 'gsmc.com.tw', wholesun: 'wholesun.com.tw' };
+  const vpnBaseDestinations = deps.vpnBaseDestinations ?? DEFAULT_VPN_BASE_DESTINATIONS;
+  const vpnBaseGroups = deps.vpnBaseGroups ?? DEFAULT_VPN_BASE_GROUPS;
+
+  // S3:60 秒記憶體快取,以最近一次 ad_sync_run.finished_at + runId 當失效 key
+  interface CachedDataset {
+    syncMarker: string;
+    expiresAt: number;
+    objects: AdObjectRow[];
+    members: AdGroupMemberRow[];
+    savedVpn: Awaited<ReturnType<AdDirectoryStore['listVpnGroups']>>;
+  }
+  const datasetCache = new Map<string, CachedDataset>();
+  const invalidateDatasetCache = () => {
+    datasetCache.clear();
+  };
+
+  function computeSyncMarker(dbDomains: readonly AdDirectoryDomainSummary[], domain?: string): string {
+    const target = domain ? dbDomains.filter((d) => d.domain.toLowerCase() === domain) : dbDomains;
+    return target
+      .map(
+        (d) =>
+          `${d.domain.toLowerCase()}:${d.lastRun?.finishedAt ?? ''}:${d.lastRun?.runId ?? ''}:${d.lastFullRun?.finishedAt ?? ''}:${d.lastFullRun?.runId ?? ''}:${d.counts.total}`,
+      )
+      .sort()
+      .join('|');
+  }
+
+  async function loadDirectoryDataset(
+    store: AdDirectoryStore,
+    domain: string | undefined,
+    dbDomains: readonly AdDirectoryDomainSummary[],
+    nowMs: number,
+  ): Promise<{
+    objects: AdObjectRow[];
+    members: AdGroupMemberRow[];
+    savedVpn: Awaited<ReturnType<AdDirectoryStore['listVpnGroups']>>;
+  }> {
+    const key = domain ?? '__all__';
+    const syncMarker = computeSyncMarker(dbDomains, domain);
+    const hit = datasetCache.get(key);
+    if (hit && hit.syncMarker === syncMarker && nowMs < hit.expiresAt) {
+      return { objects: hit.objects, members: hit.members, savedVpn: hit.savedVpn };
+    }
+    const [objects, members, savedVpn] = await Promise.all([
+      store.listAllActiveObjects(domain),
+      store.listAllGroupMembers(domain),
+      store.listVpnGroups(domain),
+    ]);
+    datasetCache.set(key, {
+      syncMarker,
+      expiresAt: nowMs + DIRECTORY_CACHE_TTL_MS,
+      objects,
+      members,
+      savedVpn,
+    });
+    return { objects, members, savedVpn };
+  }
 
   function needStore(): AdDirectoryStore {
     if (!deps.store) {
@@ -531,10 +609,8 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
     const staleDays = parseStaleDays(q.staleDays, defaultStaleDays);
 
     const nowMs = now();
-    const [objects, members, savedVpn, policySnap] = await Promise.all([
-      store.listAllActiveObjects(domain),
-      store.listAllGroupMembers(domain),
-      store.listVpnGroups(domain),
+    const [{ objects, members, savedVpn }, policySnap] = await Promise.all([
+      loadDirectoryDataset(store, domain, dbDomains, nowMs),
       readPolicySafe(),
     ]);
 
@@ -547,7 +623,15 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       memberCountByGroup.set(gg, (memberCountByGroup.get(gg) ?? 0) + 1);
     }
 
-    const vpnResolved = resolveVpnGroups({ objects, savedVpnGroups: savedVpn, policySnap, vpnOu, netbiosMap });
+    const vpnResolved = resolveVpnGroups({
+      objects,
+      savedVpnGroups: savedVpn,
+      policySnap,
+      vpnOu,
+      netbiosMap,
+      baseDestinations: vpnBaseDestinations,
+      baseGroups: vpnBaseGroups,
+    });
     const vpnMap = new Map(vpnResolved.map((v) => [v.groupGuid, v]));
 
     const ouFilter = q.ouPath?.trim() ?? '';
@@ -770,82 +854,58 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       };
     },
 
-    async ackDeleteWarning(actor, rawDomain) {
+    async confirmDeletionWarning(rawRunId, actor) {
       const store = needStore();
-      const dbDomains = await ensureSyncedDomains(store);
-      const targetDomain = rawDomain?.trim().toLowerCase() ?? '';
-      let matched: AdDirectoryDomainSummary | undefined;
-      if (targetDomain) {
-        if (!DOMAIN_RE.test(targetDomain)) {
-          throw new AppError(400, 'VALIDATION_FAILED', 'domain 格式錯誤');
-        }
-        matched = dbDomains.find((d) => d.domain.toLowerCase() === targetDomain);
-        if (!matched) {
-          throw new AppError(404, 'NETOPS_AD_OBJECT_NOT_FOUND', `找不到已同步網域:${targetDomain}`);
-        }
-      } else {
-        const warned = dbDomains.filter((d) => d.lastFullRun?.status === 'warning');
-        if (warned.length === 0) {
-          throw new AppError(409, 'NETOPS_AD_NO_PENDING_WARNING', '目前沒有待確認的完整快照刪除警告');
-        }
-        if (warned.length > 1) {
-          throw new AppError(400, 'VALIDATION_FAILED', '有多個網域處於刪除警告狀態,請明確指定 domain');
-        }
-        matched = warned[0]!;
+      const targetRunId = rawRunId.trim();
+      if (!targetRunId || targetRunId.length > 80) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'runId 格式錯誤');
       }
-
-      if (matched.lastFullRun?.status !== 'warning') {
-        throw new AppError(409, 'NETOPS_AD_NO_PENDING_WARNING', `網域 ${matched.domain} 目前沒有待確認的完整快照刪除警告`);
-      }
-
-      const nowMs = now();
-      const nowDate = new Date(nowMs);
-      const baselineTotal = matched.lastFullRun.totalObjects;
-      const runId = `ack-${matched.domain.slice(0, 24)}-${nowMs}`;
-      await store.recordSyncRun({
-        runId,
-        domain: matched.domain,
-        computer: matched.lastFullRun.computer,
-        dcDnsHostName: matched.lastFullRun.dcDnsHostName,
-        invocationId: matched.lastFullRun.invocationId,
-        kind: 'full',
-        snapshotId: matched.lastFullRun.snapshotId,
-        usnFrom: null,
-        highestCommittedUsn: matched.lastFullRun.highestCommittedUsn,
-        segmentCount: 0,
-        totalObjects: baselineTotal,
-        upsertedCount: 0,
-        deletedCount: 0,
-        changeCount: 0,
-        startedAt: nowDate,
-        finishedAt: nowDate,
-        status: 'ok',
-        message: `人工確認刪除警告，更新完整快照基準為 ${baselineTotal} 筆（確認人：${actor.name} ${actor.emp}，原批次 ${matched.lastFullRun.runId}）`,
+      const confirmRunId = `confirm-${targetRunId}`.slice(0, 80);
+      const res = await store.confirmDeletionWarning({
+        targetRunId,
+        confirmRunId,
+        actorEmp: actor.emp,
+        now: new Date(now()),
       });
-
+      if (!res.ok) {
+        if (res.reason === 'not-found') {
+          throw new AppError(404, 'NETOPS_AD_OBJECT_NOT_FOUND', `找不到同步批次:${targetRunId}`);
+        }
+        if (res.reason === 'already-confirmed') {
+          throw new AppError(409, 'NETOPS_AD_NO_PENDING_WARNING', `同步批次 ${targetRunId} 已確認過刪除警告`);
+        }
+        throw new AppError(
+          409,
+          'NETOPS_AD_NO_PENDING_WARNING',
+          `同步批次 ${targetRunId} 不是該網域最新待確認的完整快照刪除警告`,
+        );
+      }
+      invalidateDatasetCache();
       return {
         ok: true,
-        domain: matched.domain,
-        runId,
-        baselineTotalObjects: baselineTotal,
-        acknowledgedAt: nowDate.toISOString(),
-        acknowledgedBy: actor,
+        domain: res.domain,
+        runId: res.runId,
+        targetRunId: res.targetRunId,
+        baselineTotalObjects: res.baselineTotalObjects,
+        acknowledgedAt: res.acknowledgedAt,
+        acknowledgedBy: { emp: actor.emp },
       };
     },
 
     async ouTree(rawDomain) {
       const store = needStore();
-      await ensureSyncedDomains(store);
+      const dbDomains = await ensureSyncedDomains(store);
       const domain = rawDomain?.trim().toLowerCase() || undefined;
       if (domain && !DOMAIN_RE.test(domain)) {
         throw new AppError(400, 'VALIDATION_FAILED', 'domain 格式錯誤');
       }
-      const objects = await store.listAllActiveObjects(domain);
+      const nowMs = now();
+      const { objects } = await loadDirectoryDataset(store, domain, dbDomains, nowMs);
       const tree = buildOuTree(objects);
       return {
         domains: tree,
         totalObjects: objects.length,
-        checkedAt: new Date(now()).toISOString(),
+        checkedAt: new Date(nowMs).toISOString(),
       };
     },
 
@@ -947,6 +1007,8 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         policySnap,
         vpnOu,
         netbiosMap,
+        baseDestinations: vpnBaseDestinations,
+        baseGroups: vpnBaseGroups,
       });
       const vpnMap = new Map(vpnResolved.map((v) => [v.groupGuid, v]));
 
@@ -1084,7 +1146,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
 
     async healthChecks(q) {
       const store = needStore();
-      await ensureSyncedDomains(store);
+      const dbDomains = await ensureSyncedDomains(store);
       const domain = q.domain?.trim().toLowerCase() || undefined;
       if (domain && !DOMAIN_RE.test(domain)) {
         throw new AppError(400, 'VALIDATION_FAILED', 'domain 格式錯誤');
@@ -1093,15 +1155,21 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       const nowMs = now();
       const since30d = new Date(nowMs - 30 * DAY_MS);
 
-      const [objects, members, recentGroupChanges, savedVpn, policySnap] = await Promise.all([
-        store.listAllActiveObjects(domain),
-        store.listAllGroupMembers(domain),
+      const [{ objects, members, savedVpn }, recentGroupChanges, policySnap] = await Promise.all([
+        loadDirectoryDataset(store, domain, dbDomains, nowMs),
         store.listRecentGroupChanges({ domain, since: since30d, limit: 200 }),
-        store.listVpnGroups(domain),
         readPolicySafe(),
       ]);
 
-      const vpnGroups = resolveVpnGroups({ objects, savedVpnGroups: savedVpn, policySnap, vpnOu, netbiosMap });
+      const vpnGroups = resolveVpnGroups({
+        objects,
+        savedVpnGroups: savedVpn,
+        policySnap,
+        vpnOu,
+        netbiosMap,
+        baseDestinations: vpnBaseDestinations,
+        baseGroups: vpnBaseGroups,
+      });
       const vpnGroupGuids = new Set(vpnGroups.map((v) => v.groupGuid));
 
       return computeAdHealthChecks({
@@ -1119,20 +1187,27 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
 
     async listVpnGroups(rawDomain) {
       const store = needStore();
-      await ensureSyncedDomains(store);
+      const dbDomains = await ensureSyncedDomains(store);
       const domain = rawDomain?.trim().toLowerCase() || undefined;
       if (domain && !DOMAIN_RE.test(domain)) {
         throw new AppError(400, 'VALIDATION_FAILED', 'domain 格式錯誤');
       }
-      const [objects, members, savedVpn, policySnap] = await Promise.all([
-        store.listAllActiveObjects(domain),
-        store.listAllGroupMembers(domain),
-        store.listVpnGroups(domain),
+      const nowMs = now();
+      const [{ objects, members, savedVpn }, policySnap] = await Promise.all([
+        loadDirectoryDataset(store, domain, dbDomains, nowMs),
         readPolicySafe(),
       ]);
       const byGuid = new Map(objects.map((o) => [o.objectGuid.toLowerCase(), o]));
       const graph = buildMembershipGraph(members, new Set(byGuid.keys()));
-      const resolved = resolveVpnGroups({ objects, savedVpnGroups: savedVpn, policySnap, vpnOu, netbiosMap });
+      const resolved = resolveVpnGroups({
+        objects,
+        savedVpnGroups: savedVpn,
+        policySnap,
+        vpnOu,
+        netbiosMap,
+        baseDestinations: vpnBaseDestinations,
+        baseGroups: vpnBaseGroups,
+      });
 
       const items: AdVpnGroupApiItem[] = resolved.map((g) => {
         const eff = graph.effectiveMembers(g.groupGuid);
@@ -1183,6 +1258,8 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         policySnap,
         vpnOu,
         netbiosMap,
+        baseDestinations: vpnBaseDestinations,
+        baseGroups: vpnBaseGroups,
       });
       const current = resolvedAll.find((v) => v.groupGuid === guid);
 
@@ -1207,6 +1284,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         updatedByName: actor.name,
         expectedVersion: existing ? body.version : undefined,
       });
+      invalidateDatasetCache();
 
       const byGuid = new Map(allDomainObjs.map((o) => [o.objectGuid.toLowerCase(), o]));
       const graph = buildMembershipGraph(members, new Set(byGuid.keys()));
@@ -1248,11 +1326,16 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         managedDomains: [],
         policyAvailable: false,
         objects: [],
+        usersByGuid: new Map(),
+        usersByDomainSam: new Map(),
+        usersBySamAll: new Map(),
         usersBySam: new Map(),
         groupsByGuid: new Map(),
         vpnGroups: [],
         vpnGroupsByGuid: new Map(),
+        vpnGroupsByUserGuid: new Map(),
         vpnGroupsByUserSam: new Map(),
+        memberGuidsByVpnGroup: new Map(),
         memberSamsByVpnGroup: new Map(),
         graph: buildMembershipGraph([]),
         settings: { lockoutDurationMin, staleDays: defaultStaleDays, resignedOus, highPrivVpnGroups, netbiosMap },
@@ -1271,42 +1354,73 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         .map((d) => d.domain.toLowerCase());
       if (managedDomains.length === 0) return empty;
 
-      const [objects, members, savedVpn, policySnap] = await Promise.all([
-        deps.store.listAllActiveObjects(domain),
-        deps.store.listAllGroupMembers(domain),
-        deps.store.listVpnGroups(domain),
+      const nowMs = now();
+      const [{ objects, members, savedVpn }, policySnap] = await Promise.all([
+        loadDirectoryDataset(deps.store, domain, dbDomains, nowMs),
         readPolicySafe(),
       ]);
 
       const byGuid = new Map(objects.map((o) => [o.objectGuid.toLowerCase(), o]));
-      const usersBySam = new Map<string, AdObjectRow>();
+      const usersByGuid = new Map<string, AdObjectRow>();
+      const usersByDomainSam = new Map<string, AdObjectRow>();
+      const usersBySamAll = new Map<string, AdObjectRow[]>();
       const groupsByGuid = new Map<string, AdObjectRow>();
       for (const o of objects) {
+        const gKey = o.objectGuid.toLowerCase();
         if (o.objectClass === 'user' && o.sam) {
-          usersBySam.set(o.sam.toUpperCase(), o);
+          const sam = o.sam.toUpperCase();
+          usersByGuid.set(gKey, o);
+          usersByDomainSam.set(`${o.domain.toLowerCase()}|${sam}`, o);
+          const list = usersBySamAll.get(sam) ?? [];
+          list.push(o);
+          usersBySamAll.set(sam, list);
         } else if (o.objectClass === 'group') {
-          groupsByGuid.set(o.objectGuid.toLowerCase(), o);
+          groupsByGuid.set(gKey, o);
         }
+      }
+      // M3:usersBySam 僅收錄於納管網域中唯一出現的帳號,不同網域同名帳號不互蓋
+      const usersBySam = new Map<string, AdObjectRow>();
+      for (const [sam, list] of usersBySamAll.entries()) {
+        if (list.length === 1) usersBySam.set(sam, list[0]!);
       }
 
       const graph = buildMembershipGraph(members, new Set(byGuid.keys()));
-      const vpnGroups = resolveVpnGroups({ objects, savedVpnGroups: savedVpn, policySnap, vpnOu, netbiosMap });
+      const vpnGroups = resolveVpnGroups({
+        objects,
+        savedVpnGroups: savedVpn,
+        policySnap,
+        vpnOu,
+        netbiosMap,
+        baseDestinations: vpnBaseDestinations,
+        baseGroups: vpnBaseGroups,
+      });
       const vpnGroupsByGuid = new Map(vpnGroups.map((v) => [v.groupGuid, v]));
+      const vpnGroupsByUserGuid = new Map<string, ResolvedVpnGroup[]>();
       const vpnGroupsByUserSam = new Map<string, ResolvedVpnGroup[]>();
+      const memberGuidsByVpnGroup = new Map<string, Set<string>>();
       const memberSamsByVpnGroup = new Map<string, Set<string>>();
 
       for (const vg of vpnGroups) {
         const eff = graph.effectiveMembers(vg.groupGuid);
+        const guids = new Set<string>();
         const sams = new Set<string>();
         for (const mGuid of eff.keys()) {
           const u = byGuid.get(mGuid);
           if (!u || u.objectClass !== 'user' || !u.sam) continue;
+          const uGuid = u.objectGuid.toLowerCase();
           const sam = u.sam.toUpperCase();
+          guids.add(uGuid);
           sams.add(sam);
-          const list = vpnGroupsByUserSam.get(sam) ?? [];
-          list.push(vg);
-          vpnGroupsByUserSam.set(sam, list);
+          const byG = vpnGroupsByUserGuid.get(uGuid) ?? [];
+          byG.push(vg);
+          vpnGroupsByUserGuid.set(uGuid, byG);
+          if (usersBySam.get(sam)?.objectGuid.toLowerCase() === uGuid) {
+            const byS = vpnGroupsByUserSam.get(sam) ?? [];
+            byS.push(vg);
+            vpnGroupsByUserSam.set(sam, byS);
+          }
         }
+        memberGuidsByVpnGroup.set(vg.groupGuid, guids);
         memberSamsByVpnGroup.set(vg.groupGuid, sams);
       }
 
@@ -1315,11 +1429,16 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         managedDomains,
         policyAvailable: policySnap !== null,
         objects,
+        usersByGuid,
+        usersByDomainSam,
+        usersBySamAll,
         usersBySam,
         groupsByGuid,
         vpnGroups,
         vpnGroupsByGuid,
+        vpnGroupsByUserGuid,
         vpnGroupsByUserSam,
+        memberGuidsByVpnGroup,
         memberSamsByVpnGroup,
         graph,
         settings: { lockoutDurationMin, staleDays: defaultStaleDays, resignedOus, highPrivVpnGroups, netbiosMap },

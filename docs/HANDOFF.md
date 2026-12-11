@@ -9,16 +9,17 @@
 - **已完成**:
   - **AO-2 正式區上架(!299,main pipeline 1694)**:正式區 SQL Server `giganexus_gw` 已套用 migration `20261210071320_ao2a-ad-directory`(5 張表 + `ad_object_change` DENY),`deploy-prod` 成功。
   - **D52 正式區 → 測試區轉送已開啟**:主機 2 / 主機 3 轉送設定與防火牆上線,兩區收到的 AD 事件筆數一致。
-  - **`GSMC-DC1` 升級 Agent 0.2.0 並啟用目錄同步**:受保護 tag `netops-ad-v0.2.0`(pipeline 1695)建置簽章完成;`GSMC-DC1` 升級 0.2.0 並開啟 `[directory] enabled = true` + `Restart-Service NetOpsAdAgent`,第一次完整快照 **1,595 物件**在正式區與測試區皆成功寫入(`status = 'ok'`)。
+  - **`GSMC-DC1` 升級 Agent 0.2.0 並啟用目錄同步**:以受保護 tag `netops-ad-v0.2.0`(pipeline 1695)由 CI 產出的**未簽章版本**(`netops-ad-agent.exe` SHA-256 `FD458EC022E690A416BDDCF40667322166C14F6AEC3008A88C705093E907807C`,未走 S1 簽章)完成 `GSMC-DC1` 升級並開啟 `[directory] enabled = true` + `Restart-Service NetOpsAdAgent`,第一次完整快照 **1,595 物件**在正式區與測試區皆成功寫入(`status = 'ok'`)。
   - **!300(AO-3「網域物件」頁 + AO-4「VPN 群組連動」V1–V5)已合併進 `develop`(`8cd0c60`)**。
-  - **AO-2 上線收尾文件(`docs/ao2-prod-runbook`)**:修正 `deploy/RUNBOOK-ad.md`(§7.0 `-ExecutionPolicy Bypass` 首次安裝與升級範例、§10.3/§10.4 改 `Restart-Service NetOpsAdAgent`、§11 主機 2/3 機密腳本實際位置與 `netops.env.bak-mirror` 警示),並封存 `GEMINI-PROMPT-AO2.md` 與 4 份 12-10 AO-2 / mirror 測試報告至 `docs/archive/`(保留 `2026-12-11-ao-3-4-objects-vpn.md` 待驗收後再封存)。
+  - **AO-2 上線收尾文件(`docs/ao2-prod-runbook`)**:修正 `deploy/RUNBOOK-ad.md`(§7.0 `-ExecutionPolicy Bypass` 首次安裝與升級範例、§10.3/§10.4 改 `Restart-Service NetOpsAdAgent`、§10.5 註明增量 `failed` 由下次完整快照補齊、§11 主機 2/3 機密腳本實際位置與 `netops.env.bak-mirror` 警示),並封存 `GEMINI-PROMPT-AO2.md` 與 4 份 12-10 AO-2 / mirror 測試報告至 `docs/archive/`(保留 `2026-12-11-ao-3-4-objects-vpn.md` 待驗收後再封存)。
   - **AO-6(V6/V7 + PA Group Mapping)、AO-7(SmartIT S1–S3)、審查建議 N6–N13** 已由 Gemini 完成並開 MR **!301**(`feature/ao-6-7-n-fixes` → `develop`),待 Claude 審查。
 - **下一步與待辦**:
-  1. **Claude 審查 !301**(`feature/ao-6-7-n-fixes`:AO-6、AO-7、N6–N13,含敏感變更 `deploy/docker-compose.yml`、env 範本與 `pa-collector/netops_pa/policies.py`)與本文件 MR(`docs/ao2-prod-runbook`)。
-  2. **部署注意事項**:!301 合併並部署重建 `netops-pa` 後,需安排網通重新 Commit PA-560 Syslog;隨後進行 AO-3 / AO-4 / AO-6 / AO-7 測試區畫面與實機驗收(含 30 天 ClickHouse 原始流量查詢效能與 PA Group Mapping 實機 XML 驗證)。
-  3. **待需求方 / 網管確認**:`10.10.130.190`(SmartIT)是否屬於 VPN 基本權限目的清單(`NETOPS_AD_VPN_BASE_DESTINATIONS`);以及高權限 VPN 群組清單(Q6)。
-  4. **KB 派送暫停**:先專心完成 AO 系列驗收與上線,WSUS / KB 派送項目暫緩。
-  5. **AO §12 下週會議提案**:M1(GlobalProtect Allow List 收緊)、M2(AD 說明欄規範)、M3(長期未使用規則清理)。
+  1. **Claude 審查 !301**(`feature/ao-6-7-n-fixes`:AO-6、AO-7、N6–N13,含敏感變更 `deploy/docker-compose.yml`、env 範本與 `pa-collector/netops_pa/policies.py`)與本文件 MR **!302**(`docs/ao2-prod-runbook`)。
+  2. **部署注意事項(!301 重建 `netops-pa`)**:!301 改了 `pa-collector/`,**測試區與正式區部署後都要請網通重新 Commit PA-560 Syslog**;隨後進行 AO-3 / AO-4 / AO-6 / AO-7 測試區畫面與實機驗收(含 30 天 ClickHouse 原始流量查詢效能與 PA Group Mapping 實機 XML 驗證)。
+  3. **Agent 0.2.0 補簽章**:Agent 0.2.0 補簽章(S1 流程)後於 `GSMC-DC1` 重新安裝,或確認 DC 是否接受未簽章版本。
+  4. **待需求方 / 網管確認**:`10.10.130.190`(SmartIT)是否屬於 VPN 基本權限目的清單(`NETOPS_AD_VPN_BASE_DESTINATIONS`);以及高權限 VPN 群組清單(Q6)。
+  5. **KB 派送暫停**:先專心完成 AO 系列驗收與上線,WSUS / KB 派送項目暫緩。
+  6. **AO §12 下週會議提案**:M1(GlobalProtect Allow List 收緊)、M2(AD 說明欄規範)、M3(長期未使用規則清理)。
 
 ## 2026-12-11(紀錄,Gemini 寫):AO-3「AD 網域 › 網域物件」頁與 AO-4「VPN 使用紀錄與 AD 群組連動」V1–V5 開發完成(已合併 !300)
 

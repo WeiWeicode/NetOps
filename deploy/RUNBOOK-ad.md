@@ -620,6 +620,11 @@ page_size = 500            # LDAP 分頁大小(1–1000)
 3. 確認 `logs\agent.log` 不再執行 LDAP 讀取,事件收集與心跳持續正常;既有 SQL Server 快照資料保持唯讀可供查詢。
 4. 若需清除殘留未送完分段,可手動刪除 `state\directory-outbox.json`(不影響事件 `bookmarks.json`)。
 
+### 10.5 同步寫入失敗(`failed`)與補齊行為
+
+- 若 `netops-api` 背景寫入工作(`AdDirectoryWriter`)套用同一筆 `runId` 連續失敗達上限(預設 10 次;重試計數僅存記憶體,重啟歸零)或超過分段逾時門檻(預設 30 分鐘),該批會在 `netops.ad_sync_run` 記錄 `status = 'failed'`(只記錯誤碼與 SQL 錯誤編號,不含資料列原文)並 `XACK` 釋放 Stream pending。
+- **若失敗的是增量快照(`incremental`)**:該段 `uSNChanged` 區間的異動**將由下一次每日完整快照(`full`)自動比對補齊**;如需立即補齊,可於畫面點擊「立即同步」或等下一次完整快照。
+
 ---
 
 ## 11. 正式區轉送到測試區(需求方 2026-12-10 決定)

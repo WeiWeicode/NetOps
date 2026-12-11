@@ -117,7 +117,9 @@ class FakePolicyPa:
         if cmd == HITS_CMD:
             return HITS
         if cmd == GROUP_MAPPING_CMD:
-            return '<response status="error" code="13"><msg>Unauthorized sensitive detail</msg></response>' if self.fail_group_mappings else GROUP_MAPPINGS
+            if self.fail_group_mappings:
+                return '<response status="error" code="13"><msg>Unauthorized sensitive detail</msg></response>'
+            return GROUP_MAPPINGS
         for tag, xml in OBJECTS.items():
             if cmd == config_cmd(tag):
                 return xml

@@ -2,6 +2,15 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-11 AO-6(V6/V7 + PA Group Mapping)、AO-7(SmartIT S1–S3)與審查建議 N6–N13(含敏感變更)
+- 工作項目:AO-6、AO-7、N6 / N7 / N9 / N11 / N12 / N13(`feature/ao-6-7-n-fixes`;審查者:Claude)
+- 內容:
+  - **AO-6(PA Group Mapping + V6 / V7)**:`pa-collector/netops_pa/policies.py` 白名單新增 `GROUP_MAPPING_CMD = config_cmd("group-mapping")` 與 `parse_group_mappings`（唯讀，不改 `content_hash`）；`backend/src/modules/pa-policy/core.ts` `parseSnapshot` 向下相容解析 `groupMappings`；`backend/src/infra/clickhouse/reader.ts` 新增 `vpnTrafficByUserRule`（查 `pa_traffic_logs` `from_zone='sslvpn'`，帶 `query_params`、`max_execution_time ≤ 25s`、`LIMIT 50000`）；新增 `modules/vpn/core/usage-consistency.ts`、`GET /v1/vpn/usage-audit`（`netops.ad-object.read`、`meta`、`x-timeout-ms: 30000`、>30 天回 422、ClickHouse 錯誤/逾時回 503）與 `GET /v1/vpn/consistency`。
+  - **AO-7(SmartIT S1–S3)**:`modules/endpoints/service.ts` 新增 `normalizeComputerName` 與非拋錯 `crossReference()`（重用 15 分鐘快取）；`modules/vpn/{core/ad-linkage,query-service,routes}.ts` 擴充 `/sessions`（`smartItManaged`/`smartItSerial`/`smartItAvailable`）與 `/permission-review`（⑥ `unmanagedVpnMachines`）；`modules/ad-directory/{core/health,service}.ts` 擴充 `/health-checks`（S2 `adComputersNotInSmartIt`/`adServersNotInSmartIt` 排除 DC，S3 `smartItDisabledUsers`）；`modules/incident/sources.ts` `ad-object` 白名單補安全欄位與 `computerName`/`serial` key。
+  - **N6 / N7 / N9 / N11 / N12 / N13**:`modules/ad-directory/writer.ts` 新增 `extractSafeErrorInfo`（N7 絕不記 `err.message`）與 `failRun`（N6 達 `maxApplyRetries` 或 `segmentTimeoutMs` 寫 `status='failed'` 並 XACK）；`modules/ad-directory/service.ts` `requestResync` 拒絕未知網域回 400（N9）；`infra/redis/ad-receiver.ts` `ACCEPT_LUA` 回傳實際接受索引、`ad-receiver/app.ts` 僅轉送實際接受事件（N12）並於 `/healthz` 附 mirror 數字統計（N11）；`ad-receiver/config.ts`、`deploy/docker-compose.yml`、`deploy/{netops-prod,test}.env.example` 新增 `NETOPS_AD_MIRROR_SELF_HOSTS`（N13，預設 `10.10.130.122`）。
+- 檔案:`pa-collector/{netops_pa/policies.py,tests/test_policies.py}`、`backend/src/{app.ts,infra/clickhouse/reader.ts,infra/redis/ad-receiver.ts,ad-receiver/{app,config}.ts,modules/pa-policy/core.ts,modules/endpoints/service.ts,modules/incident/sources.ts,modules/ad-directory/{writer,service,core/{health,vpn-groups}}.ts,modules/vpn/{query-service,routes,core/{ad-linkage,usage-consistency}}.ts}`、`backend/test/{fixtures/fake-ad-receiver.ts,unit/{ao6-vpn-usage-consistency,ao7-smartit-linkage,ad-directory-writer,ad-receiver-mirror}.test.ts}`、`deploy/{docker-compose.yml,netops-prod.env.example,test.env.example}`、`docs/{API.md,PROJECT-MAP.md,test-reports/2026-12-11-ao-6-7-n-fixes.md}`
+- 驗證:`pa-collector` `py -m pytest -q`(132 通過)；`backend` `typecheck`、`db:check-2012`(3 檔)、`build`、`npm test`(985 通過 / 0 失敗 / 0 略過)、`npm run openapi` 全過。
+
 ## 2026-12-11 AO-3 / AO-4 Claude 審查修正(M1–M5、S1–S3、S5–S7)
 - 工作項目:AO-3、AO-4(`feature/ao-3-4-objects-vpn`;Claude 2026-12-11 審查意見 M1–M5、S1–S7)
 - 內容:

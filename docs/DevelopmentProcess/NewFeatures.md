@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-11 AO-6「VPN 實際使用與設定一致性」、AO-7「SmartIT 串接(S1–S3)」與審查建議修正(N6–N13)
+- 工作項目:AO-6(V6 / V7 + PA Group Mapping)、AO-7(S1–S3)、審查建議 N6 / N7 / N9 / N11 / N12 / N13(`feature/ao-6-7-n-fixes`;`docs/AD-OBJECT-VPN-PLAN.md` §6 V6/V7、§7.1 S1–S3、§11 Q12–Q15;Gemini 開發、待 Claude 審查)
+- 內容:
+  - **AO-6(V6 / V7 + PA Group Mapping)**:擴充 `pa-collector/netops_pa/policies.py` 以唯讀白名單 op 指令收集 PA Group Mapping（需部署後請網通重新 Commit PA-560）；後端新增 `GET /v1/vpn/usage-audit`（只查 ClickHouse 原始 TRAFFIC `from_zone='sslvpn'`，最長 30 天，多群組規則歸屬到使用者所屬 AD VPN 群組，產出有授權未使用、從未命中規則、遭 Deny 阻擋使用者）與 `GET /v1/vpn/consistency`（AD 說明 vs PA 目的、停用規則仍有成員、有成員無規則、PA Group Mapping vs AD 差異）；前端 VPN 頁新增「使用與一致性」專屬分頁（每筆異常均支援 V4 `MarkButton`）。
+  - **AO-7(SmartIT S1–S3)**:`EndpointService` 新增重用 15 分鐘快取且不拋錯的 `crossReference()`；S1 於 `/v1/vpn/sessions` 附 `smartItManaged` / `smartItSerial`、於 `/v1/vpn/permission-review` 新增 ⑥ 非 SmartIT 納管電腦；S2 於 `/v1/ad/health-checks` 新增 AD 工作站 / Server 未納管 SmartIT（分開呈現並排除 DC）；S3 新增 SmartIT 端點對應 AD 停用 / 到期 / 離職 OU 帳號（附最後回報時間與跳轉 SmartIT 端點頁連結）。SmartIT 無法連線時僅標示 `smartItAvailable: false`，完全不影響其餘項目與頁面。
+  - **審查建議 N6 / N7 / N9 / N11 / N12 / N13**:`AdDirectoryWriter` 套用失敗達上限寫 `status='failed'` 並 XACK（N6）、日誌只記 `errName`/`errCode`/`sqlNumber` 絕不記 `err.message`（N7）；`POST /v1/ad/directory-resyncs` 拒絕未知網域回 400（N9）；`netops-ad-receiver` `/healthz` 附 mirror 數字統計（N11）、`acceptEvents` 回實際接受子集且正式區只轉送非重複事件（N12）、自身防迴圈黑名單改由 `NETOPS_AD_MIRROR_SELF_HOSTS` 設定（N13）。
+- 檔案:見 `BackendCorrection.md` 與 `FrontendCorrection.md` 同日紀錄
+- 驗證:`pa-collector` 132/132 通過、後端 985/985 通過、前端 66 檔 / 521 測試通過、OpenAPI 產生通過,報告 `docs/test-reports/2026-12-11-ao-6-7-n-fixes.md`
+
 ## 2026-12-11 AO-3「AD 網域 › 網域物件」頁與 AO-4「VPN 使用紀錄與 AD 群組連動」V1–V5
 - 工作項目:AO-3、AO-4 V1–V5(`feature/ao-3-4-objects-vpn`;`docs/AD-OBJECT-VPN-PLAN.md` §5.3、§6 V1–V5、§7、§8、§10、§11 Q1–Q18;Gemini 開發、待 Claude 審查)
 - 內容:

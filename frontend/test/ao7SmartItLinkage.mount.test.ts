@@ -29,6 +29,7 @@ const EMPTY_META = {
   days: 1,
   hasData: true,
   incomplete: false,
+  todayLive: false,
   earliestDay: '2026-12-01',
   partialDays: [],
   missingDays: [],

@@ -4,7 +4,31 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-12-11 收工:AO-2 正式區上線與 GSMC-DC1 首次快照完成、!300 已合併、AO-6/AO-7/N6–N13 開發完成待審
+## 2026-12-11 本週收工:AO-2 ~ AO-7 已在測試區,驗收發現 P1 待修;下週做 AO 修正與 KB-1
+
+> 下週接手從這一段開始。順序:先把 `docs/GEMINI-PROMPT-AO-UAT-FIX.md` 交 Gemini,做完再交 `docs/GEMINI-PROMPT-KB1.md`(同一個 repo,不要同時改)。
+
+- **本週已完成**:
+  - **AO-2 已上正式區**(!299,main pipeline 1694;正式區 `giganexus_gw` 已套 ao2a);D52 正式區 → 測試區轉送已開;`GSMC-DC1` 升級 Agent 0.2.0(**未簽章** CI 產物,tag `netops-ad-v0.2.0`、pipeline 1695)並開 `[directory]`,第一次完整快照 1,595 物件兩區都 `ok`。
+  - **AO-3 + AO-4**(!300)、**AO-6 + AO-7 + N6–N13**(!301)、AO-2 文件收尾(!302)都已合併 develop 並部署測試區(pipeline 1704 全部成功)。!301 重建了測試區 `netops-pa`,網通已重新 Commit PA-560 Syslog(中斷約 3 分鐘)。
+  - Claude 審查紀錄:!300 note 1979、!301 note 1985 / 1994、!302 note 1995(敏感變更 `gateway-rbac.yaml`、compose、env 範本、`pa-collector` 都有審查紀錄)。
+  - **測試區驗收**(報告 MR **!303**,`docs/test-reports/2026-12-11-ao-3-7-uat.md`,只開未合併):通過 16、失敗 3、略過 5(netops-viewer 權限依需求方指示未實測)。
+- **驗收發現的問題(修好前不上正式區)**:
+  - **P1(高)**:PA 規則的 `sourceUsers` 是完整 DN(`cn=…,ou=vpn group,dc=gsmc,…`),`parsePolicySourceUser` 解析不了 → 26 個 VPN 群組都對不到規則;V6 檢查 0 個群組卻顯示「全部有使用」;V7 誤報 23 筆。
+  - P2 內建群組說明含「Password」被誤遮罩;P3「立即同步」冷卻秒數不倒數;P4 事件單時間範圍偏 8 小時。
+- **需求方 2026-12-11 決定(照做)**:
+  - AO 驗收問題全部交 Gemini 修;**AD 部門 / 職稱空白(534 人全空)時用 NaNa 補**,畫面標來源;權限盤點 ④ 加開事件單按鈕;⑥ 的手機另列「行動裝置」。提示詞:`docs/GEMINI-PROMPT-AO-UAT-FIX.md`。
+  - **KB(Windows 更新)先做 KB-1 + 標記與事件,不含派送**;**WSUS 暫不納管(KB-0 不做)**,資料只用 SmartIT、MSRC、release health;KB-2 ~ KB-5 派送維持暫停;Gemini 做、Claude 審查。提示詞:`docs/GEMINI-PROMPT-KB1.md`(企劃 §9 的 `netops.kb.read/write` 與知識庫撞名,改用 `netops.kb-catalog.read/write`)。
+  - 新增讀取 PA Group Mapping(唯讀)已同意;事件單 `ad-object` 證據維持現狀(viewer 可見姓名部門,比照 SmartIT)。
+- **下週依序**:
+  1. 需求方合併 !303(驗收報告)與本文件 MR。
+  2. Gemini 修 AO 驗收問題 → Claude 審查 → 子串帶需求方複驗(重點 P1:VPN 群組要對到 PA 規則、V6 / V7 數字合理)。
+  3. AO 系列上正式區:develop → main;正式區 GigaItApp 發佈 AO-3 / AO-4 / AO-6 新路由並按 `rbac-prod`;**`netops-pa` 會重建,先約網通,部署後重新 Commit PA-560 Syslog**,確認 `syslogOkAt` 與流量恢復。
+  4. Gemini 做 KB-1(三個堆疊 MR,1a 有 migration:合併前需求方先套 `giganexus_gw_test`,Claude 唯讀確認後才合併)→ Claude 審查 → 驗收。
+- **待確認 / 待辦**:`10.10.130.190` 是否屬 VPN 基本權限目的(`NETOPS_AD_VPN_BASE_DESTINATIONS`);Q6 高權限 VPN 群組清單(網管);Agent 0.2.0 補 S1 簽章或確認 DC 可接受未簽章版本;AO §12 會議提案 M1–M3;graphify 文件部分 `/graphify --update`(本機,合併後做)。
+- **需求方清理**:驗收建的事件單 `INC-2026-0010` 可結案;已完成的子串可封存。
+
+## 2026-12-11(紀錄):AO-2 正式區上線與 GSMC-DC1 首次快照完成、!300 已合併、AO-6/AO-7/N6–N13 開發完成待審
 
 - **已完成**:
   - **AO-2 正式區上架(!299,main pipeline 1694)**:正式區 SQL Server `giganexus_gw` 已套用 migration `20261210071320_ao2a-ad-directory`(5 張表 + `ad_object_change` DENY),`deploy-prod` 成功。

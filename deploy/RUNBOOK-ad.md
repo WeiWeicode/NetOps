@@ -165,6 +165,15 @@ docker start "$ING"
      正常:最後印出 `netops-ad-agent.exe` 的 SHA-256(64 個十六進位字元)。clippy、測試或版本檢查失敗會中止,停下回報。
 2. 把 `release-out\netops-ad-agent-<版本>\` 整個資料夾與 `release-out\SHA256SUMS.txt` 一起複製到目標機器(例:`C:\Temp\netops-ad-agent\`;`SHA256SUMS.txt` 放進該資料夾)。**雜湊值另外從 CI 記錄或開發機畫面抄**,不要只看複製過去的 `SHA256SUMS.txt`(M6)。
 3. Token:在主機 2 WSL 執行 `sudo sh deploy/host2-set-ad-secrets.sh show <COMPUTER>` 顯示,安裝腳本提示時貼上;用完 `clear`。不要貼到聊天、Email 或工單(§2 第 1 步)。
+4. **執行未簽章 PowerShell 安裝腳本(重要)**:從 GitLab artifact 下載的 `.ps1` 腳本沒有數位簽章,在 DC / VM 上請一律以 `-ExecutionPolicy Bypass` 單次執行(**只影響這一次執行,不會修改系統的 ExecutionPolicy**):
+   - **首次安裝**:
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File C:\Temp\netops-ad-agent\Install-NetOpsAdAgent.ps1 -SourceDir C:\Temp\netops-ad-agent -ExpectedSha256 <雜湊> -ServerUrl http://10.10.130.122:51295 -Domain gsmc.com.tw
+     ```
+   - **升級既有機器的執行檔**(保留原本的 `agent.toml` 與 `secrets\ad_agent.token`,不需重貼 Token,只帶 `-SourceDir` 與 `-ExpectedSha256`):
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File C:\Temp\netops-ad-agent\Install-NetOpsAdAgent.ps1 -SourceDir C:\Temp\netops-ad-agent -ExpectedSha256 <雜湊>
+     ```
 
 以下 `C=` 指令都在主機 2 WSL 的 NetOps checkout 執行:
 
@@ -586,10 +595,16 @@ page_size = 500            # LDAP 分頁大小(1–1000)
    - `netops-ad-receiver` 與 `netops-api` 已部署含 AO-2b / AO-2c 的版本且容器健康。
    - `deploy/gateway-rbac.yaml` 已套用,並在 GigaItApp 發佈 `GET /api/netops/ad/directory-status` 與 `POST /api/netops/ad/directory-resyncs` 路由草稿。
 3. **升級 Agent(維持目錄同步關閉先驗事件收集)**:
-   - 將 `netops-ad-agent-0.2.0` 複製到 `GSMC-DC1`,核對 SHA-256 後依 §7.0 / §7.2 升級安裝(既有 `agent.toml` 與 `secrets\ad_agent.token` 保留)。
+   - 將 `netops-ad-agent-0.2.0` 複製到 `GSMC-DC1`(例 `C:\Temp\netops-ad-agent`),核對 SHA-256 後以單次 `-ExecutionPolicy Bypass` 升級安裝(保留既有 `agent.toml` 與 `secrets\ad_agent.token`,不改系統執行原則):
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File C:\Temp\netops-ad-agent\Install-NetOpsAdAgent.ps1 -SourceDir C:\Temp\netops-ad-agent -ExpectedSha256 <雜湊>
+     ```
    - 確認服務啟動、事件收集與心跳正常(`GET /api/netops/ad/agents` 顯示 `agentVersion: "0.2.0"`,無錯誤)。
 4. **開啟 `[directory]`**:
-   - 在 `GSMC-DC1` 編輯 `%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`,加入 `[directory]` 並設 `enabled = true`(其餘用預設值),重啟服務 `Restart-Service NetOpsAdWatchdog`。
+   - 在 `GSMC-DC1` 編輯 `%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`,加入 `[directory]` 並設 `enabled = true`(其餘用預設值),**重啟 Agent 服務(12-11 實測 `Restart-Service NetOpsAdWatchdog` 不會重啟 Agent,必須重啟 `NetOpsAdAgent`)**:
+     ```powershell
+     Restart-Service NetOpsAdAgent
+     ```
    - 確認 `logs\agent.log` 出現第一次完整快照讀完並送達(約 1,600 筆、4 段),且 `state\directory.json` 已產生。
    - 呼叫 `GET /api/netops/ad/directory-status`,確認回 200、`counts` 與實況一致、`lastFullRun.status = "ok"`、`agents[0].directory.enabled = true`。
    - 呼叫 `POST /api/netops/ad/directory-resyncs` (`{ "domain": "gsmc.com.tw" }`),確認回 202、15 秒內心跳帶回 `directoryResync: true`、5 分鐘內重複呼叫回 429 帶 `details.retryAfter`。
@@ -598,7 +613,10 @@ page_size = 500            # LDAP 分頁大小(1–1000)
 
 若目錄同步出現異常或需暫停:
 1. 編輯 `GSMC-DC1` 的 `%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`,將 `[directory]` 下 `enabled = false`。
-2. 重啟服務:`Restart-Service NetOpsAdWatchdog`。
+2. 重啟 Agent 服務(注意是 **`NetOpsAdAgent`**,不是 `NetOpsAdWatchdog`):
+   ```powershell
+   Restart-Service NetOpsAdAgent
+   ```
 3. 確認 `logs\agent.log` 不再執行 LDAP 讀取,事件收集與心跳持續正常;既有 SQL Server 快照資料保持唯讀可供查詢。
 4. 若需清除殘留未送完分段,可手動刪除 `state\directory-outbox.json`(不影響事件 `bookmarks.json`)。
 
@@ -614,6 +632,10 @@ page_size = 500            # LDAP 分頁大小(1–1000)
 - **不影響正式區**:轉送在背景執行,單次逾時 5 秒、最多重試 1 次,佇列同時有筆數(預設 200)與總位元組(預設 16 MiB)上限,滿了就丟棄並計數;測試區停機或變慢不會拖慢或影響正式區回應。
 - **環境保護與防循環**:只有 `GW_ENV=prod` 可開啟 `NETOPS_AD_MIRROR_ENABLED=1` 且禁止 URL 指向自己;只有 `GW_ENV=test` 可設定 `NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE` 接受轉送。
 - **Token 安全**:轉送專用 Token 只接受 `*_FILE`,不寫入 `.env` 明文、日誌、終端歷史、文件或 MR。
+- **機密腳本實際位置與備份注意事項(12-11 上線實況)**:
+  - **主機 2(測試區)**:使用 GitLab Runner 工作目錄裡最新版的 `deploy/host2-set-ad-secrets.sh`。
+  - **主機 3(正式區)**:使用 `/root/netops-deploy/`(操作前先從最新 repo 更新 `host2-set-ad-secrets.sh` 與 `host3-set-ad-secrets.sh` 至同一目錄,擁有者 `root:root`、權限 `644`)。
+  - **主機 2 `netops.env.bak-mirror` 警示**:該備份檔含重複行,**請勿拿來還原 `/srv/giganexus/deploy/netops.env`**;還原或調整環境變數請直接編輯現行檔並確認無重複鍵。
 
 ### 11.1 開啟步驟
 

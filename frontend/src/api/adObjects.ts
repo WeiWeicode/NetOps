@@ -230,10 +230,39 @@ export interface HealthObjectRef {
   ouPath: string;
 }
 
+export interface AdComputerNotInSmartItItem extends HealthObjectRef {
+  dnsHostName: string | null;
+  os: string | null;
+  osVersion: string | null;
+  lastLogonAt: string | null;
+  isServer: boolean;
+}
+
+export interface SmartItDisabledUserItem {
+  serial: string;
+  computerName: string;
+  ip: string | null;
+  domain: string | null;
+  smartItUserAccount: string;
+  smartItUserName: string | null;
+  smartItDepartment: string | null;
+  agentOnline: boolean;
+  agentLastCheckAt: string | null;
+  auditAt: string | null;
+  adObjectGuid: string;
+  adDomain: string;
+  adSam: string;
+  adDisplayName: string | null;
+  adOuPath: string;
+  reasons: ('disabled' | 'expired' | 'resigned-ou')[];
+}
+
 export interface AdHealthChecksResponse {
   staleDays: number;
   checkedAt: string;
   privilegedGroupNames: string[];
+  smartItAvailable?: boolean;
+  smartItNotice?: string | null;
   summary: {
     disabledInGroups: number;
     staleUsers: number;
@@ -244,6 +273,9 @@ export interface AdHealthChecksResponse {
     privilegedMembers: number;
     recentGroupChanges: number;
     descriptionSuspectedPassword: number;
+    adComputersNotInSmartIt?: number;
+    adServersNotInSmartIt?: number;
+    smartItDisabledUsers?: number;
   };
   disabledInGroups: (HealthObjectRef & {
     disabled: boolean;
@@ -278,6 +310,9 @@ export interface AdHealthChecksResponse {
     source: string;
   }[];
   descriptionSuspectedPassword: (HealthObjectRef & { maskedNotice: string })[];
+  adComputersNotInSmartIt?: AdComputerNotInSmartItItem[];
+  adServersNotInSmartIt?: AdComputerNotInSmartItItem[];
+  smartItDisabledUsers?: SmartItDisabledUserItem[];
 }
 
 export const OBJECT_CLASS_LABELS: Record<AdObjectClass, string> = {

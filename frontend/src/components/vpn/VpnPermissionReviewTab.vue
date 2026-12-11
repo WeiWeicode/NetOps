@@ -23,7 +23,7 @@ const emit = defineEmits<{
   (e: 'pick-account', account: string): void;
 }>();
 
-type ReviewSection = 'disabled' | 'inactive' | 'noGroup' | 'unknown' | 'nonTwHighPriv';
+type ReviewSection = 'disabled' | 'inactive' | 'noGroup' | 'unknown' | 'nonTwHighPriv' | 'unmanagedMachines';
 const active = ref<ReviewSection>('disabled');
 
 const REASON_LABEL: Record<string, string> = {
@@ -40,6 +40,7 @@ const cards = computed(() => {
     { key: 'noGroup' as const, label: '③ 登入但不在 VPN 群組', count: (s?.noVpnGroup ?? 0) + (s?.missingBaseGroup ?? 0), tone: 'warning' },
     { key: 'unknown' as const, label: '④ AD 找不到帳號', count: (s?.unknownNotFound ?? 0) + (s?.unknownUnmanagedDomain ?? 0), tone: 'info' },
     { key: 'nonTwHighPriv' as const, label: '⑤ 非台灣登入高權限群組', count: s?.nonTwHighPrivLogins ?? 0, tone: 'danger' },
+    { key: 'unmanagedMachines' as const, label: '⑥ 非 SmartIT 納管電腦', count: s?.unmanagedVpnMachines ?? 0, tone: 'warning' },
   ];
 });
 
@@ -251,7 +252,7 @@ function buildDraft(
         </template>
 
         <!-- ⑤ 非台灣地區登入且屬高權限 VPN 群組 -->
-        <template v-else>
+        <template v-else-if="active === 'nonTwHighPriv'">
           <GEmpty v-if="!data.nonTwHighPrivLogins.length" title="本期無非台灣地區登入之高權限 VPN 群組成員" />
           <div v-else class="rv-list">
             <div v-for="it in data.nonTwHighPrivLogins" :key="it.account" class="rv-row">
@@ -280,6 +281,59 @@ function buildDraft(
                     'critical',
                   )
                 "
+                label="開事件單"
+              />
+            </div>
+          </div>
+        </template>
+
+        <!-- ⑥ AO-7 S1: 非 SmartIT 納管電腦 -->
+        <template v-else>
+          <GAlert
+            v-if="data.smartItAvailable === false"
+            tone="warning"
+            title="SmartIT 無法連線"
+            data-testid="rv-smartit-unavailable"
+          >
+            {{ data.smartItNotice || 'SmartIT 無法連線，僅非 SmartIT 納管電腦項目暫時無法顯示，其餘 ①–⑤ 項不受影響。' }}
+          </GAlert>
+          <GEmpty v-else-if="!(data.unmanagedVpnMachines?.length)" title="本期 VPN 連線電腦皆在 SmartIT 納管清單內" />
+          <div v-else class="rv-list" data-testid="rv-unmanaged-machines-list">
+            <div v-for="it in data.unmanagedVpnMachines" :key="it.normalizedMachine" class="rv-row">
+              <div class="rv-main">
+                <span class="mono">{{ it.machine }}</span>
+                <GBadge tone="warning" variant="soft">非 SmartIT 納管</GBadge>
+                <span v-if="it.os" class="muted xs">{{ it.os }}</span>
+                <span class="muted xs">
+                  帳號：
+                  <template v-for="(acc, idx) in it.accounts.slice(0, 5)" :key="acc">
+                    <template v-if="idx > 0">、</template>
+                    <button type="button" class="acct-link mono" @click="emit('pick-account', acc)">{{ acc }}</button>
+                  </template>
+                </span>
+                <span class="muted xs">本期 {{ it.sessionsCount }} 次 · 地區 {{ it.regions.join(', ') || '—' }} · 最後 {{ formatVpnTime(it.lastLoginAt) }}</span>
+              </div>
+              <MarkButton
+                :draft="{
+                  source: 'ad-object',
+                  kind: 'vpn-review',
+                  summary: `VPN 權限盤點：非 SmartIT 納管電腦連線（${it.machine}）`,
+                  defaultTitle: `非 SmartIT 納管電腦 ${it.machine} 連線 VPN`.slice(0, 100),
+                  defaultSeverity: 'high',
+                  defaultCategory: 'policy',
+                  link: `/firewall/vpn?tab=sessions&machine=${encodeURIComponent(it.machine)}`,
+                  lookupKey: { type: 'host', value: it.machine },
+                  data: {
+                    checkType: 'vpn-unmanaged-machine',
+                    machine: it.machine,
+                    account: it.accounts[0],
+                    from: data.from,
+                    to: data.to,
+                    sessionsCount: it.sessionsCount,
+                    lastVpnLoginAt: it.lastLoginAt,
+                    region: it.regions.join(', '),
+                  },
+                }"
                 label="開事件單"
               />
             </div>

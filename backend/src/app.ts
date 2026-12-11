@@ -465,6 +465,7 @@ export async function buildApp(
   await app.register(adReconRoutes, { recon: adReconciler, queue: adQueue });
   // AO-2c / AO-3:AD 目錄快照背景寫入工作(單一容器,AGENT §7.3)與網域物件 / 同步狀態 / 健康檢查 / VPN 群組 API
   let readPaPolicySnapshot: (() => Promise<import('./modules/pa-policy/core.js').Snapshot | null>) | null = null;
+  let readSmartItCrossRef: (() => Promise<import('./modules/endpoints/service.js').SmartItCrossRefSnapshot>) | null = null;
   const adDirStore = deps.adDirectory?.store !== undefined ? deps.adDirectory.store : dbClient ? createAdDirectoryDbStore(dbClient) : null;
   const adDirRedis = deps.adDirectory?.redis !== undefined ? deps.adDirectory.redis : config.redisUrl ? connectAdDirectoryRedis(config.redisUrl) : null;
   const adDirSvc = createAdDirectoryService({
@@ -483,6 +484,10 @@ export async function buildApp(
     vpnBaseDestinations: config.ad.dirVpnBaseDestinations,
     vpnBaseGroups: config.ad.dirVpnBaseGroups,
     policySnapshot: async () => (readPaPolicySnapshot ? readPaPolicySnapshot() : null),
+    smartItCrossRef: async () =>
+      readSmartItCrossRef
+        ? readSmartItCrossRef()
+        : { available: false, reason: 'disabled', notice: '尚未設定 SmartIT 資料庫連線，無法執行 SmartIT 交叉比對', generatedAt: null, byName: new Map(), endpoints: [] },
     now: deps.adDirectory?.now ?? deps.ad?.now,
   });
   await app.register(adDirectoryRoutes, { svc: adDirSvc });
@@ -569,6 +574,7 @@ export async function buildApp(
     cacheMs: deps.endpoints?.cacheMs,
     log: app.log,
   });
+  readSmartItCrossRef = () => endpointSvc.crossReference();
   const adviceLlm =
     deps.endpoints?.adviceLlm !== undefined
       ? deps.endpoints.adviceLlm
@@ -639,6 +645,7 @@ export async function buildApp(
     adDirectory: adDirSvc,
     adDirStore,
     policySnapshot: async () => (readPaPolicySnapshot ? readPaPolicySnapshot() : null),
+    smartItCrossRef: () => endpointSvc.crossReference(),
     trafficTtlDays: config.paTtlDays.traffic,
     now: deps.vpn?.now,
     log: app.log,

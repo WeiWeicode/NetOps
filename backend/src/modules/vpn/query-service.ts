@@ -21,6 +21,7 @@ import type {
   VpnSessionSort,
 } from '../../infra/db/vpn-sessions.js';
 import type { AdDirectoryService, AdVpnDirectorySnapshot } from '../ad-directory/service.js';
+import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../endpoints/service.js';
 import {
   buildHistoryInfo,
   buildLastLoginByUserGuid,
@@ -174,6 +175,9 @@ export interface VpnSessionApiItem {
   clientVer: string;
   os: string;
   vpnGroups: VpnSessionGroupRef[];
+  /** AO-7 S1: 此連線電腦是否在 SmartIT 納管清單中(SmartIT 不可用或無主機名時為 null) */
+  smartItManaged: boolean | null;
+  smartItSerial: string | null;
 }
 
 /** 匿名失敗事件(V3-M1:不回傳 description / error / auth 原文,僅回傳白名單分類碼 reason) */
@@ -244,7 +248,15 @@ export interface VpnQueryService {
     page?: number;
     pageSize?: number;
     sort?: string;
-  }): Promise<{ items: VpnSessionApiItem[]; total: number; page: number; pageSize: number; adSynced: boolean; meta: VpnDataMeta }>;
+  }): Promise<{
+    items: VpnSessionApiItem[];
+    total: number;
+    page: number;
+    pageSize: number;
+    adSynced: boolean;
+    smartItAvailable: boolean;
+    meta: VpnDataMeta;
+  }>;
   sessionEvents(q: { account?: string; machine?: string; loginAt?: string }): Promise<{
     account: string;
     machine: string;
@@ -352,7 +364,11 @@ export interface VpnQueryService {
   }): Promise<{ filename: string; stream: Readable }>;
 }
 
-const toApiSession = (s: VpnSessionRow, ad?: AdVpnDirectorySnapshot | null): VpnSessionApiItem => {
+const toApiSession = (
+  s: VpnSessionRow,
+  ad?: AdVpnDirectorySnapshot | null,
+  smartIt?: SmartItCrossRefSnapshot | null,
+): VpnSessionApiItem => {
   const c = sanitizeSession(s);
   const resolved = ad?.synced ? resolveAdUserForAccount(ad, c.account, c.accountRaw) : null;
   const adUser = resolved?.user ?? undefined;
@@ -364,6 +380,9 @@ const toApiSession = (s: VpnSessionRow, ad?: AdVpnDirectorySnapshot | null): Vpn
           kind: g.kind,
         }))
       : [];
+  const normMachine = normalizeComputerName(c.machine);
+  const smartItHit = smartIt?.available && normMachine ? smartIt.byName.get(normMachine) ?? null : null;
+  const smartItManaged = smartIt?.available && normMachine ? Boolean(smartItHit) : null;
   return {
     account: c.account,
     accountRaw: c.accountRaw,
@@ -381,6 +400,8 @@ const toApiSession = (s: VpnSessionRow, ad?: AdVpnDirectorySnapshot | null): Vpn
     clientVer: c.clientVer,
     os: c.os,
     vpnGroups,
+    smartItManaged,
+    smartItSerial: smartItHit?.serial ?? null,
   };
 };
 
@@ -435,6 +456,7 @@ export function createVpnQueryService(deps: {
   adDirectory?: AdDirectoryService | null;
   adDirStore?: AdDirectoryStore | null;
   policySnapshot?: (() => Promise<PolicySnapshot | null>) | null;
+  smartItCrossRef?: (() => Promise<SmartItCrossRefSnapshot>) | null;
   trafficTtlDays?: number | null;
   now?: () => number;
   log?: { warn(o: object, m: string): void };
@@ -571,6 +593,31 @@ export function createVpnQueryService(deps: {
       return await deps.policySnapshot();
     } catch {
       return null;
+    }
+  }
+
+  async function safeSmartItCrossRef(): Promise<SmartItCrossRefSnapshot> {
+    if (!deps.smartItCrossRef) {
+      return {
+        available: false,
+        reason: 'disabled',
+        notice: '尚未設定 SmartIT 資料庫連線，無法執行 SmartIT 交叉比對',
+        generatedAt: null,
+        byName: new Map(),
+        endpoints: [],
+      };
+    }
+    try {
+      return await deps.smartItCrossRef();
+    } catch {
+      return {
+        available: false,
+        reason: 'unavailable',
+        notice: 'SmartIT 無法連線，僅 SmartIT 交叉比對項目暫時無法顯示',
+        generatedAt: null,
+        byName: new Map(),
+        endpoints: [],
+      };
     }
   }
 
@@ -883,7 +930,10 @@ export function createVpnQueryService(deps: {
       const needsPastDb = r.from < today;
 
       const groupRef = q.group?.trim() || '';
-      const ad = groupRef ? await requireSyncedAdSnapshot() : await safeAdSnapshot();
+      const [ad, smartIt] = await Promise.all([
+        groupRef ? requireSyncedAdSnapshot() : safeAdSnapshot(),
+        safeSmartItCrossRef(),
+      ]);
       let groupAccounts: string[] | undefined;
       let groupAccountsSet: Set<string> | undefined;
       if (groupRef) {
@@ -917,11 +967,12 @@ export function createVpnQueryService(deps: {
         ]);
         const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, false, earliestDay);
         return {
-          items: pageRes.items.map((s) => toApiSession(s, ad)),
+          items: pageRes.items.map((s) => toApiSession(s, ad, smartIt)),
           total: pageRes.total,
           page,
           pageSize,
           adSynced: Boolean(ad?.synced),
+          smartItAvailable: smartIt.available,
           meta,
         };
       }
@@ -950,11 +1001,12 @@ export function createVpnQueryService(deps: {
         const { meta } = buildDayStatuses(r.from, r.to, [], today, live.ok, earliestDay, false, todayDataAvailable);
         const sorted = sortSessionsInMem(liveFiltered, sort);
         return {
-          items: sorted.slice(start, start + pageSize).map((s) => toApiSession(s, ad)),
+          items: sorted.slice(start, start + pageSize).map((s) => toApiSession(s, ad, smartIt)),
           total: sorted.length,
           page,
           pageSize,
           adSynced: Boolean(ad?.synced),
+          smartItAvailable: smartIt.available,
           meta,
         };
       }
@@ -994,11 +1046,12 @@ export function createVpnQueryService(deps: {
         const pastRes = await fetchPastSlice(pastOffset, Math.max(remaining, 1));
         const pastItems = remaining > 0 ? pastRes.items.slice(0, remaining) : [];
         return {
-          items: [...liveSlice, ...pastItems].map((s) => toApiSession(s, ad)),
+          items: [...liveSlice, ...pastItems].map((s) => toApiSession(s, ad, smartIt)),
           total: liveSorted.length + pastRes.total,
           page,
           pageSize,
           adSynced: Boolean(ad?.synced),
+          smartItAvailable: smartIt.available,
           meta,
         };
       }
@@ -1010,11 +1063,12 @@ export function createVpnQueryService(deps: {
         const liveStart = Math.max(0, start - pastRes.total);
         const liveSlice = remaining > 0 ? liveSorted.slice(liveStart, liveStart + remaining) : [];
         return {
-          items: [...pastRes.items, ...liveSlice].map((s) => toApiSession(s, ad)),
+          items: [...pastRes.items, ...liveSlice].map((s) => toApiSession(s, ad, smartIt)),
           total: pastRes.total + liveSorted.length,
           page,
           pageSize,
           adSynced: Boolean(ad?.synced),
+          smartItAvailable: smartIt.available,
           meta,
         };
       }
@@ -1023,11 +1077,12 @@ export function createVpnQueryService(deps: {
       const pastRes = await fetchPastSlice(0, start + pageSize);
       const merged = sortSessionsInMem([...pastRes.items.map(sanitizeSession), ...liveFiltered], sort);
       return {
-        items: merged.slice(start, start + pageSize).map((s) => toApiSession(s, ad)),
+        items: merged.slice(start, start + pageSize).map((s) => toApiSession(s, ad, smartIt)),
         total: pastRes.total + liveFiltered.length,
         page,
         pageSize,
         adSynced: Boolean(ad?.synced),
+        smartItAvailable: smartIt.available,
         meta,
       };
     },
@@ -1255,9 +1310,10 @@ export function createVpnQueryService(deps: {
       const nowMs = now();
       const today = taipeiDay(nowMs);
 
-      const [cur, hist] = await Promise.all([
+      const [cur, hist, smartIt] = await Promise.all([
         loadPeriodData(r, { includePrevDay: false }),
         loadLastLoginAndHistory(today, nowMs, inactiveDays, ad),
+        safeSmartItCrossRef(),
       ]);
 
       const review = computeVpnPermissionReview({
@@ -1269,6 +1325,7 @@ export function createVpnQueryService(deps: {
         historyInfo: hist.historyInfo,
         inactiveDays,
         nowMs,
+        smartIt,
       });
 
       return { ...review, meta: cur.meta };

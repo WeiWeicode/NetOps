@@ -419,9 +419,9 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
       schema: {
         operationId: 'netops.vpn.permission-review',
         tags: ['VPN 使用紀錄'],
-        summary: '查詢 VPN 權限盤點異常清單(AO-4 V3)',
+        summary: '查詢 VPN 權限盤點異常清單(AO-4 V3 / AO-7 S1)',
         description:
-          '比對 AD VPN 群組與 VPN 連線紀錄,列出 5 項權限異常:① 停用 / 到期 / 離職 OU 帳號仍在 VPN 群組 ② VPN 群組成員逾 90 天未登入 ③ 成功登入但不在任何 VPN 群組或不在基本權限群組 ④ AD 找不到帳號(區分網域未納管與真的找不到) ⑤ 非台灣地區登入且屬高權限 VPN 群組。',
+          '比對 AD VPN 群組、VPN 連線紀錄與 SmartIT 端點清單,列出 6 項權限異常:① 停用 / 到期 / 離職 OU 帳號仍在 VPN 群組 ② VPN 群組成員逾 90 天未登入 ③ 成功登入但不在任何 VPN 群組或不在基本權限群組 ④ AD 找不到帳號(區分網域未納管與真的找不到) ⑤ 非台灣地區登入且屬高權限 VPN 群組 ⑥ 非 SmartIT 納管電腦連線(SmartIT 無法連線時僅標示 smartItAvailable=false,不影響 ①–⑤)。',
         'x-permission': 'netops.ad-object.read',
         'x-audit-level': 'meta',
         'x-gherkin': [

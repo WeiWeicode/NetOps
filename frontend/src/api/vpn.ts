@@ -150,6 +150,9 @@ export interface VpnSessionItem {
   clientVer: string;
   os: string;
   vpnGroups?: VpnSessionGroupRef[];
+  /** AO-7 S1: 此電腦是否在 SmartIT 納管清單(SmartIT 無法連線或無主機名時為 null) */
+  smartItManaged?: boolean | null;
+  smartItSerial?: string | null;
 }
 
 export interface VpnSessionsPage {
@@ -158,6 +161,7 @@ export interface VpnSessionsPage {
   page: number;
   pageSize: number;
   adSynced?: boolean;
+  smartItAvailable?: boolean;
   meta: VpnDataMeta;
 }
 
@@ -305,6 +309,8 @@ export interface VpnPermissionReviewResponse {
   highPrivPatterns: string[];
   historyInfo: VpnHistoryInfo;
   membershipNote: string;
+  smartItAvailable?: boolean;
+  smartItNotice?: string | null;
   summary: {
     disabledOrResignedInGroup: number;
     inactiveMembers: number;
@@ -313,6 +319,7 @@ export interface VpnPermissionReviewResponse {
     unknownNotFound: number;
     unknownUnmanagedDomain: number;
     nonTwHighPrivLogins: number;
+    unmanagedVpnMachines?: number;
     totalAnomalies: number;
   };
   disabledOrResignedInGroup: {
@@ -373,6 +380,15 @@ export interface VpnPermissionReviewResponse {
     regions: string[];
     publicIps: string[];
     lastLoginAt: string;
+  }[];
+  unmanagedVpnMachines?: {
+    machine: string;
+    normalizedMachine: string;
+    sessionsCount: number;
+    lastLoginAt: string;
+    accounts: string[];
+    regions: string[];
+    os: string | null;
   }[];
   meta: VpnDataMeta;
 }

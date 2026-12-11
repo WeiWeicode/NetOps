@@ -9,6 +9,7 @@ import type { AccountLastLoginRow, VpnSessionRow } from '../../../infra/db/vpn-s
 import { isAccountExpired, isHighPrivVpnGroup, isResignedOu } from '../../ad-directory/core/mask.js';
 import type { ResolvedVpnGroup } from '../../ad-directory/core/vpn-groups.js';
 import type { AdVpnDirectorySnapshot } from '../../ad-directory/service.js';
+import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../../endpoints/service.js';
 import { computePerUserStats } from './analytics.js';
 import { formatTaipeiIso } from './sanitize.js';
 
@@ -114,6 +115,17 @@ export interface ReviewNonTwHighPriv {
   lastLoginAt: string;
 }
 
+/** AO-7 S1(V3-⑥): VPN 連線電腦未出現在 SmartIT 納管清單 */
+export interface ReviewUnmanagedVpnMachine {
+  machine: string;
+  normalizedMachine: string;
+  sessionsCount: number;
+  lastLoginAt: string;
+  accounts: string[];
+  regions: string[];
+  os: string | null;
+}
+
 export interface VpnPermissionReviewResult {
   from: string;
   to: string;
@@ -122,6 +134,8 @@ export interface VpnPermissionReviewResult {
   highPrivPatterns: string[];
   historyInfo: VpnHistoryInfo;
   membershipNote: string;
+  smartItAvailable: boolean;
+  smartItNotice: string | null;
   summary: {
     disabledOrResignedInGroup: number;
     inactiveMembers: number;
@@ -130,6 +144,7 @@ export interface VpnPermissionReviewResult {
     unknownNotFound: number;
     unknownUnmanagedDomain: number;
     nonTwHighPrivLogins: number;
+    unmanagedVpnMachines: number;
     totalAnomalies: number;
   };
   disabledOrResignedInGroup: ReviewDisabledInGroup[];
@@ -137,6 +152,7 @@ export interface VpnPermissionReviewResult {
   loggedInWithoutVpnGroup: ReviewNoVpnGroup[];
   unknownAdAccounts: ReviewUnknownAdAccount[];
   nonTwHighPrivLogins: ReviewNonTwHighPriv[];
+  unmanagedVpnMachines: ReviewUnmanagedVpnMachine[];
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -456,6 +472,7 @@ export function computeVpnPermissionReview(input: {
   historyInfo: VpnHistoryInfo;
   inactiveDays: number;
   nowMs: number;
+  smartIt?: SmartItCrossRefSnapshot | null;
 }): VpnPermissionReviewResult {
   const cutoffMs = input.nowMs - input.inactiveDays * DAY_MS;
   const managedSet = new Set(input.ad.managedDomains.map((d) => d.toLowerCase()));
@@ -638,6 +655,63 @@ export function computeVpnPermissionReview(input: {
   unknownAdAccounts.sort((a, b) => (a.classification === b.classification ? b.sessionsCount - a.sessionsCount : a.classification === 'not-found' ? -1 : 1));
   nonTwHighPrivLogins.sort((a, b) => b.sessionsCount - a.sessionsCount || a.account.localeCompare(b.account));
 
+  // ⑥ AO-7 S1: VPN 連線電腦不在 SmartIT 納管清單(SmartIT 無法連線時僅標示 smartItAvailable=false,不影響 ①–⑤)
+  const smartItAvailable = Boolean(input.smartIt?.available);
+  const smartItNotice = smartItAvailable ? null : (input.smartIt?.notice ?? 'SmartIT 無法連線，非 SmartIT 納管電腦檢查暫時無法顯示');
+  const unmanagedVpnMachines: ReviewUnmanagedVpnMachine[] = [];
+  if (smartItAvailable && input.smartIt) {
+    const byMachine = new Map<
+      string,
+      {
+        machine: string;
+        sessionsCount: number;
+        lastLoginMs: number;
+        accounts: Set<string>;
+        regions: Set<string>;
+        os: string | null;
+      }
+    >();
+    for (const s of input.sessions) {
+      if (s.endReason === 'unknown') continue;
+      if (s.loginDay < input.from || s.loginDay > input.to) continue;
+      const norm = normalizeComputerName(s.machine);
+      if (!norm) continue;
+      if (input.smartIt.byName.has(norm)) continue;
+      let agg = byMachine.get(norm);
+      if (!agg) {
+        agg = {
+          machine: s.machine.trim(),
+          sessionsCount: 0,
+          lastLoginMs: s.loginAt,
+          accounts: new Set(),
+          regions: new Set(),
+          os: s.os?.trim() || null,
+        };
+        byMachine.set(norm, agg);
+      }
+      agg.sessionsCount++;
+      if (s.loginAt > agg.lastLoginMs) {
+        agg.lastLoginMs = s.loginAt;
+        if (s.machine.trim()) agg.machine = s.machine.trim();
+        if (s.os?.trim()) agg.os = s.os.trim();
+      }
+      if (s.account.trim()) agg.accounts.add(s.account.trim().toUpperCase());
+      if (s.region.trim()) agg.regions.add(s.region.trim());
+    }
+    for (const [norm, agg] of byMachine.entries()) {
+      unmanagedVpnMachines.push({
+        machine: agg.machine,
+        normalizedMachine: norm,
+        sessionsCount: agg.sessionsCount,
+        lastLoginAt: formatTaipeiIso(agg.lastLoginMs),
+        accounts: [...agg.accounts].sort(),
+        regions: [...agg.regions].sort(),
+        os: agg.os,
+      });
+    }
+    unmanagedVpnMachines.sort((a, b) => b.sessionsCount - a.sessionsCount || a.normalizedMachine.localeCompare(b.normalizedMachine));
+  }
+
   const noVpnGroup = loggedInWithoutVpnGroup.filter((x) => x.subType === 'no-vpn-group').length;
   const missingBaseGroup = loggedInWithoutVpnGroup.length - noVpnGroup;
   const unknownNotFound = unknownAdAccounts.filter((x) => x.classification === 'not-found').length;
@@ -651,6 +725,8 @@ export function computeVpnPermissionReview(input: {
     highPrivPatterns: [...highPrivVpnGroups],
     historyInfo: input.historyInfo,
     membershipNote: '群組成員以目前最新 AD 目錄快照為準',
+    smartItAvailable,
+    smartItNotice,
     summary: {
       disabledOrResignedInGroup: disabledOrResignedInGroup.length,
       inactiveMembers: inactiveMembers.length,
@@ -659,17 +735,20 @@ export function computeVpnPermissionReview(input: {
       unknownNotFound,
       unknownUnmanagedDomain,
       nonTwHighPrivLogins: nonTwHighPrivLogins.length,
+      unmanagedVpnMachines: unmanagedVpnMachines.length,
       totalAnomalies:
         disabledOrResignedInGroup.length +
         inactiveMembers.length +
         loggedInWithoutVpnGroup.length +
         unknownNotFound +
-        nonTwHighPrivLogins.length,
+        nonTwHighPrivLogins.length +
+        unmanagedVpnMachines.length,
     },
     disabledOrResignedInGroup,
     inactiveMembers,
     loggedInWithoutVpnGroup,
     unknownAdAccounts,
     nonTwHighPrivLogins,
+    unmanagedVpnMachines,
   };
 }

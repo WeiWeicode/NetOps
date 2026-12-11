@@ -5,6 +5,7 @@
  *   空群組、特權群組成員、近 30 天群組異動、說明欄疑似含密碼(Q17 一律遮罩不顯示明文)。
  */
 import { computed, ref } from 'vue';
+import { useRouter } from 'vue-router';
 import {
   formatAdTime,
   OBJECT_CLASS_LABELS,
@@ -36,22 +37,47 @@ type SectionKey =
   | 'passwordNeverExpires'
   | 'passwordNotRequired'
   | 'emptyGroups'
-  | 'recentGroupChanges';
+  | 'recentGroupChanges'
+  | 'adComputersNotInSmartIt'
+  | 'adServersNotInSmartIt'
+  | 'smartItDisabledUsers';
 
 const activeSection = ref<SectionKey>('descriptionSuspectedPassword');
 
+let router: ReturnType<typeof useRouter> | null = null;
+try {
+  router = useRouter();
+} catch {
+  router = null;
+}
+
+const SMARTIT_REASON_LABEL: Record<string, string> = {
+  disabled: 'AD 停用',
+  expired: 'AD 到期',
+  'resigned-ou': '離職 OU',
+};
+
+function openSmartItEndpoint(computerName: string) {
+  if (!computerName) return;
+  void router?.push({ path: '/smartit/endpoints', query: { q: computerName } });
+}
+
 const sections = computed(() => {
   const s = props.data?.summary;
+  const smartItOff = props.data?.smartItAvailable === false;
   return [
-    { key: 'descriptionSuspectedPassword' as const, label: '說明欄疑似含密碼', count: s?.descriptionSuspectedPassword ?? 0, tone: 'danger' },
-    { key: 'disabledInGroups' as const, label: '停用帳號仍在群組', count: s?.disabledInGroups ?? 0, tone: 'danger' },
-    { key: 'privilegedMembers' as const, label: '特權群組成員', count: s?.privilegedMembers ?? 0, tone: 'warning' },
-    { key: 'staleUsers' as const, label: `久未登入使用者 (>${props.staleDays}天)`, count: s?.staleUsers ?? 0, tone: 'warning' },
-    { key: 'staleComputers' as const, label: `久未登入電腦 (>${props.staleDays}天)`, count: s?.staleComputers ?? 0, tone: 'info' },
-    { key: 'passwordNeverExpires' as const, label: '密碼永不過期', count: s?.passwordNeverExpires ?? 0, tone: 'warning' },
-    { key: 'passwordNotRequired' as const, label: '不需密碼', count: s?.passwordNotRequired ?? 0, tone: 'danger' },
-    { key: 'emptyGroups' as const, label: '空群組', count: s?.emptyGroups ?? 0, tone: 'neutral' },
-    { key: 'recentGroupChanges' as const, label: '近 30 天群組異動', count: s?.recentGroupChanges ?? 0, tone: 'info' },
+    { key: 'descriptionSuspectedPassword' as const, label: '說明欄疑似含密碼', count: s?.descriptionSuspectedPassword ?? 0, tone: 'danger', smartIt: false },
+    { key: 'disabledInGroups' as const, label: '停用帳號仍在群組', count: s?.disabledInGroups ?? 0, tone: 'danger', smartIt: false },
+    { key: 'privilegedMembers' as const, label: '特權群組成員', count: s?.privilegedMembers ?? 0, tone: 'warning', smartIt: false },
+    { key: 'staleUsers' as const, label: `久未登入使用者 (>${props.staleDays}天)`, count: s?.staleUsers ?? 0, tone: 'warning', smartIt: false },
+    { key: 'staleComputers' as const, label: `久未登入電腦 (>${props.staleDays}天)`, count: s?.staleComputers ?? 0, tone: 'info', smartIt: false },
+    { key: 'passwordNeverExpires' as const, label: '密碼永不過期', count: s?.passwordNeverExpires ?? 0, tone: 'warning', smartIt: false },
+    { key: 'passwordNotRequired' as const, label: '不需密碼', count: s?.passwordNotRequired ?? 0, tone: 'danger', smartIt: false },
+    { key: 'emptyGroups' as const, label: '空群組', count: s?.emptyGroups ?? 0, tone: 'neutral', smartIt: false },
+    { key: 'recentGroupChanges' as const, label: '近 30 天群組異動', count: s?.recentGroupChanges ?? 0, tone: 'info', smartIt: false },
+    { key: 'adComputersNotInSmartIt' as const, label: 'SmartIT 未納管電腦（工作站）', count: s?.adComputersNotInSmartIt ?? 0, tone: 'warning', smartIt: true, off: smartItOff },
+    { key: 'adServersNotInSmartIt' as const, label: 'SmartIT 未納管 Server（排除 DC）', count: s?.adServersNotInSmartIt ?? 0, tone: 'info', smartIt: true, off: smartItOff },
+    { key: 'smartItDisabledUsers' as const, label: 'SmartIT 端點對應離職/停用帳號', count: s?.smartItDisabledUsers ?? 0, tone: 'danger', smartIt: true, off: smartItOff },
   ];
 });
 
@@ -138,7 +164,8 @@ function onStaleDaysInput(v: string | number) {
       >
         <div class="hc-label">{{ sec.label }}</div>
         <div class="hc-val">
-          <GBadge :tone="sec.count > 0 ? sec.tone : 'success'" variant="soft">{{ sec.count }}</GBadge>
+          <GBadge v-if="sec.off" tone="neutral" variant="soft">無法連線</GBadge>
+          <GBadge v-else :tone="sec.count > 0 ? sec.tone : 'success'" variant="soft">{{ sec.count }}</GBadge>
         </div>
       </button>
     </div>
@@ -282,7 +309,7 @@ function onStaleDaysInput(v: string | number) {
       </template>
 
       <!-- 近 30 天群組異動 -->
-      <template v-else>
+      <template v-else-if="activeSection === 'recentGroupChanges'">
         <GEmpty v-if="!data.recentGroupChanges.length" title="近 30 天尚無群組成員異動紀錄" />
         <div v-else class="hc-list">
           <div v-for="it in data.recentGroupChanges" :key="it.id" class="hc-row">
@@ -296,6 +323,124 @@ function onStaleDaysInput(v: string | number) {
             </div>
           </div>
         </div>
+      </template>
+
+      <!-- AO-7 S2: AD 電腦 / Server 未納管 SmartIT(已排除 DC) -->
+      <template v-else-if="activeSection === 'adComputersNotInSmartIt' || activeSection === 'adServersNotInSmartIt'">
+        <GAlert
+          v-if="data.smartItAvailable === false"
+          tone="warning"
+          title="SmartIT 無法連線"
+          data-testid="health-smartit-unavailable"
+        >
+          {{ data.smartItNotice || 'SmartIT 無法連線，僅 SmartIT 交叉比對項目暫時無法顯示，其餘 AD 健康檢查不受影響。' }}
+        </GAlert>
+        <template v-else>
+          <div class="muted xs pad-b">
+            檢查條件：AD 啟用且近 {{ staleDays }} 天內曾登入、非 Domain Controller、未出現在 SmartIT 納管清單。
+          </div>
+          <GEmpty
+            v-if="!(activeSection === 'adComputersNotInSmartIt' ? data.adComputersNotInSmartIt : data.adServersNotInSmartIt)?.length"
+            :title="`所有近期活躍的 AD ${activeSection === 'adComputersNotInSmartIt' ? '工作站電腦' : 'Server（已排除 DC）'}皆已納管 SmartIT`"
+          />
+          <div v-else class="hc-list" :data-testid="`health-list-${activeSection}`">
+            <div
+              v-for="it in (activeSection === 'adComputersNotInSmartIt' ? data.adComputersNotInSmartIt : data.adServersNotInSmartIt) ?? []"
+              :key="it.objectGuid"
+              class="hc-row"
+            >
+              <div class="hc-main" @click="emit('open-guid', it.objectGuid)">
+                <span class="mono">{{ it.name || it.sam }}</span>
+                <GBadge :tone="it.isServer ? 'info' : 'warning'" variant="soft">
+                  {{ it.isServer ? 'Server' : '工作站' }}
+                </GBadge>
+                <span v-if="it.os" class="muted xs">{{ it.os }}</span>
+                <span class="muted xs">{{ it.ouPath || '（根目錄）' }}</span>
+                <span class="muted xs">AD 最後登入：{{ formatAdTime(it.lastLogonAt, true) }}</span>
+              </div>
+              <MarkButton
+                :draft="
+                  buildDraft(
+                    activeSection,
+                    it.isServer ? 'AD Server 未納管 SmartIT' : 'AD 電腦未納管 SmartIT',
+                    it,
+                    { computerName: it.name || it.sam, lastLogonAt: it.lastLogonAt },
+                    it.isServer ? 'low' : 'medium',
+                  )
+                "
+                label="開事件單"
+              />
+            </div>
+          </div>
+        </template>
+      </template>
+
+      <!-- AO-7 S3: SmartIT 端點對應離職 / 停用 / 到期 AD 帳號 -->
+      <template v-else>
+        <GAlert
+          v-if="data.smartItAvailable === false"
+          tone="warning"
+          title="SmartIT 無法連線"
+          data-testid="health-smartit-unavailable"
+        >
+          {{ data.smartItNotice || 'SmartIT 無法連線，僅 SmartIT 交叉比對項目暫時無法顯示，其餘 AD 健康檢查不受影響。' }}
+        </GAlert>
+        <template v-else>
+          <GEmpty
+            v-if="!(data.smartItDisabledUsers?.length)"
+            title="未發現 SmartIT 端點對應的 AD 帳號為停用、到期或離職 OU"
+          />
+          <div v-else class="hc-list" data-testid="health-list-smartItDisabledUsers">
+            <div v-for="it in data.smartItDisabledUsers" :key="`${it.serial}:${it.adObjectGuid}`" class="hc-row">
+              <div class="hc-main" @click="emit('open-guid', it.adObjectGuid)">
+                <span class="mono">{{ it.computerName }}</span>
+                <span class="mono">{{ it.adSam }}</span>
+                <span v-if="it.adDisplayName || it.smartItUserName">{{ it.adDisplayName || it.smartItUserName }}</span>
+                <span v-if="it.smartItDepartment" class="muted xs">· {{ it.smartItDepartment }}</span>
+                <GBadge v-for="r in it.reasons" :key="r" tone="danger" variant="soft">
+                  {{ SMARTIT_REASON_LABEL[r] ?? r }}
+                </GBadge>
+                <GBadge :tone="it.agentOnline ? 'warning' : 'neutral'" variant="soft">
+                  {{ it.agentOnline ? 'SmartIT 在線' : '離線' }}
+                </GBadge>
+                <span class="muted xs">最後回報：{{ formatAdTime(it.agentLastCheckAt) }}</span>
+              </div>
+              <div class="hc-actions">
+                <GButton
+                  size="sm"
+                  variant="ghost"
+                  data-testid="smartit-jump-btn"
+                  @click="openSmartItEndpoint(it.computerName)"
+                >
+                  看 SmartIT 端點
+                </GButton>
+                <MarkButton
+                  :draft="{
+                    source: 'ad-object',
+                    kind: 'health-check',
+                    summary: `AD 健康檢查：SmartIT 端點 ${it.computerName} 對應停用/離職帳號 ${it.adSam}`,
+                    defaultTitle: `SmartIT 端點 ${it.computerName} 對應異常 AD 帳號 ${it.adSam}`.slice(0, 100),
+                    defaultSeverity: it.agentOnline ? 'high' : 'medium',
+                    defaultCategory: 'privilege',
+                    link: `/smartit/endpoints?q=${encodeURIComponent(it.computerName)}`,
+                    lookupKey: { type: 'serial', value: it.serial },
+                    data: {
+                      checkType: 'smartit-disabled-user',
+                      serial: it.serial,
+                      computerName: it.computerName,
+                      objectGuid: it.adObjectGuid,
+                      domain: it.adDomain,
+                      account: it.adSam,
+                      agentLastCheckAt: it.agentLastCheckAt,
+                      reason: it.reasons.join(','),
+                    },
+                  }"
+                  label="開事件單"
+                />
+              </div>
+            </div>
+          </div>
+        </template>
       </template>
     </GCard>
   </div>
@@ -376,6 +521,12 @@ function onStaleDaysInput(v: string | number) {
   min-width: 0;
   cursor: pointer;
   font-size: 13px;
+}
+.hc-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .mono {
   font-family: var(--font-mono, ui-monospace, monospace);

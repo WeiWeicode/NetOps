@@ -28,6 +28,7 @@ import { AD_DIR_RESYNC_COOLDOWN_SECONDS, type AdDirectoryRedis } from '../../inf
 import type { AdHeartbeatRaw, AdStatusRedis } from '../../infra/redis/ad-status.js';
 import { toCsv } from '../../shared/csv.js';
 import { agentState, type AgentState } from '../ad/agents.js';
+import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../endpoints/service.js';
 import type { Snapshot as PolicySnapshot } from '../pa-policy/core.js';
 import { computeAdHealthChecks, type AdHealthChecksResult } from './core/health.js';
 import {
@@ -298,6 +299,7 @@ export interface AdDirectoryServiceDeps {
   vpnBaseDestinations?: readonly string[];
   vpnBaseGroups?: readonly string[];
   policySnapshot?: () => Promise<PolicySnapshot | null>;
+  smartItCrossRef?: () => Promise<SmartItCrossRefSnapshot>;
   now?: () => number;
 }
 
@@ -1155,11 +1157,46 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       const nowMs = now();
       const since30d = new Date(nowMs - 30 * DAY_MS);
 
-      const [{ objects, members, savedVpn }, recentGroupChanges, policySnap] = await Promise.all([
+      const [{ objects, members, savedVpn }, recentGroupChanges, policySnap, smartIt, heartbeats] = await Promise.all([
         loadDirectoryDataset(store, domain, dbDomains, nowMs),
         store.listRecentGroupChanges({ domain, since: since30d, limit: 200 }),
         readPolicySafe(),
+        deps.smartItCrossRef
+          ? deps.smartItCrossRef().catch(
+              (): SmartItCrossRefSnapshot => ({
+                available: false,
+                reason: 'unavailable',
+                notice: 'SmartIT 無法連線，僅 SmartIT 相關健康檢查項目暫時無法顯示',
+                generatedAt: null,
+                byName: new Map(),
+                endpoints: [],
+              }),
+            )
+          : Promise.resolve<SmartItCrossRefSnapshot>({
+              available: false,
+              reason: 'disabled',
+              notice: '尚未設定 SmartIT 資料庫連線，無法執行 SmartIT 交叉比對',
+              generatedAt: null,
+              byName: new Map(),
+              endpoints: [],
+            }),
+        deps.statusRedis ? deps.statusRedis.heartbeats().catch(() => ({} as Record<string, AdHeartbeatRaw>)) : Promise.resolve({} as Record<string, AdHeartbeatRaw>),
       ]);
+
+      // 彙整已知 DC 主機名稱(同步紀錄與 Agent 心跳),確保 S2 排除 DC
+      const knownDcHosts = new Set<string>();
+      for (const d of dbDomains) {
+        const c1 = normalizeComputerName(d.lastRun?.computer);
+        if (c1) knownDcHosts.add(c1);
+        const c2 = normalizeComputerName(d.lastFullRun?.computer);
+        if (c2) knownDcHosts.add(c2);
+      }
+      for (const [comp, hb] of Object.entries(heartbeats)) {
+        const c1 = normalizeComputerName(comp);
+        if (c1) knownDcHosts.add(c1);
+        const c2 = normalizeComputerName(hb?.computer);
+        if (c2) knownDcHosts.add(c2);
+      }
 
       const vpnGroups = resolveVpnGroups({
         objects,
@@ -1182,6 +1219,9 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         staleDays,
         lockoutDurationMin,
         nowMs,
+        smartIt,
+        knownDcHosts,
+        netbiosMap,
       });
     },
 

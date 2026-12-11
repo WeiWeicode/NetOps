@@ -183,9 +183,8 @@ export function createAdDirectoryWriter(deps: AdDirectoryWriterDeps): AdDirector
     let lastFullObjectCount: number | null = null;
     if (run.sync.kind === 'full') {
       existingMembers = await deps.store.listAllGroupMembersByDomain(run.domain);
-      const statuses = await deps.store.listDomainStatuses();
-      const domainStatus = statuses.find((s) => s.domain === run.domain);
-      lastFullObjectCount = domainStatus?.lastFullRun?.totalObjects ?? null;
+      // MR !296 審查 M1 / N10:刪除防護基準只取最近一次 status = 'ok' 的完整快照,不查 listDomainStatuses()
+      lastFullObjectCount = await deps.store.getLastOkFullRunTotal(run.domain);
     } else {
       const touchedGroups = incomingObjects
         .filter((o) => o.objectClass === 'group' && o.member !== undefined)

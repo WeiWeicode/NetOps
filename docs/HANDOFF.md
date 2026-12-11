@@ -16,7 +16,7 @@
   2. 於開發機對專用整合測試庫 `giganexus_gw_poc_test` 執行 `cd backend && npm run test:db-int`,驗證 5 張表、M1 / N4、`DENY` 與 N3(1,600 物件 + 3,000 成員邊交易耗時)。
   3. 合併 AO-2c 前(或上測試區前),於開發機以 `netops_migrate` 對 `giganexus_gw_test` 執行 `npm run db:migrate`;合併後確認 CI `check:ingest-int`、`deploy-api-test`、`rbac-test` 通過,並於 GigaItApp 測試區發佈 `GET /api/netops/ad/directory-status` 與 `POST /api/netops/ad/directory-resyncs` 路由草稿。
   4. 依 `deploy/RUNBOOK-ad.md` §10 建立受保護 tag `netops-ad-v0.2.0` 建置簽章,於 `GSMC-DC1` 升級 Agent 0.2.0 並僅在 `GSMC-DC1` 開啟 `[directory] enabled = true` 驗證首次完整快照與立即同步。
-  5. 繼續 **AO-3**(網域物件頁 API + 前端 + 選單/按鈕 RBAC + 健康檢查)與 **AO-4**(VPN 使用紀錄與 AD 群組連動 V1–V5)。
+  5. 繼續 **AO-3**(網域物件頁 API + 前端 + 選單/按鈕 RBAC + 健康檢查;**待辦:AO-3 要提供刪除警告的人工確認入口(確認後寫一筆 ok 基準)**)與 **AO-4**(VPN 使用紀錄與 AD 群組連動 V1–V5)。
 
 ## 2026-12-10 SmartIT §11 後續修正與 VPN VP-6 上正式區(收尾)
 

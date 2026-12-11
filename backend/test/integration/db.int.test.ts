@@ -647,4 +647,66 @@ describe('NetOps SQL Server 2012(schema netops,giganexus_gw_poc_test)', { skip: 
     const summary = (await store.listDomainStatuses()).find((d) => d.domain === domain);
     assert.equal(summary?.counts.total, 1600);
   });
+
+  it('AO-2c MR !296 M1:getLastOkFullRunTotal 只回指定網域最近一次 status = ok 的完整快照筆數', async () => {
+    const store = createAdDirectoryDbStore({ withDb: (fn) => fn(db, pool), ping: async () => true, close: async () => undefined });
+    const domain = 'm1-safeguard.gsmc.local';
+    const otherDomain = 'm1-other.gsmc.local';
+    const mkRun = (
+      runId: string,
+      opts: {
+        domain?: string;
+        kind: 'full' | 'incremental';
+        status: 'ok' | 'warning' | 'discarded' | 'failed';
+        totalObjects: number;
+        at: string;
+      },
+    ) => ({
+      runId,
+      domain: opts.domain ?? domain,
+      computer: 'M1-DC1',
+      dcDnsHostName: 'M1-DC1.m1-safeguard.gsmc.local',
+      invocationId: '00000000-0000-4000-8000-000000000002',
+      kind: opts.kind,
+      snapshotId: opts.kind === 'full' ? runId : null,
+      usnFrom: opts.kind === 'incremental' ? 100 : null,
+      highestCommittedUsn: 200,
+      segmentCount: 1,
+      totalObjects: opts.totalObjects,
+      upsertedCount: opts.totalObjects,
+      deletedCount: 0,
+      changeCount: 0,
+      startedAt: new Date(opts.at),
+      finishedAt: new Date(opts.at),
+      status: opts.status,
+      message: null,
+    });
+
+    // 尚無任何紀錄 → null
+    assert.equal(await store.getLastOkFullRunTotal(domain), null);
+
+    // 只有 incremental ok → 仍回 null
+    await store.recordSyncRun(mkRun('M1-INC-1', { kind: 'incremental', status: 'ok', totalObjects: 50, at: '2026-12-11T01:00:00.000Z' }));
+    assert.equal(await store.getLastOkFullRunTotal(domain), null);
+
+    // 第 1 次完整快照 ok(1,600 筆)→ 回 1600
+    await store.recordSyncRun(mkRun('M1-FULL-OK-1', { kind: 'full', status: 'ok', totalObjects: 1600, at: '2026-12-11T02:00:00.000Z' }));
+    assert.equal(await store.getLastOkFullRunTotal(domain), 1600);
+
+    // 後續出現 full warning(800)、discarded(0)、failed(0)與其他網域 ok(999)→ 基準仍回 1600
+    await store.recordSyncRun(mkRun('M1-FULL-WARN-1', { kind: 'full', status: 'warning', totalObjects: 800, at: '2026-12-11T03:00:00.000Z' }));
+    await store.recordSyncRun(mkRun('M1-FULL-DISC-1', { kind: 'full', status: 'discarded', totalObjects: 0, at: '2026-12-11T04:00:00.000Z' }));
+    await store.recordSyncRun(mkRun('M1-FULL-FAIL-1', { kind: 'full', status: 'failed', totalObjects: 0, at: '2026-12-11T05:00:00.000Z' }));
+    await store.recordSyncRun(mkRun('M1-OTHER-OK-1', { domain: otherDomain, kind: 'full', status: 'ok', totalObjects: 999, at: '2026-12-11T06:00:00.000Z' }));
+    assert.equal(await store.getLastOkFullRunTotal(domain), 1600);
+
+    // 確認 listDomainStatuses().lastFullRun 維持不變(仍包含 warning)
+    const status = (await store.listDomainStatuses()).find((s) => s.domain === domain);
+    assert.equal(status?.lastFullRun?.runId, 'M1-FULL-WARN-1');
+    assert.equal(status?.lastFullRun?.status, 'warning');
+
+    // 新的完整快照 ok(1,650 筆)→ 基準更新為 1650(大寫網域正規化亦符合)
+    await store.recordSyncRun(mkRun('M1-FULL-OK-2', { kind: 'full', status: 'ok', totalObjects: 1650, at: '2026-12-11T07:00:00.000Z' }));
+    assert.equal(await store.getLastOkFullRunTotal(domain.toUpperCase()), 1650);
+  });
 });

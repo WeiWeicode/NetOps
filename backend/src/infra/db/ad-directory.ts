@@ -328,6 +328,8 @@ export interface AdDirectoryDomainSummary {
 export interface AdDirectoryStore {
   /** 依 runId 查同步紀錄(冪等檢查用) */
   getRunById(runId: string): Promise<AdSyncRunRow | null>;
+  /** 讀取指定網域最近一次 status = 'ok' 的完整快照物件數(刪除防護基準用,MR !296 審查 M1) */
+  getLastOkFullRunTotal(domain: string): Promise<number | null>;
   /** 讀取指定網域目前未刪除的物件 */
   listActiveObjectsByDomain(domain: string): Promise<AdObjectRow[]>;
   /** 依 object_guid 清單讀取物件(含已軟刪除,增量比對與還原用) */
@@ -692,6 +694,23 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
         );
         const row = res.recordset[0];
         return row ? mapSyncRun(row) : null;
+      });
+    },
+
+    async getLastOkFullRunTotal(domain) {
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('domain', sql.VarChar(253), cut(domain.toLowerCase(), 253));
+        const res = await req.query<{ total_objects: number }>(
+          `SELECT TOP (1) total_objects
+             FROM netops.ad_sync_run
+            WHERE domain = @domain
+              AND kind = 'full'
+              AND status = 'ok'
+            ORDER BY started_at DESC, finished_at DESC`,
+        );
+        const row = res.recordset[0];
+        return row ? Number(row.total_objects) : null;
       });
     },
 

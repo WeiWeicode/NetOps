@@ -2,6 +2,15 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-11 AO-2c MR !296 審查 M1 修正:完整快照刪除防護基準只取 `status = 'ok'`
+- 工作項目:AO-2c(`feature/ao-2c-directory-writer`;MR !296 Claude 審查 note 1947 M1 / N10、`docs/AD-OBJECT-VPN-PLAN.md` §5.1 規則 5)
+- 內容:
+  - **M1 / N10**:`backend/src/infra/db/ad-directory.ts` 的 `AdDirectoryStore` 新增 `getLastOkFullRunTotal(domain): Promise<number | null>`,以 SQL Server 2012 相容查詢(`SELECT TOP (1) total_objects ... WHERE domain = @domain AND kind = 'full' AND status = 'ok' ORDER BY started_at DESC, finished_at DESC`)只取該網域最近一次 `ok` 完整快照物件數;`listDomainStatuses()` 與狀態 API 的 `lastFullRun` 維持不變。
+  - `backend/src/modules/ad-directory/writer.ts` 的 `applyRun` 改呼叫 `getLastOkFullRunTotal(run.domain)` 取得 `lastFullObjectCount`,不再呼叫 `listDomainStatuses()`,避免觸發刪除防護的 `warning` 批次覆蓋下次基準而只擋一次。
+  - 測試:`ad-directory-writer.test.ts` 補 1,600 → 連續兩次 800(皆不標刪除且 `warning`)→ 回到 1,600(`ok`)單元測試並驗證未呼叫 `listDomainStatuses()`;`ad-directory-db.test.ts` 補 SQL 2012 與條件檢查;`db.int.test.ts` 補 `getLastOkFullRunTotal` 只回 `ok` 完整快照的整合測試案例(待需求方於 `giganexus_gw_poc_test` 執行 `test:db-int`)。
+- 檔案:`backend/src/infra/db/ad-directory.ts`、`backend/src/modules/ad-directory/writer.ts`、`backend/test/unit/{ad-directory-db.test.ts,ad-directory-writer.test.ts}`、`backend/test/integration/db.int.test.ts`、`docs/HANDOFF.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(952 通過 / 0 失敗 / 0 略過)、`npm run build` 全部通過。
+
 ## 2026-12-10 AO-2c AD 目錄背景寫入工作、`GET /ad/directory-status`、`POST /ad/directory-resyncs` 與 RBAC
 - 工作項目:AO-2c(`feature/ao-2c-directory-writer`;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§5.1 規則 4–6、§5.2、§8、§11 Q16–Q18;含 !294 / !295 審查待辦 N1–N5)
 - 內容:

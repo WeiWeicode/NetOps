@@ -54,10 +54,22 @@ class FakeAdDirectoryStore implements AdDirectoryStore {
   changes: AdObjectChangeRow[] = [];
   runs = new Map<string, AdSyncRunRow>();
   failNextApply = 0;
+  listDomainStatusesCalls = 0;
   private changeSeq = 1;
 
   async getRunById(runId: string) {
     return this.runs.get(runId) ?? null;
+  }
+  async getLastOkFullRunTotal(domain: string) {
+    const d = domain.toLowerCase();
+    const match = [...this.runs.values()]
+      .filter((r) => r.domain === d && r.kind === 'full' && r.status === 'ok')
+      .sort(
+        (a, b) =>
+          Date.parse(b.startedAt) - Date.parse(a.startedAt) ||
+          Date.parse(b.finishedAt) - Date.parse(a.finishedAt),
+      )[0];
+    return match ? match.totalObjects : null;
   }
   async listActiveObjectsByDomain(domain: string) {
     const d = domain.toLowerCase();
@@ -154,6 +166,7 @@ class FakeAdDirectoryStore implements AdDirectoryStore {
     return true;
   }
   async listDomainStatuses(): Promise<AdDirectoryDomainSummary[]> {
+    this.listDomainStatusesCalls++;
     const byDomain = new Map<string, AdDirectoryDomainSummary>();
     const ensure = (domain: string) => {
       let s = byDomain.get(domain);
@@ -540,6 +553,97 @@ describe('AO-2c 背景寫入工作 AdDirectoryWriter(收齊套用、逾時丟棄
     await w.flush();
     assert.equal(store.objects.size, 4);
     assert.equal(redis.acked.has(id1), true);
+  });
+
+  it('MR !296 M1:上次 ok 完整快照 1,600 筆,連續兩次完整快照皆只回 800 筆均不標刪除並記 warning,回到 1,600 筆恢復 ok', async () => {
+    let clock = Date.UTC(2026, 11, 10, 3, 0, 0);
+    const warns: Record<string, unknown>[] = [];
+    const log = {
+      info: () => undefined,
+      warn: (obj: Record<string, unknown>) => void warns.push(obj),
+      error: () => undefined,
+    };
+    const redis = new FakeAdDirectoryRedis(() => clock);
+    const store = new FakeAdDirectoryStore();
+
+    const allObjects: DirectoryStreamObject[] = Array.from({ length: 1600 }, (_, i) => ({
+      objectGuid: `10000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+      objectClass: 'user',
+      dn: `CN=U${i + 1},OU=IT,DC=gsmc,DC=com,DC=tw`,
+      samAccountName: `U${i + 1}`,
+      lockoutTime: null,
+    }));
+
+    const pushFullRun = (runId: string, objects: DirectoryStreamObject[], tsMs: number) => {
+      const iso = new Date(tsMs).toISOString();
+      const segSize = 500;
+      const segmentCount = Math.ceil(objects.length / segSize);
+      for (let s = 1; s <= segmentCount; s++) {
+        const slice = objects.slice((s - 1) * segSize, s * segSize);
+        redis.pushMessage(
+          {
+            schemaVersion: 1,
+            computer: 'GSMC-DC1',
+            domain: 'gsmc.com.tw',
+            agentVersion: '0.2.0',
+            receivedAt: iso,
+            sync: {
+              ...FIXTURE.sync,
+              kind: 'full',
+              runId,
+              snapshotId: runId,
+              segment: s,
+              segmentCount,
+              totalObjects: objects.length,
+              startedAt: iso,
+            },
+            objects: slice,
+          },
+          tsMs,
+        );
+      }
+    };
+
+    const w = createAdDirectoryWriter({ redis, store, log, deleteDropThresholdPct: 20, now: () => clock });
+
+    // 1. 基準完整快照:1,600 筆 → ok
+    pushFullRun('full-ok-1600', allObjects, clock);
+    await w.step(0);
+    assert.equal(store.runs.get('full-ok-1600')?.status, 'ok');
+    assert.equal((await store.listActiveObjectsByDomain('gsmc.com.tw')).length, 1600);
+    assert.equal(await store.getLastOkFullRunTotal('gsmc.com.tw'), 1600);
+
+    // 2. 第 1 次異常完整快照:只回 800 筆(少 50% > 20%)→ 觸發刪除防護,不標刪除、status = warning
+    clock += 6 * 3600_000;
+    pushFullRun('full-warn-1', allObjects.slice(0, 800), clock);
+    await w.step(0);
+    const warn1 = store.runs.get('full-warn-1');
+    assert.equal(warn1?.status, 'warning');
+    assert.equal(warn1?.deletedCount, 0);
+    assert.equal((await store.listActiveObjectsByDomain('gsmc.com.tw')).length, 1600, '第 1 次異常不可標記刪除');
+    assert.equal(await store.getLastOkFullRunTotal('gsmc.com.tw'), 1600, 'warning 不可覆蓋 ok 防護基準');
+
+    // 3. 第 2 次異常完整快照:仍只回 800 筆 → 基準仍為 1,600(少 50% > 20%),仍不標刪除、status = warning
+    clock += 6 * 3600_000;
+    pushFullRun('full-warn-2', allObjects.slice(0, 800), clock);
+    await w.step(0);
+    const warn2 = store.runs.get('full-warn-2');
+    assert.equal(warn2?.status, 'warning');
+    assert.equal(warn2?.deletedCount, 0);
+    assert.equal((await store.listActiveObjectsByDomain('gsmc.com.tw')).length, 1600, '第 2 次異常仍不可標記刪除');
+    assert.equal(warns.length, 2);
+
+    // 4. 恢復正常完整快照:回到 1,600 筆 → status = ok
+    clock += 6 * 3600_000;
+    pushFullRun('full-recover-1600', allObjects, clock);
+    await w.step(0);
+    const recover = store.runs.get('full-recover-1600');
+    assert.equal(recover?.status, 'ok');
+    assert.equal(recover?.deletedCount, 0);
+    assert.equal((await store.listActiveObjectsByDomain('gsmc.com.tw')).length, 1600);
+
+    // 確認 applyRun 全程未呼叫 listDomainStatuses()(審查 N10)
+    assert.equal(store.listDomainStatusesCalls, 0);
   });
 });
 

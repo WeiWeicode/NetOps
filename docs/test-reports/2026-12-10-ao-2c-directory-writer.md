@@ -17,7 +17,7 @@
 | `npm run typecheck` | 1 | 0 | 0 | TypeScript 嚴格模式無錯誤 |
 | `npm run db:check-2012` | 3 檔 | 0 | 0 | migration SQL 靜態檢查通過(本 MR 無新 migration) |
 | `npm run build` | 1 | 0 | 0 | `tsconfig.build.json` 建置通過 |
-| `npm test` | 950 | 0 | 0 | 含新增 `ad-directory-writer.test.ts` 8 項與 `app.test.ts` OpenAPI 檢查全數通過 |
+| `npm test` | 952 | 0 | 0 | 含 `ad-directory-writer.test.ts` 9 項（含 MR !296 M1 連續異常防護案例）、`ad-directory-db.test.ts` M1 查詢檢查與 `app.test.ts` OpenAPI 檢查全數通過 |
 | `npm run test:db-int` | — | — | 2 suites | 本機無 `.env` 與 `NETOPS_TEST_DB_NAME`,待需求方於專用測試庫 `giganexus_gw_poc_test` 執行(含 N3 1,600 物件基準測試) |
 
 ## 3. 失敗項目

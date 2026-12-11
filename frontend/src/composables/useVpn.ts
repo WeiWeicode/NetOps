@@ -1,7 +1,8 @@
 /**
- * VPN 使用紀錄頁狀態管理與權限分層載入(VP-4;docs/VPN-REPORT-PLAN.md §5、§5.5、§7)。
+ * VPN 使用紀錄頁狀態管理與權限分層載入(VP-4 / AO-4 V1–V5;docs/VPN-REPORT-PLAN.md §5、docs/AD-OBJECT-VPN-PLAN.md §6)。
  */
 import { computed, reactive, ref } from 'vue';
+import { isNotSyncedError } from '@/api/adObjects';
 import { can, describeError } from '@/api/gateway';
 import { API, UI } from '@/api/perms';
 import {
@@ -12,8 +13,12 @@ import {
   VPN_TIMELINE_MAX,
   type VpnEndReason,
   type VpnFailuresData,
+  type VpnGroupMembersResponse,
+  type VpnGroupsResponse,
+  type VpnGroupStatsItem,
   type VpnOverviewData,
   type VpnPeopleData,
+  type VpnPermissionReviewResponse,
   type VpnPreset,
   type VpnSessionEvent,
   type VpnSessionItem,
@@ -25,8 +30,10 @@ import {
 
 export function useVpn() {
   const canPersonal = computed(() => can(UI.vpnPersonal) && can(API.vpnSessionRead));
+  const canAdObjects = computed(() => canPersonal.value && can(API.adObjectRead));
   const canExport = computed(() => can(UI.vpnExport) && can(API.vpnSessionRead));
   const canAi = computed(() => can(UI.vpnAi) && can(API.aiUse));
+  const canEditVpnGroup = computed(() => can(UI.adVpnGroupWrite) && can(API.adObjectWrite));
 
   const activeTab = ref<VpnTab>('overview');
   const preset = ref<VpnPreset>('7d');
@@ -36,6 +43,7 @@ export function useVpn() {
 
   const filters = reactive({
     account: '',
+    group: '',
     region: '',
     machine: '',
     endReason: '' as '' | VpnEndReason,
@@ -52,10 +60,17 @@ export function useVpn() {
   const overviewFailures = ref<VpnFailuresData | null>(null);
   const overviewFailuresError = ref<string | null>(null);
   const sessionsPage = ref<VpnSessionsPage | null>(null);
+  const groupsData = ref<VpnGroupsResponse | null>(null);
+  const reviewData = ref<VpnPermissionReviewResponse | null>(null);
   const timeline = ref<VpnTimelineData | null>(null);
   const failures = ref<VpnFailuresData | null>(null);
+  const adNotSynced = ref(false);
+  const inactiveDays = ref(90);
 
+  // V1 / V5 供篩選與時間軸選人的群組選項(快取)
+  const groupOptions = ref<VpnGroupStatsItem[]>([]);
   const selectedAccounts = ref<string[]>([]);
+  const timelineGroup = ref('');
   const sessionPaging = reactive({ page: 1, pageSize: 20 });
   const failPaging = reactive({ page: 1, pageSize: 20 });
 
@@ -64,7 +79,6 @@ export function useVpn() {
   const error = ref<string | null>(null);
   const exportError = ref<string | null>(null);
 
-  // V4-L2: 遞增請求世代序號,防止快速切換分頁或期間時舊回應覆寫新結果
   let loadSeq = 0;
 
   // 單次連線原始事件對話框
@@ -74,10 +88,22 @@ export function useVpn() {
   const eventsError = ref<string | null>(null);
   const eventsList = ref<VpnSessionEvent[]>([]);
 
+  // V2 單一群組成員抽屜
+  const groupDrawerOpen = ref(false);
+  const groupDrawerData = ref<VpnGroupMembersResponse | null>(null);
+  const groupDrawerLoading = ref(false);
+  const groupDrawerError = ref<string | null>(null);
+
   const visibleTabs = computed<{ value: VpnTab; label: string }[]>(() => {
     const list: { value: VpnTab; label: string }[] = [{ value: 'overview', label: '總覽' }];
     if (canPersonal.value) {
       list.push({ value: 'sessions', label: '連線紀錄' });
+    }
+    if (canAdObjects.value) {
+      list.push({ value: 'groups', label: 'VPN 群組' });
+      list.push({ value: 'review', label: '權限盤點' });
+    }
+    if (canPersonal.value) {
       list.push({ value: 'timeline', label: '人員時間軸' });
     }
     list.push({ value: 'failures', label: '登入失敗' });
@@ -86,6 +112,10 @@ export function useVpn() {
 
   function setTab(tab: VpnTab) {
     if ((tab === 'sessions' || tab === 'timeline') && !canPersonal.value) {
+      activeTab.value = 'overview';
+      return;
+    }
+    if ((tab === 'groups' || tab === 'review') && !canAdObjects.value) {
       activeTab.value = 'overview';
       return;
     }
@@ -102,6 +132,18 @@ export function useVpn() {
       sessionPaging.page = 1;
       failPaging.page = 1;
       void loadActiveTab();
+    }
+  }
+
+  /** 靜默載入 VPN 群組選項(供 V1 篩選與 V5 時間軸依群組選人;AD 未同步或未授權時不阻斷頁面) */
+  async function ensureGroupOptions() {
+    if (!canAdObjects.value || groupOptions.value.length > 0 || rangeError.value) return;
+    try {
+      const res = await vpnApi.groups({ from: from.value, to: to.value, inactiveDays: inactiveDays.value });
+      groupOptions.value = res.items;
+      adNotSynced.value = false;
+    } catch (e) {
+      if (isNotSyncedError(e)) adNotSynced.value = true;
     }
   }
 
@@ -139,11 +181,13 @@ export function useVpn() {
     const seq = ++loadSeq;
     loading.value = true;
     error.value = null;
+    void ensureGroupOptions();
     try {
       const res = await vpnApi.sessions({
         from: from.value,
         to: to.value,
         account: filters.account.trim() || undefined,
+        group: filters.group.trim() || undefined,
         machine: filters.machine.trim() || undefined,
         region: filters.region.trim() || undefined,
         endReason: filters.endReason || undefined,
@@ -161,26 +205,110 @@ export function useVpn() {
     }
   }
 
+  async function loadGroups() {
+    if (!canAdObjects.value || rangeError.value) return;
+    const seq = ++loadSeq;
+    loading.value = true;
+    error.value = null;
+    adNotSynced.value = false;
+    try {
+      const res = await vpnApi.groups({
+        from: from.value,
+        to: to.value,
+        inactiveDays: inactiveDays.value,
+      });
+      if (seq !== loadSeq) return;
+      groupsData.value = res;
+      groupOptions.value = res.items;
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      if (isNotSyncedError(e)) {
+        adNotSynced.value = true;
+        groupsData.value = null;
+      } else {
+        error.value = describeError(e);
+      }
+    } finally {
+      if (seq === loadSeq) loading.value = false;
+    }
+  }
+
+  async function openGroupMembers(groupGuid: string) {
+    if (!canAdObjects.value || rangeError.value) return;
+    groupDrawerOpen.value = true;
+    groupDrawerLoading.value = true;
+    groupDrawerError.value = null;
+    try {
+      groupDrawerData.value = await vpnApi.groupMembers(groupGuid, {
+        from: from.value,
+        to: to.value,
+        inactiveDays: inactiveDays.value,
+      });
+    } catch (e) {
+      groupDrawerError.value = describeError(e);
+    } finally {
+      groupDrawerLoading.value = false;
+    }
+  }
+
+  async function loadPermissionReview() {
+    if (!canAdObjects.value || rangeError.value) return;
+    const seq = ++loadSeq;
+    loading.value = true;
+    error.value = null;
+    adNotSynced.value = false;
+    try {
+      const res = await vpnApi.permissionReview({
+        from: from.value,
+        to: to.value,
+        inactiveDays: inactiveDays.value,
+      });
+      if (seq !== loadSeq) return;
+      reviewData.value = res;
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      if (isNotSyncedError(e)) {
+        adNotSynced.value = true;
+        reviewData.value = null;
+      } else {
+        error.value = describeError(e);
+      }
+    } finally {
+      if (seq === loadSeq) loading.value = false;
+    }
+  }
+
   async function loadTimeline() {
     if (!canPersonal.value || rangeError.value) return;
     const seq = ++loadSeq;
     loading.value = true;
     error.value = null;
+    void ensureGroupOptions();
     try {
       const list = selectedAccounts.value.slice(0, VPN_TIMELINE_MAX);
       const res = await vpnApi.timeline({
         from: from.value,
         to: to.value,
         accounts: list.length ? list.join(',') : undefined,
+        group: !list.length && timelineGroup.value ? timelineGroup.value : undefined,
       });
       if (seq !== loadSeq) return;
       timeline.value = res;
+      if (timelineGroup.value && !list.length && res.accounts.length) {
+        selectedAccounts.value = [...res.accounts];
+      }
     } catch (e) {
       if (seq !== loadSeq) return;
       error.value = describeError(e);
     } finally {
       if (seq === loadSeq) loading.value = false;
     }
+  }
+
+  async function pickTimelineGroup(groupGuid: string) {
+    timelineGroup.value = groupGuid;
+    selectedAccounts.value = [];
+    await loadTimeline();
   }
 
   async function loadFailures() {
@@ -215,6 +343,8 @@ export function useVpn() {
     if (rangeError.value) return;
     if (activeTab.value === 'overview') return loadOverview();
     if (activeTab.value === 'sessions') return loadSessions();
+    if (activeTab.value === 'groups') return loadGroups();
+    if (activeTab.value === 'review') return loadPermissionReview();
     if (activeTab.value === 'timeline') return loadTimeline();
     return loadFailures();
   }
@@ -222,7 +352,18 @@ export function useVpn() {
   function jumpToAccountSessions(account: string) {
     if (!canPersonal.value) return;
     filters.account = account;
+    filters.group = '';
     sessionPaging.page = 1;
+    groupDrawerOpen.value = false;
+    setTab('sessions');
+  }
+
+  function jumpToGroupSessions(groupGuid: string) {
+    if (!canPersonal.value) return;
+    filters.account = '';
+    filters.group = groupGuid;
+    sessionPaging.page = 1;
+    groupDrawerOpen.value = false;
     setTab('sessions');
   }
 
@@ -256,7 +397,6 @@ export function useVpn() {
     }
     exporting.value = true;
     try {
-      // V4-M1 / V3-L2: 匯出只傳期間 from / to,不帶個人或地區篩選
       await vpnApi.exportExcel({
         from: from.value,
         to: to.value,
@@ -278,8 +418,10 @@ export function useVpn() {
 
   return {
     canPersonal,
+    canAdObjects,
     canExport,
     canAi,
+    canEditVpnGroup,
     activeTab,
     visibleTabs,
     preset,
@@ -293,9 +435,15 @@ export function useVpn() {
     overviewFailures,
     overviewFailuresError,
     sessionsPage,
+    groupsData,
+    reviewData,
     timeline,
     failures,
+    adNotSynced,
+    inactiveDays,
+    groupOptions,
     selectedAccounts,
+    timelineGroup,
     sessionPaging,
     failPaging,
     loading,
@@ -307,14 +455,23 @@ export function useVpn() {
     eventsLoading,
     eventsError,
     eventsList,
+    groupDrawerOpen,
+    groupDrawerData,
+    groupDrawerLoading,
+    groupDrawerError,
     setTab,
     applyPreset,
     loadActiveTab,
     loadOverview,
     loadSessions,
+    loadGroups,
+    openGroupMembers,
+    loadPermissionReview,
     loadTimeline,
+    pickTimelineGroup,
     loadFailures,
     jumpToAccountSessions,
+    jumpToGroupSessions,
     openSessionEvents,
     exportXlsx,
     printOverview,

@@ -5,11 +5,13 @@
  *   - 點擊一列展開該次連線前後的原始事件(呼叫 /v1/vpn/session-events,不用 vpn_session.id)
  *   - 匯出 Excel 按鈕(需 netops.vpn-page.export,超過 1 年先擋)
  */
+import { computed } from 'vue';
 import {
   END_REASON_META,
   formatVpnDuration,
   formatVpnTime,
   type VpnEndReason,
+  type VpnGroupStatsItem,
   type VpnSessionEvent,
   type VpnSessionItem,
   type VpnSessionSort,
@@ -25,6 +27,8 @@ const props = defineProps<{
   exporting: boolean;
   canExport: boolean;
   account: string;
+  group?: string;
+  vpnGroups?: VpnGroupStatsItem[];
   machine: string;
   region: string;
   endReason: '' | VpnEndReason;
@@ -40,6 +44,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:account', v: string): void;
+  (e: 'update:group', v: string): void;
   (e: 'update:machine', v: string): void;
   (e: 'update:region', v: string): void;
   (e: 'update:endReason', v: '' | VpnEndReason): void;
@@ -52,8 +57,14 @@ const emit = defineEmits<{
   (e: 'open-events', row: VpnSessionItem): void;
 }>();
 
+const groupSelectOptions = computed(() => [
+  { value: '', label: '全部 VPN 群組' },
+  ...(props.vpnGroups ?? []).map((g) => ({ value: g.groupGuid, label: `${g.name} (${g.memberCount})` })),
+]);
+
 const columns: Column[] = [
-  { key: 'account', label: '帳號', mono: true, width: '110px' },
+  { key: 'account', label: '帳號 / 姓名', width: '150px' },
+  { key: 'vpnGroups', label: 'VPN 群組', hideSm: true },
   { key: 'machine', label: '主機名稱', mono: true },
   { key: 'loginAt', label: '登入時間', mono: true, width: '165px' },
   { key: 'logoutAt', label: '登出時間', mono: true, width: '165px' },
@@ -113,6 +124,13 @@ function rowKeyOf(row: VpnSessionItem): string {
           @update:model-value="emit('update:account', String($event))"
           @keyup.enter="emit('search')"
         />
+        <GSelect
+          v-if="(vpnGroups?.length ?? 0) > 0"
+          :model-value="group ?? ''"
+          :options="groupSelectOptions"
+          data-testid="vpn-sessions-group-select"
+          @update:model-value="emit('update:group', String($event)); emit('update:page', 1); emit('search')"
+        />
         <GInput
           :model-value="machine"
           placeholder="主機名稱"
@@ -155,7 +173,7 @@ function rowKeyOf(row: VpnSessionItem): string {
           <span class="vpn-hint-inline">（匯出完整期間：{{ from }} ~ {{ to }}，不套用表內篩選）</span>
         </template>
       </div>
-      <div class="vpn-hint">點選任一連線列可展開查看前後原始 GlobalProtect 事件；姓名與部門欄待 Gateway 查詢 API 完成後補齊。</div>
+      <div class="vpn-hint">點選任一連線列可展開查看前後原始 GlobalProtect 事件；姓名 / 部門與 VPN 群組取自最新 AD 目錄快照（AD 未同步時留空）。</div>
     </GCard>
 
     <GCard>
@@ -173,6 +191,28 @@ function rowKeyOf(row: VpnSessionItem): string {
         @update:page="emit('update:page', $event); emit('search')"
         @row-click="emit('open-events', $event)"
       >
+        <template #cell-account="{ row }">
+          <div class="vpn-acc-cell">
+            <span class="mono">{{ row.account }}</span>
+            <span v-if="row.name" class="vpn-acc-sub">{{ row.name }}<template v-if="row.department"> · {{ row.department }}</template></span>
+          </div>
+        </template>
+        <template #cell-vpnGroups="{ row }">
+          <div v-if="row.vpnGroups?.length" class="vpn-grp-cell">
+            <GBadge
+              v-for="g in row.vpnGroups.slice(0, 3)"
+              :key="g.groupGuid"
+              :tone="g.kind === 'base' ? 'primary' : 'info'"
+              variant="soft"
+              class="vpn-grp-pill"
+              @click.stop="emit('update:group', g.groupGuid); emit('update:page', 1); emit('search')"
+            >
+              {{ g.name }}
+            </GBadge>
+            <span v-if="row.vpnGroups.length > 3" class="vpn-hint-inline">+{{ row.vpnGroups.length - 3 }}</span>
+          </div>
+          <span v-else class="vpn-hint-inline">—</span>
+        </template>
         <template #cell-loginAt="{ row }">{{ formatVpnTime(row.loginAt) }}</template>
         <template #cell-logoutAt="{ row }">{{ formatVpnTime(row.logoutAt) }}</template>
         <template #cell-durationSec="{ row }">{{ formatVpnDuration(row.durationSec) }}</template>
@@ -261,5 +301,26 @@ function rowKeyOf(row: VpnSessionItem): string {
   font-size: 12px;
   color: var(--text-2);
   margin-bottom: 10px;
+}
+.vpn-acc-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.vpn-acc-sub {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.vpn-grp-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.vpn-grp-pill {
+  cursor: pointer;
+}
+.mono {
+  font-family: var(--font-mono, ui-monospace, monospace);
 }
 </style>

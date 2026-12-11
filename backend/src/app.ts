@@ -103,6 +103,11 @@ import { createVpnSessionDbStore, type VpnSessionQueryStore } from './infra/db/v
 import { createVpnSessionService } from './modules/vpn/service.js';
 import { createVpnQueryService } from './modules/vpn/query-service.js';
 import vpnRoutes from './modules/vpn/routes.js';
+import { createAdDirectoryDbStore, type AdDirectoryStore } from './infra/db/ad-directory.js';
+import { connectAdDirectoryRedis, type AdDirectoryRedis } from './infra/redis/ad-directory.js';
+import { createAdDirectoryService } from './modules/ad-directory/service.js';
+import { createAdDirectoryWriter } from './modules/ad-directory/writer.js';
+import adDirectoryRoutes from './modules/ad-directory/routes.js';
 import reportRoutes from './modules/report/routes.js';
 import { createReportService } from './modules/report/service.js';
 import { createLlm } from './infra/llm/index.js';
@@ -156,6 +161,13 @@ export async function buildApp(
     reportSchedule?: boolean;
     /** VPN 連線紀錄日結與查詢(VP-2 / VP-3;測試注入) */
     vpn?: { store?: VpnSessionQueryStore | null; reader?: GpQueryReader | null; schedule?: boolean; now?: () => number };
+    /** AD 目錄快照背景寫入與狀態 API(AO-2c;測試注入) */
+    adDirectory?: {
+      store?: AdDirectoryStore | null;
+      redis?: AdDirectoryRedis | null;
+      worker?: boolean;
+      now?: () => number;
+    };
     /** 戰情室的「現在」(測試用) */
     warroomNow?: () => number;
     /** 測試區手動開關可否使用(預設依 GW_ENV:正式區 false) */
@@ -451,6 +463,39 @@ export async function buildApp(
   adRecon = adReconciler;
   await app.register(adRoutes, { ad, source: adSource, status: adStatus, heartbeat: { staleSec: config.ad.heartbeatStaleSec, offlineSec: config.ad.heartbeatOfflineSec }, now: deps.ad?.now });
   await app.register(adReconRoutes, { recon: adReconciler, queue: adQueue });
+  // AO-2c:AD 目錄快照背景寫入工作(單一容器,AGENT §7.3)與同步狀態 / 立即同步 API
+  const adDirStore = deps.adDirectory?.store !== undefined ? deps.adDirectory.store : dbClient ? createAdDirectoryDbStore(dbClient) : null;
+  const adDirRedis = deps.adDirectory?.redis !== undefined ? deps.adDirectory.redis : config.redisUrl ? connectAdDirectoryRedis(config.redisUrl) : null;
+  const adDirSvc = createAdDirectoryService({
+    store: adDirStore,
+    dirRedis: adDirRedis,
+    statusRedis: adStatus,
+    heartbeat: { staleSec: config.ad.heartbeatStaleSec, offlineSec: config.ad.heartbeatOfflineSec },
+    resyncCooldownSec: config.ad.dirResyncCooldownSec,
+    now: deps.adDirectory?.now ?? deps.ad?.now,
+  });
+  await app.register(adDirectoryRoutes, { svc: adDirSvc });
+  const adDirWriter =
+    adDirStore && adDirRedis && deps.adDirectory?.worker !== false
+      ? createAdDirectoryWriter({
+          redis: adDirRedis,
+          store: adDirStore,
+          log: app.log,
+          segmentTimeoutMs: config.ad.dirSegmentTimeoutMin * 60_000,
+          deleteDropThresholdPct: config.ad.dirDeleteDropThresholdPct,
+          now: deps.adDirectory?.now,
+        })
+      : null;
+  if (adDirWriter) {
+    app.addHook('onReady', async () => adDirWriter.start());
+  }
+  if (adDirWriter || adDirRedis) {
+    app.addHook('onClose', async () => {
+      const stopping = adDirWriter?.stop();
+      await adDirRedis?.close();
+      await stopping;
+    });
+  }
   // AV-2:AD 圖表(儀表板 C1–C11、熱力圖、時段明細);只讀 ClickHouse(ad_events、ad_heat_*),冷資料讀 NAS ad-archive(冷查詢鎖和 PA 共用)
   const adCharts = deps.ad?.charts !== undefined ? deps.ad.charts : config.clickhouse ? createAdChartReader(config.clickhouse) : null;
   const adCold = deps.ad?.cold !== undefined ? deps.ad.cold : config.clickhouseCold ? createAdColdSlice(createColdFileClient(config.clickhouseCold), app.log) : null;

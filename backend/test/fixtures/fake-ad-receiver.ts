@@ -2,7 +2,7 @@
  * netops-ad-receiver 測試用:假 Redis(水位去重語意同 src/infra/redis/ad-receiver.ts 的 Lua)、DC Token 對應表、事件訊息樣本。
  * 真 Redis 的 Lua 行為在 test/integration/ad.int.test.ts 驗證。
  */
-import type { AcceptResult, AdReceiverRedis, AdStreamEvent } from '../../src/infra/redis/ad-receiver.js';
+import type { AcceptResult, AdReceiverRedis, AdStreamEvent, DirectoryAcceptResult } from '../../src/infra/redis/ad-receiver.js';
 import { sha256Hex } from '../../src/ad-receiver/tokens.js';
 
 /** 測試用 Token(64 字十六進位,同主機腳本產生的格式);不是任何環境的真 Token */
@@ -31,6 +31,12 @@ export const agentEvent = (recordId: number, over: Record<string, unknown> = {})
 export class FakeAdReceiverRedis implements AdReceiverRedis {
   /** Stream 條目(JSON 字串) */
   stream: string[] = [];
+  /** 目錄快照 Stream 條目(netops:ad:dir) */
+  dirStream: string[] = [];
+  /** 已接收的目錄分段鍵(${computer}:${runId}:${segment}) */
+  dirSeen = new Set<string>();
+  /** 網域「立即同步」一次性旗標(小寫 domain) */
+  dirResyncFlags = new Set<string>();
   hwm = new Map<string, Map<string, number>>();
   heartbeats = new Map<string, Record<string, string>>();
   computers = new Set<string>();
@@ -65,6 +71,22 @@ export class FakeAdReceiverRedis implements AdReceiverRedis {
       this.computers.add(computer);
     }
     return { accepted, duplicates };
+  }
+  async acceptDirectorySegment(computer: string, runId: string, segment: number, json: string): Promise<DirectoryAcceptResult> {
+    this.check();
+    const k = `${computer}:${runId}:${segment}`;
+    if (this.dirSeen.has(k)) return { accepted: false, duplicate: true };
+    this.dirSeen.add(k);
+    this.dirStream.push(json);
+    this.computers.add(computer);
+    return { accepted: true, duplicate: false };
+  }
+  async consumeDirectoryResync(domain: string): Promise<boolean> {
+    this.check();
+    const key = domain.toLowerCase();
+    if (!this.dirResyncFlags.has(key)) return false;
+    this.dirResyncFlags.delete(key);
+    return true;
   }
   async writeHeartbeat(computer: string, fields: Record<string, string>, agentEvents: readonly string[]) {
     this.check();

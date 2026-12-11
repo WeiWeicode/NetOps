@@ -8,6 +8,7 @@ pub mod agent;
 pub mod bookmark;
 pub mod channel;
 pub mod config;
+pub mod directory;
 pub mod filter;
 pub mod http;
 pub mod logging;
@@ -17,6 +18,8 @@ pub mod seek;
 pub mod status;
 pub mod watchdog;
 
+#[cfg(windows)]
+pub mod ldap;
 #[cfg(windows)]
 pub mod pipe;
 #[cfg(windows)]

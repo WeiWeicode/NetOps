@@ -15,12 +15,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { Redis } from 'ioredis';
 import { buildAdReceiverApp } from '../../src/ad-receiver/app.js';
+import { createAdMirror } from '../../src/ad-receiver/mirror.js';
 import { parseTokenTable, sha256Hex } from '../../src/ad-receiver/tokens.js';
 import { AD_ARCHIVE_KIND_LIST, addDays, createArchiveWriterClient, createColdFileClient, taipeiDay } from '../../src/infra/clickhouse/archive.js';
 import { createClickHouseWriter } from '../../src/infra/clickhouse/index.js';
 import { AD_KEYS, createAdReceiverRedis, type AdReceiverRedis } from '../../src/infra/redis/ad-receiver.js';
+import { AD_DIR_GROUP, createAdDirectoryRedis } from '../../src/infra/redis/ad-directory.js';
 import { createColdLock, type ColdLockClient } from '../../src/infra/redis/cold-lock.js';
 import { createIngestRedis, type IngestRedis } from '../../src/infra/redis/ingest.js';
 import { ARCHIVE_MARKER, Archiver } from '../../src/ingest/archive.js';
@@ -97,7 +100,17 @@ before(async () => {
   r2 = new Redis(REDIS_URL);
   r3 = new Redis(REDIS_URL);
   // 只清 AD 的鍵(同一個 Redis 也跑 PA 的整合測試)
-  await r1.del(AD_KEYS.log, AD_KEYS.hwm(DC), AD_KEYS.heartbeat(DC), AD_KEYS.computers, AD_KEYS.agentEvents, 'netops:cold:lock');
+  await r1.del(
+    AD_KEYS.log,
+    AD_KEYS.directory,
+    AD_KEYS.directoryResync('it.local'),
+    AD_KEYS.directoryResyncCooldown('it.local'),
+    AD_KEYS.hwm(DC),
+    AD_KEYS.heartbeat(DC),
+    AD_KEYS.computers,
+    AD_KEYS.agentEvents,
+    'netops:cold:lock',
+  );
   recv = createAdReceiverRedis(r3);
   ingest = createIngestRedis(r1, r2);
   await ch.ping();
@@ -170,6 +183,102 @@ describe('AD 接收端:Lua 水位去重(真 Redis)', () => {
       await r1.del(key);
       if (had) await r1.rename(backup, key);
     }
+  });
+
+  it('AO-2b 目錄快照分段:gzip 寫入 netops:ad:dir、同 runId+segment 並行重送冪等、心跳原子消耗 directoryResync(真 Redis)', async () => {
+    const a = app();
+    const runId = `${DC}-20261210T030000Z-F1`;
+    const payload = {
+      schemaVersion: 1,
+      computer: DC,
+      domain: 'it.local',
+      agentVersion: '0.2.0',
+      sync: {
+        kind: 'full',
+        runId,
+        snapshotId: runId,
+        startedAt: '2026-12-10T03:00:00.000Z',
+        namingContext: 'DC=it,DC=local',
+        baseDn: 'DC=it,DC=local',
+        dcDnsHostName: `${DC}.it.local`,
+        invocationId: '6f1d2c3b-4a59-4e68-8f7a-0b1c2d3e4f50',
+        highestCommittedUsn: 100,
+        segment: 1,
+        segmentCount: 1,
+        totalObjects: 1,
+      },
+      objects: [
+        {
+          objectGuid: '13121110-1514-1716-1819-1a1b1c1d1e1f',
+          objectClass: 'user',
+          dn: 'CN=U1,OU=IT,DC=it,DC=local',
+          samAccountName: 'U1',
+          lockoutTime: null,
+          unicodePwd: 'SHOULD_STRIP',
+        },
+      ],
+    };
+    const gz = gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+    const sendDir = () =>
+      a.inject({
+        method: 'POST',
+        url: '/ad/v1/directory',
+        headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'x-netops-ad-token': TOKEN },
+        payload: gz,
+      });
+
+    const beforeLen = await r1.xlen(AD_KEYS.directory);
+    const [rA, rB] = await Promise.all([sendDir(), sendDir()]);
+    assert.equal(rA.statusCode, 200);
+    assert.equal(rB.statusCode, 200);
+    assert.equal([rA.json().accepted, rB.json().accepted].filter(Boolean).length, 1);
+    assert.equal([rA.json().duplicate, rB.json().duplicate].filter(Boolean).length, 1);
+    assert.equal((await r1.xlen(AD_KEYS.directory)) - beforeLen, 1);
+    assert.ok((await r1.ttl(AD_KEYS.directorySegment(DC, runId, 1))) > 0);
+
+    // 心跳原子消耗 directoryResync
+    await r1.set(AD_KEYS.directoryResync('it.local'), '1', 'EX', 600);
+    const hbNoDir = await a.inject({
+      method: 'POST',
+      url: '/ad/v1/heartbeat',
+      headers: { 'content-type': 'application/json', 'x-netops-ad-token': TOKEN },
+      payload: JSON.stringify({ computer: DC, domain: 'it.local' }),
+    });
+    assert.equal(hbNoDir.statusCode, 200);
+    assert.equal(hbNoDir.json().directoryResync, undefined);
+    assert.equal(await r1.exists(AD_KEYS.directoryResync('it.local')), 1);
+
+    const hbWithDir = await a.inject({
+      method: 'POST',
+      url: '/ad/v1/heartbeat',
+      headers: { 'content-type': 'application/json', 'x-netops-ad-token': TOKEN },
+      payload: JSON.stringify({ computer: DC, domain: 'it.local', directory: { enabled: true, objectCount: 1 } }),
+    });
+    assert.equal(hbWithDir.statusCode, 200);
+    assert.equal(hbWithDir.json().directoryResync, true);
+    assert.equal(await r1.exists(AD_KEYS.directoryResync('it.local')), 0);
+
+    // AO-2c:AdDirectoryRedis consumer group 讀取、pending 重啟接續、ack 與立即同步冷卻 Lua(真 Redis)
+    const dirRedis = createAdDirectoryRedis(r1, r2);
+    await dirRedis.ensureGroup();
+    const batch = await dirRedis.readNew(10, 50);
+    assert.equal(batch.length, 1);
+    const pending = await dirRedis.readPending('0-0', 10);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.id, batch[0]!.id);
+    await dirRedis.ack([batch[0]!.id]);
+    assert.equal((await dirRedis.readPending('0-0', 10)).length, 0);
+
+    // requestResync 原子冷卻 + receiver 心跳消耗端到端
+    const req1 = await dirRedis.requestResync('it.local', 60, 120);
+    assert.deepEqual(req1, { accepted: true, retryAfterSec: 0 });
+    const req2 = await dirRedis.requestResync('it.local', 60, 120);
+    assert.equal(req2.accepted, false);
+    assert.ok(req2.retryAfterSec >= 1 && req2.retryAfterSec <= 60);
+    const st = await dirRedis.getResyncState('it.local');
+    assert.equal(st.pending, true);
+    assert.ok(st.cooldownRemainingSec > 0);
+    assert.ok(AD_DIR_GROUP === 'dir-writer');
   });
 });
 
@@ -263,6 +372,114 @@ describe('AD 冷歸檔(真 ClickHouse,ad-archive)', () => {
       assert.ok(Number(inFile[0]!.c) <= e.rows);
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('AD 正式區轉送測試區(真 Redis 去重)', () => {
+  it('正式區轉送事件與目錄分段到測試區;重送同一筆依真 Redis Lua 冪等去重不重複', async () => {
+    const mirrorDc = `ITM-${randomBytes(4).toString('hex').toUpperCase()}`;
+    const dcTok = randomBytes(32).toString('hex');
+    const mirrorTok = randomBytes(32).toString('hex');
+    const mirrorTokens = parseTokenTable(`${mirrorDc} it.local ${sha256Hex(dcTok)}\n`);
+
+    const testApp = buildAdReceiverApp({
+      tokens: mirrorTokens,
+      redis: recv,
+      log: () => undefined,
+      mirrorAccept: {
+        tokenHash: Buffer.from(sha256Hex(mirrorTok), 'hex'),
+        allowedComputers: new Set([mirrorDc]),
+      },
+    });
+    const testAddr = await testApp.listen({ host: '127.0.0.1', port: 0 });
+
+    const mirror = createAdMirror({
+      baseUrl: testAddr,
+      token: mirrorTok,
+      queueMaxItems: 20,
+      queueMaxBytes: 4 * 1024 * 1024,
+      timeoutMs: 5000,
+      retryDelayMs: 20,
+      log: () => undefined,
+    });
+    // 測試區與正式區各自共用同一個一次性 Redis,改用不同鍵前綴太複雜;這裡用 FakeAdReceiverRedis 模擬正式區、真 Redis 跑測試區接收端
+    const { FakeAdReceiverRedis } = await import('../fixtures/fake-ad-receiver.js');
+    const prodApp = buildAdReceiverApp({
+      tokens: mirrorTokens,
+      redis: new FakeAdReceiverRedis(),
+      log: () => undefined,
+      mirror,
+    });
+
+    try {
+      await r1.del(AD_KEYS.hwm(mirrorDc), AD_KEYS.heartbeat(mirrorDc));
+      const logBefore = await r1.xlen(AD_KEYS.log);
+      const dirBefore = await r1.xlen(AD_KEYS.directory);
+      const batch = JSON.stringify({ computer: mirrorDc, domain: 'it.local', events: [ev(501), ev(502)] });
+
+      // 送兩次同樣事件:正式區第 2 次重送也會轉送,測試區真 Redis Lua 必須去重
+      assert.equal(
+        (await prodApp.inject({ method: 'POST', url: '/ad/v1/logs', headers: { 'content-type': 'application/json', 'x-netops-ad-token': dcTok }, payload: batch })).statusCode,
+        200,
+      );
+      assert.equal(
+        (await prodApp.inject({ method: 'POST', url: '/ad/v1/logs', headers: { 'content-type': 'application/json', 'x-netops-ad-token': dcTok }, payload: batch })).statusCode,
+        200,
+      );
+
+      // 目錄分段轉送兩次:測試區真 Redis Lua runId+segment 必須去重
+      const runId = `${mirrorDc}-20261210T030000Z-M1`;
+      const dirGz = gzipSync(
+        Buffer.from(
+          JSON.stringify({
+            schemaVersion: 1,
+            computer: mirrorDc,
+            domain: 'it.local',
+            agentVersion: '0.2.0',
+            sync: {
+              kind: 'full',
+              runId,
+              snapshotId: runId,
+              startedAt: '2026-12-10T03:00:00.000Z',
+              namingContext: 'DC=it,DC=local',
+              baseDn: 'DC=it,DC=local',
+              dcDnsHostName: `${mirrorDc}.it.local`,
+              invocationId: '6f1d2c3b-4a59-4e68-8f7a-0b1c2d3e4f50',
+              highestCommittedUsn: 10,
+              segment: 1,
+              segmentCount: 1,
+              totalObjects: 1,
+            },
+            objects: [{ objectGuid: '13121110-1514-1716-1819-1a1b1c1d1e1f', objectClass: 'user', dn: 'CN=M1,DC=it,DC=local', samAccountName: 'M1' }],
+          }),
+          'utf8',
+        ),
+      );
+      for (let i = 0; i < 2; i++) {
+        assert.equal(
+          (
+            await prodApp.inject({
+              method: 'POST',
+              url: '/ad/v1/directory',
+              headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'x-netops-ad-token': dcTok },
+              payload: dirGz,
+            })
+          ).statusCode,
+          200,
+        );
+      }
+
+      await mirror.drain();
+      assert.equal(mirror.stats().sent, 4);
+      assert.equal((await r1.xlen(AD_KEYS.log)) - logBefore, 2, '真 Redis 水位去重後只寫入 2 筆事件');
+      assert.equal((await r1.xlen(AD_KEYS.directory)) - dirBefore, 1, '真 Redis runId+segment 去重後只寫入 1 筆目錄分段');
+      assert.equal(await r1.hget(AD_KEYS.hwm(mirrorDc), 'Security:0'), '502');
+    } finally {
+      await mirror.close();
+      await prodApp.close();
+      await testApp.close();
+      await r1.del(AD_KEYS.hwm(mirrorDc), AD_KEYS.heartbeat(mirrorDc));
     }
   });
 });

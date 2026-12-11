@@ -1,27 +1,215 @@
 /**
  * netops-ad-receiver 設定(AD-1;deploy/docker-compose.yml 的 netops-ad-receiver)。缺少必要設定時啟動失敗,不加預設值繞過(AGENT.md §6)。
- *   GW_ENV                 dev / test / prod
- *   REDIS_URL              redis://netops-redis:6379/0
- *   AD_AGENT_TOKENS_FILE   DC Token 對應表(Docker secret ad_agent_tokens;deploy/host2-set-ad-secrets.sh 產生,只含 Token 雜湊)
- *   RELEASE_SHA            寫進日誌(哪一版在跑)
+ *   GW_ENV                              dev / test / prod
+ *   REDIS_URL                           redis://netops-redis:6379/0
+ *   AD_AGENT_TOKENS_FILE                DC Token 對應表(Docker secret ad_agent_tokens;deploy/host2-set-ad-secrets.sh 產生,只含 Token 雜湊)
+ *   RELEASE_SHA                         寫進日誌(哪一版在跑)
+ *   正式區轉送端(僅 GW_ENV=prod 可開啟):
+ *     NETOPS_AD_MIRROR_ENABLED          0 / 1(預設 0)
+ *     NETOPS_AD_MIRROR_URL              測試區 receiver 位址(例 http://10.10.130.124:51295),禁止指向自己
+ *     NETOPS_AD_MIRROR_TOKEN_FILE       轉送專用 Token 檔(只接受 *_FILE,拒絕明文環境變數)
+ *     NETOPS_AD_MIRROR_QUEUE_MAX_ITEMS  佇列筆數上限(預設 200)
+ *     NETOPS_AD_MIRROR_QUEUE_MAX_BYTES  佇列總位元組上限(預設 16777216 = 16 MiB)
+ *     NETOPS_AD_MIRROR_TIMEOUT_MS       單次轉送逾時毫秒(預設 5000)
+ *   測試區接收端(僅 GW_ENV=test 可接受轉送 Token):
+ *     NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE 轉送 Token 雜湊檔(sha256:<64-hex>,只接受 *_FILE)
+ *     NETOPS_AD_MIRROR_ALLOWED_COMPUTERS 允許轉送代表的 DC 清單(逗號分隔,例 GSMC-DC1)
  * 埠號固定 51295(Gateway BACKEND-GUIDE §3.3 登記,Gateway !34);Compose 只發佈在 127.0.0.1,主機以 portproxy 轉入、
  * Windows 防火牆列 DC IP(審查 H3;不做 AD_ALLOWED_SOURCES:容器看到的來源是 Docker 閘道,不是 DC IP)。
  */
 import { readFileSync } from 'node:fs';
-import { parseTokenTable, TokenFileError, type TokenTable } from './tokens.js';
+import { hostname, networkInterfaces } from 'node:os';
+import {
+  COMPUTER_RE,
+  parseMirrorAcceptTokenFile,
+  parseTokenTable,
+  TOKEN_RE,
+  TokenFileError,
+  type TokenTable,
+} from './tokens.js';
 
 export const AD_RECEIVER_PORT = 51295;
+export const DEFAULT_MIRROR_QUEUE_MAX_ITEMS = 200;
+export const DEFAULT_MIRROR_QUEUE_MAX_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_MIRROR_TIMEOUT_MS = 5000;
+/** 主機 3(正式區)本身的內網 IP:容器內 networkInterfaces() 只有 Docker 內部網卡,在此一併阻擋防止迴圈 */
+const PROD_SELF_HOSTS = new Set(['10.10.130.122']);
+
+export interface MirrorSenderConfig {
+  url: string;
+  token: string;
+  queueMaxItems: number;
+  queueMaxBytes: number;
+  timeoutMs: number;
+}
+
+export interface MirrorAcceptConfig {
+  tokenHash: Buffer;
+  /** 允許轉送代表的 DC 主機名稱(全部大寫) */
+  allowedComputers: ReadonlySet<string>;
+}
 
 export interface AdReceiverConfig {
   gwEnv: 'dev' | 'test' | 'prod';
   redisUrl: string;
   tokens: TokenTable;
   release: string;
+  mirror: MirrorSenderConfig | null;
+  mirrorAccept: MirrorAcceptConfig | null;
 }
 
 export class AdReceiverConfigError extends Error {}
 
 const str = (env: NodeJS.ProcessEnv, k: string) => (env[k] ?? '').trim();
+
+function intInRange(env: NodeJS.ProcessEnv, key: string, fallback: number, min: number, max: number): number {
+  const raw = str(env, key);
+  if (!raw) return fallback;
+  if (!/^\d+$/.test(raw)) throw new AdReceiverConfigError(`${key} 必須是整數`);
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new AdReceiverConfigError(`${key} 範圍必須介於 ${min} 到 ${max}`);
+  }
+  return n;
+}
+
+/** 收集本機 / 容器本身的 IP 與主機名稱,防止正式區把轉送目標指向自己造成循環 */
+function collectLocalHosts(): Set<string> {
+  const hosts = new Set<string>([
+    'localhost',
+    'localhost.localdomain',
+    '0.0.0.0',
+    '::',
+    '::1',
+    '0:0:0:0:0:0:0:1',
+    'netops-ad-receiver',
+    'host.docker.internal',
+    hostname().toLowerCase(),
+  ]);
+  const ifaces = networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    if (!list) continue;
+    for (const addr of list) {
+      hosts.add(addr.address.toLowerCase());
+    }
+  }
+  return hosts;
+}
+
+/** 判斷目標 URL 是否指向本機或自身(含 loopback、容器名稱、本機介面 IP、正式區主機 3 自身 IP) */
+export function isSelfMirrorUrl(parsed: URL, extraSelfHosts: ReadonlySet<string> = new Set()): boolean {
+  const rawHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!rawHost) return true;
+  if (rawHost === 'localhost' || rawHost.endsWith('.localhost')) return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(rawHost)) return true;
+  if (/^::ffff:127(?:\.\d{1,3}){3}$/.test(rawHost)) return true;
+  if (/^::ffff:7f[0-9a-f]{2}:[0-9a-f]{4}$/.test(rawHost)) return true;
+  if (rawHost === '::ffff:0.0.0.0' || rawHost === '::ffff:0:0') return true;
+  if (collectLocalHosts().has(rawHost)) return true;
+  if (extraSelfHosts.has(rawHost)) return true;
+  return false;
+}
+
+function parseMirrorUrl(raw: string, gwEnv: 'dev' | 'test' | 'prod'): string {
+  if (!raw) throw new AdReceiverConfigError('啟用轉送時必須設定 NETOPS_AD_MIRROR_URL');
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new AdReceiverConfigError('NETOPS_AD_MIRROR_URL 格式錯誤');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new AdReceiverConfigError('NETOPS_AD_MIRROR_URL 只接受 http:// 或 https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new AdReceiverConfigError('NETOPS_AD_MIRROR_URL 不可包含帳號密碼');
+  }
+  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    throw new AdReceiverConfigError('NETOPS_AD_MIRROR_URL 不可包含路徑、查詢參數或片段');
+  }
+  const extraSelf = gwEnv === 'prod' ? PROD_SELF_HOSTS : new Set<string>();
+  if (isSelfMirrorUrl(parsed, extraSelf)) {
+    throw new AdReceiverConfigError('NETOPS_AD_MIRROR_URL 不可指向本機或正式區自身(防止轉送循環)');
+  }
+  return parsed.origin;
+}
+
+function loadMirrorSenderConfig(env: NodeJS.ProcessEnv, gwEnv: 'dev' | 'test' | 'prod'): MirrorSenderConfig | null {
+  if (str(env, 'NETOPS_AD_MIRROR_TOKEN')) {
+    throw new AdReceiverConfigError('不可用 NETOPS_AD_MIRROR_TOKEN 明文設定,請改用 NETOPS_AD_MIRROR_TOKEN_FILE');
+  }
+  const enabledRaw = str(env, 'NETOPS_AD_MIRROR_ENABLED') || '0';
+  if (enabledRaw !== '0' && enabledRaw !== '1') {
+    throw new AdReceiverConfigError('NETOPS_AD_MIRROR_ENABLED 只能是 0 或 1');
+  }
+  if (enabledRaw === '0') return null;
+
+  if (gwEnv !== 'prod') {
+    throw new AdReceiverConfigError(`只有 GW_ENV=prod 才能啟用 NETOPS_AD_MIRROR_ENABLED=1(目前為 ${gwEnv})`);
+  }
+  const url = parseMirrorUrl(str(env, 'NETOPS_AD_MIRROR_URL'), gwEnv);
+  const tokenFile = str(env, 'NETOPS_AD_MIRROR_TOKEN_FILE');
+  if (!tokenFile) throw new AdReceiverConfigError('啟用轉送時必須設定 NETOPS_AD_MIRROR_TOKEN_FILE');
+  let token: string;
+  try {
+    token = readFileSync(tokenFile, 'utf8').trim();
+  } catch (e) {
+    throw new AdReceiverConfigError(`無法讀取 NETOPS_AD_MIRROR_TOKEN_FILE:${(e as NodeJS.ErrnoException).code ?? 'ERROR'}`);
+  }
+  if (!TOKEN_RE.test(token)) {
+    throw new AdReceiverConfigError('NETOPS_AD_MIRROR_TOKEN_FILE 內容格式錯誤(長度須為 32–128 字的英數 / - / _)');
+  }
+  const queueMaxItems = intInRange(env, 'NETOPS_AD_MIRROR_QUEUE_MAX_ITEMS', DEFAULT_MIRROR_QUEUE_MAX_ITEMS, 1, 10_000);
+  const queueMaxBytes = intInRange(env, 'NETOPS_AD_MIRROR_QUEUE_MAX_BYTES', DEFAULT_MIRROR_QUEUE_MAX_BYTES, 64 * 1024, 128 * 1024 * 1024);
+  const timeoutMs = intInRange(env, 'NETOPS_AD_MIRROR_TIMEOUT_MS', DEFAULT_MIRROR_TIMEOUT_MS, 500, 30_000);
+  return { url, token, queueMaxItems, queueMaxBytes, timeoutMs };
+}
+
+function loadMirrorAcceptConfig(env: NodeJS.ProcessEnv, gwEnv: 'dev' | 'test' | 'prod'): MirrorAcceptConfig | null {
+  if (str(env, 'NETOPS_AD_MIRROR_ACCEPT_TOKEN')) {
+    throw new AdReceiverConfigError('不可用 NETOPS_AD_MIRROR_ACCEPT_TOKEN 明文設定,請改用 NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE');
+  }
+  const tokenFile = str(env, 'NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE');
+  const allowedRaw = str(env, 'NETOPS_AD_MIRROR_ALLOWED_COMPUTERS');
+
+  if (!tokenFile) {
+    if (allowedRaw && gwEnv !== 'test') {
+      throw new AdReceiverConfigError(`只有 GW_ENV=test 才能設定 NETOPS_AD_MIRROR_ALLOWED_COMPUTERS(目前為 ${gwEnv})`);
+    }
+    return null;
+  }
+
+  if (gwEnv !== 'test') {
+    throw new AdReceiverConfigError(`只有 GW_ENV=test 才能接受轉送 Token(目前為 ${gwEnv})`);
+  }
+
+  let text: string;
+  try {
+    text = readFileSync(tokenFile, 'utf8');
+  } catch (e) {
+    throw new AdReceiverConfigError(`無法讀取 NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE:${(e as NodeJS.ErrnoException).code ?? 'ERROR'}`);
+  }
+  let tokenHash: Buffer;
+  try {
+    tokenHash = parseMirrorAcceptTokenFile(text);
+  } catch (e) {
+    throw new AdReceiverConfigError(e instanceof TokenFileError ? e.message : '轉送 Token 雜湊檔無法解析');
+  }
+
+  const allowedComputers = new Set<string>();
+  for (const part of allowedRaw.split(',')) {
+    const c = part.trim();
+    if (!c) continue;
+    if (!COMPUTER_RE.test(c)) {
+      throw new AdReceiverConfigError('NETOPS_AD_MIRROR_ALLOWED_COMPUTERS 包含格式錯誤的主機名稱');
+    }
+    allowedComputers.add(c.toUpperCase());
+  }
+  if (!allowedComputers.size) {
+    throw new AdReceiverConfigError('啟用轉送接收時必須設定 NETOPS_AD_MIRROR_ALLOWED_COMPUTERS(至少一台 DC)');
+  }
+  return { tokenHash, allowedComputers };
+}
 
 export function loadAdReceiverConfig(env: NodeJS.ProcessEnv = process.env): AdReceiverConfig {
   const gwEnv = str(env, 'GW_ENV');
@@ -44,5 +232,7 @@ export function loadAdReceiverConfig(env: NodeJS.ProcessEnv = process.env): AdRe
   } catch (e) {
     throw new AdReceiverConfigError(e instanceof TokenFileError ? e.message : 'DC Token 對應表無法解析');
   }
-  return { gwEnv, redisUrl, tokens, release: str(env, 'RELEASE_SHA').slice(0, 40) || 'dev' };
+  const mirror = loadMirrorSenderConfig(env, gwEnv);
+  const mirrorAccept = loadMirrorAcceptConfig(env, gwEnv);
+  return { gwEnv, redisUrl, tokens, release: str(env, 'RELEASE_SHA').slice(0, 40) || 'dev', mirror, mirrorAccept };
 }

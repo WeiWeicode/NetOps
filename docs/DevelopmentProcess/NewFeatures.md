@@ -2,6 +2,18 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-10 AD receiver 正式區非同步轉送一份到測試區(D52)
+- 工作項目:AD receiver 正式區轉送測試區(`feature/ad-receiver-mirror`;需求方 2026-12-10 決定,`docs/ARCHITECTURE.md` D52)
+- 內容:GSMC-DC1 的 Agent 僅送正式區,不改 DC 與 Agent;由正式區 `netops-ad-receiver` 在寫入 Redis 成功後於背景非同步轉送一份已驗證與白名單過濾的 `/ad/v1/logs`、`/ad/v1/heartbeat`、`/ad/v1/directory`(再 gzip)到測試區 `netops-ad-receiver`。僅 `GW_ENV=prod` 可開啟轉送並防循環,僅 `GW_ENV=test` 可憑專用轉送 Token(`*_FILE`,接收端存 SHA-256)與允許 DC 名單接受轉送(身分以測試區 Token 對應表為準);測試區回應(含 `directoryResync` 立即同步)不回傳給 Agent;去重沿用既有機制。
+- 檔案:見 `BackendCorrection.md` 同日紀錄
+- 驗證:見 `docs/test-reports/2026-12-10-ad-receiver-mirror.md`
+
+## 2026-12-10 AO-2 AD 目錄快照接收、SQL Server 5 張表與背景寫入工作(AO-2a / 2b / 2c)
+- 工作項目:AO-2(`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§4.3、§5.1、§5.2、§8、§11 Q16–Q18;MR !294、!295、AO-2c)
+- 內容:完成 AO-2 完整後端管線(Gemini 實作、Claude 審查):(1)AO-2a(!294)於 SQL Server 2012 `netops` schema 新增 `ad_object`、`ad_group_member`、`ad_object_change`(`DENY UPDATE, DELETE`)、`ad_vpn_group`、`ad_sync_run` 與 `infra/db/ad-directory.ts` 具名函式(含 M1 成員存在檢查);(2)AO-2b(!295)於 `netops-ad-receiver` 新增 `POST /ad/v1/directory`(gzip 防壓縮炸彈 ≤ 8 MB、屬性白名單再過濾、網域核對、`runId+segment` 冪等寫入 Redis Stream `netops:ad:dir` TTL 2 天)與心跳 `directory` / `directoryResync`;(3)AO-2c 於 `netops-api` 新增單一容器背景寫入工作(`dir-writer` consumer group、分段收齊單一交易套用、30 分鐘逾時丟棄 `discarded`、重啟 pending 接續、20% 刪除門檻防護、N1 刪除補 `member_remove`、N4 略過未對應成員寫 `ad_sync_run.message`),開放 `GET /api/netops/ad/directory-status` 與 `POST /api/netops/ad/directory-resyncs`(5 分鐘冷卻 429 帶 `details.retryAfter`),於 `deploy/gateway-rbac.yaml` 登記 `netops.ad-object.{read,write}`(只給 `netops-admin`),並補齊 `deploy/RUNBOOK-ad.md` §10、`docs/API.md` §6.5 / §6.7、`docs/DATABASE.md` §5、`docs/HANDOFF.md`。
+- 檔案:`backend/src/{infra/db/ad-directory.ts,infra/db/schema.ts,infra/redis/ad-receiver.ts,infra/redis/ad-directory.ts,ad-receiver/*,modules/ad-directory/*,app.ts,config.ts,openapi.ts}`、`backend/db/migrations/20261210071320_ao2a-ad-directory/*`、`backend/.env.example`、`deploy/{gateway-rbac.yaml,RUNBOOK-ad.md}`、`docs/{API.md,DATABASE.md,PROJECT-MAP.md,HANDOFF.md}`
+- 驗證:詳見各批測試報告 `docs/test-reports/2026-12-10-ao-2{a-directory-schema,b-directory-receiver,c-directory-writer}.md`。
+
 ## 2026-12-10 VP-6 VPN 登入失敗 AI 撞密碼研判(`kind: "vpn"`)
 - 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/VPN-REPORT-PLAN.md` §5.4、§7、`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
 - 內容:`POST /api/netops/ai/explanations` 新增 `kind: "vpn"`，後端 `vpnQuerySvc.failuresForAi()` 僅向 ClickHouse 讀取彙整統計（期間、整體失敗 KPI、來源 IP 失敗次數、嘗試不同帳號數、是否曾成功、地區、每日趨勢），完全不呼叫 `failureEventsPage`，且不附 IP 對照表與知識庫筆記，嚴格確保不送帳號原文、個資與原始 log。前端 VPN 使用紀錄 › 登入失敗分頁掛上共用 `AiExplainPanel`（「AI 判斷撞密碼」），沿用既有權限節點 `netops.vpn-page.ai`（不動 `deploy/gateway-rbac.yaml`）。

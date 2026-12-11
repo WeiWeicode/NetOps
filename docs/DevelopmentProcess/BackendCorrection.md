@@ -2,6 +2,60 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-11 AO-2c MR !296 審查 M1 修正:完整快照刪除防護基準只取 `status = 'ok'`
+- 工作項目:AO-2c(`feature/ao-2c-directory-writer`;MR !296 Claude 審查 note 1947 M1 / N10、`docs/AD-OBJECT-VPN-PLAN.md` §5.1 規則 5)
+- 內容:
+  - **M1 / N10**:`backend/src/infra/db/ad-directory.ts` 的 `AdDirectoryStore` 新增 `getLastOkFullRunTotal(domain): Promise<number | null>`,以 SQL Server 2012 相容查詢(`SELECT TOP (1) total_objects ... WHERE domain = @domain AND kind = 'full' AND status = 'ok' ORDER BY started_at DESC, finished_at DESC`)只取該網域最近一次 `ok` 完整快照物件數;`listDomainStatuses()` 與狀態 API 的 `lastFullRun` 維持不變。
+  - `backend/src/modules/ad-directory/writer.ts` 的 `applyRun` 改呼叫 `getLastOkFullRunTotal(run.domain)` 取得 `lastFullObjectCount`,不再呼叫 `listDomainStatuses()`,避免觸發刪除防護的 `warning` 批次覆蓋下次基準而只擋一次。
+  - 測試:`ad-directory-writer.test.ts` 補 1,600 → 連續兩次 800(皆不標刪除且 `warning`)→ 回到 1,600(`ok`)單元測試並驗證未呼叫 `listDomainStatuses()`;`ad-directory-db.test.ts` 補 SQL 2012 與條件檢查;`db.int.test.ts` 補 `getLastOkFullRunTotal` 只回 `ok` 完整快照的整合測試案例(待需求方於 `giganexus_gw_poc_test` 執行 `test:db-int`)。
+- 檔案:`backend/src/infra/db/ad-directory.ts`、`backend/src/modules/ad-directory/writer.ts`、`backend/test/unit/{ad-directory-db.test.ts,ad-directory-writer.test.ts}`、`backend/test/integration/db.int.test.ts`、`docs/HANDOFF.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(952 通過 / 0 失敗 / 0 略過)、`npm run build` 全部通過。
+
+## 2026-12-10 AD receiver 正式區非同步轉送一份到測試區(D52,敏感變更)
+- 工作項目:AD receiver 正式區轉送測試區(`feature/ad-receiver-mirror`;需求方 2026-12-10 決定,`docs/ARCHITECTURE.md` D52;敏感變更,審查者:Claude)
+- 內容:
+  - `backend/src/ad-receiver/tokens.ts` 與 `config.ts`:`TokenTable` 新增 `byComputer()`,新增 `parseMirrorAcceptTokenFile`（要求 `sha256:<64-hex>`）與 `verifyMirrorToken`（固定時間比對）；設定新增轉送端（`NETOPS_AD_MIRROR_ENABLED`、`NETOPS_AD_MIRROR_URL`、`NETOPS_AD_MIRROR_TOKEN_FILE` 與佇列/逾時上限，僅 `GW_ENV=prod` 可開、禁止指向本機或正式區自身、拒絕明文）與接收端（`NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE`、`NETOPS_AD_MIRROR_ALLOWED_COMPUTERS`，僅 `GW_ENV=test` 可設）。
+  - 新增 `backend/src/ad-receiver/mirror.ts`:非同步背景有限佇列（同時限制筆數預設 200 與總位元組預設 16 MiB，滿則丟棄並累加 `dropped`），單次請求逾時 5 秒、最多重試 1 次（4xx 不重試），`/directory` 重新 gzip，錯誤日誌節流且只記類型/筆數/狀態碼（不含內容與 Token），測試區回應（含 `directoryResync`）不回傳給 Agent。
+  - `backend/src/ad-receiver/app.ts` 與 `main.ts`:僅在正式區寫入 Redis 成功後以驗證與白名單過濾後的資料非同步轉送（`/logs`、`/heartbeat`、`/directory`），標頭帶 `X-NetOps-Ad-Mirror-Token` 與正式區對應表的 `X-NetOps-Ad-Mirror-Computer`；測試區於 `onRequest` 驗證轉送 Token 與允許名單且必須存在於測試區 `ad_agent_tokens`（否則 403 `NETOPS_AD_MIRROR_FORBIDDEN`），去重沿用既有機制。
+  - 部署與機密:`deploy/docker-compose.yml` 傳入 `NETOPS_AD_MIRROR_*` 並唯讀掛載 `${NETOPS_SECRETS_DIR}/ad-mirror:/run/ad-mirror:ro`（預設關閉、不影響既有主機與 `netops-pa`）；`deploy/netops-prod.env.example` 與 `deploy/test.env.example` 補註解；`deploy/host2-set-ad-secrets.sh` / `host3-set-ad-secrets.sh` 新增 `mirror-init` / `mirror-rotate` / `mirror-show` / `mirror-forget` / `mirror-revoke` / `mirror-set` / `mirror-clear`；更新 `deploy/RUNBOOK-ad.md` §11、`docs/API.md` §6.5、`docs/ARCHITECTURE.md` D52、`docs/PROJECT-MAP.md` 與測試報告。
+- 檔案:`backend/src/ad-receiver/{tokens.ts,config.ts,mirror.ts,app.ts,main.ts}`、`backend/test/{unit/ad-receiver-mirror.test.ts,integration/ad.int.test.ts}`、`deploy/{docker-compose.yml,netops-prod.env.example,test.env.example,host2-set-ad-secrets.sh,host3-set-ad-secrets.sh,RUNBOOK-ad.md}`、`docs/{API.md,ARCHITECTURE.md,PROJECT-MAP.md,test-reports/2026-12-10-ad-receiver-mirror.md}`
+- 驗證:見 `docs/test-reports/2026-12-10-ad-receiver-mirror.md`（`typecheck`、`db:check-2012`、`build`、`npm test` 全過，`check:ingest-int` 於 GitLab CI 執行驗證）。
+
+## 2026-12-10 AO-2c AD 目錄背景寫入工作、`GET /ad/directory-status`、`POST /ad/directory-resyncs` 與 RBAC
+- 工作項目:AO-2c(`feature/ao-2c-directory-writer`;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§5.1 規則 4–6、§5.2、§8、§11 Q16–Q18;含 !294 / !295 審查待辦 N1–N5)
+- 內容:
+  - `backend/src/infra/redis/ad-directory.ts`:新增 `createAdDirectoryRedis`（consumer group `dir-writer` / `api-1`、獨立阻塞 reader 連線、自動重試 `NOGROUP`）與原子 `REQUEST_RESYNC_LUA`（5 分鐘冷卻 + 10 分鐘立即同步旗標）。
+  - `backend/src/modules/ad-directory/core/diff.ts`:純函式差異計算（`toAdObjectInput`、`computeDirectoryDiff`），保留 `lockoutTime` 三態、白名單屬性舊值→新值比對、完整快照刪除與 20% 減少門檻防護（`status='warning'`）、**N1** 刪除物件時補齊相關 `member_remove` 異動、**N4** 略過 DN 無法對應納管物件（跨網域 FSP / contact）的成員邊不寫 `member_add` 異動並將略過筆數寫入 `ad_sync_run.message`。
+  - `backend/src/infra/db/ad-directory.ts`:`applySyncBatch` 若於 DB 層仍有 `skippedMembers > 0` 亦併入 `ad_sync_run.message`（雙層防禦 N4）。
+  - `backend/src/modules/ad-directory/writer.ts`:單一容器背景工作，依 `runId` 暫存分段，收齊 `segmentCount` 段後單一交易呼叫 `applySyncBatch`、成功後才 `XACK`；逾時未收齊（預設 30 分鐘，`NETOPS_AD_DIR_SEGMENT_TIMEOUT_MIN`）整批丟棄寫 `ad_sync_run status='discarded'`（列出缺少段號，供 N5 診斷）；重啟先 `drainPending` 並沿用原 `receivedAt` 計算逾時；日誌絕不印出物件內容。
+  - `backend/src/modules/ad-directory/{service,routes}.ts`、`openapi.ts`、`config.ts`、`app.ts`:新增 `GET /v1/ad/directory-status`（`netops.ad-object.read`，尚無快照回 424 `NETOPS_AD_DIRECTORY_NOT_SYNCED`）與 `POST /v1/ad/directory-resyncs`（`netops.ad-object.write`，冷卻中回 429 `NETOPS_AD_RESYNC_COOLDOWN` 帶 `details.retryAfter`），兩支皆設 `x-audit-level: meta` 與完整 OpenAPI `x-gherkin`。
+  - `deploy/gateway-rbac.yaml`（**敏感變更，審查者：Claude**）:登記 `netops.ad-object.read` / `netops.ad-object.write` 並僅授予 `netops-admin`（網域物件選單與按鈕節點留到 AO-3）。
+  - `backend/.env.example`:修正 `NETOPS_DB_MIGRATE_USER` / `PASSWORD` 為程式實際讀取的 `NETOPS_MIGRATE_USER` / `NETOPS_MIGRATE_PASSWORD`，並補 AO-2c 可選環境變數說明。
+  - 測試與文件:新增 `backend/test/unit/ad-directory-writer.test.ts`（8 項）、`db.int.test.ts` 補 N3（1,600 物件 + 3,000 成員邊交易耗時基準）與 N4 驗證、`ad.int.test.ts` 補 `AdDirectoryRedis` 真 Redis 測試；同步更新 `docs/{API.md,DATABASE.md,PROJECT-MAP.md,HANDOFF.md}`、`deploy/RUNBOOK-ad.md` §10、`NewFeatures.md` 與測試報告。
+- 檔案:`backend/src/{infra/redis/ad-directory.ts,infra/db/ad-directory.ts,modules/ad-directory/*,app.ts,config.ts,openapi.ts}`、`backend/.env.example`、`backend/test/{unit/ad-directory-writer.test.ts,integration/db.int.test.ts,integration/ad.int.test.ts}`、`deploy/{gateway-rbac.yaml,RUNBOOK-ad.md}`、`docs/{API.md,DATABASE.md,PROJECT-MAP.md,HANDOFF.md,DevelopmentProcess/NewFeatures.md,test-reports/2026-12-10-ao-2c-directory-writer.md}`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（950 通過 / 0 失敗 / 0 略過）。
+
+## 2026-12-10 AO-2b AD 目錄快照接收端(`POST /ad/v1/directory`)、心跳 `directoryResync` 與 Redis Stream
+- 工作項目:AO-2b(`feature/ao-2b-directory-receiver`;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§4.3、§5.1 規則 1–3、§11 Q16)
+- 內容:
+  - `backend/src/infra/redis/ad-receiver.ts`:`AD_KEYS` 新增 `directory`（`netops:ad:dir`）、`directorySegment`（`netops:ad:dir:seg:{dc}:{run}:{seg}`，TTL 2 天）、`directoryResync`（`netops:ad:dir:resync:{domain}`）與 `directoryResyncCooldown`（供 AO-2c 共用）；新增 `acceptDirectorySegment` Lua 腳本（先檢 `EXISTS` 再 `XADD MINID ~ 2 天` 最後 `SET EX`，兼顧並行冪等與 OOM 不誤標）與 `consumeDirectoryResync` 原子讀取刪除 Lua 腳本。
+  - `backend/src/ad-receiver/directory-payload.ts`:實作 `gunzipLimited`（Node.js `zlib.gunzipSync` `maxOutputLength` 限制解壓後 ≤ 8 MB，防壓縮炸彈）與 `parseDirectoryPayload`（依物件類別重建白名單物件、丟棄白名單以外與禁止屬性、保留 `user.lockoutTime` 三態、單段上限 500 筆、錯誤訊息不含物件內容）。
+  - `backend/src/ad-receiver/payload.ts` 與 `app.ts`:`POST /ad/v1/directory` 以獨立封裝 plugin 處理 gzip / identity（先驗 Token 再解壓，核對 `computer` / `domain` 與 Token 一致，日誌只記筆數與 `runId`）；`POST /ad/v1/heartbeat` 接受並白名單正規化 `directory` 狀態物件，且只在 `directory.enabled === true` 時原子消耗並帶回 `directoryResync: true`。
+  - 新增單元測試 `backend/test/unit/ad-directory-receiver.test.ts`（9 項）與真 Redis Lua 整合測試 `backend/test/integration/ad.int.test.ts`；同步更新 `docs/API.md` §6.5、`docs/PROJECT-MAP.md` 與測試報告 `docs/test-reports/2026-12-10-ao-2b-directory-receiver.md`。
+- 檔案:`backend/src/infra/redis/ad-receiver.ts`、`backend/src/ad-receiver/{app.ts,payload.ts,directory-payload.ts}`、`backend/test/{fixtures/fake-ad-receiver.ts,unit/ad-directory-receiver.test.ts,integration/ad.int.test.ts}`、`docs/{API.md,PROJECT-MAP.md,test-reports/2026-12-10-ao-2b-directory-receiver.md}`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（942 通過 / 0 失敗 / 0 略過；含新增 `ad-directory-receiver.test.ts` 9 項）。
+
+## 2026-12-10 AO-2a AD 網域目錄快照資料庫層(5 張表 migration + `infra/db/ad-directory.ts`)
+- 工作項目:AO-2a(`feature/ao-2a-directory-schema`;`docs/AD-OBJECT-VPN-PLAN.md` §5.2、§5.3、§11 Q16;含 MR !294 Claude 審查 M1 修正)
+- 內容:
+  - `backend/src/infra/db/schema.ts` 新增 5 張 SQL Server 2012 `netops` schema 資料表:`ad_object`(含 `lockout_at` + `lockout_known` 三態欄位與 `account_expires_at`,Q16)、`ad_group_member`、`ad_object_change`、`ad_vpn_group`(含 `row_ver` 樂觀鎖)、`ad_sync_run`(`run_id` 主鍵兼冪等鍵)。
+  - 產生並人工檢查 Drizzle migration `backend/db/migrations/20261210071320_ao2a-ad-directory/migration.sql`,補齊 SQL Server 2012 冪等保護(`IF OBJECT_ID` / `sys.foreign_keys` / `sys.indexes`)與 `netops_app_role` 對 `ad_object_change` 的 `DENY UPDATE, DELETE`(比照 IR 稽核表);所有索引鍵皆 ≤ 900 bytes,僅寫不套。
+  - 新增 `backend/src/infra/db/ad-directory.ts` 具名存取函式(`createAdDirectoryDbStore`、`applySyncBatch` 單一交易原子套用與 `run_id` 冪等、`listEffectiveGroupMembers` 遞迴 CTE 防循環且深度上限 10、`listDomainStatuses`、`upsertVpnGroup` 樂觀鎖、`encodeAdFlags` / `decodeAdFlags` / `isAccountLockedOut` / `extractOuPath`)並自 `infra/db/index.ts` 匯出。
+  - **MR !294 審查 M1 修正**:`applySyncBatch` 第 4 步加入成員前先檢查 `member_guid`(及 `group_guid`)是否存在於 `netops.ad_object`,不存在時略過該邊並在 `ApplyAdSyncBatchResult` 回傳 `skippedMembers`,避免跨網域 FSP 或 contact 觸發外鍵失敗導致整批回滾;`docs/DATABASE.md` §5.2 註明第一版不含跨網域(FSP)與 contact 成員。
+  - 複製 AO-1 fixture 至 `backend/test/fixtures/directory-payload.json`,補齊單元測試 `backend/test/unit/ad-directory-db.test.ts` 與整合測試 `backend/test/integration/db.int.test.ts`(含 M1 不存在成員略過案例);同步更新 `docs/DATABASE.md` §5、`docs/PROJECT-MAP.md` 與測試報告 `docs/test-reports/2026-12-10-ao-2a-directory-schema.md`。
+- 檔案:`backend/src/infra/db/{schema.ts,ad-directory.ts,index.ts}`、`backend/db/migrations/20261210071320_ao2a-ad-directory/*`、`backend/test/{fixtures/directory-payload.json,unit/ad-directory-db.test.ts,integration/db.int.test.ts}`、`docs/{DATABASE.md,PROJECT-MAP.md,test-reports/2026-12-10-ao-2a-directory-schema.md}`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(933 通過 / 0 失敗 / 0 略過);`npm run test:db-int`(本機無 `.env`,依設計略過,待需求方於 `giganexus_gw_poc_test` 執行)。
+
 ## 2026-12-10 VP-6 `POST /v1/ai/explanations` 新增 `kind: "vpn"`（僅送統計、不含個資與原始 log）
 - 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
 - 內容:

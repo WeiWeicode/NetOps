@@ -6,6 +6,7 @@
 import { sql } from 'drizzle-orm';
 import {
   bigint,
+  bit,
   customType,
   date,
   datetime2,
@@ -266,4 +267,180 @@ export const vpnSessionDay = netopsSchema.table(
     computedAt: ts('computed_at').notNull(),
   },
   (t) => [primaryKey({ name: 'pk_vpn_session_day', columns: [t.day] })],
+);
+
+// ===== AD 網域目錄快照(AO-2a;docs/AD-OBJECT-VPN-PLAN.md §4.3、§5.2、§5.3、§11 Q16;docs/DATABASE.md §5)=====
+// 只存 §4.3 白名單屬性,不存密碼雜湊、憑證或照片;ad_object_change 只新增(netops_app_role 被 DENY UPDATE / DELETE)。
+
+/** AD 網域物件目前狀態(user / group / computer / organizationalUnit) */
+export const adObject = netopsSchema.table(
+  'ad_object',
+  {
+    /** objectGUID(小寫 UUID),主鍵 */
+    objectGuid: varchar('object_guid', { length: 36 }).notNull(),
+    /** 網域 DNS 名稱(小寫,例 gsmc.com.tw) */
+    domain: varchar('domain', { length: 253 }).notNull(),
+    /** user / group / computer / organizationalUnit */
+    objectClass: varchar('object_class', { length: 24 }).notNull(),
+    /** distinguishedName */
+    dn: nvarchar('dn', { length: 2048 }).notNull(),
+    /** 由 DN 拆出的 OU 路徑(由上到下以 / 分隔;網域根目錄下為空字串) */
+    ouPath: nvarchar('ou_path', { length: 1000 }).notNull(),
+    /** AD name(保留原始大小寫) */
+    name: nvarchar('name', { length: 256 }),
+    /** sAMAccountName 正規化為大寫(供與 vpn_session.account 關聯;OU 為 NULL) */
+    sam: nvarchar('sam', { length: 256 }),
+    /** userPrincipalName(user) */
+    upn: nvarchar('upn', { length: 256 }),
+    displayName: nvarchar('display_name', { length: 256 }),
+    department: nvarchar('department', { length: 256 }),
+    title: nvarchar('title', { length: 256 }),
+    mail: nvarchar('mail', { length: 256 }),
+    description: nvarchar('description', { length: 1024 }),
+    /** 位元旗標(§4.3):1=disabled、2=passwordNeverExpires、4=passwordNotRequired */
+    flags: smallint('flags').notNull().default(0),
+    /** user 最近一次被鎖定時間(UTC);NULL 表示未鎖定或不明(搭配 lockout_known 區分,Q16) */
+    lockoutAt: ts('lockout_at'),
+    /** user 專用:1=payload 明確送出 lockoutTime(時間或 null=未鎖定)、0=欄位省略(不明,不當未鎖定);非 user 為 NULL */
+    lockoutKnown: bit('lockout_known'),
+    /** user 帳號到期時間(UTC);永不到期為 NULL */
+    accountExpiresAt: ts('account_expires_at'),
+    /** user / computer 最後登入時間(約 9–14 天精度) */
+    lastLogonAt: ts('last_logon_at'),
+    /** user 密碼最後設定時間(0 / 下次登入變更時為 NULL) */
+    pwdLastSetAt: ts('pwd_last_set_at'),
+    /** group 範圍:builtinLocal / global / domainLocal / universal / unknown */
+    groupScope: varchar('group_scope', { length: 20 }),
+    /** group 類型:1=安全性群組、0=發布群組 */
+    groupSecurity: bit('group_security'),
+    /** group managedBy(DN) */
+    managedBy: nvarchar('managed_by', { length: 2048 }),
+    /** computer dNSHostName */
+    dnsHostName: nvarchar('dns_host_name', { length: 256 }),
+    /** computer operatingSystem */
+    os: nvarchar('os', { length: 256 }),
+    /** computer operatingSystemVersion */
+    osVersion: nvarchar('os_version', { length: 128 }),
+    /** OU gPLink 是否存在 */
+    hasGpLink: bit('has_gp_link'),
+    /** uSNChanged */
+    usnChanged: bigint('usn_changed', { mode: 'number' }),
+    /** whenCreated(UTC) */
+    createdAt: ts('created_at'),
+    /** whenChanged(UTC) */
+    changedAt: ts('changed_at'),
+    /** 完整快照未再出現時填入(軟刪除);重新出現時清回 NULL */
+    deletedAt: ts('deleted_at'),
+    /** 最後一次同步寫入時間(UTC) */
+    syncedAt: ts('synced_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'pk_ad_object', columns: [t.objectGuid] }),
+    index('ix_ad_object_domain_class').on(t.domain, t.objectClass),
+    index('ix_ad_object_domain_sam').on(t.domain, t.sam),
+    index('ix_ad_object_sam').on(t.sam),
+  ],
+);
+
+/** AD 群組目前直接成員(巢狀保留原樣,查詢時以遞迴 CTE 展開,深度上限 10) */
+export const adGroupMember = netopsSchema.table(
+  'ad_group_member',
+  {
+    groupGuid: varchar('group_guid', { length: 36 }).notNull(),
+    memberGuid: varchar('member_guid', { length: 36 }).notNull(),
+    syncedAt: ts('synced_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'pk_ad_group_member', columns: [t.groupGuid, t.memberGuid] }),
+    foreignKey({ name: 'fk_ad_group_member_group', columns: [t.groupGuid], foreignColumns: [adObject.objectGuid] }),
+    foreignKey({ name: 'fk_ad_group_member_member', columns: [t.memberGuid], foreignColumns: [adObject.objectGuid] }),
+    index('ix_ad_group_member_member').on(t.memberGuid),
+  ],
+);
+
+/** AD 物件異動歷史:只 INSERT,netops_app_role 被 DENY UPDATE / DELETE(比照 IR 稽核表) */
+export const adObjectChange = netopsSchema.table(
+  'ad_object_change',
+  {
+    id: bigint('id', { mode: 'number' }).identity().notNull(),
+    occurredAt: ts('occurred_at').notNull(),
+    domain: varchar('domain', { length: 253 }).notNull(),
+    objectGuid: varchar('object_guid', { length: 36 }).notNull(),
+    objectClass: varchar('object_class', { length: 24 }).notNull(),
+    /** create / update / delete / member_add / member_remove */
+    changeType: varchar('change_type', { length: 20 }).notNull(),
+    /** member_add / member_remove 時記錄成員 object_guid(object_guid 為群組),方便雙向查歷史 */
+    relatedGuid: varchar('related_guid', { length: 36 }),
+    /** JSON:異動的白名單屬性 { field: { old, new } }(應用層驗證與解析) */
+    changes: nvarchar('changes', { length: 'max' }),
+    /** 來源:snapshot 或 event:4728 等 */
+    source: varchar('source', { length: 30 }).notNull(),
+    /** 關聯 ad_sync_run.run_id */
+    runId: varchar('run_id', { length: 80 }),
+  },
+  (t) => [
+    primaryKey({ name: 'pk_ad_object_change', columns: [t.id] }),
+    index('ix_ad_object_change_obj_at').on(t.objectGuid, t.occurredAt),
+    index('ix_ad_object_change_related_at').on(t.relatedGuid, t.occurredAt),
+    index('ix_ad_object_change_domain_at').on(t.domain, t.occurredAt),
+  ],
+);
+
+/** VPN 群組對應與網管備註(§5.3:PA 規則對應由系統自動算,不存手填 IP) */
+export const adVpnGroup = netopsSchema.table(
+  'ad_vpn_group',
+  {
+    groupGuid: varchar('group_guid', { length: 36 }).notNull(),
+    /** base(VPN 基本權限,例 VPNuse) / access(存取目標) */
+    kind: varchar('kind', { length: 16 }).notNull(),
+    /** JSON 陣列:對應的 PA 安全規則名稱(由規則快照自動算出) */
+    paRules: nvarchar('pa_rules', { length: 'max' }).notNull(),
+    /** AD 說明欄與 PA 規則是否一致(NULL=尚未比對或無可比對項目) */
+    descMatchesPolicy: bit('desc_matches_policy'),
+    /** 網管備註 */
+    note: nvarchar('note', { length: 1000 }),
+    /** 是否由網管手動指定 kind(避免自動重算覆蓋) */
+    isManualKind: bit('is_manual_kind').notNull().default(false),
+    updatedAt: ts('updated_at').notNull(),
+    updatedByEmp: nvarchar('updated_by_emp', { length: 20 }),
+    updatedByName: nvarchar('updated_by_name', { length: 50 }),
+    rowVer: rowversion('row_ver').notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'pk_ad_vpn_group', columns: [t.groupGuid] }),
+    foreignKey({ name: 'fk_ad_vpn_group_object', columns: [t.groupGuid], foreignColumns: [adObject.objectGuid] }),
+  ],
+);
+
+/** AD 目錄同步執行紀錄(每次完整快照 / 增量 / 逾時丟棄 / 失敗一筆) */
+export const adSyncRun = netopsSchema.table(
+  'ad_sync_run',
+  {
+    /** Agent sync.runId(各段相同,天然冪等鍵) */
+    runId: varchar('run_id', { length: 80 }).notNull(),
+    domain: varchar('domain', { length: 253 }).notNull(),
+    computer: nvarchar('computer', { length: 64 }).notNull(),
+    dcDnsHostName: nvarchar('dc_dns_host_name', { length: 256 }),
+    invocationId: varchar('invocation_id', { length: 64 }),
+    /** full / incremental */
+    kind: varchar('kind', { length: 16 }).notNull(),
+    snapshotId: varchar('snapshot_id', { length: 80 }),
+    usnFrom: bigint('usn_from', { mode: 'number' }),
+    highestCommittedUsn: bigint('highest_committed_usn', { mode: 'number' }),
+    segmentCount: int('segment_count').notNull(),
+    totalObjects: int('total_objects').notNull(),
+    upsertedCount: int('upserted_count').notNull().default(0),
+    deletedCount: int('deleted_count').notNull().default(0),
+    changeCount: int('change_count').notNull().default(0),
+    startedAt: ts('started_at').notNull(),
+    finishedAt: ts('finished_at').notNull(),
+    /** ok / warning(刪除筆數超門檻略過刪除) / discarded(逾時未收齊分段) / failed */
+    status: varchar('status', { length: 20 }).notNull(),
+    /** 警告或失敗摘要(不印物件內容) */
+    message: nvarchar('message', { length: 500 }),
+  },
+  (t) => [
+    primaryKey({ name: 'pk_ad_sync_run', columns: [t.runId] }),
+    index('ix_ad_sync_run_domain_started').on(t.domain, t.startedAt),
+  ],
 );

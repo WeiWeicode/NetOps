@@ -769,19 +769,25 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 
 錯誤:ClickHouse 無法使用或未設定 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`;FTP 這一天還沒匯入 409 `NETOPS_RECON_PENDING`;沒有缺口 409 `NETOPS_BACKFILL_NOTHING`;佇列已滿 409 `NETOPS_BACKFILL_BUSY`;工作不存在或已超過 7 天 404 `NETOPS_BACKFILL_NOT_FOUND`;Redis 讀寫失敗 424 `NETOPS_REDIS_UNAVAILABLE`;日子不在可對帳範圍 400 `VALIDATION_FAILED`。
 
-### 6.5 DC Agent 上傳介面(`netops-ad-receiver`,AD-1)
+### 6.5 DC Agent 上傳介面(`netops-ad-receiver`,AD-1、AO-2b)
 
 **不是 `/api/netops/*`,也不是 Gateway 上游**(D24):`netops-ad-receiver` 只供 DC 上的 Agent 直連(明文 HTTP,`:51295`),不接內部 Token。對外開放方式見 `AD-AGENT-PLAN.md` §4.1。
 
 | 方法 | 路徑 | 說明 |
 | --- | --- | --- |
 | POST | `/ad/v1/logs` | 批次事件(≤ 1,000 筆、≤ 4 MB);依水位去重後寫 Stream `netops:ad:log:events`。回 `{ accepted, duplicates, rejected, rejectedItems, requestId }` |
-| POST | `/ad/v1/heartbeat` | 每 15 秒心跳(≤ 64 KB)。回 `{ ok, serverTime, channels, requestId }`:`channels` 是接收端的各記錄水位,Agent 沒有本機水位時以它決定起點 |
+| POST | `/ad/v1/directory` | AD 目錄快照分段(≤ 500 筆、支援 `Content-Encoding: gzip`,壓縮前 ≤ 4 MB、解壓上限 8 MB;AO-2b);屬性白名單再過濾、保留 `lockoutTime` 三態、同一 `runId` + `segment` 冪等寫 Stream `netops:ad:dir`(TTL 2 天)。回 `{ ok, accepted, duplicate, runId, segment, segmentCount, objects, strippedFields, requestId }` |
+| POST | `/ad/v1/heartbeat` | 每 15 秒心跳(≤ 64 KB,支援 AO-1 `directory` 狀態物件)。回 `{ ok, serverTime, channels, directoryResync?, requestId }`:`channels` 是接收端的各記錄水位;當網域有「立即同步」旗標且心跳帶 `directory.enabled: true` 時原子消耗並帶 `directoryResync: true` |
 | GET | `/healthz` | 容器健康檢查(不需 Token、不碰 Redis) |
 
-- 認證:標頭 `X-NetOps-Ad-Token`,每台 DC 一把;在讀 body 之前檢查。內容的 `computer` / `domain` 和 Token 對應的 DC 不一致回 403 `NETOPS_AD_IDENTITY_MISMATCH`。每台 DC 每分鐘最多 120 個請求,超過回 429 `NETOPS_AD_RATE_LIMITED`(`Retry-After: 60`),Agent 退避後重送同一批。
-- **心跳讀 Redis 水位失敗回 `503 NETOPS_AD_UNAVAILABLE`**(需求方 2026-11-24 同意回報錯誤):不可回空的 `channels`,否則本機水位檔遺失的 Agent 會把 `{}` 當成「後端沒有紀錄」而從世代 0 重讀。Agent 收到 503 **不決定起點、不送事件,等下一次心跳**;接收端先讀水位再寫心跳,失敗時什麼都沒寫(Watchdog 事件不會重複)。`/ad/v1/logs` 寫 Redis 失敗同回 503,Agent 不移水位、退避後重送同一批。
-- 其他錯誤:401 `NETOPS_AD_TOKEN_INVALID`、400 `NETOPS_AD_BAD_REQUEST` / `NETOPS_AD_TOO_MANY_EVENTS`、404 `NETOPS_AD_NOT_FOUND`、413 `NETOPS_AD_PAYLOAD_TOO_LARGE`、415 `NETOPS_AD_UNSUPPORTED_MEDIA_TYPE`、500 `NETOPS_AD_INTERNAL`。格式 `{ code, message, requestId }`,不回堆疊。
+- 認證:標頭 `X-NetOps-Ad-Token`,每台 DC 一把;在讀 body / 解壓縮之前檢查。內容的 `computer` / `domain` 和 Token 對應的 DC 不一致回 403 `NETOPS_AD_IDENTITY_MISMATCH`。每台 DC 每分鐘最多 120 個請求,超過回 429 `NETOPS_AD_RATE_LIMITED`(`Retry-After: 60`),Agent 退避後重送同一批。
+- **正式區轉送測試區(需求方 2026-12-10 決定,ARCHITECTURE D52)**:
+  - 正式區(`GW_ENV=prod` 且 `NETOPS_AD_MIRROR_ENABLED=1`)在寫入正式區 Redis 成功後,於背景有限佇列非同步將已通過驗證與白名單過濾的 `/ad/v1/logs`、`/ad/v1/heartbeat`、`/ad/v1/directory`(重新 gzip)轉送一份到測試區(`NETOPS_AD_MIRROR_URL`),單次逾時 5 秒、最多重試 1 次;轉送失敗或逾時不影響正式區回應。
+  - **轉送標頭**:`X-NetOps-Ad-Mirror-Token`(轉送專用 Token,只接受 `*_FILE`)與 `X-NetOps-Ad-Mirror-Computer`(由正式區 Token 對應表核對後的 DC 主機名稱,不用 payload 自報值)。
+  - **測試區接收驗證**:只有 `GW_ENV=test` 且設定 `NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE`(只存 `sha256:<64-hex>`)與 `NETOPS_AD_MIRROR_ALLOWED_COMPUTERS` 才接受轉送標頭。轉送 Token 錯誤回 `401 NETOPS_AD_TOKEN_INVALID`;未啟用轉送接收(含非測試區)、缺 `X-NetOps-Ad-Mirror-Computer`、DC 不在允許名單或不在測試區 `ad_agent_tokens` 對應表一律回 `403 NETOPS_AD_MIRROR_FORBIDDEN`。通過驗證後的 `computer` / `domain` 一律以測試區 Token 對應表為準;一般 `X-NetOps-Ad-Token` 行為不變;去重沿用既有 Redis 水位與 `runId+segment` 冪等機制。
+  - **測試區心跳限制**:正式區不會把測試區的心跳回應(含 `directoryResync`)回傳給 Agent,因此**測試區的「立即同步」在轉送模式下無效**。
+- **心跳讀 Redis 水位失敗回 `503 NETOPS_AD_UNAVAILABLE`**(需求方 2026-11-24 同意回報錯誤):不可回空的 `channels`,否則本機水位檔遺失的 Agent 會把 `{}` 當成「後端沒有紀錄」而從世代 0 重讀。Agent 收到 503 **不決定起點、不送事件,等下一次心跳**;接收端先讀水位再寫心跳,失敗時什麼都沒寫(Watchdog 事件不會重複)。`/ad/v1/logs` 與 `/ad/v1/directory` 寫 Redis 失敗同回 503,Agent 不移水位、退避後重送同一批。
+- 其他錯誤:401 `NETOPS_AD_TOKEN_INVALID`、403 `NETOPS_AD_IDENTITY_MISMATCH` / `NETOPS_AD_MIRROR_FORBIDDEN`、400 `NETOPS_AD_BAD_REQUEST` / `NETOPS_AD_TOO_MANY_EVENTS` / `NETOPS_AD_TOO_MANY_OBJECTS`、404 `NETOPS_AD_NOT_FOUND`、413 `NETOPS_AD_PAYLOAD_TOO_LARGE`、415 `NETOPS_AD_UNSUPPORTED_MEDIA_TYPE`、500 `NETOPS_AD_INTERNAL`。格式 `{ code, message, requestId }`,不回堆疊。日誌只記筆數與 `runId`,不印出目錄物件內容、事件內容與 Token。
 
 ### 6.6 AD 圖表(AV-2、AV-4;`docs/AD-VIZ-PLAN.md` §3)
 
@@ -816,6 +822,16 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 - 下鑽到前端 **`/ad/search`**(帶 `from`、`to`、`eventId`、`account`、`ip`、`excludeNoAccount`、`privileged`、`reason`),不是 `/ad/events` 頁。
 
 錯誤:400 `VALIDATION_FAILED`;404 `NETOPS_COLD_ARCHIVE_NOT_FOUND`、`NETOPS_JOB_NOT_FOUND`;409 `NETOPS_COLD_ARCHIVE_DISABLED`;422 `NETOPS_HEATMAP_OUT_OF_RETENTION`;429 `NETOPS_INSIGHT_BUSY`、`NETOPS_COLD_QUERY_BUSY`(附 `Retry-After`);503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。
+
+### 6.7 AD 目錄同步狀態與立即同步(AO-2c;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§5.1、§8)
+
+| 方法 | 路徑 | 權限 | 稽核 | 說明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/netops/ad/directory-status` | `netops.ad-object.read` | `meta` | 各網域物件計數(使用者啟用 / 停用、群組、電腦、OU)、最近一次同步與最近一次完整快照、近期同步紀錄與 DC Agent 心跳 `directory` 狀態;逾 1 小時未成功同步標 `stale: true`;尚無任何同步快照回 424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` |
+| POST | `/api/netops/ad/directory-resyncs` | `netops.ad-object.write` | `meta` | 設定 `netops:ad:dir:resync:{domain}` 一次性旗標(請求 body `{ domain? }`,單一網域時可省略),由該網域啟用目錄同步的 DC Agent 在下一次心跳帶回 `directoryResync: true` 後執行增量同步;回 `202 { ok, domain, queued, cooldownSec, requestedAt }`。同網域冷卻 5 分鐘(可由 `NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC` 調整),冷卻中回 `429 NETOPS_AD_RESYNC_COOLDOWN` 並帶 `details.retryAfter`(秒) |
+
+- 兩個權限皆只授予 `netops-admin`(`netops-viewer` 不給;企劃 §1、§8);網域物件選單與按鈕節點留到 AO-3。
+- 錯誤:400 `VALIDATION_FAILED`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE` / `NETOPS_REDIS_UNAVAILABLE`、429 `NETOPS_AD_RESYNC_COOLDOWN`(`details.retryAfter`)。
 
 ---
 
@@ -888,6 +904,9 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 409 | `NETOPS_JOB_NOT_DONE` | 工作尚未完成(或失敗、已取消),沒有結果可分頁或匯出 |
 | 409 | `NETOPS_AD_SYNC_BUSY` | AD 正在同步 |
 | 503 | `NETOPS_AD_UNAVAILABLE` | `netops-ad-receiver` 暫時無法接收(讀寫 Redis 失敗;只在 DC Agent 直連時發生,§6.5) |
+| 400 | `NETOPS_AD_TOO_MANY_OBJECTS` | `netops-ad-receiver` 單段目錄物件超過上限 500 筆(§6.5) |
+| 424 | `NETOPS_AD_DIRECTORY_NOT_SYNCED` | 尚無任何 AD 目錄同步快照(§6.7) |
+| 429 | `NETOPS_AD_RESYNC_COOLDOWN` | AD 目錄立即同步仍在 5 分鐘冷卻中,附 `details.retryAfter`(秒;§6.7) |
 | 401 / 403 / 429 | `NETOPS_AD_TOKEN_INVALID` / `NETOPS_AD_IDENTITY_MISMATCH` / `NETOPS_AD_RATE_LIMITED` | DC Token 無效 / computer 與 Token 不一致 / 請求過於頻繁(§6.5) |
 | 409 | `NETOPS_IMPORT_QUEUE_FULL` | 分析佇列已滿 |
 | 409 | `NETOPS_KB_LIMIT` | 知識庫筆記已達上限 |

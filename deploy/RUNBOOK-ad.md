@@ -543,3 +543,175 @@ Account Logon
 ```
 
 確認 `No Auditing` 沒有出現在上表任一子類別後,即可依 §7.2 第 7 步在 `GSMC-DC1` 進行事件量實測。
+
+---
+
+## 10. AO-1 / AO-2:AD 目錄同步(Agent 0.2.0、GSMC-DC1)
+
+> 對象:需求方 / 維運。**AI 不執行本節指令**。
+> 前提:AO-2a(!294)、AO-2b(!295)、AO-2c 皆已合併並部署至目標環境,且**已完成 SQL Server migration**(`20261210071320_ao2a-ad-directory`,建立 5 張 `ad_*` 表與 `ad_object_change` DENY)與 `gateway-rbac.yaml` 套用。
+> 規則:**每個網域只在一台 DC 開啟目錄同步**(企劃 §4.1、§11 Q3):`gsmc.com.tw` **只在 `GSMC-DC1` 開啟**,`GSMC-DC2`、`GSMC-DC3` 保持 `enabled = false`,避免重複快照。
+
+### 10.1 `agent.toml` 的 `[directory]` 設定
+
+位置:`%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`(UTF-8 無 BOM;範本見 `ad-agent/agent.toml.example`)。
+
+```toml
+[directory]
+enabled = true             # 預設 false;每個網域只在一台 DC 開啟(gsmc.com.tw 僅開 GSMC-DC1)
+incremental_minutes = 15   # 增量同步間隔(分鐘,5–1440):查詢 uSNChanged >= 水位
+full_hour = 3              # 每天本機時間 03:xx 之後做一次完整快照(0–23,用於比對刪除)
+base_dn = ""               # 空白 = 網域根(defaultNamingContext);非空白須在網域根之下
+page_size = 500            # LDAP 分頁大小(1–1000)
+```
+
+- Agent 以 DC 本機 `SYSTEM`(電腦帳號)透過 Wldap32 `ldap_bind_s`(Negotiate)讀本機 `localhost:389`,**不需另建服務帳號與密碼**。
+- 只讀企劃 §4.3 白名單屬性(使用者、群組、電腦、OU),絕不讀密碼雜湊、LAPS、`userCertificate`、`thumbnailPhoto`、`msFVE-*` 等敏感屬性。
+- `[directory]` 欄位打錯或超出範圍時,即使 `enabled = false` 服務也會啟動失敗(不靜默忽略)。
+
+### 10.2 狀態檔(`state\directory.json` 與 `state\directory-outbox.json`)
+
+位於 `%ProgramData%\GigaNexus\NetOpsAdAgent\state\`(與事件收集的 `bookmarks.json` 完全分開,互不影響):
+
+| 檔案 | 用途 |
+| --- | --- |
+| `state\directory.json` | 已確認送達的水位(`invocationId`、`usnWatermark`、`lastFullDate`、`objectCount`)。若 DC 換機或 `invocationId` / `base_dn` 改變,Agent 自動重新執行一次完整快照;檔案損壞時自動改名 `.corrupt` 並從頭做完整快照 |
+| `state\directory-outbox.json` | 已讀完 LDAP 但尚未全部送達 `/ad/v1/directory` 的待送分段(重啟或後端短暫 503 後續送);超過 24 小時未送完自動丟棄重做 |
+
+### 10.3 `GSMC-DC1` 升級到 Agent 0.2.0 與啟用步驟
+
+1. **發佈執行檔**:需求方於 `develop`(或 `main`)建立受保護 tag `netops-ad-v0.2.0`,待 `build:ad-agent` 產出 artifact 與 SHA-256(並依既有 S1 流程簽章)。**DC 只安裝受保護 tag pipeline 產物**。
+2. **確認後端 AO-2 已就緒**:
+   - SQL Server 測試庫(`giganexus_gw_test`)或正式庫(`giganexus_gw`)已套用 `20261210071320_ao2a-ad-directory` migration。
+   - `netops-ad-receiver` 與 `netops-api` 已部署含 AO-2b / AO-2c 的版本且容器健康。
+   - `deploy/gateway-rbac.yaml` 已套用,並在 GigaItApp 發佈 `GET /api/netops/ad/directory-status` 與 `POST /api/netops/ad/directory-resyncs` 路由草稿。
+3. **升級 Agent(維持目錄同步關閉先驗事件收集)**:
+   - 將 `netops-ad-agent-0.2.0` 複製到 `GSMC-DC1`,核對 SHA-256 後依 §7.0 / §7.2 升級安裝(既有 `agent.toml` 與 `secrets\ad_agent.token` 保留)。
+   - 確認服務啟動、事件收集與心跳正常(`GET /api/netops/ad/agents` 顯示 `agentVersion: "0.2.0"`,無錯誤)。
+4. **開啟 `[directory]`**:
+   - 在 `GSMC-DC1` 編輯 `%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`,加入 `[directory]` 並設 `enabled = true`(其餘用預設值),重啟服務 `Restart-Service NetOpsAdWatchdog`。
+   - 確認 `logs\agent.log` 出現第一次完整快照讀完並送達(約 1,600 筆、4 段),且 `state\directory.json` 已產生。
+   - 呼叫 `GET /api/netops/ad/directory-status`,確認回 200、`counts` 與實況一致、`lastFullRun.status = "ok"`、`agents[0].directory.enabled = true`。
+   - 呼叫 `POST /api/netops/ad/directory-resyncs` (`{ "domain": "gsmc.com.tw" }`),確認回 202、15 秒內心跳帶回 `directoryResync: true`、5 分鐘內重複呼叫回 429 帶 `details.retryAfter`。
+
+### 10.4 快速關閉目錄同步(不影響事件收集)
+
+若目錄同步出現異常或需暫停:
+1. 編輯 `GSMC-DC1` 的 `%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`,將 `[directory]` 下 `enabled = false`。
+2. 重啟服務:`Restart-Service NetOpsAdWatchdog`。
+3. 確認 `logs\agent.log` 不再執行 LDAP 讀取,事件收集與心跳持續正常;既有 SQL Server 快照資料保持唯讀可供查詢。
+4. 若需清除殘留未送完分段,可手動刪除 `state\directory-outbox.json`(不影響事件 `bookmarks.json`)。
+
+---
+
+## 11. 正式區轉送到測試區(需求方 2026-12-10 決定)
+
+> 對象:需求方 / 維運(主機 2 測試區 `10.10.130.124`、主機 3 正式區 `10.10.130.122`)。**AI 不執行本節指令**(機密、root、Windows 防火牆、部署;`AGENT.md` §6、§7.5)。
+> 依據:`docs/ARCHITECTURE.md` D52。`GSMC-DC1` 的 Agent 只送到正式區(`10.10.130.122:51295`);由正式區 `netops-ad-receiver` 在寫入正式區 Redis 成功後,透過背景有限佇列非同步轉送一份到測試區 `netops-ad-receiver`(`10.10.130.124:51295`),涵蓋 `/ad/v1/logs`、`/ad/v1/heartbeat`、`/ad/v1/directory` 全部。**DC 與 Agent 不改動**。
+
+**重要說明**:
+- **測試區「立即同步」在轉送模式下無效**:正式區只把正式區自己的心跳回應傳回給 Agent,測試區的心跳回應(含 `directoryResync`)不會回傳給 Agent。
+- **不影響正式區**:轉送在背景執行,單次逾時 5 秒、最多重試 1 次,佇列同時有筆數(預設 200)與總位元組(預設 16 MiB)上限,滿了就丟棄並計數;測試區停機或變慢不會拖慢或影響正式區回應。
+- **環境保護與防循環**:只有 `GW_ENV=prod` 可開啟 `NETOPS_AD_MIRROR_ENABLED=1` 且禁止 URL 指向自己;只有 `GW_ENV=test` 可設定 `NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE` 接受轉送。
+- **Token 安全**:轉送專用 Token 只接受 `*_FILE`,不寫入 `.env` 明文、日誌、終端歷史、文件或 MR。
+
+### 11.1 開啟步驟
+
+**步驟 A — 主機 2(測試區 `10.10.130.124`)準備接收端**
+
+1. **確認目標 DC 已登記在測試區 Token 對應表**:
+   ```bash
+   sudo sh deploy/host2-set-ad-secrets.sh list
+   ```
+   名單內須已有 `GSMC-DC1 gsmc.com.tw`(轉送身分一律以測試區對應表為準;不在名單或對應表內的 DC 會回 403)。
+2. **產生轉送專用 Token**(接收端只存 SHA-256 雜湊於 `/srv/giganexus/netops-secrets/ad-mirror/ad_mirror_accept_token`,明文暫存於 `/srv/giganexus/netops-ad-dc-tokens/_mirror.token` root 400):
+   ```bash
+   sudo sh deploy/host2-set-ad-secrets.sh mirror-init
+   ```
+3. **更新主機 2 Windows 防火牆規則 `"NetOps AD Agent 51295"`**(主機 2 系統管理員 PowerShell):
+   - 先查看目前放行的全部來源 IP(避免覆蓋既有 DC IP):
+     ```powershell
+     Get-NetFirewallRule -DisplayName "NetOps AD Agent 51295" | Get-NetFirewallAddressFilter | Select-Object RemoteAddress
+     ```
+   - 加上正式區主機 3(`10.10.130.122`),**列出全部來源**(目前為 `GSMC-DC1` `10.10.130.3` + 主機 3 `10.10.130.122`;若已新增其他 DC 請一併列出):
+     ```powershell
+     Set-NetFirewallRule -DisplayName "NetOps AD Agent 51295" -RemoteAddress 10.10.130.3,10.10.130.122
+     Get-NetFirewallRule -DisplayName "NetOps AD Agent 51295" | Get-NetFirewallAddressFilter | Select-Object RemoteAddress
+     ```
+4. **修改主機 2 `/srv/giganexus/deploy/netops.env`** 新增以下兩行:
+   ```env
+   NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE=/run/ad-mirror/ad_mirror_accept_token
+   NETOPS_AD_MIRROR_ALLOWED_COMPUTERS=GSMC-DC1
+   ```
+5. **在 GitLab 重跑最近一次 `develop` pipeline 的 `deploy-api-test`**(只重建 `netops-ad-receiver`,日誌確認 `OK   netops-pa 沒有變更,沿用原容器` 與 `OK   netops-ad-receiver`)。
+
+**步驟 B — 主機 3(正式區 `10.10.130.122`)安裝同一把轉送 Token 並開啟**
+
+1. **確認主機 3 連得到主機 2 的 51295**(主機 3 WSL):
+   ```bash
+   curl -fsS http://10.10.130.124:51295/healthz
+   ```
+   預期輸出:`{"status":"ok"}`。若連不上,先檢查主機 2 防火牆與 portproxy。
+2. **取得並寫入同一把轉送 Token**(不進終端歷史、不貼聊天/Email/工單):
+   - 在主機 2 WSL 終端機顯示暫存明文:
+     ```bash
+     sudo sh deploy/host2-set-ad-secrets.sh mirror-show
+     ```
+   - 在主機 3 WSL 放 `host3-set-ad-secrets.sh` 與 `host2-set-ad-secrets.sh` 的目錄執行(隱藏輸入,寫入 `/srv/giganexus/netops-secrets/ad-mirror/ad_mirror_token`,uid 1000、400):
+     ```bash
+     sudo sh host3-set-ad-secrets.sh mirror-set
+     ```
+   - 確認主機 3 寫入成功後,立即回主機 2 刪除明文暫存並清除終端畫面:
+     ```bash
+     sudo sh deploy/host2-set-ad-secrets.sh mirror-forget
+     clear
+     ```
+3. **修改主機 3 `/srv/giganexus/deploy/netops.env`** 設定轉送參數:
+   ```env
+   NETOPS_AD_MIRROR_ENABLED=1
+   NETOPS_AD_MIRROR_URL=http://10.10.130.124:51295
+   NETOPS_AD_MIRROR_TOKEN_FILE=/run/ad-mirror/ad_mirror_token
+   ```
+   *(選用上限有預設值,與預設相同時不用設定:`NETOPS_AD_MIRROR_QUEUE_MAX_ITEMS=200`、`NETOPS_AD_MIRROR_QUEUE_MAX_BYTES=16777216`、`NETOPS_AD_MIRROR_TIMEOUT_MS=5000`。)*
+4. **重新部署正式區**:在 GitLab 執行最新 `main` pipeline 的 `deploy-prod`(確認 `netops-ad-receiver` 啟動成功且 `netops-pa` 未受影響)。
+
+### 11.2 驗證方式
+
+1. **測試區 `/healthz` 與接收端啟動日誌**(主機 2 WSL):
+   ```bash
+   C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
+   curl -fsS http://127.0.0.1:51295/healthz
+   $C logs --tail 20 netops-ad-receiver
+   ```
+   啟動日誌應見 `mirrorAcceptEnabled: true` 與 `mirrorAllowedComputers: ["GSMC-DC1"]`(不含任何 Token)。
+2. **正式區接收端啟動日誌**(主機 3 WSL):
+   ```bash
+   C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
+   $C logs --tail 20 netops-ad-receiver
+   ```
+   啟動日誌應見 `mirrorEnabled: true` 與 `mirrorUrl: "http://10.10.130.124:51295"`,無持續 `AD 轉送到測試區失敗` 警告。
+3. **測試區 Redis 筆數與心跳更新**(主機 2 WSL):
+   ```bash
+   $C exec -T netops-redis redis-cli xlen netops:ad:log:events
+   $C exec -T netops-redis redis-cli xlen netops:ad:dir
+   $C exec -T netops-redis redis-cli hmget netops:ad:heartbeat:GSMC-DC1 updatedAt received domain
+   $C exec -T netops-redis redis-cli hgetall netops:ad:recv:hwm:GSMC-DC1
+   ```
+   預期:`updatedAt` 持續推進(約每 15 秒更新)、`received` 與 `netops:ad:log:events` 筆數成長。
+4. **測試區 ClickHouse `ad_events` 有新資料**(主機 2 WSL,等約 10–30 秒讓 `netops-ingest` 寫入):
+   ```bash
+   $C exec -T netops-clickhouse clickhouse-client --query "SELECT computer, count(), max(event_time), max(received_at) FROM netops.ad_events WHERE computer = 'GSMC-DC1' AND received_at >= now() - INTERVAL 15 MINUTE GROUP BY computer"
+   ```
+   預期:有 `GSMC-DC1` 近 15 分鐘內的新事件列。
+
+### 11.3 關閉與出問題時的緊急關閉
+
+- **正常關閉 / 出問題時立即停止轉送(主機 3 正式區,不影響正式區收件與 PA)**:
+  1. 編輯主機 3 `/srv/giganexus/deploy/netops.env`,將 `NETOPS_AD_MIRROR_ENABLED=1` 改為 `NETOPS_AD_MIRROR_ENABLED=0`。
+  2. 在 GitLab 重跑最新 `main` pipeline 的 `deploy-prod`(重建 `netops-ad-receiver`,日誌確認 `mirrorEnabled: false`)。
+  3. 正式區接收與寫入不受影響;若之後不再使用,可選擇在主機 3 執行 `sudo sh host3-set-ad-secrets.sh mirror-clear` 刪除 Token 檔。
+- **測試區一併關閉接收(主機 2,選做)**:
+  1. 從主機 2 `/srv/giganexus/deploy/netops.env` 註解或移除 `NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE` 與 `NETOPS_AD_MIRROR_ALLOWED_COMPUTERS`,並執行 `sudo sh deploy/host2-set-ad-secrets.sh mirror-revoke`。
+  2. 在 GitLab 重跑 `develop` pipeline 的 `deploy-api-test`。
+  3. 將主機 2 Windows 防火牆規則 `"NetOps AD Agent 51295"` 移回只列 DC IP(例如 `Set-NetFirewallRule -DisplayName "NetOps AD Agent 51295" -RemoteAddress 10.10.130.3`;先確認是否還有其他 DC IP)。
+- **輪換轉送 Token**:在主機 2 執行 `sudo sh deploy/host2-set-ad-secrets.sh mirror-rotate`,再依 §11.1 步驟 B 第 2 步更新主機 3 並重建兩端 `netops-ad-receiver`。

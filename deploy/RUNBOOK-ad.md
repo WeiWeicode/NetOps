@@ -543,3 +543,61 @@ Account Logon
 ```
 
 確認 `No Auditing` 沒有出現在上表任一子類別後,即可依 §7.2 第 7 步在 `GSMC-DC1` 進行事件量實測。
+
+---
+
+## 10. AO-1 / AO-2:AD 目錄同步(Agent 0.2.0、GSMC-DC1)
+
+> 對象:需求方 / 維運。**AI 不執行本節指令**。
+> 前提:AO-2a(!294)、AO-2b(!295)、AO-2c 皆已合併並部署至目標環境,且**已完成 SQL Server migration**(`20261210071320_ao2a-ad-directory`,建立 5 張 `ad_*` 表與 `ad_object_change` DENY)與 `gateway-rbac.yaml` 套用。
+> 規則:**每個網域只在一台 DC 開啟目錄同步**(企劃 §4.1、§11 Q3):`gsmc.com.tw` **只在 `GSMC-DC1` 開啟**,`GSMC-DC2`、`GSMC-DC3` 保持 `enabled = false`,避免重複快照。
+
+### 10.1 `agent.toml` 的 `[directory]` 設定
+
+位置:`%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`(UTF-8 無 BOM;範本見 `ad-agent/agent.toml.example`)。
+
+```toml
+[directory]
+enabled = true             # 預設 false;每個網域只在一台 DC 開啟(gsmc.com.tw 僅開 GSMC-DC1)
+incremental_minutes = 15   # 增量同步間隔(分鐘,5–1440):查詢 uSNChanged >= 水位
+full_hour = 3              # 每天本機時間 03:xx 之後做一次完整快照(0–23,用於比對刪除)
+base_dn = ""               # 空白 = 網域根(defaultNamingContext);非空白須在網域根之下
+page_size = 500            # LDAP 分頁大小(1–1000)
+```
+
+- Agent 以 DC 本機 `SYSTEM`(電腦帳號)透過 Wldap32 `ldap_bind_s`(Negotiate)讀本機 `localhost:389`,**不需另建服務帳號與密碼**。
+- 只讀企劃 §4.3 白名單屬性(使用者、群組、電腦、OU),絕不讀密碼雜湊、LAPS、`userCertificate`、`thumbnailPhoto`、`msFVE-*` 等敏感屬性。
+- `[directory]` 欄位打錯或超出範圍時,即使 `enabled = false` 服務也會啟動失敗(不靜默忽略)。
+
+### 10.2 狀態檔(`state\directory.json` 與 `state\directory-outbox.json`)
+
+位於 `%ProgramData%\GigaNexus\NetOpsAdAgent\state\`(與事件收集的 `bookmarks.json` 完全分開,互不影響):
+
+| 檔案 | 用途 |
+| --- | --- |
+| `state\directory.json` | 已確認送達的水位(`invocationId`、`usnWatermark`、`lastFullDate`、`objectCount`)。若 DC 換機或 `invocationId` / `base_dn` 改變,Agent 自動重新執行一次完整快照;檔案損壞時自動改名 `.corrupt` 並從頭做完整快照 |
+| `state\directory-outbox.json` | 已讀完 LDAP 但尚未全部送達 `/ad/v1/directory` 的待送分段(重啟或後端短暫 503 後續送);超過 24 小時未送完自動丟棄重做 |
+
+### 10.3 `GSMC-DC1` 升級到 Agent 0.2.0 與啟用步驟
+
+1. **發佈執行檔**:需求方於 `develop`(或 `main`)建立受保護 tag `netops-ad-v0.2.0`,待 `build:ad-agent` 產出 artifact 與 SHA-256(並依既有 S1 流程簽章)。**DC 只安裝受保護 tag pipeline 產物**。
+2. **確認後端 AO-2 已就緒**:
+   - SQL Server 測試庫(`giganexus_gw_test`)或正式庫(`giganexus_gw`)已套用 `20261210071320_ao2a-ad-directory` migration。
+   - `netops-ad-receiver` 與 `netops-api` 已部署含 AO-2b / AO-2c 的版本且容器健康。
+   - `deploy/gateway-rbac.yaml` 已套用,並在 GigaItApp 發佈 `GET /api/netops/ad/directory-status` 與 `POST /api/netops/ad/directory-resyncs` 路由草稿。
+3. **升級 Agent(維持目錄同步關閉先驗事件收集)**:
+   - 將 `netops-ad-agent-0.2.0` 複製到 `GSMC-DC1`,核對 SHA-256 後依 §7.0 / §7.2 升級安裝(既有 `agent.toml` 與 `secrets\ad_agent.token` 保留)。
+   - 確認服務啟動、事件收集與心跳正常(`GET /api/netops/ad/agents` 顯示 `agentVersion: "0.2.0"`,無錯誤)。
+4. **開啟 `[directory]`**:
+   - 在 `GSMC-DC1` 編輯 `%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`,加入 `[directory]` 並設 `enabled = true`(其餘用預設值),重啟服務 `Restart-Service NetOpsAdWatchdog`。
+   - 確認 `logs\agent.log` 出現第一次完整快照讀完並送達(約 1,600 筆、4 段),且 `state\directory.json` 已產生。
+   - 呼叫 `GET /api/netops/ad/directory-status`,確認回 200、`counts` 與實況一致、`lastFullRun.status = "ok"`、`agents[0].directory.enabled = true`。
+   - 呼叫 `POST /api/netops/ad/directory-resyncs` (`{ "domain": "gsmc.com.tw" }`),確認回 202、15 秒內心跳帶回 `directoryResync: true`、5 分鐘內重複呼叫回 429 帶 `details.retryAfter`。
+
+### 10.4 快速關閉目錄同步(不影響事件收集)
+
+若目錄同步出現異常或需暫停:
+1. 編輯 `GSMC-DC1` 的 `%ProgramData%\GigaNexus\NetOpsAdAgent\agent.toml`,將 `[directory]` 下 `enabled = false`。
+2. 重啟服務:`Restart-Service NetOpsAdWatchdog`。
+3. 確認 `logs\agent.log` 不再執行 LDAP 讀取,事件收集與心跳持續正常;既有 SQL Server 快照資料保持唯讀可供查詢。
+4. 若需清除殘留未送完分段,可手動刪除 `state\directory-outbox.json`(不影響事件 `bookmarks.json`)。

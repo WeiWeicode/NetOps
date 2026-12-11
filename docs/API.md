@@ -818,6 +818,16 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 
 錯誤:400 `VALIDATION_FAILED`;404 `NETOPS_COLD_ARCHIVE_NOT_FOUND`、`NETOPS_JOB_NOT_FOUND`;409 `NETOPS_COLD_ARCHIVE_DISABLED`;422 `NETOPS_HEATMAP_OUT_OF_RETENTION`;429 `NETOPS_INSIGHT_BUSY`、`NETOPS_COLD_QUERY_BUSY`(附 `Retry-After`);503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。
 
+### 6.7 AD 目錄同步狀態與立即同步(AO-2c;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§5.1、§8)
+
+| 方法 | 路徑 | 權限 | 稽核 | 說明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/netops/ad/directory-status` | `netops.ad-object.read` | `meta` | 各網域物件計數(使用者啟用 / 停用、群組、電腦、OU)、最近一次同步與最近一次完整快照、近期同步紀錄與 DC Agent 心跳 `directory` 狀態;逾 1 小時未成功同步標 `stale: true`;尚無任何同步快照回 424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` |
+| POST | `/api/netops/ad/directory-resyncs` | `netops.ad-object.write` | `meta` | 設定 `netops:ad:dir:resync:{domain}` 一次性旗標(請求 body `{ domain? }`,單一網域時可省略),由該網域啟用目錄同步的 DC Agent 在下一次心跳帶回 `directoryResync: true` 後執行增量同步;回 `202 { ok, domain, queued, cooldownSec, requestedAt }`。同網域冷卻 5 分鐘(可由 `NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC` 調整),冷卻中回 `429 NETOPS_AD_RESYNC_COOLDOWN` 並帶 `details.retryAfter`(秒) |
+
+- 兩個權限皆只授予 `netops-admin`(`netops-viewer` 不給;企劃 §1、§8);網域物件選單與按鈕節點留到 AO-3。
+- 錯誤:400 `VALIDATION_FAILED`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE` / `NETOPS_REDIS_UNAVAILABLE`、429 `NETOPS_AD_RESYNC_COOLDOWN`(`details.retryAfter`)。
+
 ---
 
 ## 7. 知識庫 — 批次 `feature/netops-b2-kb`
@@ -889,6 +899,9 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 409 | `NETOPS_JOB_NOT_DONE` | 工作尚未完成(或失敗、已取消),沒有結果可分頁或匯出 |
 | 409 | `NETOPS_AD_SYNC_BUSY` | AD 正在同步 |
 | 503 | `NETOPS_AD_UNAVAILABLE` | `netops-ad-receiver` 暫時無法接收(讀寫 Redis 失敗;只在 DC Agent 直連時發生,§6.5) |
+| 400 | `NETOPS_AD_TOO_MANY_OBJECTS` | `netops-ad-receiver` 單段目錄物件超過上限 500 筆(§6.5) |
+| 424 | `NETOPS_AD_DIRECTORY_NOT_SYNCED` | 尚無任何 AD 目錄同步快照(§6.7) |
+| 429 | `NETOPS_AD_RESYNC_COOLDOWN` | AD 目錄立即同步仍在 5 分鐘冷卻中,附 `details.retryAfter`(秒;§6.7) |
 | 401 / 403 / 429 | `NETOPS_AD_TOKEN_INVALID` / `NETOPS_AD_IDENTITY_MISMATCH` / `NETOPS_AD_RATE_LIMITED` | DC Token 無效 / computer 與 Token 不一致 / 請求過於頻繁(§6.5) |
 | 409 | `NETOPS_IMPORT_QUEUE_FULL` | 分析佇列已滿 |
 | 409 | `NETOPS_KB_LIMIT` | 知識庫筆記已達上限 |

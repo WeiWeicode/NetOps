@@ -166,7 +166,7 @@ npm run test:db-int
 - 主鍵:`id BIGINT IDENTITY(1,1)` (`pk_ad_object_change`)
 - 欄位:`occurred_at DATETIME2(3)`、`domain VARCHAR(253)`、`object_guid VARCHAR(36)`、`object_class VARCHAR(24)`、`change_type VARCHAR(20)` (`create` / `update` / `delete` / `member_add` / `member_remove`)、`related_guid VARCHAR(36)`(群組成員異動時記成員 `object_guid`)、`changes NVARCHAR(MAX)`(JSON:白名單欄位舊值 → 新值,應用層驗證與解析)、`source VARCHAR(30)` (`snapshot` / `event:4728` 等)、`run_id VARCHAR(80)`
 - 索引:`ix_ad_object_change_obj_at (object_guid, occurred_at)`、`ix_ad_object_change_related_at (related_guid, occurred_at)`、`ix_ad_object_change_domain_at (domain, occurred_at)`
-- 權限:`netops_app_role` 被設 `DENY UPDATE, DELETE`(比照 IR 稽核表)。
+- 權限與保留期限:`netops_app_role` 被設 `DENY UPDATE, DELETE`(比照 IR 稽核表)。本表規劃**保留 3 年**(企劃 §5.2);因 app 帳號無刪除權限,第一版不自動清理,日後逾期資料清理須由 DBA 或 `netops_migrate`(正式區 `netops_prod_migrate`)帳號手動或透過排程執行。
 
 ### 5.4 `netops.ad_vpn_group` — VPN 群組對應與網管備註
 - 主鍵:`group_guid VARCHAR(36)` (`pk_ad_vpn_group`)

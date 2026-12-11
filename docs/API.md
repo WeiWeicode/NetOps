@@ -781,8 +781,13 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 | GET | `/healthz` | 容器健康檢查(不需 Token、不碰 Redis) |
 
 - 認證:標頭 `X-NetOps-Ad-Token`,每台 DC 一把;在讀 body / 解壓縮之前檢查。內容的 `computer` / `domain` 和 Token 對應的 DC 不一致回 403 `NETOPS_AD_IDENTITY_MISMATCH`。每台 DC 每分鐘最多 120 個請求,超過回 429 `NETOPS_AD_RATE_LIMITED`(`Retry-After: 60`),Agent 退避後重送同一批。
+- **正式區轉送測試區(需求方 2026-12-10 決定,ARCHITECTURE D52)**:
+  - 正式區(`GW_ENV=prod` 且 `NETOPS_AD_MIRROR_ENABLED=1`)在寫入正式區 Redis 成功後,於背景有限佇列非同步將已通過驗證與白名單過濾的 `/ad/v1/logs`、`/ad/v1/heartbeat`、`/ad/v1/directory`(重新 gzip)轉送一份到測試區(`NETOPS_AD_MIRROR_URL`),單次逾時 5 秒、最多重試 1 次;轉送失敗或逾時不影響正式區回應。
+  - **轉送標頭**:`X-NetOps-Ad-Mirror-Token`(轉送專用 Token,只接受 `*_FILE`)與 `X-NetOps-Ad-Mirror-Computer`(由正式區 Token 對應表核對後的 DC 主機名稱,不用 payload 自報值)。
+  - **測試區接收驗證**:只有 `GW_ENV=test` 且設定 `NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE`(只存 `sha256:<64-hex>`)與 `NETOPS_AD_MIRROR_ALLOWED_COMPUTERS` 才接受轉送標頭。轉送 Token 錯誤回 `401 NETOPS_AD_TOKEN_INVALID`;未啟用轉送接收(含非測試區)、缺 `X-NetOps-Ad-Mirror-Computer`、DC 不在允許名單或不在測試區 `ad_agent_tokens` 對應表一律回 `403 NETOPS_AD_MIRROR_FORBIDDEN`。通過驗證後的 `computer` / `domain` 一律以測試區 Token 對應表為準;一般 `X-NetOps-Ad-Token` 行為不變;去重沿用既有 Redis 水位與 `runId+segment` 冪等機制。
+  - **測試區心跳限制**:正式區不會把測試區的心跳回應(含 `directoryResync`)回傳給 Agent,因此**測試區的「立即同步」在轉送模式下無效**。
 - **心跳讀 Redis 水位失敗回 `503 NETOPS_AD_UNAVAILABLE`**(需求方 2026-11-24 同意回報錯誤):不可回空的 `channels`,否則本機水位檔遺失的 Agent 會把 `{}` 當成「後端沒有紀錄」而從世代 0 重讀。Agent 收到 503 **不決定起點、不送事件,等下一次心跳**;接收端先讀水位再寫心跳,失敗時什麼都沒寫(Watchdog 事件不會重複)。`/ad/v1/logs` 與 `/ad/v1/directory` 寫 Redis 失敗同回 503,Agent 不移水位、退避後重送同一批。
-- 其他錯誤:401 `NETOPS_AD_TOKEN_INVALID`、400 `NETOPS_AD_BAD_REQUEST` / `NETOPS_AD_TOO_MANY_EVENTS` / `NETOPS_AD_TOO_MANY_OBJECTS`、404 `NETOPS_AD_NOT_FOUND`、413 `NETOPS_AD_PAYLOAD_TOO_LARGE`、415 `NETOPS_AD_UNSUPPORTED_MEDIA_TYPE`、500 `NETOPS_AD_INTERNAL`。格式 `{ code, message, requestId }`,不回堆疊。日誌只記筆數與 `runId`,不印出目錄物件內容。
+- 其他錯誤:401 `NETOPS_AD_TOKEN_INVALID`、403 `NETOPS_AD_IDENTITY_MISMATCH` / `NETOPS_AD_MIRROR_FORBIDDEN`、400 `NETOPS_AD_BAD_REQUEST` / `NETOPS_AD_TOO_MANY_EVENTS` / `NETOPS_AD_TOO_MANY_OBJECTS`、404 `NETOPS_AD_NOT_FOUND`、413 `NETOPS_AD_PAYLOAD_TOO_LARGE`、415 `NETOPS_AD_UNSUPPORTED_MEDIA_TYPE`、500 `NETOPS_AD_INTERNAL`。格式 `{ code, message, requestId }`,不回堆疊。日誌只記筆數與 `runId`,不印出目錄物件內容、事件內容與 Token。
 
 ### 6.6 AD 圖表(AV-2、AV-4;`docs/AD-VIZ-PLAN.md` §3)
 

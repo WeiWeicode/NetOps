@@ -11,6 +11,16 @@
 - 檔案:`backend/src/infra/db/ad-directory.ts`、`backend/src/modules/ad-directory/writer.ts`、`backend/test/unit/{ad-directory-db.test.ts,ad-directory-writer.test.ts}`、`backend/test/integration/db.int.test.ts`、`docs/HANDOFF.md`
 - 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(952 通過 / 0 失敗 / 0 略過)、`npm run build` 全部通過。
 
+## 2026-12-10 AD receiver 正式區非同步轉送一份到測試區(D52,敏感變更)
+- 工作項目:AD receiver 正式區轉送測試區(`feature/ad-receiver-mirror`;需求方 2026-12-10 決定,`docs/ARCHITECTURE.md` D52;敏感變更,審查者:Claude)
+- 內容:
+  - `backend/src/ad-receiver/tokens.ts` 與 `config.ts`:`TokenTable` 新增 `byComputer()`,新增 `parseMirrorAcceptTokenFile`（要求 `sha256:<64-hex>`）與 `verifyMirrorToken`（固定時間比對）；設定新增轉送端（`NETOPS_AD_MIRROR_ENABLED`、`NETOPS_AD_MIRROR_URL`、`NETOPS_AD_MIRROR_TOKEN_FILE` 與佇列/逾時上限，僅 `GW_ENV=prod` 可開、禁止指向本機或正式區自身、拒絕明文）與接收端（`NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE`、`NETOPS_AD_MIRROR_ALLOWED_COMPUTERS`，僅 `GW_ENV=test` 可設）。
+  - 新增 `backend/src/ad-receiver/mirror.ts`:非同步背景有限佇列（同時限制筆數預設 200 與總位元組預設 16 MiB，滿則丟棄並累加 `dropped`），單次請求逾時 5 秒、最多重試 1 次（4xx 不重試），`/directory` 重新 gzip，錯誤日誌節流且只記類型/筆數/狀態碼（不含內容與 Token），測試區回應（含 `directoryResync`）不回傳給 Agent。
+  - `backend/src/ad-receiver/app.ts` 與 `main.ts`:僅在正式區寫入 Redis 成功後以驗證與白名單過濾後的資料非同步轉送（`/logs`、`/heartbeat`、`/directory`），標頭帶 `X-NetOps-Ad-Mirror-Token` 與正式區對應表的 `X-NetOps-Ad-Mirror-Computer`；測試區於 `onRequest` 驗證轉送 Token 與允許名單且必須存在於測試區 `ad_agent_tokens`（否則 403 `NETOPS_AD_MIRROR_FORBIDDEN`），去重沿用既有機制。
+  - 部署與機密:`deploy/docker-compose.yml` 傳入 `NETOPS_AD_MIRROR_*` 並唯讀掛載 `${NETOPS_SECRETS_DIR}/ad-mirror:/run/ad-mirror:ro`（預設關閉、不影響既有主機與 `netops-pa`）；`deploy/netops-prod.env.example` 與 `deploy/test.env.example` 補註解；`deploy/host2-set-ad-secrets.sh` / `host3-set-ad-secrets.sh` 新增 `mirror-init` / `mirror-rotate` / `mirror-show` / `mirror-forget` / `mirror-revoke` / `mirror-set` / `mirror-clear`；更新 `deploy/RUNBOOK-ad.md` §11、`docs/API.md` §6.5、`docs/ARCHITECTURE.md` D52、`docs/PROJECT-MAP.md` 與測試報告。
+- 檔案:`backend/src/ad-receiver/{tokens.ts,config.ts,mirror.ts,app.ts,main.ts}`、`backend/test/{unit/ad-receiver-mirror.test.ts,integration/ad.int.test.ts}`、`deploy/{docker-compose.yml,netops-prod.env.example,test.env.example,host2-set-ad-secrets.sh,host3-set-ad-secrets.sh,RUNBOOK-ad.md}`、`docs/{API.md,ARCHITECTURE.md,PROJECT-MAP.md,test-reports/2026-12-10-ad-receiver-mirror.md}`
+- 驗證:見 `docs/test-reports/2026-12-10-ad-receiver-mirror.md`（`typecheck`、`db:check-2012`、`build`、`npm test` 全過，`check:ingest-int` 於 GitLab CI 執行驗證）。
+
 ## 2026-12-10 AO-2c AD 目錄背景寫入工作、`GET /ad/directory-status`、`POST /ad/directory-resyncs` 與 RBAC
 - 工作項目:AO-2c(`feature/ao-2c-directory-writer`;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§5.1 規則 4–6、§5.2、§8、§11 Q16–Q18;含 !294 / !295 審查待辦 N1–N5)
 - 內容:

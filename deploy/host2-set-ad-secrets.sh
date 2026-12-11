@@ -7,22 +7,38 @@
 #   sudo sh deploy/host2-set-ad-secrets.sh list                          列出已登記的 DC(不顯示 Token)
 #   sudo sh deploy/host2-set-ad-secrets.sh show <COMPUTER>               在終端機顯示該 DC 的 Token(安裝 Agent 時用;不要貼到聊天、Email 或工單)
 #   sudo sh deploy/host2-set-ad-secrets.sh forget <COMPUTER>             Agent 裝好後刪掉主機上的 Token 明文檔(對應表不變;之後要再裝用 rotate)
+#   --- 正式區轉送測試區專用 Token(需求方 2026-12-10 決定)---
+#   sudo sh deploy/host2-set-ad-secrets.sh mirror-init                   (主機 2 測試區)產生轉送專用 Token(接收端存 SHA-256,明文暫存 root 400)
+#   sudo sh deploy/host2-set-ad-secrets.sh mirror-rotate                 (主機 2 測試區)換新轉送 Token(主機 3 須同步執行 mirror-set)
+#   sudo sh deploy/host2-set-ad-secrets.sh mirror-show                   (主機 2 測試區)只在終端機顯示轉送 Token 明文(供複製到主機 3)
+#   sudo sh deploy/host2-set-ad-secrets.sh mirror-forget                 (主機 2 測試區)複製到主機 3 後刪掉主機 2 的轉送 Token 明文檔(雜湊保留)
+#   sudo sh deploy/host2-set-ad-secrets.sh mirror-revoke                 (主機 2 測試區)作廢轉送 Token(刪除接收端雜湊檔與明文檔)
+#   sudo sh deploy/host3-set-ad-secrets.sh mirror-set                    (主機 3 正式區)以隱藏輸入寫入轉送 Token 到主機 3 機密檔(不進終端歷史)
+#   sudo sh deploy/host3-set-ad-secrets.sh mirror-clear                  (主機 3 正式區)刪除主機 3 的轉送 Token 檔
 # 產生:
-#   /srv/giganexus/netops-secrets/ad_agent_tokens          對應表,一行一台:<COMPUTER> <DOMAIN> <sha256(Token)>;只存雜湊,
-#                                                          netops-ad-receiver 以 Docker secret 唯讀讀取(uid 1000、400)
-#   /srv/giganexus/netops-ad-dc-tokens/<COMPUTER>.token    該 DC 的 Token 明文(root、400;交給 DC 安裝 Agent 後可刪除)
-# Token:32 bytes 亂數的十六進位(64 字)。不顯示在畫面(除非 show)、不寫進日誌。
-# 改完對應表要重建 netops-ad-receiver 才生效(只重建它,不動 netops-pa、netops-redis):
+#   /srv/giganexus/netops-secrets/ad_agent_tokens                    對應表,一行一台:<COMPUTER> <DOMAIN> <sha256(Token)>;只存雜湊,
+#                                                                    netops-ad-receiver 以 Docker secret 唯讀讀取(uid 1000、400)
+#   /srv/giganexus/netops-ad-dc-tokens/<COMPUTER>.token              該 DC 的 Token 明文(root、400;交給 DC 安裝 Agent 後可刪除)
+#   /srv/giganexus/netops-secrets/ad-mirror/ad_mirror_accept_token   (測試區)轉送 Token 雜湊(sha256:<64-hex>,uid 1000、400)
+#   /srv/giganexus/netops-ad-dc-tokens/_mirror.token                 (測試區)轉送 Token 明文暫存(root、400;複製到主機 3 後請 mirror-forget)
+#   /srv/giganexus/netops-secrets/ad-mirror/ad_mirror_token          (正式區)轉送 Token 檔(uid 1000、400;容器內掛為 /run/ad-mirror/ad_mirror_token)
+# Token:32 bytes 亂數的十六進位(64 字)。不顯示在畫面(除非 show / mirror-show)、不寫進日誌。
+# 改完對應表或轉送 Token 要重建 netops-ad-receiver 才生效(只重建它,不動 netops-pa、netops-redis):
 #   docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml up -d --no-deps --wait --force-recreate netops-ad-receiver
 set -eu
 umask 077
-D=/srv/giganexus/netops-secrets
+D="${NETOPS_SECRETS_DIR:-/srv/giganexus/netops-secrets}"
 F="$D/ad_agent_tokens"
+M="$D/ad-mirror"
+MA="$M/ad_mirror_accept_token"
+MS="$M/ad_mirror_token"
 T=/srv/giganexus/netops-ad-dc-tokens
+MT="$T/_mirror.token"
+ENV_FILE=/srv/giganexus/deploy/netops.env
 [ "$(id -u)" = 0 ] || { echo "請用 sudo 執行" >&2; exit 1; }
 [ -d "$D" ] || { echo "找不到 $D(先執行 deploy/host2-set-secrets.sh)" >&2; exit 1; }
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 CMD="${1:-}"
 [ -n "$CMD" ] || usage
 
@@ -44,6 +60,28 @@ init_file() {
   chown 1000:1000 "$F"; chmod 400 "$F"
   [ -d "$T" ] || mkdir -p "$T"
   chown root:root "$T"; chmod 700 "$T"
+}
+
+init_mirror_dir() {
+  [ -d "$M" ] || mkdir -p "$M"
+  chown root:1000 "$M"; chmod 750 "$M"
+  [ -d "$T" ] || mkdir -p "$T"
+  chown root:root "$T"; chmod 700 "$T"
+}
+
+write_mirror_accept() {
+  init_mirror_dir
+  tok="$(head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
+  [ "${#tok}" -eq 64 ] || { echo "產生轉送 Token 失敗" >&2; exit 1; }
+  hash="$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)"
+  tmp="$(mktemp "$M/.ad_mirror_accept_token.XXXXXX")"
+  printf '# NetOps AD 正式區轉送接收端 Token 雜湊(只存 SHA-256,不要手動貼明文)\nsha256:%s\n' "$hash" > "$tmp"
+  chown 1000:1000 "$tmp"; chmod 400 "$tmp"
+  mv -f "$tmp" "$MA"
+  rm -f "$MT"
+  printf '%s' "$tok" > "$MT"
+  chown root:root "$MT"; chmod 400 "$MT"
+  unset tok
 }
 
 # 產生新 Token 並寫入:先寫暫存檔再改名(不會留下寫一半的對應表)
@@ -121,6 +159,90 @@ case "$CMD" in
     set -- $l
     rm -f "$T/$1.token"
     echo "已刪除 $T/$1.token(對應表不變,DC 照常連線)"
+    ;;
+  mirror-init)
+    [ $# -eq 1 ] || usage
+    if grep -qx 'GW_ENV=prod' "$ENV_FILE" 2>/dev/null; then
+      echo "mirror-init 只在主機 2(測試區)執行;主機 3(正式區)請用 host3-set-ad-secrets.sh mirror-set 寫入主機 2 產生的同一把 Token" >&2
+      exit 1
+    fi
+    if [ -f "$MA" ]; then
+      echo "$MA 已存在;若要換新 Token 請用 mirror-rotate" >&2
+      exit 1
+    fi
+    write_mirror_accept
+    echo "已建立測試區轉送 Token 雜湊檔:$MA(容器內 /run/ad-mirror/ad_mirror_accept_token)"
+    echo "明文暫存於 $MT(root 400)。下一步:"
+    echo "  1. 在主機 2 終端機執行 sudo sh deploy/host2-set-ad-secrets.sh mirror-show 取得 Token"
+    echo "  2. 在主機 3 執行 sudo sh host3-set-ad-secrets.sh mirror-set 貼入同一把 Token(隱藏輸入,不進終端歷史)"
+    echo "  3. 確認主機 3 寫入後,回主機 2 執行 sudo sh deploy/host2-set-ad-secrets.sh mirror-forget 刪除暫存明文並執行 clear"
+    remind
+    ;;
+  mirror-rotate)
+    [ $# -eq 1 ] || usage
+    if grep -qx 'GW_ENV=prod' "$ENV_FILE" 2>/dev/null; then
+      echo "mirror-rotate 只在主機 2(測試區)執行;主機 3(正式區)請用 host3-set-ad-secrets.sh mirror-set 更新" >&2
+      exit 1
+    fi
+    write_mirror_accept
+    echo "已換新測試區轉送 Token:$MA(明文暫存於 $MT)"
+    echo "請以 mirror-show 取得新 Token,在主機 3 執行 mirror-set 更新並重建兩端 netops-ad-receiver,完成後執行 mirror-forget"
+    remind
+    ;;
+  mirror-show)
+    [ $# -eq 1 ] || usage
+    [ -t 1 ] || { echo "只在終端機顯示(不要導到檔案或日誌)" >&2; exit 1; }
+    [ -s "$MT" ] || { echo "找不到 $MT(尚未 mirror-init 或已 mirror-forget;需要重新取得請用 mirror-rotate)" >&2; exit 1; }
+    echo "---- AD 轉送專用 Token(貼到主機 3 的 mirror-set;不要貼到聊天、Email、文件或工單;用完執行 mirror-forget 與 clear) ----"
+    cat "$MT"; echo
+    ;;
+  mirror-forget)
+    [ $# -eq 1 ] || usage
+    rm -f "$MT"
+    echo "已刪除 $MT(接收端雜湊檔 $MA 保留,測試區照常接受轉送)"
+    ;;
+  mirror-revoke)
+    [ $# -eq 1 ] || usage
+    rm -f "$MA" "$MT"
+    echo "已作廢並刪除 $MA 與 $MT(請同時移除主機 2 netops.env 的 NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE 並重建 netops-ad-receiver)"
+    remind
+    ;;
+  mirror-set)
+    [ $# -eq 1 ] || usage
+    if grep -qx 'GW_ENV=test' "$ENV_FILE" 2>/dev/null; then
+      echo "mirror-set 只在主機 3(正式區)執行;主機 2(測試區)請用 mirror-init" >&2
+      exit 1
+    fi
+    init_mirror_dir
+    if [ -t 0 ]; then
+      trap 'stty echo 2>/dev/null || true' EXIT INT TERM
+      printf '請貼入主機 2 產生的 AD 轉送 Token(隱藏輸入,Enter 結束): ' >&2
+      stty -echo
+      IFS= read -r tok || true
+      stty echo
+      trap - EXIT INT TERM
+      printf '\n' >&2
+    else
+      IFS= read -r tok || true
+    fi
+    tok="$(printf '%s' "$tok" | tr -d '\r\n')"
+    if ! printf '%s' "$tok" | grep -Eq '^[0-9A-Za-z_-]{32,128}$'; then
+      unset tok
+      echo "Token 格式錯誤(長度須為 32–128 字的英數 / - / _,不可有空白)" >&2
+      exit 2
+    fi
+    tmp="$(mktemp "$M/.ad_mirror_token.XXXXXX")"
+    printf '%s' "$tok" > "$tmp"
+    unset tok
+    chown 1000:1000 "$tmp"; chmod 400 "$tmp"
+    mv -f "$tmp" "$MS"
+    echo "已寫入正式區轉送 Token 檔:$MS(uid 1000、400;容器內路徑 /run/ad-mirror/ad_mirror_token)"
+    echo "在主機 3 的 netops.env 設 NETOPS_AD_MIRROR_ENABLED=1、NETOPS_AD_MIRROR_URL=http://10.10.130.124:51295、NETOPS_AD_MIRROR_TOKEN_FILE=/run/ad-mirror/ad_mirror_token 後重新部署即可生效"
+    ;;
+  mirror-clear)
+    [ $# -eq 1 ] || usage
+    rm -f "$MS"
+    echo "已刪除 $MS(若已開啟轉送,請先在 netops.env 設 NETOPS_AD_MIRROR_ENABLED=0 再重建 netops-ad-receiver)"
     ;;
   *) usage ;;
 esac

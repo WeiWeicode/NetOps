@@ -165,6 +165,20 @@ export interface Config {
     dirSegmentTimeoutMin: number;
     dirDeleteDropThresholdPct: number;
     dirResyncCooldownSec: number;
+    /** 網域帳號鎖定持續分鐘數(Q16;0 = 需管理員手動解鎖;預設 30) */
+    dirLockoutDurationMin: number;
+    /** 久未登入 / 久未使用 VPN 預設天數(Q5,下限 30;預設 90) */
+    dirStaleDays: number;
+    /** 預設 VPN 群組 OU 路徑(預設 "VPN Group") */
+    dirVpnOu: string;
+    /** 視為「離職」的 OU 名稱關鍵字清單(預設 ["離職員工", "離職"]) */
+    dirResignedOus: string[];
+    /** 健康檢查特權群組名稱清單 */
+    dirPrivilegedGroups: string[];
+    /** V3-⑤ 高權限 VPN 群組名稱樣式(支援 * 萬用字元;Q6) */
+    dirHighPrivVpnGroups: string[];
+    /** NetBIOS 前綴 → AD DNS 網域對照(§5.3;例 { gsmctw: 'gsmc.com.tw', wholesun: 'wholesun.com.tw' }) */
+    dirNetbiosMap: Record<string, string>;
   };
   /**
    * VPN 連線紀錄(VP-2;docs/VPN-REPORT-PLAN.md §4):
@@ -545,6 +559,44 @@ export function loadNetOpsDb(env: NodeJS.ProcessEnv, gwEnv: GwEnv, warnings: str
   };
 }
 
+/** AD 目錄預設設定(AO-3 / AO-4;docs/AD-OBJECT-VPN-PLAN.md §5.3、§6、§7、§11 Q5/Q6/Q16) */
+export const DEFAULT_AD_RESIGNED_OUS = ['離職員工', '離職'] as const;
+export const DEFAULT_AD_PRIVILEGED_GROUPS = [
+  'Domain Admins',
+  'Enterprise Admins',
+  'Schema Admins',
+  'Administrators',
+  'Account Operators',
+  'Backup Operators',
+  'Server Operators',
+] as const;
+export const DEFAULT_AD_HIGH_PRIV_VPN_GROUPS = ['VPN-*-ALL', 'VPN-*-mgmt', 'VPN-*-RDP', 'VPN-*-Special'] as const;
+export const DEFAULT_AD_NETBIOS_MAP: Readonly<Record<string, string>> = {
+  gsmctw: 'gsmc.com.tw',
+  wholesun: 'wholesun.com.tw',
+};
+
+function parseCsvList(raw: string, fallback: readonly string[]): string[] {
+  if (!raw) return [...fallback];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function parseNetbiosMap(raw: string): Record<string, string> {
+  if (!raw) return { ...DEFAULT_AD_NETBIOS_MAP };
+  const out: Record<string, string> = {};
+  for (const part of raw.split(',')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim().toLowerCase();
+    const v = part.slice(idx + 1).trim().toLowerCase();
+    if (k && v) out[k] = v;
+  }
+  return Object.keys(out).length ? out : { ...DEFAULT_AD_NETBIOS_MAP };
+}
+
 /** NETOPS_AD_SOURCE:clickhouse / ftp(未設定 ftp);其他值、或 clickhouse 卻沒有 CLICKHOUSE_URL 時啟動失敗 */
 export function loadAd(env: NodeJS.ProcessEnv, gwEnv: GwEnv, hasClickHouse: boolean): Config['ad'] {
   const v = str(env, 'NETOPS_AD_SOURCE').toLowerCase() || 'ftp';
@@ -561,6 +613,13 @@ export function loadAd(env: NodeJS.ProcessEnv, gwEnv: GwEnv, hasClickHouse: bool
     dirSegmentTimeoutMin: int(env, 'NETOPS_AD_DIR_SEGMENT_TIMEOUT_MIN', 30, 1, 1440),
     dirDeleteDropThresholdPct: int(env, 'NETOPS_AD_DIR_DELETE_DROP_THRESHOLD_PCT', 20, 1, 100),
     dirResyncCooldownSec: int(env, 'NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC', 300, 30, 3600),
+    dirLockoutDurationMin: int(env, 'NETOPS_AD_LOCKOUT_DURATION_MIN', 30, 0, 10080),
+    dirStaleDays: int(env, 'NETOPS_AD_STALE_DAYS', 90, 30, 3650),
+    dirVpnOu: str(env, 'NETOPS_AD_VPN_OU', 'VPN Group'),
+    dirResignedOus: parseCsvList(str(env, 'NETOPS_AD_RESIGNED_OUS'), DEFAULT_AD_RESIGNED_OUS),
+    dirPrivilegedGroups: parseCsvList(str(env, 'NETOPS_AD_PRIVILEGED_GROUPS'), DEFAULT_AD_PRIVILEGED_GROUPS),
+    dirHighPrivVpnGroups: parseCsvList(str(env, 'NETOPS_AD_HIGH_PRIV_VPN_GROUPS'), DEFAULT_AD_HIGH_PRIV_VPN_GROUPS),
+    dirNetbiosMap: parseNetbiosMap(str(env, 'NETOPS_AD_NETBIOS_MAP')),
   };
 }
 

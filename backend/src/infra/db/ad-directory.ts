@@ -197,6 +197,20 @@ export interface AdEffectiveMemberRow {
   minDepth: number;
 }
 
+export interface AdMemberOfGroupRow {
+  groupGuid: string;
+  minDepth: number;
+  /** 巢狀隸屬時的中介直接/上層群組 GUID(直接隸屬為 null) */
+  viaGroupGuid: string | null;
+}
+
+export interface AdRecentGroupChangeFilter {
+  domain?: string;
+  groupGuid?: string;
+  since?: Date;
+  limit?: number;
+}
+
 export type AdAttributeDiff = Record<string, { old: unknown; new: unknown }>;
 
 export interface AdObjectChangeInput {
@@ -332,15 +346,23 @@ export interface AdDirectoryStore {
   getLastOkFullRunTotal(domain: string): Promise<number | null>;
   /** 讀取指定網域目前未刪除的物件 */
   listActiveObjectsByDomain(domain: string): Promise<AdObjectRow[]>;
+  /** 讀取所有已納管網域(或指定網域)目前未刪除的物件(AO-3 / AO-4 查詢與盤點用) */
+  listAllActiveObjects(domain?: string): Promise<AdObjectRow[]>;
+  /** 依 object_guid 讀取單一物件(含已軟刪除,明細頁查無回 null) */
+  getObjectByGuid(guid: string): Promise<AdObjectRow | null>;
   /** 依 object_guid 清單讀取物件(含已軟刪除,增量比對與還原用) */
   listObjectsByGuids(guids: readonly string[]): Promise<AdObjectRow[]>;
   /** 讀取指定群組目前的直接成員 */
   listGroupMembersByGroups(groupGuids: readonly string[]): Promise<AdGroupMemberRow[]>;
   /** 讀取指定網域全部群組的直接成員 */
   listAllGroupMembersByDomain(domain: string): Promise<AdGroupMemberRow[]>;
+  /** 讀取全部網域(或指定網域)的群組直接成員邊(AO-3 / AO-4 用) */
+  listAllGroupMembers(domain?: string): Promise<AdGroupMemberRow[]>;
+  /** 展開物件隸屬的所有群組(含巢狀群組來源,遞迴 CTE 防循環深度上限 10) */
+  listMemberOfGroups(memberGuid: string, maxDepth?: number): Promise<AdMemberOfGroupRow[]>;
   /** 單一交易內原子套用一次同步(upsert、軟刪除、成員異動、寫入異動歷史與同步紀錄;同 runId 冪等略過) */
   applySyncBatch(batch: ApplyAdSyncBatchInput): Promise<ApplyAdSyncBatchResult>;
-  /** 只寫一筆同步紀錄(逾時丟棄 / 失敗用;同 runId 已存在時回 false) */
+  /** 只寫一筆同步紀錄(逾時丟棄 / 失敗 / 人工確認刪除基準用;同 runId 已存在時回 false) */
   recordSyncRun(run: AdSyncRunInput): Promise<boolean>;
   /** 各網域物件數與最近同步 / 最近完整快照狀態(供 GET /ad/directory-status) */
   listDomainStatuses(): Promise<AdDirectoryDomainSummary[]>;
@@ -350,8 +372,12 @@ export interface AdDirectoryStore {
   listEffectiveGroupMembers(groupGuid: string, maxDepth?: number): Promise<AdEffectiveMemberRow[]>;
   /** 查詢物件異動歷史(含作為群組或成員的異動,依 occurred_at DESC) */
   listObjectChanges(objectGuid: string, limit?: number): Promise<AdObjectChangeRow[]>;
+  /** 查詢近期群組成員異動(member_add / member_remove,依 occurred_at DESC) */
+  listRecentGroupChanges(filter?: AdRecentGroupChangeFilter): Promise<AdObjectChangeRow[]>;
   /** 寫入或更新 VPN 群組設定(支援樂觀鎖) */
   upsertVpnGroup(input: AdVpnGroupInput): Promise<AdVpnGroupRow>;
+  /** 讀取單一 VPN 群組設定 */
+  getVpnGroup(groupGuid: string): Promise<AdVpnGroupRow | null>;
   /** 列出 VPN 群組設定(可依網域篩選) */
   listVpnGroups(domain?: string): Promise<AdVpnGroupRow[]>;
 }
@@ -727,6 +753,32 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
       });
     },
 
+    async listAllActiveObjects(domain) {
+      if (domain) return this.listActiveObjectsByDomain(domain);
+      return client.withDb(async (_db, pool) => {
+        const res = await pool.request().query<DbAdObject>(
+          `SELECT ${AD_OBJECT_COLS}
+             FROM netops.ad_object
+            WHERE deleted_at IS NULL`,
+        );
+        return res.recordset.map(mapAdObject);
+      });
+    },
+
+    async getObjectByGuid(guid) {
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('guid', sql.VarChar(36), cut(guid.toLowerCase(), 36));
+        const res = await req.query<DbAdObject>(
+          `SELECT ${AD_OBJECT_COLS}
+             FROM netops.ad_object
+            WHERE object_guid = @guid`,
+        );
+        const row = res.recordset[0];
+        return row ? mapAdObject(row) : null;
+      });
+    },
+
     async listObjectsByGuids(guids) {
       const unique = [...new Set(guids.map((g) => g.toLowerCase()))];
       if (unique.length === 0) return [];
@@ -782,13 +834,82 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
         const res = await req.query<{ group_guid: string; member_guid: string; synced_at: Date | string }>(
           `SELECT m.group_guid, m.member_guid, m.synced_at
              FROM netops.ad_group_member m
-             JOIN netops.ad_object g ON g.object_guid = m.group_guid
+             JOIN netops.ad_object g ON g.object_guid = m.group_guid AND g.deleted_at IS NULL
+             JOIN netops.ad_object mo ON mo.object_guid = m.member_guid AND mo.deleted_at IS NULL
             WHERE g.domain = @domain`,
         );
         return res.recordset.map((r) => ({
           groupGuid: r.group_guid,
           memberGuid: r.member_guid,
           syncedAt: toIso(r.synced_at),
+        }));
+      });
+    },
+
+    async listAllGroupMembers(domain) {
+      if (domain) return this.listAllGroupMembersByDomain(domain);
+      return client.withDb(async (_db, pool) => {
+        const res = await pool.request().query<{ group_guid: string; member_guid: string; synced_at: Date | string }>(
+          `SELECT m.group_guid, m.member_guid, m.synced_at
+             FROM netops.ad_group_member m
+             JOIN netops.ad_object g ON g.object_guid = m.group_guid AND g.deleted_at IS NULL
+             JOIN netops.ad_object mo ON mo.object_guid = m.member_guid AND mo.deleted_at IS NULL`,
+        );
+        return res.recordset.map((r) => ({
+          groupGuid: r.group_guid,
+          memberGuid: r.member_guid,
+          syncedAt: toIso(r.synced_at),
+        }));
+      });
+    },
+
+    async listMemberOfGroups(memberGuid, maxDepth = MAX_GROUP_NESTING_DEPTH) {
+      const depth = Math.min(MAX_GROUP_NESTING_DEPTH, Math.max(1, Math.trunc(maxDepth)));
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('memberGuid', sql.VarChar(36), cut(memberGuid.toLowerCase(), 36));
+        req.input('maxDepth', sql.Int, depth);
+        const res = await req.query<{ group_guid: string; min_depth: number; via_group_guid: string | null }>(`
+          WITH group_cte AS (
+            SELECT
+              m.group_guid,
+              1 AS depth,
+              CAST(NULL AS VARCHAR(36)) AS via_group_guid,
+              CAST('/' + @memberGuid + '/' + m.group_guid + '/' AS VARCHAR(MAX)) AS path
+            FROM netops.ad_group_member m
+            JOIN netops.ad_object g ON g.object_guid = m.group_guid AND g.deleted_at IS NULL
+            WHERE m.member_guid = @memberGuid
+              AND m.group_guid <> @memberGuid
+            UNION ALL
+            SELECT
+              m.group_guid,
+              c.depth + 1 AS depth,
+              c.group_guid AS via_group_guid,
+              CAST(c.path + m.group_guid + '/' AS VARCHAR(MAX)) AS path
+            FROM group_cte c
+            JOIN netops.ad_group_member m ON m.member_guid = c.group_guid
+            JOIN netops.ad_object g ON g.object_guid = m.group_guid AND g.deleted_at IS NULL
+            WHERE c.depth < @maxDepth
+              AND CHARINDEX('/' + m.group_guid + '/', c.path) = 0
+          ),
+          ranked AS (
+            SELECT
+              group_guid,
+              depth AS min_depth,
+              via_group_guid,
+              ROW_NUMBER() OVER (PARTITION BY group_guid ORDER BY depth ASC, via_group_guid ASC) AS rn
+            FROM group_cte
+          )
+          SELECT group_guid, min_depth, via_group_guid
+            FROM ranked
+           WHERE rn = 1
+           ORDER BY min_depth ASC, group_guid ASC
+          OPTION (MAXRECURSION 100)
+        `);
+        return res.recordset.map((r) => ({
+          groupGuid: r.group_guid,
+          minDepth: Number(r.min_depth),
+          viaGroupGuid: r.via_group_guid ?? null,
         }));
       });
     },
@@ -1066,6 +1187,35 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
       });
     },
 
+    async listRecentGroupChanges(filter = {}) {
+      const safeLimit = Math.min(500, Math.max(1, Math.trunc(filter.limit ?? 200)));
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('limit', sql.Int, safeLimit);
+        const conds = [`change_type IN ('member_add', 'member_remove')`];
+        if (filter.domain) {
+          req.input('domain', sql.VarChar(253), cut(filter.domain.toLowerCase(), 253));
+          conds.push('domain = @domain');
+        }
+        if (filter.groupGuid) {
+          req.input('groupGuid', sql.VarChar(36), cut(filter.groupGuid.toLowerCase(), 36));
+          conds.push('object_guid = @groupGuid');
+        }
+        if (filter.since) {
+          req.input('since', sql.DateTime2(3), filter.since);
+          conds.push('occurred_at >= @since');
+        }
+        const res = await req.query<DbAdObjectChange>(
+          `SELECT TOP (@limit) id, occurred_at, domain, object_guid, object_class, change_type,
+                  related_guid, changes, source, run_id
+             FROM netops.ad_object_change
+            WHERE ${conds.join(' AND ')}
+            ORDER BY occurred_at DESC, id DESC`,
+        );
+        return res.recordset.map(mapChange);
+      });
+    },
+
     async upsertVpnGroup(input) {
       return runTx(async (tx) => {
         const guid = cut(input.groupGuid.toLowerCase(), 36);
@@ -1146,6 +1296,21 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
             WHERE group_guid = @groupGuid`,
         );
         return mapVpnGroup(rows.recordset[0]!);
+      });
+    },
+
+    async getVpnGroup(groupGuid) {
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('groupGuid', sql.VarChar(36), cut(groupGuid.toLowerCase(), 36));
+        const res = await req.query<DbAdVpnGroup>(
+          `SELECT group_guid, kind, pa_rules, desc_matches_policy, note, is_manual_kind,
+                  updated_at, updated_by_emp, updated_by_name, row_ver
+             FROM netops.ad_vpn_group
+            WHERE group_guid = @groupGuid`,
+        );
+        const row = res.recordset[0];
+        return row ? mapVpnGroup(row) : null;
       });
     },
 

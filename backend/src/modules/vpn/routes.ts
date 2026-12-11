@@ -90,6 +90,7 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
       from: string;
       to: string;
       account?: string;
+      group?: string;
       machine?: string;
       region?: string;
       endReason?: string;
@@ -104,14 +105,14 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
         operationId: 'netops.vpn.sessions',
         tags: ['VPN 使用紀錄'],
         summary: '查詢 VPN 個人連線紀錄分頁',
-        description: `分頁查詢配對後的連線紀錄(pageSize 上限 ${VPN_PAGE_MAX}),支援依帳號、主機名稱、地區、結束原因篩選與排序(loginAt:desc/asc、durationSec:desc/asc、account:asc/desc);今天為即時配對。`,
+        description: `分頁查詢配對後的連線紀錄(pageSize 上限 ${VPN_PAGE_MAX}),支援依帳號、AD VPN 群組(GUID 或名稱)、主機名稱、地區、結束原因篩選與排序;AD 已同步時自動附上帳號所屬 VPN 群組與 AD 姓名 / 部門。`,
         'x-permission': 'netops.vpn-session.read',
         'x-audit-level': 'meta',
         'x-gherkin': [
           '場景: 網管分頁查詢 VPN 連線紀錄',
           '  假設 使用者持有 netops.vpn-session.read',
           '  當 呼叫 GET /api/netops/vpn/sessions?from=2026-12-01&to=2026-12-07&page=1&pageSize=20',
-          '  則 回應 200 且格式為 { items, total, page, pageSize, meta }',
+          '  則 回應 200 且格式為 { items, total, page, pageSize, adSynced, meta }',
         ].join('\n'),
         querystring: {
           type: 'object',
@@ -121,6 +122,7 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
             from: DAY,
             to: DAY,
             account: { type: 'string', maxLength: 256 },
+            group: { type: 'string', maxLength: 256, description: 'AD VPN 群組 GUID 或名稱(AO-4 V1)' },
             machine: { type: 'string', maxLength: 256 },
             region: { type: 'string', maxLength: 64 },
             endReason: { type: 'string', enum: ['logout', 'expired', 'relogin', 'unknown', 'open'] },
@@ -171,14 +173,14 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
     async (req) => svc.sessionEvents(req.query),
   );
 
-  app.get<{ Querystring: { accounts?: string; from: string; to: string } }>(
+  app.get<{ Querystring: { accounts?: string; group?: string; from: string; to: string } }>(
     '/v1/vpn/timeline',
     {
       schema: {
         operationId: 'netops.vpn.timeline',
         tags: ['VPN 使用紀錄'],
         summary: '查詢人員 VPN 在線時間軸(甘特圖)',
-        description: `查詢最多 ${VPN_TIMELINE_MAX_ACCOUNTS} 位人員於指定期間每天的在線時段(依台灣日期切段);未指定 accounts 時預設取期間內時數前 10 名並附可用帳號清單。`,
+        description: `查詢最多 ${VPN_TIMELINE_MAX_ACCOUNTS} 位人員於指定期間每天的在線時段(依台灣日期切段);支援依 accounts 或 AD VPN 群組(group)選人(超過 ${VPN_TIMELINE_MAX_ACCOUNTS} 人依本期時數排序截取並標示 truncated);未指定時預設取期間內時數前 10 名。`,
         'x-permission': 'netops.vpn-session.read',
         'x-audit-level': 'meta',
         'x-gherkin': [
@@ -195,6 +197,7 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
             from: DAY,
             to: DAY,
             accounts: { type: 'string', maxLength: 2048 },
+            group: { type: 'string', maxLength: 256, description: '依 AD VPN 群組選人(AO-4 V5)' },
           },
         },
         response: { 200: looseObject('人員在線時間軸資料') },
@@ -334,6 +337,112 @@ const vpnRoutes: FastifyPluginAsync<{ svc: VpnQueryService }> = async (app, { sv
         .header('cache-control', 'no-store')
         .send(stream);
     },
+  );
+
+  app.get<{ Querystring: { from: string; to: string; domain?: string; inactiveDays?: number } }>(
+    '/v1/vpn/groups',
+    {
+      schema: {
+        operationId: 'netops.vpn.groups',
+        tags: ['VPN 使用紀錄'],
+        summary: '查詢 VPN 群組清單與期間使用統計(AO-4 V2)',
+        description:
+          '結合 AD 目錄快照與 PA 安全原則快照,回傳每個 VPN 群組的種類(base / access)、PA 目標系統與規則、成員數、期間活躍成員數、總時數、最後使用時間與 90 天未使用成員數;群組成員以目前快照為準,若 VPN 歷史不足門檻天數會於 historyInfo 明確標示。尚無 AD 快照回 424 NETOPS_AD_DIRECTORY_NOT_SYNCED。',
+        'x-permission': 'netops.ad-object.read',
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 網管查詢 VPN 群組使用狀況',
+          '  假設 已同步 AD 目錄快照且使用者持有 netops.ad-object.read',
+          '  當 呼叫 GET /api/netops/vpn/groups?from=2026-12-01&to=2026-12-07',
+          '  則 回應 200 且包含每個 VPN 群組的成員數、活躍人數、時數與 90 天未使用人數',
+        ].join('\n'),
+        querystring: {
+          type: 'object',
+          required: ['from', 'to'],
+          additionalProperties: false,
+          properties: {
+            from: DAY,
+            to: DAY,
+            domain: { type: 'string', maxLength: 253 },
+            inactiveDays: { type: 'integer', minimum: 30, maximum: 3650, default: 90 },
+          },
+        },
+        response: { 200: looseObject('VPN 群組清單與使用統計') },
+      },
+    },
+    async (req) => svc.groups(req.query),
+  );
+
+  app.get<{ Params: { guid: string }; Querystring: { from: string; to: string; inactiveDays?: number } }>(
+    '/v1/vpn/groups/:guid/members',
+    {
+      schema: {
+        operationId: 'netops.vpn.group-members',
+        tags: ['VPN 使用紀錄'],
+        summary: '查詢單一 VPN 群組成員明細與異動紀錄(AO-4 V2)',
+        description:
+          '列出指定 VPN 群組的所有有效使用者成員(含工號、姓名、部門、帳號狀態、最後 VPN 登入、期間時數與 90 天未使用標記),以及期間內 / 近 30 天群組成員加入與移出異動紀錄。',
+        'x-permission': 'netops.ad-object.read',
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 網管檢視單一 VPN 群組成員明細',
+          '  假設 已同步 AD 目錄快照且存在指定 VPN 群組',
+          '  當 呼叫 GET /api/netops/vpn/groups/{guid}/members?from=2026-12-01&to=2026-12-07',
+          '  則 回應 200 且包含 group、members 與 recentChanges',
+        ].join('\n'),
+        params: {
+          type: 'object',
+          required: ['guid'],
+          properties: { guid: { type: 'string', minLength: 1, maxLength: 256 } },
+        },
+        querystring: {
+          type: 'object',
+          required: ['from', 'to'],
+          additionalProperties: false,
+          properties: {
+            from: DAY,
+            to: DAY,
+            inactiveDays: { type: 'integer', minimum: 30, maximum: 3650, default: 90 },
+          },
+        },
+        response: { 200: looseObject('單一 VPN 群組成員明細與異動') },
+      },
+    },
+    async (req) => svc.groupMembers(req.params.guid, req.query),
+  );
+
+  app.get<{ Querystring: { from: string; to: string; domain?: string; inactiveDays?: number } }>(
+    '/v1/vpn/permission-review',
+    {
+      schema: {
+        operationId: 'netops.vpn.permission-review',
+        tags: ['VPN 使用紀錄'],
+        summary: '查詢 VPN 權限盤點異常清單(AO-4 V3)',
+        description:
+          '比對 AD VPN 群組與 VPN 連線紀錄,列出 5 項權限異常:① 停用 / 到期 / 離職 OU 帳號仍在 VPN 群組 ② VPN 群組成員逾 90 天未登入 ③ 成功登入但不在任何 VPN 群組或不在基本權限群組 ④ AD 找不到帳號(區分網域未納管與真的找不到) ⑤ 非台灣地區登入且屬高權限 VPN 群組。',
+        'x-permission': 'netops.ad-object.read',
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 網管檢視 VPN 權限盤點異常清單',
+          '  假設 已同步 AD 目錄快照且使用者持有 netops.ad-object.read',
+          '  當 呼叫 GET /api/netops/vpn/permission-review?from=2026-12-01&to=2026-12-07',
+          '  則 回應 200 且包含五大異常清單、摘要與未納管網域區分',
+        ].join('\n'),
+        querystring: {
+          type: 'object',
+          required: ['from', 'to'],
+          additionalProperties: false,
+          properties: {
+            from: DAY,
+            to: DAY,
+            domain: { type: 'string', maxLength: 253 },
+            inactiveDays: { type: 'integer', minimum: 30, maximum: 3650, default: 90 },
+          },
+        },
+        response: { 200: looseObject('VPN 權限盤點異常清單與摘要') },
+      },
+    },
+    async (req) => svc.permissionReview(req.query),
   );
 
   app.get<{ Querystring: { from: string; to: string } }>(

@@ -463,7 +463,8 @@ export async function buildApp(
   adRecon = adReconciler;
   await app.register(adRoutes, { ad, source: adSource, status: adStatus, heartbeat: { staleSec: config.ad.heartbeatStaleSec, offlineSec: config.ad.heartbeatOfflineSec }, now: deps.ad?.now });
   await app.register(adReconRoutes, { recon: adReconciler, queue: adQueue });
-  // AO-2c:AD 目錄快照背景寫入工作(單一容器,AGENT §7.3)與同步狀態 / 立即同步 API
+  // AO-2c / AO-3:AD 目錄快照背景寫入工作(單一容器,AGENT §7.3)與網域物件 / 同步狀態 / 健康檢查 / VPN 群組 API
+  let readPaPolicySnapshot: (() => Promise<import('./modules/pa-policy/core.js').Snapshot | null>) | null = null;
   const adDirStore = deps.adDirectory?.store !== undefined ? deps.adDirectory.store : dbClient ? createAdDirectoryDbStore(dbClient) : null;
   const adDirRedis = deps.adDirectory?.redis !== undefined ? deps.adDirectory.redis : config.redisUrl ? connectAdDirectoryRedis(config.redisUrl) : null;
   const adDirSvc = createAdDirectoryService({
@@ -472,6 +473,14 @@ export async function buildApp(
     statusRedis: adStatus,
     heartbeat: { staleSec: config.ad.heartbeatStaleSec, offlineSec: config.ad.heartbeatOfflineSec },
     resyncCooldownSec: config.ad.dirResyncCooldownSec,
+    lockoutDurationMin: config.ad.dirLockoutDurationMin,
+    staleDays: config.ad.dirStaleDays,
+    vpnOu: config.ad.dirVpnOu,
+    resignedOus: config.ad.dirResignedOus,
+    privilegedGroups: config.ad.dirPrivilegedGroups,
+    highPrivVpnGroups: config.ad.dirHighPrivVpnGroups,
+    netbiosMap: config.ad.dirNetbiosMap,
+    policySnapshot: async () => (readPaPolicySnapshot ? readPaPolicySnapshot() : null),
     now: deps.adDirectory?.now ?? deps.ad?.now,
   });
   await app.register(adDirectoryRoutes, { svc: adDirSvc });
@@ -590,6 +599,7 @@ export async function buildApp(
   const paPolicyRedis = deps.paPolicy?.redis !== undefined ? deps.paPolicy.redis : config.redisUrl ? connectPaPolicyRedis(config.redisUrl) : null;
   if (paPolicyRedis) app.addHook('onClose', async () => paPolicyRedis.close());
   const paPolicy = createPaPolicyService({ redis: paPolicyRedis, store: app.store.paPolicy, log: app.log, now: deps.paPolicy?.now });
+  readPaPolicySnapshot = async () => (await paPolicy.currentSnapshot())?.snap ?? null;
   await app.register(paPolicyRoutes, { svc: paPolicy });
   if (paPolicyRedis && deps.paPolicy?.syncMs !== 0) {
     const t = setInterval(() => void paPolicy.sync().catch(() => undefined), deps.paPolicy?.syncMs ?? 300_000);
@@ -617,10 +627,17 @@ export async function buildApp(
     t.unref();
     app.addHook('onClose', async () => clearInterval(t));
   }
-  // VP-2 / VP-3 / VP-5 / VP-6:VPN 連線紀錄儲存與查詢(供日結、VP-3 API、VP-6 AI 撞密碼研判與 RP 每日統計共用)
+  // VP-2 / VP-3 / VP-5 / VP-6 / AO-4:VPN 連線紀錄儲存與查詢(供日結、VP-3 API、AO-4 AD 群組連動、VP-6 AI 撞密碼研判與 RP 每日統計共用)
   const vpnStore = deps.vpn?.store !== undefined ? deps.vpn.store : dbClient ? createVpnSessionDbStore(dbClient) : null;
   const gpReader = deps.vpn?.reader !== undefined ? deps.vpn.reader : config.clickhouse ? createGpReader(config.clickhouse) : null;
-  const vpnQuerySvc = createVpnQueryService({ store: vpnStore, reader: gpReader, now: deps.vpn?.now, log: app.log });
+  const vpnQuerySvc = createVpnQueryService({
+    store: vpnStore,
+    reader: gpReader,
+    adDirectory: adDirSvc,
+    adDirStore,
+    now: deps.vpn?.now,
+    log: app.log,
+  });
 
   // AI 分析、問答、語意搜尋、外部 IP 自動學習(IMPL-PLAN A1;deps.ai 只給測試注入假 AI 主機)
   // AC4:AI 解讀用時段明細(同一人同條件重用 pa-slice 工作)與儀表板快取;AC5:熱力圖(同 GET /pa/heatmap 快取)與威脅彙總

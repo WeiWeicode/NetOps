@@ -9,7 +9,20 @@ import { PassThrough, type Readable } from 'node:stream';
 import { AppError } from '../../errors.js';
 import { ClickHouseError } from '../../infra/clickhouse/index.js';
 import type { GpFailureDailyRow, GpQueryReader } from '../../infra/clickhouse/gp-reader.js';
+import type { AdDirectoryStore } from '../../infra/db/ad-directory.js';
 import type { EndReason, VpnDayRow, VpnSessionQueryStore, VpnSessionRow, VpnSessionSort } from '../../infra/db/vpn-sessions.js';
+import type { AdDirectoryService, AdVpnDirectorySnapshot } from '../ad-directory/service.js';
+import {
+  buildHistoryInfo,
+  computeVpnGroupMembers,
+  computeVpnGroupsSummary,
+  computeVpnPermissionReview,
+  mergeLastLoginMaps,
+  type VpnGroupMemberDetail,
+  type VpnGroupStatsItem,
+  type VpnHistoryInfo,
+  type VpnPermissionReviewResult,
+} from './core/ad-linkage.js';
 import {
   buildDayStatuses,
   compute15MinConcurrency,
@@ -119,6 +132,12 @@ function parseSort(v?: string): VpnSessionSort {
   return s;
 }
 
+export interface VpnSessionGroupRef {
+  groupGuid: string;
+  name: string;
+  kind: 'base' | 'access';
+}
+
 export interface VpnSessionApiItem {
   account: string;
   accountRaw: string;
@@ -135,6 +154,7 @@ export interface VpnSessionApiItem {
   region: string;
   clientVer: string;
   os: string;
+  vpnGroups: VpnSessionGroupRef[];
 }
 
 /** 匿名失敗事件(V3-M1:不回傳 description / error / auth 原文,僅回傳白名單分類碼 reason) */
@@ -198,13 +218,14 @@ export interface VpnQueryService {
     from?: string;
     to?: string;
     account?: string;
+    group?: string;
     machine?: string;
     region?: string;
     endReason?: string;
     page?: number;
     pageSize?: number;
     sort?: string;
-  }): Promise<{ items: VpnSessionApiItem[]; total: number; page: number; pageSize: number; meta: VpnDataMeta }>;
+  }): Promise<{ items: VpnSessionApiItem[]; total: number; page: number; pageSize: number; adSynced: boolean; meta: VpnDataMeta }>;
   sessionEvents(q: { account?: string; machine?: string; loginAt?: string }): Promise<{
     account: string;
     machine: string;
@@ -228,14 +249,55 @@ export interface VpnQueryService {
       portal: string;
     }[];
   }>;
-  timeline(q: { accounts?: string; from?: string; to?: string }): Promise<{
+  timeline(q: { accounts?: string; group?: string; from?: string; to?: string }): Promise<{
     from: string;
     to: string;
     accounts: string[];
     availableAccounts: string[];
     people: VpnTimelinePerson[];
+    group?: { groupGuid: string; name: string; totalMembers: number; truncated: boolean } | null;
     meta: VpnDataMeta;
   }>;
+  /** AO-4 V2:VPN 群組總覽清單與使用統計 */
+  groups(q: { from?: string; to?: string; domain?: string; inactiveDays?: number }): Promise<{
+    items: VpnGroupStatsItem[];
+    summary: {
+      totalGroups: number;
+      baseGroups: number;
+      accessGroups: number;
+      totalDistinctMembers: number;
+      activeMembers: number;
+      inactive90dMembers: number;
+    };
+    policyAvailable: boolean;
+    historyInfo: VpnHistoryInfo;
+    membershipNote: string;
+    meta: VpnDataMeta;
+  }>;
+  /** AO-4 V2:單一 VPN 群組成員與期間使用狀況 + 期間成員異動 */
+  groupMembers(
+    groupGuid: string,
+    q: { from?: string; to?: string; inactiveDays?: number },
+  ): Promise<{
+    group: VpnGroupStatsItem;
+    members: VpnGroupMemberDetail[];
+    recentChanges: {
+      id: number;
+      occurredAt: string;
+      changeType: 'member_add' | 'member_remove';
+      memberGuid: string | null;
+      memberSam: string | null;
+      memberName: string | null;
+      source: string;
+    }[];
+    historyInfo: VpnHistoryInfo;
+    membershipNote: string;
+    meta: VpnDataMeta;
+  }>;
+  /** AO-4 V3:VPN 權限盤點異常清單(①–⑤) */
+  permissionReview(q: { from?: string; to?: string; domain?: string; inactiveDays?: number }): Promise<
+    VpnPermissionReviewResult & { meta: VpnDataMeta }
+  >;
   failures(q: {
     from?: string;
     to?: string;
@@ -267,13 +329,18 @@ export interface VpnQueryService {
   }): Promise<{ filename: string; stream: Readable }>;
 }
 
-const toApiSession = (s: VpnSessionRow): VpnSessionApiItem => {
+const toApiSession = (s: VpnSessionRow, ad?: AdVpnDirectorySnapshot | null): VpnSessionApiItem => {
   const c = sanitizeSession(s);
+  const accUpper = c.account.toUpperCase();
+  const adUser = ad?.synced ? ad.usersBySam.get(accUpper) : undefined;
+  const vpnGroups: VpnSessionGroupRef[] = ad?.synced
+    ? (ad.vpnGroupsByUserSam.get(accUpper) ?? []).map((g) => ({ groupGuid: g.groupGuid, name: g.name, kind: g.kind }))
+    : [];
   return {
     account: c.account,
     accountRaw: c.accountRaw,
-    name: '',
-    department: '',
+    name: adUser?.displayName ?? adUser?.name ?? '',
+    department: adUser?.department ?? '',
     machine: c.machine,
     loginDay: c.loginDay,
     loginAt: formatTaipeiIso(c.loginAt),
@@ -285,6 +352,7 @@ const toApiSession = (s: VpnSessionRow): VpnSessionApiItem => {
     region: c.region,
     clientVer: c.clientVer,
     os: c.os,
+    vpnGroups,
   };
 };
 
@@ -296,7 +364,7 @@ function matchesFilter(
     const q = f.account.trim().toLowerCase();
     if (!s.account.toLowerCase().includes(q) && !s.accountRaw.toLowerCase().includes(q)) return false;
   }
-  if (f.accounts && f.accounts.size > 0 && !f.accounts.has(s.account.toUpperCase())) return false;
+  if (f.accounts !== undefined && !f.accounts.has(s.account.toUpperCase())) return false;
   if (f.machine && !s.machine.toLowerCase().includes(f.machine.trim().toLowerCase())) return false;
   if (f.region && s.region !== f.region.trim()) return false;
   if (f.endReason && s.endReason !== f.endReason) return false;
@@ -335,12 +403,92 @@ function sortSessionsInMem(list: VpnSessionRow[], sort: VpnSessionSort): VpnSess
 export function createVpnQueryService(deps: {
   store: VpnSessionQueryStore | null;
   reader: GpQueryReader | null;
+  adDirectory?: AdDirectoryService | null;
+  adDirStore?: AdDirectoryStore | null;
   now?: () => number;
   log?: { warn(o: object, m: string): void };
   exportMaxRows?: number;
 }): VpnQueryService {
   const now = deps.now ?? Date.now;
   const exportMaxRows = deps.exportMaxRows ?? VPN_EXPORT_MAX_ROWS;
+
+  async function safeAdSnapshot(domain?: string): Promise<AdVpnDirectorySnapshot | null> {
+    if (!deps.adDirectory) return null;
+    try {
+      return await deps.adDirectory.getVpnDirectorySnapshot(domain);
+    } catch {
+      return null;
+    }
+  }
+
+  async function requireSyncedAdSnapshot(domain?: string): Promise<AdVpnDirectorySnapshot> {
+    if (!deps.adDirectory) {
+      throw new AppError(424, 'NETOPS_AD_DIRECTORY_NOT_SYNCED', 'AD 目錄同步服務尚未啟用');
+    }
+    const snap = await deps.adDirectory.getVpnDirectorySnapshot(domain);
+    if (!snap.synced) {
+      throw new AppError(424, 'NETOPS_AD_DIRECTORY_NOT_SYNCED', '尚無任何 AD 目錄同步快照');
+    }
+    return snap;
+  }
+
+  /** 依 GUID 或名稱 / sam 查找 VPN 群組(找不到回 null) */
+  function findVpnGroupInSnap(ad: AdVpnDirectorySnapshot, ref: string) {
+    const key = ref.trim().toLowerCase();
+    if (!key) return null;
+    const byGuid = ad.vpnGroupsByGuid.get(key);
+    if (byGuid) return byGuid;
+    return (
+      ad.vpnGroups.find((g) => g.sam.toLowerCase() === key || g.name.toLowerCase() === key) ?? null
+    );
+  }
+
+  function parseInactiveDays(raw: number | undefined, fallback: number): number {
+    if (raw === undefined) return fallback;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 30 || n > 3650) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'inactiveDays 必須為 30–3650 的整數');
+    }
+    return n;
+  }
+
+  /** 查詢近 inactiveDays 天(含今天即時)各帳號最後成功登入時間 + 最早 VPN 紀錄日 */
+  async function loadLastLoginAndHistory(today: string, nowMs: number, inactiveDays: number) {
+    const sinceDay = shiftDay(today, -(inactiveDays - 1));
+    let dbLastLogin = new Map<string, number>();
+    let earliestDbDay: string | null = null;
+    if (deps.store) {
+      if (deps.store.readAccountLastLogin) {
+        dbLastLogin = await deps.store.readAccountLastLogin(sinceDay);
+      } else {
+        // 相容只實作 readSessions 的測試假物件
+        const pastTo = shiftDay(today, -1);
+        if (sinceDay <= pastTo) {
+          const rows = await deps.store.readSessions({ fromDay: sinceDay, toDay: pastTo });
+          for (const row of rows) {
+            if (row.endReason === 'unknown') continue;
+            const acc = row.account.toUpperCase();
+            const prev = dbLastLogin.get(acc);
+            if (prev === undefined || row.loginAt > prev) dbLastLogin.set(acc, row.loginAt);
+          }
+        }
+      }
+      if (deps.store.readEarliestDay) {
+        earliestDbDay = await deps.store.readEarliestDay();
+      }
+    }
+    const live = await loadTodayLive(today, nowMs);
+    const merged = mergeLastLoginMaps(dbLastLogin, live.ok ? live.todaySessions : []);
+    const earliestClickhouseDay = await safeEarliestDay();
+    const earliestVpnDay =
+      earliestDbDay && earliestClickhouseDay
+        ? earliestDbDay < earliestClickhouseDay
+          ? earliestDbDay
+          : earliestClickhouseDay
+        : (earliestDbDay ?? earliestClickhouseDay);
+    const historyInfo = buildHistoryInfo(earliestVpnDay, today, inactiveDays);
+    return { lastLoginByAccount: merged, historyInfo };
+  }
 
   function needStore(): VpnSessionQueryStore {
     if (!deps.store) throw new AppError(424, 'NETOPS_DB_UNAVAILABLE', '尚未設定 NetOps 資料庫(SQL Server),無法查詢 VPN 歷史連線紀錄');
@@ -633,8 +781,11 @@ export function createVpnQueryService(deps: {
     async people(q) {
       const r = parseVpnRange(q.from, q.to, VPN_QUERY_MAX_DAYS);
       const region = q.region?.trim() || undefined;
-      const cur = await loadPeriodData(r, { includePrevDay: true, region });
-      return computePeople({
+      const [cur, ad] = await Promise.all([
+        loadPeriodData(r, { includePrevDay: true, region }),
+        safeAdSnapshot(),
+      ]);
+      const base = computePeople({
         from: r.from,
         to: r.to,
         sessions: cur.sessions,
@@ -642,6 +793,16 @@ export function createVpnQueryService(deps: {
         todayOpenSessions: cur.todayOpenSessions,
         meta: cur.meta,
       });
+      if (!ad?.synced) return base;
+      const fillName = (acc: string) => {
+        const u = ad.usersBySam.get(acc.toUpperCase());
+        return { name: u?.displayName ?? u?.name ?? '', department: u?.department ?? '' };
+      };
+      return {
+        ...base,
+        topUsers: base.topUsers.map((u) => ({ ...u, ...fillName(u.account) })),
+        onlineList: base.onlineList.map((u) => ({ ...u, ...fillName(u.account) })),
+      };
     },
 
     async sessions(q) {
@@ -654,29 +815,46 @@ export function createVpnQueryService(deps: {
       const includesToday = r.from <= today && r.to >= today;
       const needsPastDb = r.from < today;
 
+      const groupRef = q.group?.trim() || '';
+      const ad = groupRef ? await requireSyncedAdSnapshot() : await safeAdSnapshot();
+      let groupAccounts: string[] | undefined;
+      let groupAccountsSet: Set<string> | undefined;
+      if (groupRef) {
+        const matched = findVpnGroupInSnap(ad!, groupRef);
+        if (!matched) {
+          throw new AppError(404, 'NETOPS_AD_OBJECT_NOT_FOUND', `找不到指定的 VPN 群組:${groupRef}`);
+        }
+        groupAccountsSet = ad!.memberSamsByVpnGroup.get(matched.groupGuid) ?? new Set<string>();
+        groupAccounts = [...groupAccountsSet];
+      }
+
       if (!includesToday) {
         const store = needStore();
         const [pageRes, dbDays, earliestDay] = await Promise.all([
-          store.querySessionsPage({
-            fromDay: r.from,
-            toDay: r.to,
-            account: q.account,
-            machine: q.machine,
-            region: q.region,
-            endReason,
-            page,
-            pageSize,
-            sort,
-          }),
+          groupAccounts !== undefined && groupAccounts.length === 0
+            ? Promise.resolve({ items: [] as VpnSessionRow[], total: 0 })
+            : store.querySessionsPage({
+                fromDay: r.from,
+                toDay: r.to,
+                account: q.account,
+                accounts: groupAccounts,
+                machine: q.machine,
+                region: q.region,
+                endReason,
+                page,
+                pageSize,
+                sort,
+              }),
           store.readDays(r.from, r.to),
           safeEarliestDay(),
         ]);
         const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, false, earliestDay);
         return {
-          items: pageRes.items.map(toApiSession),
+          items: pageRes.items.map((s) => toApiSession(s, ad)),
           total: pageRes.total,
           page,
           pageSize,
+          adSynced: Boolean(ad?.synced),
           meta,
         };
       }
@@ -689,7 +867,13 @@ export function createVpnQueryService(deps: {
       if (!needsPastDb && !live.ok) {
         throw new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'ClickHouse 暫時無法連線,無法讀取今天的 VPN 即時資料');
       }
-      const filterObj = { account: q.account, machine: q.machine, region: q.region, endReason };
+      const filterObj = {
+        account: q.account,
+        accounts: groupAccountsSet,
+        machine: q.machine,
+        region: q.region,
+        endReason,
+      };
       const liveFiltered = live.ok ? live.todaySessions.filter((s) => matchesFilter(s, filterObj)) : [];
       const start = (page - 1) * pageSize;
 
@@ -699,10 +883,11 @@ export function createVpnQueryService(deps: {
         const { meta } = buildDayStatuses(r.from, r.to, [], today, live.ok, earliestDay, false, todayDataAvailable);
         const sorted = sortSessionsInMem(liveFiltered, sort);
         return {
-          items: sorted.slice(start, start + pageSize).map(toApiSession),
+          items: sorted.slice(start, start + pageSize).map((s) => toApiSession(s, ad)),
           total: sorted.length,
           page,
           pageSize,
+          adSynced: Boolean(ad?.synced),
           meta,
         };
       }
@@ -713,12 +898,14 @@ export function createVpnQueryService(deps: {
         fromDay: r.from,
         toDay: pastTo,
         account: q.account,
+        accounts: groupAccounts,
         machine: q.machine,
         region: q.region,
         endReason,
         sort,
       };
       const fetchPastSlice = async (offset: number, limit: number): Promise<{ items: VpnSessionRow[]; total: number }> => {
+        if (groupAccounts !== undefined && groupAccounts.length === 0) return { items: [], total: 0 };
         const safeLimit = Math.max(1, limit);
         if (store.querySessionsSlice) {
           return store.querySessionsSlice(pastFilter, offset, safeLimit);
@@ -740,10 +927,11 @@ export function createVpnQueryService(deps: {
         const pastRes = await fetchPastSlice(pastOffset, Math.max(remaining, 1));
         const pastItems = remaining > 0 ? pastRes.items.slice(0, remaining) : [];
         return {
-          items: [...liveSlice, ...pastItems].map(toApiSession),
+          items: [...liveSlice, ...pastItems].map((s) => toApiSession(s, ad)),
           total: liveSorted.length + pastRes.total,
           page,
           pageSize,
+          adSynced: Boolean(ad?.synced),
           meta,
         };
       }
@@ -755,10 +943,11 @@ export function createVpnQueryService(deps: {
         const liveStart = Math.max(0, start - pastRes.total);
         const liveSlice = remaining > 0 ? liveSorted.slice(liveStart, liveStart + remaining) : [];
         return {
-          items: [...pastRes.items, ...liveSlice].map(toApiSession),
+          items: [...pastRes.items, ...liveSlice].map((s) => toApiSession(s, ad)),
           total: pastRes.total + liveSorted.length,
           page,
           pageSize,
+          adSynced: Boolean(ad?.synced),
           meta,
         };
       }
@@ -767,10 +956,11 @@ export function createVpnQueryService(deps: {
       const pastRes = await fetchPastSlice(0, start + pageSize);
       const merged = sortSessionsInMem([...pastRes.items.map(sanitizeSession), ...liveFiltered], sort);
       return {
-        items: merged.slice(start, start + pageSize).map(toApiSession),
+        items: merged.slice(start, start + pageSize).map((s) => toApiSession(s, ad)),
         total: pastRes.total + liveFiltered.length,
         page,
         pageSize,
+        adSynced: Boolean(ad?.synced),
         meta,
       };
     },
@@ -833,19 +1023,184 @@ export function createVpnQueryService(deps: {
         });
       }
 
-      // 同時取得期間內活躍人員清單(供畫面下拉選取)與目標人員連線
-      const cur = await loadPeriodData(r, { includePrevDay: true });
+      const groupRef = q.group?.trim() || '';
+      const [cur, ad] = await Promise.all([
+        loadPeriodData(r, { includePrevDay: true }),
+        groupRef ? requireSyncedAdSnapshot() : safeAdSnapshot(),
+      ]);
       const perUser = computePerUserStats(cur.sessions, r.from, r.to, cur.validDays);
+      const perUserHours = new Map(perUser.map((u) => [u.account.toUpperCase(), u.totalHours]));
       const availableAccounts = perUser.map((u) => u.account).slice(0, 200);
-      const targetAccounts = uniqueRequested.length > 0 ? uniqueRequested : availableAccounts.slice(0, 10);
-      const people = computeTimeline({
+
+      let targetAccounts = uniqueRequested;
+      let groupInfo: { groupGuid: string; name: string; totalMembers: number; truncated: boolean } | null = null;
+      if (groupRef && ad) {
+        const matched = findVpnGroupInSnap(ad, groupRef);
+        if (!matched) {
+          throw new AppError(404, 'NETOPS_AD_OBJECT_NOT_FOUND', `找不到指定的 VPN 群組:${groupRef}`);
+        }
+        const memberSams = [...(ad.memberSamsByVpnGroup.get(matched.groupGuid) ?? new Set<string>())];
+        // 依本期時數高到低排序,確保前 20 人優先顯示有活動的成員
+        memberSams.sort((a, b) => (perUserHours.get(b) ?? 0) - (perUserHours.get(a) ?? 0) || a.localeCompare(b));
+        groupInfo = {
+          groupGuid: matched.groupGuid,
+          name: matched.name,
+          totalMembers: memberSams.length,
+          truncated: memberSams.length > VPN_TIMELINE_MAX_ACCOUNTS,
+        };
+        if (targetAccounts.length === 0) {
+          targetAccounts = memberSams.slice(0, VPN_TIMELINE_MAX_ACCOUNTS);
+        }
+      } else if (targetAccounts.length === 0) {
+        targetAccounts = availableAccounts.slice(0, 10);
+      }
+
+      const rawPeople = computeTimeline({
         accounts: targetAccounts,
         from: r.from,
         to: r.to,
         nowMs: cur.nowMs,
         sessions: cur.sessions,
       });
-      return { from: r.from, to: r.to, accounts: targetAccounts, availableAccounts, people, meta: cur.meta };
+      const people = ad?.synced
+        ? rawPeople.map((p) => {
+            const u = ad.usersBySam.get(p.account.toUpperCase());
+            return u ? { ...p, name: u.displayName ?? u.name ?? '', department: u.department ?? '' } : p;
+          })
+        : rawPeople;
+      return { from: r.from, to: r.to, accounts: targetAccounts, availableAccounts, people, group: groupInfo, meta: cur.meta };
+    },
+
+    async groups(q) {
+      const r = parseVpnRange(q.from, q.to, VPN_QUERY_MAX_DAYS);
+      const ad = await requireSyncedAdSnapshot(q.domain);
+      const inactiveDays = parseInactiveDays(q.inactiveDays, ad.settings.staleDays);
+      const nowMs = now();
+      const today = taipeiDay(nowMs);
+
+      const [cur, hist] = await Promise.all([
+        loadPeriodData(r, { includePrevDay: true }),
+        loadLastLoginAndHistory(today, nowMs, inactiveDays),
+      ]);
+
+      const { items, summary } = computeVpnGroupsSummary({
+        ad,
+        sessions: cur.sessions,
+        from: r.from,
+        to: r.to,
+        validDays: cur.validDays,
+        lastLoginByAccount: hist.lastLoginByAccount,
+        inactiveDays,
+        nowMs,
+      });
+
+      return {
+        items,
+        summary,
+        policyAvailable: ad.policyAvailable,
+        historyInfo: hist.historyInfo,
+        membershipNote: '群組成員以目前最新 AD 目錄快照為準',
+        meta: cur.meta,
+      };
+    },
+
+    async groupMembers(groupGuid, q) {
+      const r = parseVpnRange(q.from, q.to, VPN_QUERY_MAX_DAYS);
+      const ad = await requireSyncedAdSnapshot();
+      const matched = findVpnGroupInSnap(ad, groupGuid);
+      if (!matched) {
+        throw new AppError(404, 'NETOPS_AD_OBJECT_NOT_FOUND', '找不到此 VPN 群組');
+      }
+      const inactiveDays = parseInactiveDays(q.inactiveDays, ad.settings.staleDays);
+      const nowMs = now();
+      const today = taipeiDay(nowMs);
+      const sinceMs = Math.min(r.fromMs, nowMs - 30 * DAY_MS);
+
+      const [cur, hist, rawChanges] = await Promise.all([
+        loadPeriodData(r, { includePrevDay: true }),
+        loadLastLoginAndHistory(today, nowMs, inactiveDays),
+        deps.adDirStore
+          ? deps.adDirStore.listRecentGroupChanges({
+              groupGuid: matched.groupGuid,
+              since: new Date(sinceMs),
+              limit: 100,
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const { items } = computeVpnGroupsSummary({
+        ad,
+        sessions: cur.sessions,
+        from: r.from,
+        to: r.to,
+        validDays: cur.validDays,
+        lastLoginByAccount: hist.lastLoginByAccount,
+        inactiveDays,
+        nowMs,
+      });
+      const groupStats = items.find((g) => g.groupGuid === matched.groupGuid)!;
+      const members = computeVpnGroupMembers({
+        ad,
+        groupGuid: matched.groupGuid,
+        sessions: cur.sessions,
+        from: r.from,
+        to: r.to,
+        validDays: cur.validDays,
+        lastLoginByAccount: hist.lastLoginByAccount,
+        inactiveDays,
+        nowMs,
+      });
+
+      const byGuid = new Map(ad.objects.map((o) => [o.objectGuid.toLowerCase(), o]));
+      const recentChanges = rawChanges
+        .filter((c) => c.changeType === 'member_add' || c.changeType === 'member_remove')
+        .map((c) => {
+          const mObj = c.relatedGuid ? byGuid.get(c.relatedGuid.toLowerCase()) : undefined;
+          return {
+            id: c.id,
+            occurredAt: c.occurredAt,
+            changeType: c.changeType as 'member_add' | 'member_remove',
+            memberGuid: c.relatedGuid,
+            memberSam: mObj?.sam ?? null,
+            memberName: mObj?.displayName ?? mObj?.name ?? mObj?.sam ?? c.relatedGuid,
+            source: c.source,
+          };
+        });
+
+      return {
+        group: groupStats,
+        members,
+        recentChanges,
+        historyInfo: hist.historyInfo,
+        membershipNote: '群組成員以目前最新 AD 目錄快照為準',
+        meta: cur.meta,
+      };
+    },
+
+    async permissionReview(q) {
+      const r = parseVpnRange(q.from, q.to, VPN_QUERY_MAX_DAYS);
+      const ad = await requireSyncedAdSnapshot(q.domain);
+      const inactiveDays = parseInactiveDays(q.inactiveDays, ad.settings.staleDays);
+      const nowMs = now();
+      const today = taipeiDay(nowMs);
+
+      const [cur, hist] = await Promise.all([
+        loadPeriodData(r, { includePrevDay: false }),
+        loadLastLoginAndHistory(today, nowMs, inactiveDays),
+      ]);
+
+      const review = computeVpnPermissionReview({
+        ad,
+        sessions: cur.sessions,
+        from: r.from,
+        to: r.to,
+        lastLoginByAccount: hist.lastLoginByAccount,
+        historyInfo: hist.historyInfo,
+        inactiveDays,
+        nowMs,
+      });
+
+      return { ...review, meta: cur.meta };
     },
 
     async failures(q) {

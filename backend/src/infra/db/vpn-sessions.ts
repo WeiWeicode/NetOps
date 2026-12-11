@@ -87,6 +87,10 @@ export interface VpnSessionQueryStore extends VpnSessionStore {
   ): Promise<{ items: VpnSessionRow[]; total: number }>;
   /** VP-5:計算期間內去重使用人數(排除 unknown),供管理報告 R9 與 VPN 頁一致 */
   countDistinctUsers?(fromDay: string, toDay: string): Promise<number>;
+  /** AO-4:查詢各帳號自 fromDay(可選至 toDay)的最後成功 VPN 登入時間(ms),排除 unknown */
+  readAccountLastLogin?(fromDay: string, toDay?: string): Promise<Map<string, number>>;
+  /** AO-4:查詢 vpn_session_day 最早有資料(final / partial)的日期 YYYY-MM-DD,用來判斷歷史是否滿 90 天 */
+  readEarliestDay?(): Promise<string | null>;
 }
 
 const fmtDay = (v: Date | string) => (typeof v === 'string' ? v.slice(0, 10) : v.toISOString().slice(0, 10));
@@ -154,13 +158,17 @@ function buildWhere(req: sql.Request, f: VpnSessionRangeFilter): string {
     req.input('accLike', sql.NVarChar(260), likeContains(cut(f.account.trim(), 256)));
     conds.push("(account LIKE @accLike ESCAPE '\\' OR account_raw LIKE @accLike ESCAPE '\\')");
   }
-  if (f.accounts && f.accounts.length > 0) {
-    const names = f.accounts.slice(0, 20).map((acc, i) => {
-      const k = `acc_${i}`;
-      req.input(k, sql.NVarChar(256), cut(acc.trim().toUpperCase(), 256));
-      return `@${k}`;
-    });
-    conds.push(`account IN (${names.join(', ')})`);
+  if (f.accounts !== undefined) {
+    if (f.accounts.length === 0) {
+      conds.push('1 = 0');
+    } else {
+      const names = f.accounts.slice(0, 500).map((acc, i) => {
+        const k = `acc_${i}`;
+        req.input(k, sql.NVarChar(256), cut(acc.trim().toUpperCase(), 256));
+        return `@${k}`;
+      });
+      conds.push(`account IN (${names.join(', ')})`);
+    }
   }
   if (f.machine) {
     req.input('machLike', sql.NVarChar(260), likeContains(cut(f.machine.trim(), 256)));
@@ -358,6 +366,37 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
             WHERE login_day >= @from AND login_day <= @to AND end_reason <> 'unknown'`,
         );
         return Number(res.recordset[0]?.cnt ?? 0);
+      });
+    },
+
+    async readAccountLastLogin(fromDay, toDay) {
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('from', sql.Date, fromDay);
+        const toClause = toDay ? (req.input('to', sql.Date, toDay), ' AND login_day <= @to') : '';
+        const res = await req.query<{ account: string; last_login_at: Date | string }>(
+          `SELECT account, MAX(login_at) AS last_login_at
+             FROM netops.vpn_session
+            WHERE login_day >= @from${toClause} AND end_reason <> 'unknown'
+            GROUP BY account`,
+        );
+        const out = new Map<string, number>();
+        for (const r of res.recordset) {
+          if (r.account) out.set(r.account.toUpperCase(), toMs(r.last_login_at));
+        }
+        return out;
+      });
+    },
+
+    async readEarliestDay() {
+      return client.withDb(async (_db, pool) => {
+        const res = await pool.request().query<{ earliest: Date | string | null }>(
+          `SELECT MIN(day) AS earliest
+             FROM netops.vpn_session_day
+            WHERE status IN ('final', 'partial')`,
+        );
+        const v = res.recordset[0]?.earliest;
+        return v ? fmtDay(v) : null;
       });
     },
   };

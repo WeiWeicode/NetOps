@@ -35,7 +35,7 @@ export type IncidentRootCause = (typeof INCIDENT_ROOT_CAUSES)[number];
 export const INCIDENT_ENTRY_TYPES = ['note', 'action', 'status', 'assign', 'evidence', 'reopen'] as const;
 export type IncidentEntryType = (typeof INCIDENT_ENTRY_TYPES)[number];
 
-export const INCIDENT_KEY_TYPES = ['ip', 'account', 'threat', 'host', 'serial'] as const;
+export const INCIDENT_KEY_TYPES = ['ip', 'account', 'threat', 'host', 'serial', 'group'] as const;
 export type IncidentKeyType = (typeof INCIDENT_KEY_TYPES)[number];
 
 export const MAX_LOG_SNAPSHOT_ROWS = 200;
@@ -409,10 +409,91 @@ const endpointSource: IncidentSource = {
   },
 };
 
+// ===== AD 網域物件 / VPN 權限盤點白名單(AO-4 V4;docs/AD-OBJECT-VPN-PLAN.md §6 V4、§11 Q17:絕不存 description 明文或 message)=====
+const AD_OBJECT_FIELDS = new Set([
+  'objectGuid',
+  'domain',
+  'objectClass',
+  'sam',
+  'account',
+  'accountRaw',
+  'displayName',
+  'name',
+  'department',
+  'ouPath',
+  'group',
+  'groupGuid',
+  'groupName',
+  'groupKind',
+  'rule',
+  'checkType',
+  'reason',
+  'classification',
+  'detectedDomain',
+  'status',
+  'region',
+  'publicIp',
+  'machine',
+  'lastLogonAt',
+  'lastVpnLoginAt',
+  'inactiveDays',
+  'sessionsCount',
+  'disabled',
+  'expired',
+  'resignedOu',
+  'from',
+  'to',
+  'query',
+  'stats',
+]);
+
+const adObjectSource: IncidentSource = {
+  code: 'ad-object',
+  label: 'AD 網域物件 / VPN 權限',
+  kinds: ['account', 'group', 'vpn-review', 'health-check'],
+  sanitize(_kind, data) {
+    const raw = asObj(data);
+    const out = pickTopAllowed(raw, AD_OBJECT_FIELDS);
+    if (Array.isArray(raw.groups)) {
+      out.groups = raw.groups
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .slice(0, 50);
+    }
+    return out;
+  },
+  keysOf(_kind, data) {
+    const o = asObj(data);
+    const keys: IncidentKeyItem[] = [];
+    for (const f of ['account', 'sam'] as const) {
+      const v = strVal(o[f]);
+      if (v) keys.push({ type: 'account', value: v.toUpperCase() });
+    }
+    for (const f of ['group', 'groupName'] as const) {
+      const v = strVal(o[f]);
+      if (v) keys.push({ type: 'group', value: v });
+    }
+    if (Array.isArray(o.groups)) {
+      for (const g of o.groups.slice(0, 20)) {
+        const v = strVal(g);
+        if (v) keys.push({ type: 'group', value: v });
+      }
+    }
+    const host = strVal(o.machine);
+    if (host) keys.push({ type: 'host', value: host });
+    const ip = strVal(o.publicIp);
+    if (ip && !isPrivateIpv4(ip)) keys.push({ type: 'ip', value: ip });
+    return dedupeKeys(keys);
+  },
+  eventRange(_kind, data) {
+    return collectRangeFromObjects([asObj(data)], ['from', 'to', 'lastVpnLoginAt', 'lastLogonAt']);
+  },
+};
+
 const SOURCES = new Map<string, IncidentSource>([
   [paSource.code, paSource],
   [adSource.code, adSource],
   [endpointSource.code, endpointSource],
+  [adObjectSource.code, adObjectSource],
 ]);
 
 export function getIncidentSource(code: string): IncidentSource {

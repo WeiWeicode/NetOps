@@ -823,15 +823,25 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 
 錯誤:400 `VALIDATION_FAILED`;404 `NETOPS_COLD_ARCHIVE_NOT_FOUND`、`NETOPS_JOB_NOT_FOUND`;409 `NETOPS_COLD_ARCHIVE_DISABLED`;422 `NETOPS_HEATMAP_OUT_OF_RETENTION`;429 `NETOPS_INSIGHT_BUSY`、`NETOPS_COLD_QUERY_BUSY`(附 `Retry-After`);503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。
 
-### 6.7 AD 目錄同步狀態與立即同步(AO-2c;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§5.1、§8)
+### 6.7 AD 目錄同步狀態、網域物件與健康檢查(AO-2c / AO-3;`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§5.1、§5.3、§7、§8)
 
 | 方法 | 路徑 | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/netops/ad/directory-status` | `netops.ad-object.read` | `meta` | 各網域物件計數(使用者啟用 / 停用、群組、電腦、OU)、最近一次同步與最近一次完整快照、近期同步紀錄與 DC Agent 心跳 `directory` 狀態;逾 1 小時未成功同步標 `stale: true`;尚無任何同步快照回 424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` |
+| GET | `/api/netops/ad/directory-status` | `netops.ad-object.read` | `meta` | 各網域物件計數(使用者啟用 / 停用、群組、電腦、OU)、最近一次同步與最近一次完整快照、`deleteWarningPending`(是否待人工確認刪除防護警告)、近期同步紀錄與 DC Agent 心跳 `directory` 狀態;逾 1 小時未成功同步標 `stale: true`;尚無任何同步快照回 424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` |
 | POST | `/api/netops/ad/directory-resyncs` | `netops.ad-object.write` | `meta` | 設定 `netops:ad:dir:resync:{domain}` 一次性旗標(請求 body `{ domain? }`,單一網域時可省略),由該網域啟用目錄同步的 DC Agent 在下一次心跳帶回 `directoryResync: true` 後執行增量同步;回 `202 { ok, domain, queued, cooldownSec, requestedAt }`。同網域冷卻 5 分鐘(可由 `NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC` 調整),冷卻中回 `429 NETOPS_AD_RESYNC_COOLDOWN` 並帶 `details.retryAfter`(秒) |
+| POST | `/api/netops/ad/directory-warnings/ack` | `netops.ad-object.write` | `meta` | 人工確認完整快照 20% 刪除防護警告(請求 body `{ domain? }`,操作者身分由 `X-Internal-Token` 取 `emp` + `name`),寫入一筆 `kind='full', status='ok'` 的新完整快照基準紀錄,讓後續完整快照可依新基準標記刪除;目前無待確認警告回 409 `NETOPS_AD_NO_PENDING_WARNING` |
+| GET | `/api/netops/ad/ou-tree` | `netops.ad-object.read` | `meta` | 依網域(`?domain`)與 `ou_path` 建構階層式 OU 樹,每個節點含直屬與含子樹之各類別物件數與 `hasGpLink` 標記 |
+| GET | `/api/netops/ad/objects` | `netops.ad-object.read` | `meta` | 分頁查詢 AD 物件(`page`、`pageSize` ≤ 100),支援 `domain`、`objectClass`(`user`/`group`/`computer`/`organizationalUnit`)、`ouPath`、`q`(關鍵字;**不比對已遮罩的密碼疑慮說明欄**,防側通道猜測)、`flag`(`enabled`/`disabled`/`locked`/`pwd-never-expires`/`pwd-not-required`/`expired`/`stale`/`vpn-group`/`desc-pwd-suspect`)、`staleDays`(下限 30,預設 90)、`sort`。說明欄疑似含密碼(Q17)一律遮罩(`descriptionMasked: true`),鎖定狀態依 `lockoutKnown` + `lockoutAt` 採三態顯示(Q16) |
+| GET | `/api/netops/ad/objects/export` | `netops.ad-object.read` | `meta` | 依同上篩選條件匯出 UTF-8 BOM CSV(防公式注入、Q17 說明欄遮罩不輸出明文),上限 10,000 筆,超過回 422 `NETOPS_AD_EXPORT_TOO_LARGE` |
+| GET | `/api/netops/ad/objects/{guid}` | `netops.ad-object.read` | `meta` | 單一物件完整白名單屬性(說明欄 Q17 遮罩)、隸屬群組 `memberOf`(含遞迴展開巢狀來源)、群組成員 `members`、VPN 群組設定與對應 PA 規則(群組物件)、近期異動紀錄 `recentChanges`;找不到回 404 `NETOPS_AD_OBJECT_NOT_FOUND` |
+| GET | `/api/netops/ad/objects/{guid}/changes` | `netops.ad-object.read` | `meta` | 單一物件屬性異動與群組成員加入 / 移出歷史(`?limit` ≤ 500,依時間新到舊),異動 diff 中疑似含密碼的 `description` 亦一律遮罩 |
+| GET | `/api/netops/ad/health-checks` | `netops.ad-object.read` | `meta` | 9 項 AD 盤點報表(`?domain`、`?staleDays` ≥ 30,預設 90):停用帳號仍在群組、久未登入使用者 / 電腦、密碼永不過期、不需密碼、空群組、特權群組成員(含巢狀深度)、近 30 天群組異動、說明欄疑似含密碼(Q17 不回傳明文) |
+| GET | `/api/netops/ad/vpn-groups` | `netops.ad-object.read` | `meta` | 列出 VPN 群組清單(`?domain`),結合 PA 安全規則快照(`sourceUsers`)解析種類(`base` / `access`)、可連目標系統、說明欄與規則一致性、有效成員數與網管備註 |
+| PUT | `/api/netops/ad/vpn-groups/{guid}` | `netops.ad-object.write` | `meta` | 修正 VPN 群組種類(`kind: base \| access`)、`isManualKind` 與網管備註(`note` ≤ 1000 字);已存在紀錄時支援 `version` 樂觀鎖,衝突回 409 `NETOPS_AD_VPN_GROUP_VERSION_CONFLICT` |
 
-- 兩個權限皆只授予 `netops-admin`(`netops-viewer` 不給;企劃 §1、§8);網域物件選單與按鈕節點留到 AO-3。
-- 錯誤:400 `VALIDATION_FAILED`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE` / `NETOPS_REDIS_UNAVAILABLE`、429 `NETOPS_AD_RESYNC_COOLDOWN`(`details.retryAfter`)。
+- **RBAC 與權限隔離**(敏感變更,只授予 `netops-admin`,`netops-viewer` 完全不給):選單節點 `netops.ad-object-page.read`(掛在 `netops.group.ad`,涵蓋 `netops.ad-object.read`),按鈕節點 `netops.ad-object.resync` 與 `netops.ad-vpn-group.write`(皆涵蓋 `netops.ad-object.write`)。
+- **可選環境變數**(全部有安全預設值):`NETOPS_AD_LOCKOUT_DURATION_MIN`(30)、`NETOPS_AD_STALE_DAYS`(90)、`NETOPS_AD_VPN_OU`(`VPN Group`)、`NETOPS_AD_RESIGNED_OUS`(`離職員工,離職`)、`NETOPS_AD_PRIVILEGED_GROUPS`、`NETOPS_AD_HIGH_PRIV_VPN_GROUPS`(`VPN-*-ALL,VPN-*-mgmt,VPN-*-RDP,VPN-*-Special`)、`NETOPS_AD_NETBIOS_MAP`(`gsmctw=gsmc.com.tw,wholesun=wholesun.com.tw`)。
+- **錯誤代碼**:400 `VALIDATION_FAILED`、403 `NETOPS_AD_ACTOR_UNKNOWN`、404 `NETOPS_AD_OBJECT_NOT_FOUND`、409 `NETOPS_AD_NO_PENDING_WARNING` / `NETOPS_AD_VPN_GROUP_VERSION_CONFLICT`、422 `NETOPS_AD_EXPORT_TOO_LARGE`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE` / `NETOPS_REDIS_UNAVAILABLE`、429 `NETOPS_AD_RESYNC_COOLDOWN`(`details.retryAfter`)。
 
 ---
 
@@ -1401,7 +1411,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | 方法 | 路徑(對外 `/api/netops/*`) | `operationId` | 權限 | 說明 |
 | --- | --- | --- | --- | --- |
 | GET | `/api/netops/incidents` | `netops.incident.list` | `netops.incident.read` | 清單分頁(`page` / `pageSize` ≤ 100);篩選 `status`、`severity`、`category`、`source`、`assignee`、`q`(標題 / 單號 / key)、`from` / `to` |
-| GET | `/api/netops/incidents/open-by-key` | `netops.incident.open-by-key` | `netops.incident.read` | 依 `type`(`ip`/`account`/`threat`/`host`)+ `value` 查 `open` / `investigating` 事件單 |
+| GET | `/api/netops/incidents/open-by-key` | `netops.incident.open-by-key` | `netops.incident.read` | 依 `type`(`ip`/`account`/`threat`/`host`/`group`〔AO-4 V4 新增〕)+ `value` 查 `open` / `investigating` 事件單 |
 | GET | `/api/netops/incidents/timeline` | `netops.incident.timeline` | `netops.incident.read` | 甘特圖時間線:`from`、`to`(最長 366 天)+ 清單篩選;最多 500 張(`truncated`),紀錄節點只回前 50 字 |
 | GET | `/api/netops/incidents/calendar` | `netops.incident.calendar` | `netops.incident.read` | 日曆月資料:`month=YYYY-MM`(台灣時間);每天新增 / 結案 / 進行中、最高嚴重度、`threatCount`(無 `daily_metric` 資料時為 `null`,不當 0) |
 | GET | `/api/netops/incidents/stats` | `netops.incident.stats` | `netops.incident.read` | 期間統計(`from`、`to`):新增、結案、未結、平均處理時間、依類別 / 嚴重度 / 來源 |
@@ -1411,6 +1421,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | POST | `/api/netops/incidents/{id}/entries` | `netops.incident.add-entry` | `netops.incident.write` | 新增處理紀錄(201,`type: note | action`,`text` ≤ 2000 字;`open` 新增 `action` 自動轉 `investigating`;`x-audit-level: meta`) |
 | POST | `/api/netops/incidents/{id}/evidence` | `netops.incident.add-evidence` | `netops.incident.write` | 附加證據快照(201,來源白名單清理、AD 不存 `message` 全文、log 上限 200 筆、單筆上限 256 KB 超過回 413;`x-audit-level: meta`) |
 
+- **來源白名單**:支援 `pa`、`ad`、`smartit`、`ad-object`(AO-4 V4 新增,`kinds: account | group | vpn-review | health-check`,白名單清理不存 `description` / `message`,自動抽取 `account`、`group`、`host`、`ip` key)。
 - **狀態轉換**(§3.5):`open` → `investigating` / `false-positive`;`investigating` → `resolved`(必填 `resolution` 與 `rootCause`)/ `false-positive`(必填 `resolution`);`resolved` / `false-positive` → `investigating`(重開,必填 `reopenReason`)。
 - **錯誤代碼**:400 `NETOPS_INCIDENT_SOURCE_UNKNOWN`、`VALIDATION_FAILED`;403 `NETOPS_INCIDENT_AUTHOR_UNKNOWN`;404 `NETOPS_INCIDENT_NOT_FOUND`;409 `NETOPS_INCIDENT_VERSION_CONFLICT`、`NETOPS_INCIDENT_INVALID_TRANSITION`;413 `NETOPS_INCIDENT_TOO_LARGE`;424 `NETOPS_DB_UNAVAILABLE`。
 
@@ -1548,3 +1559,26 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | `netops.endpoint-mark.write` | 標記 / 取消標記 |
 | `netops.endpoint-audit.read` | 端點稽核全部 API(P7–P9,獨立權限,只給 `netops-admin`) |
 | `netops.ai.use` | 觸發 AI 更新建議(既有) |
+
+---
+
+## 18. VPN 使用紀錄與 AD 群組連動 — VP-3 / AO-4(V1–V5;`docs/VPN-REPORT-PLAN.md`、`docs/AD-OBJECT-VPN-PLAN.md` §6–§8)
+
+VPN 統計與個人明細分兩層權限(`netops.vpn.read` 與 `netops.vpn-session.read`);AO-4 新增的 AD 群組連動與權限盤點端點一律要求 `netops.ad-object.read`(僅納入網管專用按鈕 `netops.vpn-page.personal`,**不加入 `netops.vpn-page.read`**,確保 `netops-viewer` 零 AD 物件權限)。
+
+| 方法 | 路徑(對外 `/api/netops/*`) | 權限 | 稽核 | 說明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/netops/vpn/overview` | `netops.vpn.read` | — | VPN 總覽統計圖表(G1–G11,不含個人帳號);期間上限 92 天 |
+| GET | `/api/netops/vpn/people` | `netops.vpn-session.read` | `meta` | 使用時數 Top 10 與目前在線名單;AD 已同步時自動補齊 AD `name` / `department`(AO-4 V1) |
+| GET | `/api/netops/vpn/sessions` | `netops.vpn-session.read` | `meta` | 連線紀錄分頁(`pageSize` ≤ 100);AO-4 V1 新增 `?group=`(AD VPN 群組 GUID 或名稱篩選),並於每列回傳 `vpnGroups` 與 AD `name` / `department` 與頂層 `adSynced` |
+| GET | `/api/netops/vpn/session-events` | `netops.vpn-session.read` | `meta` | 單次連線前後的 GlobalProtect 原始事件 |
+| GET | `/api/netops/vpn/timeline` | `netops.vpn-session.read` | `meta` | 人員在線時間軸(甘特圖,最多 20 人);AO-4 V5 新增 `?group=` 依 AD VPN 群組選人,超過 20 人依期間時數排序截取前 20 並於 `group: { groupGuid, name, totalMembers, truncated }` 標示 |
+| GET | `/api/netops/vpn/failures` | `netops.vpn.read` | — | 登入失敗統計與去識別化清單(不含帳號與原文) |
+| GET | `/api/netops/vpn/failure-details` | `netops.vpn-session.read` | `meta` | 登入失敗統計與含嘗試帳號明細 |
+| GET | `/api/netops/vpn/export.xlsx` | `netops.vpn-session.read` | `meta` | 串流匯出 4 工作表 Excel(只接受 `from` / `to`,上限 366 天與 100,000 列) |
+| GET | `/api/netops/vpn/days` | `netops.vpn.read` | — | 每日日結狀態(`final`/`partial`/`failed`/`nodata`/`live`/`missing`) |
+| GET | `/api/netops/vpn/groups` | `netops.ad-object.read` | `meta` | **AO-4 V2**:結合 AD 目錄快照與 PA 安全規則快照,列出各 VPN 群組種類(`base`/`access`)、PA 目標與規則、成員數、期間活躍人數、總時數、最後使用時間與逾門檻(`inactiveDays` 預設 90,下限 30)未使用人數;附 `historyInfo` 提示歷史天數是否滿門檻 |
+| GET | `/api/netops/vpn/groups/{guid}/members` | `netops.ad-object.read` | `meta` | **AO-4 V2**:單一 VPN 群組有效成員明細(工號、姓名、部門、帳號狀態、最後 VPN 登入、期間時數與未使用標記)與群組近期成員異動紀錄 `recentChanges` |
+| GET | `/api/netops/vpn/permission-review` | `netops.ad-object.read` | `meta` | **AO-4 V3**:比對 AD VPN 群組與 VPN 連線紀錄,列出 5 項權限異常:① 停用 / 到期 / 離職 OU 仍在 VPN 群組 ② 群組成員逾門檻天數未使用 ③ 成功登入但不在 VPN 群組 / 不在基本權限群組 ④ AD 找不到帳號(明確區分 `unmanaged-domain` 與 `not-found`) ⑤ 非台灣地區登入且屬高權限 VPN 群組 |
+
+- **錯誤代碼**:400 `NETOPS_VPN_INVALID_RANGE` / `NETOPS_VPN_INVALID_PAGE` / `NETOPS_VPN_INVALID_FILTER` / `NETOPS_VPN_INVALID_SORT` / `NETOPS_VPN_TOO_MANY_ACCOUNTS`、404 `NETOPS_AD_OBJECT_NOT_FOUND`、422 `NETOPS_VPN_RANGE_EXCEEDED` / `NETOPS_VPN_EXPORT_TOO_LARGE`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE`、503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。

@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-11 AO-3「AD 網域 › 網域物件」頁與 AO-4「VPN 使用紀錄與 AD 群組連動」V1–V5
+- 工作項目:AO-3、AO-4 V1–V5(`feature/ao-3-4-objects-vpn`;`docs/AD-OBJECT-VPN-PLAN.md` §5.3、§6 V1–V5、§7、§8、§10、§11 Q1–Q18;Gemini 開發、待 Claude 審查)
+- 內容:
+  - **AO-3 AD 網域 › 網域物件**:完成後端 API（刪除警告人工確認、OU 樹、物件分頁與篩選、UTF-8 BOM CSV 匯出、單筆明細與異動歷史、9 項 AD 健康檢查、VPN 群組對應 PA 規則與手動修正）與前端完整頁面（KPI 卡、424 未同步引導、20% 刪除防護確認橫幅、立即同步、左側 OU 樹、物件清單與明細抽屜、9 項健康檢查）。說明欄疑似含密碼(Q17)全面遮罩且關鍵字搜尋不比對已遮罩明文。
+  - **AO-4 VPN 使用紀錄與 AD 群組連動(V1–V5)**:V1 連線紀錄與在線/Top 10 補 AD 姓名/部門與 VPN 群組徽章並支援群組篩選；V2「VPN 群組」分頁（種類、PA 目標、活躍度、90 天未使用與歷史不足門檻提示、成員抽屜與異動歷史）；V3「權限盤點」分頁（五大異常，④ 區分未納管網域與 AD 查無此帳號）；V4 事件單新增 `ad-object` 來源與 `group` key 類型（不存 `description` / `message`）；V5 人員時間軸「依群組選人」（超過 20 人依期間時數截取並提示）。
+  - **RBAC 敏感變更**(`deploy/gateway-rbac.yaml`,待 Claude 審查):新增 `netops.ad-object-page.read`、`netops.ad-object.resync`、`netops.ad-vpn-group.write`(皆僅授 `netops-admin`),僅於 `netops.vpn-page.personal` 納入 `netops.ad-object.read`,維持 `netops-viewer` 零 AD 物件權限。
+- 檔案:見 `BackendCorrection.md` 與 `FrontendCorrection.md` 同日紀錄
+- 驗證:後端 967/967 通過、前端 64 檔 / 514 測試通過、OpenAPI 產生通過,報告 `docs/test-reports/2026-12-11-ao-3-4-objects-vpn.md`
+
 ## 2026-12-10 AD receiver 正式區非同步轉送一份到測試區(D52)
 - 工作項目:AD receiver 正式區轉送測試區(`feature/ad-receiver-mirror`;需求方 2026-12-10 決定,`docs/ARCHITECTURE.md` D52)
 - 內容:GSMC-DC1 的 Agent 僅送正式區,不改 DC 與 Agent;由正式區 `netops-ad-receiver` 在寫入 Redis 成功後於背景非同步轉送一份已驗證與白名單過濾的 `/ad/v1/logs`、`/ad/v1/heartbeat`、`/ad/v1/directory`(再 gzip)到測試區 `netops-ad-receiver`。僅 `GW_ENV=prod` 可開啟轉送並防循環,僅 `GW_ENV=test` 可憑專用轉送 Token(`*_FILE`,接收端存 SHA-256)與允許 DC 名單接受轉送(身分以測試區 Token 對應表為準);測試區回應(含 `directoryResync` 立即同步)不回傳給 Agent;去重沿用既有機制。

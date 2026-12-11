@@ -2,6 +2,19 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-11 AO-3 AD 網域物件 API 與 AO-4 VPN 群組連動 V1–V5(含敏感變更 `deploy/gateway-rbac.yaml`)
+- 工作項目:AO-3、AO-4 V1–V5(`feature/ao-3-4-objects-vpn`;`docs/AD-OBJECT-VPN-PLAN.md` §5.3、§6 V1–V5、§7、§8、§11 Q1–Q18;HANDOFF 刪除警告人工確認待辦與 N8;審查者:Claude)
+- 內容:
+  - `backend/src/config.ts`:擴充 `ad` 可選環境變數(`NETOPS_AD_LOCKOUT_DURATION_MIN`、`NETOPS_AD_STALE_DAYS`、`NETOPS_AD_VPN_OU`、`NETOPS_AD_RESIGNED_OUS`、`NETOPS_AD_PRIVILEGED_GROUPS`、`NETOPS_AD_HIGH_PRIV_VPN_GROUPS`、`NETOPS_AD_NETBIOS_MAP`,皆有預設值)。
+  - `backend/src/infra/db/ad-directory.ts` & `vpn-sessions.ts`:補齊 SQL Server 2012 查詢(`listAllActiveObjects`、`getObjectByGuid`、`listAllGroupMembers`、`listMemberOfGroups` 反向遞迴 CTE 防循環深度 10、`listRecentGroupChanges`、`getVpnGroup`、`readAccountLastLogin`、`readEarliestDay`),並將 `vpn_session` `accounts` IN 上限由 20 提高至 500 且正確處理 0 成員空集合(`1 = 0`)。
+  - `backend/src/modules/ad-directory/core/{mask,ou-tree,vpn-groups,health}.ts`、`service.ts`、`routes.ts`:實作 Q17 密碼疑慮遮罩(搜尋排除遮罩明文)、OU 階層樹、PA 規則 `sourceUsers` 對應 VPN 群組與說明欄比對、9 項 AD 健康檢查、以及 9 支 AO-3 端點(`POST /v1/ad/directory-warnings/ack`、`GET /v1/ad/ou-tree`、`GET /v1/ad/objects`、`GET /v1/ad/objects/export`〔UTF-8 BOM CSV,上限 10,000 回 422〕、`GET /v1/ad/objects/:guid`、`GET /v1/ad/objects/:guid/changes`、`GET /v1/ad/health-checks`、`GET /v1/ad/vpn-groups`、`PUT /v1/ad/vpn-groups/:guid`〔樂觀鎖 409〕)。
+  - `backend/src/modules/vpn/{core/ad-linkage,query-service,routes}.ts`:V1 `sessions` 支援 `group` 篩選並與 `people` 補 AD 姓名/部門/VPN 群組;V2 新增 `GET /v1/vpn/groups`、`GET /v1/vpn/groups/:guid/members`;V3 新增 `GET /v1/vpn/permission-review`(五大異常,④ 區分 `unmanaged-domain` 與 `not-found`);V5 `timeline` 支援 `group` 選人(超過 20 人依期間時數截取並標 `truncated`)。
+  - `backend/src/modules/incident/sources.ts`(V4):新增 `'group'` key 類型與 `ad-object` 來源(`kinds: account | group | vpn-review | health-check`,白名單清理不存 `description`/`message`)。
+  - `backend/src/app.ts` & `print-openapi.ts`:串接 `paPolicy` 快照與 `adDirectory` 服務;修 N8 使 `print-openapi.ts` 傳 `adDirectory: { worker: false }` 不啟動背景寫入。
+  - `deploy/gateway-rbac.yaml`(**敏感變更,待 Claude 審查**):新增 `netops.ad-object-page.read`、`netops.ad-object.resync`、`netops.ad-vpn-group.write` 並只授予 `netops-admin`;僅於 `netops.vpn-page.personal` 納入 `netops.ad-object.read`,不改動 `netops.vpn-page.read`。
+- 檔案:`backend/src/{config.ts,app.ts,print-openapi.ts,infra/db/{ad-directory,vpn-sessions}.ts,modules/ad-directory/{core/{mask,ou-tree,vpn-groups,health},service,routes}.ts,modules/vpn/{core/ad-linkage,query-service,routes}.ts,modules/incident/sources.ts}`、`backend/test/unit/{ad-directory-writer,ao3-ad-objects,ao4-vpn-ad-linkage}.test.ts`、`deploy/gateway-rbac.yaml`、`docs/{API.md,PROJECT-MAP.md,HANDOFF.md}`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`(3 檔)、`npm run build`、`npm test`(967 通過 / 0 失敗 / 0 略過)、`npm run openapi`(12 支新路徑完整輸出)全數通過。
+
 ## 2026-12-11 AO-2c MR !296 審查 M1 修正:完整快照刪除防護基準只取 `status = 'ok'`
 - 工作項目:AO-2c(`feature/ao-2c-directory-writer`;MR !296 Claude 審查 note 1947 M1 / N10、`docs/AD-OBJECT-VPN-PLAN.md` §5.1 規則 5)
 - 內容:

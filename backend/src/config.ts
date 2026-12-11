@@ -148,13 +148,24 @@ export interface Config {
   /** 冷明細(C4,帳號 netops_cold);NETOPS_ARCHIVE_ENABLED 不是 1 時為 null(冷路由回 409 NETOPS_COLD_ARCHIVE_DISABLED) */
   clickhouseCold: { url: string; user: string; password: string; timeoutMs: number } | null;
   /**
-   * AD 事件(AD-3;docs/AD-AGENT-PLAN.md §5、ARCHITECTURE D49):
+   * AD 事件與目錄同步(AD-3 / AO-2c;docs/AD-AGENT-PLAN.md §5、docs/AD-OBJECT-VPN-PLAN.md §5.1、§8):
    *   source:AD 總覽、明細、匯出、AI 問答的資料來源(NETOPS_AD_SOURCE=clickhouse|ftp;未設定一律 ftp,需求方 2026-11-24 D3)。
    *     clickhouse 時必須有 ClickHouse 設定,否則啟動失敗
    *   heartbeatStaleSec / heartbeatOfflineSec:DC Agent 心跳多久沒更新顯示「停止更新」/ 判定離線(AD3:AD_HEARTBEAT_STALE_SEC=90、AD_HEARTBEAT_OFFLINE_SEC=180)
    *   ttlDays:ad_events 保留天數(對帳與補漏只做保留期內的日子;NETOPS_TTL_AD_DAYS,同 apply-schema.sh:正式區 90、其他 14;需求方 2026-12-01 測試區 3 → 14 天)
+   *   dirSegmentTimeoutMin:目錄快照分段未收齊逾時(分鐘,NETOPS_AD_DIR_SEGMENT_TIMEOUT_MIN,預設 30)
+   *   dirDeleteDropThresholdPct:完整快照物件數減少超過此比例(%)時不標刪除並記 warning(NETOPS_AD_DIR_DELETE_DROP_THRESHOLD_PCT,預設 20)
+   *   dirResyncCooldownSec:立即同步冷卻秒數(NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC,預設 300)
    */
-  ad: { source: 'clickhouse' | 'ftp'; heartbeatStaleSec: number; heartbeatOfflineSec: number; ttlDays: number };
+  ad: {
+    source: 'clickhouse' | 'ftp';
+    heartbeatStaleSec: number;
+    heartbeatOfflineSec: number;
+    ttlDays: number;
+    dirSegmentTimeoutMin: number;
+    dirDeleteDropThresholdPct: number;
+    dirResyncCooldownSec: number;
+  };
   /**
    * VPN 連線紀錄(VP-2;docs/VPN-REPORT-PLAN.md §4):
    *   gpTtlDays:pa_globalprotect 保留天數(只重算保留期內的日子;NETOPS_TTL_GP_DAYS,同 apply-schema.sh TTL_GP:正式區 365、其他 3)
@@ -542,7 +553,15 @@ export function loadAd(env: NodeJS.ProcessEnv, gwEnv: GwEnv, hasClickHouse: bool
   const heartbeatStaleSec = int(env, 'AD_HEARTBEAT_STALE_SEC', 90, 15, 3600);
   const heartbeatOfflineSec = int(env, 'AD_HEARTBEAT_OFFLINE_SEC', 180, 30, 86400);
   if (heartbeatOfflineSec <= heartbeatStaleSec) throw new GatewayEnvError('AD_HEARTBEAT_OFFLINE_SEC 必須大於 AD_HEARTBEAT_STALE_SEC');
-  return { source: v, heartbeatStaleSec, heartbeatOfflineSec, ttlDays: int(env, 'NETOPS_TTL_AD_DAYS', gwEnv === 'prod' ? 90 : 14, 1, 3650) };
+  return {
+    source: v,
+    heartbeatStaleSec,
+    heartbeatOfflineSec,
+    ttlDays: int(env, 'NETOPS_TTL_AD_DAYS', gwEnv === 'prod' ? 90 : 14, 1, 3650),
+    dirSegmentTimeoutMin: int(env, 'NETOPS_AD_DIR_SEGMENT_TIMEOUT_MIN', 30, 1, 1440),
+    dirDeleteDropThresholdPct: int(env, 'NETOPS_AD_DIR_DELETE_DROP_THRESHOLD_PCT', 20, 1, 100),
+    dirResyncCooldownSec: int(env, 'NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC', 300, 30, 3600),
+  };
 }
 
 /** ClickHouse 原始表保留天數(netops-api 的熱 / 冷分界、netops-ingest 的歸檔重試範圍共用) */

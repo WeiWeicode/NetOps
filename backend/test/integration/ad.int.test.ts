@@ -23,6 +23,7 @@ import { parseTokenTable, sha256Hex } from '../../src/ad-receiver/tokens.js';
 import { AD_ARCHIVE_KIND_LIST, addDays, createArchiveWriterClient, createColdFileClient, taipeiDay } from '../../src/infra/clickhouse/archive.js';
 import { createClickHouseWriter } from '../../src/infra/clickhouse/index.js';
 import { AD_KEYS, createAdReceiverRedis, type AdReceiverRedis } from '../../src/infra/redis/ad-receiver.js';
+import { AD_DIR_GROUP, createAdDirectoryRedis } from '../../src/infra/redis/ad-directory.js';
 import { createColdLock, type ColdLockClient } from '../../src/infra/redis/cold-lock.js';
 import { createIngestRedis, type IngestRedis } from '../../src/infra/redis/ingest.js';
 import { ARCHIVE_MARKER, Archiver } from '../../src/ingest/archive.js';
@@ -103,6 +104,7 @@ before(async () => {
     AD_KEYS.log,
     AD_KEYS.directory,
     AD_KEYS.directoryResync('it.local'),
+    AD_KEYS.directoryResyncCooldown('it.local'),
     AD_KEYS.hwm(DC),
     AD_KEYS.heartbeat(DC),
     AD_KEYS.computers,
@@ -255,6 +257,28 @@ describe('AD 接收端:Lua 水位去重(真 Redis)', () => {
     assert.equal(hbWithDir.statusCode, 200);
     assert.equal(hbWithDir.json().directoryResync, true);
     assert.equal(await r1.exists(AD_KEYS.directoryResync('it.local')), 0);
+
+    // AO-2c:AdDirectoryRedis consumer group 讀取、pending 重啟接續、ack 與立即同步冷卻 Lua(真 Redis)
+    const dirRedis = createAdDirectoryRedis(r1, r2);
+    await dirRedis.ensureGroup();
+    const batch = await dirRedis.readNew(10, 50);
+    assert.equal(batch.length, 1);
+    const pending = await dirRedis.readPending('0-0', 10);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.id, batch[0]!.id);
+    await dirRedis.ack([batch[0]!.id]);
+    assert.equal((await dirRedis.readPending('0-0', 10)).length, 0);
+
+    // requestResync 原子冷卻 + receiver 心跳消耗端到端
+    const req1 = await dirRedis.requestResync('it.local', 60, 120);
+    assert.deepEqual(req1, { accepted: true, retryAfterSec: 0 });
+    const req2 = await dirRedis.requestResync('it.local', 60, 120);
+    assert.equal(req2.accepted, false);
+    assert.ok(req2.retryAfterSec >= 1 && req2.retryAfterSec <= 60);
+    const st = await dirRedis.getResyncState('it.local');
+    assert.equal(st.pending, true);
+    assert.ok(st.cooldownRemainingSec > 0);
+    assert.ok(AD_DIR_GROUP === 'dir-writer');
   });
 });
 

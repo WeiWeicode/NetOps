@@ -16,7 +16,7 @@
 | 正式建置（`npm run build`） | 建置 | 通過 | `tsc -p tsconfig.build.json` 退出碼 0 |
 | 後端全部單元測試（`npm test`） | 單元測試 | 通過（950 / 950） | 242 suites，0 失敗，0 略過；含新增 `ad-receiver-mirror.test.ts` 8 項 |
 | 真 Redis + ClickHouse 整合測試（`check:ingest-int`） | CI 整合測試 | 待 CI 執行 | `backend/test/integration/ad.int.test.ts` 已新增「正式區轉送事件與目錄分段 → 測試區真 Redis Lua 去重」案例，推送至 GitLab 後由 `check:ingest-int` 自動驗證 |
-| 主機 2 / 主機 3 實機設定與轉送驗證 | 維運驗收 | 待需求方執行 | AI 不執行 RUNBOOK 指令；步驟詳見 `deploy/RUNBOOK-ad.md` §10 |
+| 主機 2 / 主機 3 實機設定與轉送驗證 | 維運驗收 | 待需求方執行 | AI 不執行 RUNBOOK 指令；步驟詳見 `deploy/RUNBOOK-ad.md` §11 |
 
 **總結結論**：本機型別檢查、建置與全部 950 項單元測試全數通過。涵蓋轉送成功（`/logs`、`/heartbeat`、`/directory` gzip）、測試區掛掉與逾時不影響正式區回應時間、最多重試 1 次與 4xx 不重試、佇列筆數與位元組雙上限丟棄計數、`GW_ENV` 檢查與防循環、測試區接收端允許名單與對應表 403 驗證、測試區 `directoryResync` 不回傳 Agent、重送去重不重複，以及日誌不含 Token 與物件/事件內容。
 
@@ -66,9 +66,9 @@
 
 ## 4. 已知限制與未測項目
 
-- **測試區「立即同步」在轉送模式下無效**：正式區不回傳測試區心跳回應（含 `directoryResync`）給 Agent；此為設計行為，已寫明於 `docs/API.md` §6.5、`docs/ARCHITECTURE.md` D52 與 `deploy/RUNBOOK-ad.md` §10。
+- **測試區「立即同步」在轉送模式下無效**：正式區不回傳測試區心跳回應（含 `directoryResync`）給 Agent；此為設計行為，已寫明於 `docs/API.md` §6.5、`docs/ARCHITECTURE.md` D52 與 `deploy/RUNBOOK-ad.md` §11。
 - **本機未執行 `test:int`（真 Redis / ClickHouse）**：開發機無一次性的 Redis / ClickHouse 容器環境；已交由 GitLab CI `check:ingest-int` 於推送後自動執行驗證。
-- **主機 2 / 主機 3 實機操作未執行**：依 `AGENT.md` §6、§7.5，防火牆規則、Token 產生/寫入與 `.env` 修改由需求方依 `deploy/RUNBOOK-ad.md` §10 執行。
+- **主機 2 / 主機 3 實機操作未執行**：依 `AGENT.md` §6、§7.5，防火牆規則、Token 產生/寫入與 `.env` 修改由需求方依 `deploy/RUNBOOK-ad.md` §11 執行。
 - **Shell 腳本僅做語法檢查**：`deploy/host2-set-ad-secrets.sh` 與 `host3-set-ad-secrets.sh` 之 `mirror-*` 子命令尚未於實機 WSL 執行，由 Claude 審查腳本安全性後交由需求方實機操作。
 
 ---
@@ -76,4 +76,4 @@
 ## 5. 建議後續動作
 
 1. **Claude 審查**：本 MR 含敏感變更（`deploy/docker-compose.yml`、`deploy/netops-prod.env.example`、`deploy/test.env.example`、`deploy/host2-set-ad-secrets.sh`、`deploy/host3-set-ad-secrets.sh`、`deploy/RUNBOOK-ad.md`），請 Claude 審查並確認 GitLab CI（含 `check:backend`、`check:ingest-int`、`check:frontend`、`check:pa-collector`）全數綠燈後再合併。
-2. **需求方實機設定（合併並發佈後）**：依 `deploy/RUNBOOK-ad.md` §10 先完成主機 2（產生轉送 Token、防火牆加 `10.10.130.122`、改 `netops.env` 並部署測試區），再於主機 3 執行 `mirror-set`、開啟 `NETOPS_AD_MIRROR_ENABLED=1` 並部署正式區，最後依 §10.2 驗證測試區 Redis 與 ClickHouse `ad_events`。
+2. **需求方實機設定（合併並發佈後）**：依 `deploy/RUNBOOK-ad.md` §11 先完成主機 2（產生轉送 Token、防火牆加 `10.10.130.122`、改 `netops.env` 並部署測試區），再於主機 3 執行 `mirror-set`、開啟 `NETOPS_AD_MIRROR_ENABLED=1` 並部署正式區，最後依 §11.2 驗證測試區 Redis 與 ClickHouse `ad_events`。

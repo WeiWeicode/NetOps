@@ -54,6 +54,7 @@ export class FakeAdReceiverRedis implements AdReceiverRedis {
     this.check();
     let accepted = 0;
     let duplicates = 0;
+    const acceptedEvents: AdStreamEvent[] = [];
     const h = this.hwm.get(computer) ?? new Map<string, number>();
     for (const e of events) {
       const f = `${e.channel}:${e.logEpoch}`;
@@ -61,6 +62,7 @@ export class FakeAdReceiverRedis implements AdReceiverRedis {
         this.stream.push(e.json);
         h.set(f, e.recordId);
         accepted++;
+        acceptedEvents.push(e);
       } else duplicates++;
     }
     this.hwm.set(computer, h);
@@ -70,7 +72,7 @@ export class FakeAdReceiverRedis implements AdReceiverRedis {
       this.heartbeats.set(computer, hb);
       this.computers.add(computer);
     }
-    return { accepted, duplicates };
+    return { accepted, duplicates, acceptedEvents };
   }
   async acceptDirectorySegment(computer: string, runId: string, segment: number, json: string): Promise<DirectoryAcceptResult> {
     this.check();

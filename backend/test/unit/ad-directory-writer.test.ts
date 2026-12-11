@@ -818,6 +818,17 @@ describe('AO-2c API(GET /v1/ad/directory-status、POST /v1/ad/directory-resyncs)
         payload: { domain: 'bad..domain' },
       });
       assert.equal(rBad.statusCode, 400);
+
+      // N9: 格式合法但未知/未納管的 domain → 400 VALIDATION_FAILED(不可灌 Redis key)
+      const rUnknown = await app.inject({
+        method: 'POST',
+        url: '/v1/ad/directory-resyncs',
+        headers,
+        payload: { domain: 'unknown.corp.local' },
+      });
+      assert.equal(rUnknown.statusCode, 400);
+      assert.equal(rUnknown.json().code, 'VALIDATION_FAILED');
+      assert.equal(dirRedis.resyncFlags.has('unknown.corp.local'), false);
     } finally {
       await app.close();
     }
@@ -844,5 +855,79 @@ describe('AO-2c API(GET /v1/ad/directory-status、POST /v1/ad/directory-resyncs)
     );
     assert.throws(() => loadAd({ NETOPS_AD_DIR_DELETE_DROP_THRESHOLD_PCT: '0' }, 'dev', false));
     assert.throws(() => loadAd({ NETOPS_AD_DIR_SEGMENT_TIMEOUT_MIN: '0' }, 'dev', false));
+  });
+
+  it('N6 & N7: 連續套用失敗超過重試上限時寫 failed + XACK,且日誌與訊息只記 errCode/sqlNumber 不洩漏 err.message', async () => {
+    let clock = Date.UTC(2026, 11, 11, 4, 0, 0);
+    const logs: Record<string, unknown>[] = [];
+    const log = {
+      info: (o: Record<string, unknown>) => logs.push({ level: 'info', ...o }),
+      warn: (o: Record<string, unknown>) => logs.push({ level: 'warn', ...o }),
+      error: (o: Record<string, unknown>) => logs.push({ level: 'error', ...o }),
+    };
+    const redis = new FakeAdDirectoryRedis();
+    const store = new FakeAdDirectoryStore();
+    const SENSITIVE_ROW_DATA = 'SENSITIVE_CN_PASSWORD_VALUE_XYZ987';
+    // 覆寫 applySyncBatch 拋出含 SQL number 與敏感 message 的錯誤
+    store.applySyncBatch = async () => {
+      const err = Object.assign(new Error(`Violation of PRIMARY KEY; duplicate value (${SENSITIVE_ROW_DATA})`), {
+        name: 'RequestError',
+        code: 'EREQUEST',
+        number: 2627,
+      });
+      throw err;
+    };
+
+    redis.pushMessage(
+      {
+        schemaVersion: 1,
+        computer: 'GSMC-DC1',
+        domain: 'gsmc.com.tw',
+        agentVersion: '0.2.0',
+        receivedAt: new Date(clock).toISOString(),
+        sync: { ...FIXTURE.sync, runId: 'run-fail-n6', snapshotId: 'run-fail-n6', segment: 1, segmentCount: 1, totalObjects: 1 },
+        objects: [FIXTURE.objects[0]!],
+      },
+      clock,
+    );
+
+    const w = createAdDirectoryWriter({
+      redis,
+      store,
+      log,
+      maxApplyRetries: 3,
+      retryBackoffMs: 1_000,
+      segmentTimeoutMs: 30 * 60_000,
+      now: () => clock,
+    });
+
+    // 第 1、2 次失敗:保留 pending 等待重試
+    await w.step(0);
+    assert.equal(w.pendingRunCount(), 1);
+    assert.equal(redis.acked.size, 0);
+    clock += 1_500;
+    await w.flush();
+    assert.equal(w.pendingRunCount(), 1);
+    assert.equal(redis.acked.size, 0);
+
+    // 第 3 次失敗:達 maxApplyRetries=3 → 寫 ad_sync_run status='failed' 並 XACK 清空
+    clock += 1_500;
+    await w.flush();
+    assert.equal(w.pendingRunCount(), 0);
+    assert.equal(redis.acked.size, 1);
+    const failedRun = store.runs.get('run-fail-n6');
+    assert.ok(failedRun);
+    assert.equal(failedRun.status, 'failed');
+    assert.ok(failedRun.message?.includes('EREQUEST'));
+    assert.ok(failedRun.message?.includes('2627'));
+    assert.ok(!failedRun.message?.includes(SENSITIVE_ROW_DATA), 'N7: ad_sync_run.message 絕不可包含原始 err.message');
+
+    // N7: 日誌物件包含 errName/errCode/sqlNumber 且絕不含敏感 err.message
+    const errLogs = logs.filter((l) => l.level === 'warn' || l.level === 'error');
+    assert.equal(errLogs.length, 3);
+    assert.equal(errLogs[0]?.errName, 'RequestError');
+    assert.equal(errLogs[0]?.errCode, 'EREQUEST');
+    assert.equal(errLogs[0]?.sqlNumber, 2627);
+    assert.doesNotMatch(JSON.stringify(logs), new RegExp(SENSITIVE_ROW_DATA));
   });
 });

@@ -206,14 +206,15 @@ export function buildAdReceiverApp(deps: AdReceiverDeps): FastifyInstance {
       const parsed = parseLogs(body, dc);
       const r = await redisCall(() => deps.redis.acceptEvents(dc.computer, parsed.events, now()));
       if (parsed.rejectedCount) warn(`rejected:${dc.computer}`, 'AD 事件有格式錯誤的筆數(已略過)', { requestId: req.id, computer: dc.computer, rejected: parsed.rejectedCount, first: parsed.rejected[0] });
-      // 只在正式區成功寫入 Redis 後非同步轉送已通過驗證的事件
-      if (deps.mirror && parsed.events.length > 0) {
+      // N12: 只在正式區成功寫入 Redis 後非同步轉送「實際被接受(非重複)」的事件子集
+      const mirrorEvents = r.acceptedEvents ?? (r.accepted > 0 ? parsed.events : []);
+      if (deps.mirror && mirrorEvents.length > 0) {
         const agentVersion = typeof body.agentVersion === 'string' ? body.agentVersion : undefined;
         deps.mirror.enqueue({
           kind: 'logs',
           computer: dc.computer,
-          count: parsed.events.length,
-          json: buildMirrorLogsBody(dc, agentVersion, parsed.events),
+          count: mirrorEvents.length,
+          json: buildMirrorLogsBody(dc, agentVersion, mirrorEvents),
         });
       }
       return { accepted: r.accepted, duplicates: r.duplicates, rejected: parsed.rejectedCount, rejectedItems: parsed.rejected, requestId: req.id };
@@ -348,7 +349,20 @@ export function buildAdReceiverApp(deps: AdReceiverDeps): FastifyInstance {
     );
   });
 
-  app.get('/healthz', async () => ({ status: 'ok' }));
+  // N11: 啟用轉送時於 /healthz 附帶鏡像數字統計(絕不回傳 URL、Token 或內容)
+  app.get('/healthz', async () => {
+    if (!deps.mirror) return { status: 'ok' };
+    const s = deps.mirror.stats();
+    return {
+      status: 'ok',
+      mirror: {
+        sent: s.sent,
+        failed: s.failed,
+        dropped: s.dropped,
+        queuedItems: s.queuedItems,
+      },
+    };
+  });
 
   return app;
 }

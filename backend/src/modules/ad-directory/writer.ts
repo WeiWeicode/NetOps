@@ -12,9 +12,42 @@ import type { AdDirRawEntry, AdDirectoryRedis } from '../../infra/redis/ad-direc
 import { computeDirectoryDiff, DEFAULT_DELETE_DROP_THRESHOLD_PCT } from './core/diff.js';
 
 export const DEFAULT_SEGMENT_TIMEOUT_MS = 30 * 60_000;
+export const DEFAULT_MAX_APPLY_RETRIES = 10;
 const DEFAULT_BLOCK_MS = 5_000;
 const DEFAULT_RETRY_BACKOFF_MS = 30_000;
 const READ_BATCH_SIZE = 50;
+
+export interface SafeErrorInfo {
+  errName: string;
+  errCode?: string;
+  sqlNumber?: number;
+  summary: string;
+}
+
+/** N7: 只擷取錯誤名稱、錯誤碼與 SQL Server 錯誤編號,絕不讀取或記錄 err.message(可能含資料列內容) */
+export function extractSafeErrorInfo(err: unknown): SafeErrorInfo {
+  const errName = err instanceof Error && err.name ? err.name : 'Error';
+  const e = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
+  const rawCode = e.code;
+  const errCode = typeof rawCode === 'string' && rawCode.trim()
+    ? rawCode.trim().slice(0, 40)
+    : typeof rawCode === 'number' && Number.isFinite(rawCode)
+      ? String(rawCode)
+      : undefined;
+  const orig = e.originalError && typeof e.originalError === 'object' ? (e.originalError as Record<string, unknown>) : null;
+  const rawNum = typeof e.number === 'number' ? e.number : typeof orig?.number === 'number' ? orig.number : undefined;
+  const sqlNumber = rawNum !== undefined && Number.isFinite(rawNum) ? rawNum : undefined;
+
+  const parts: string[] = [errName];
+  if (errCode) parts.push(`code=${errCode}`);
+  if (sqlNumber !== undefined) parts.push(`sql=${sqlNumber}`);
+  return {
+    errName,
+    ...(errCode !== undefined ? { errCode } : {}),
+    ...(sqlNumber !== undefined ? { sqlNumber } : {}),
+    summary: parts.join(' '),
+  };
+}
 
 export interface AdDirectoryLogger {
   info(obj: Record<string, unknown>, msg: string): void;
@@ -27,6 +60,7 @@ export interface AdDirectoryWriterDeps {
   store: AdDirectoryStore;
   log: AdDirectoryLogger;
   segmentTimeoutMs?: number;
+  maxApplyRetries?: number;
   deleteDropThresholdPct?: number;
   blockMs?: number;
   retryBackoffMs?: number;
@@ -42,6 +76,7 @@ interface StagedRun {
   entryIds: string[];
   firstSeenAt: number;
   nextRetryAt: number;
+  failCount: number;
 }
 
 export interface AdDirectoryWriter {
@@ -101,6 +136,7 @@ function missingSegments(run: StagedRun): number[] {
 export function createAdDirectoryWriter(deps: AdDirectoryWriterDeps): AdDirectoryWriter {
   const now = deps.now ?? Date.now;
   const segmentTimeoutMs = deps.segmentTimeoutMs ?? DEFAULT_SEGMENT_TIMEOUT_MS;
+  const maxApplyRetries = Math.max(1, Math.trunc(deps.maxApplyRetries ?? DEFAULT_MAX_APPLY_RETRIES));
   const deleteDropThresholdPct = deps.deleteDropThresholdPct ?? DEFAULT_DELETE_DROP_THRESHOLD_PCT;
   const blockMs = deps.blockMs ?? DEFAULT_BLOCK_MS;
   const retryBackoffMs = deps.retryBackoffMs ?? DEFAULT_RETRY_BACKOFF_MS;
@@ -138,6 +174,7 @@ export function createAdDirectoryWriter(deps: AdDirectoryWriterDeps): AdDirector
           entryIds: [],
           firstSeenAt: seenAt,
           nextRetryAt: 0,
+          failCount: 0,
         };
         staged.set(runId, run);
       } else {
@@ -277,6 +314,50 @@ export function createAdDirectoryWriter(deps: AdDirectoryWriterDeps): AdDirector
     );
   }
 
+  /** N6: 單筆 runId 連續套用失敗超過重試上限或超過逾時門檻時,寫 status='failed'(僅安全錯誤碼)並 XACK,避免永久卡在 pending */
+  async function failRun(run: StagedRun, errInfo: SafeErrorInfo): Promise<void> {
+    const finishedAt = new Date(now());
+    const startedMs = Date.parse(run.sync.startedAt);
+    const startedAt = Number.isFinite(startedMs) ? new Date(startedMs) : finishedAt;
+    const msg = `套用失敗超過重試上限(失敗 ${run.failCount} 次;${errInfo.summary})`;
+
+    await deps.store.recordSyncRun({
+      runId: run.runId,
+      domain: run.domain,
+      computer: run.computer,
+      dcDnsHostName: run.sync.dcDnsHostName,
+      invocationId: run.sync.invocationId,
+      kind: run.sync.kind,
+      snapshotId: run.sync.snapshotId ?? null,
+      usnFrom: run.sync.usnFrom ?? null,
+      highestCommittedUsn: run.sync.highestCommittedUsn,
+      segmentCount: run.sync.segmentCount,
+      totalObjects: run.sync.totalObjects,
+      upsertedCount: 0,
+      deletedCount: 0,
+      changeCount: 0,
+      startedAt,
+      finishedAt,
+      status: 'failed',
+      message: msg,
+    });
+    await deps.redis.ack(run.entryIds);
+    staged.delete(run.runId);
+    deps.log.error(
+      {
+        runId: run.runId,
+        domain: run.domain,
+        computer: run.computer,
+        kind: run.sync.kind,
+        failCount: run.failCount,
+        errName: errInfo.errName,
+        ...(errInfo.errCode !== undefined ? { errCode: errInfo.errCode } : {}),
+        ...(errInfo.sqlNumber !== undefined ? { sqlNumber: errInfo.sqlNumber } : {}),
+      },
+      '[AD 目錄寫入] 套用持續失敗,已記錄 failed 並 XACK 放棄重試',
+    );
+  }
+
   async function flush(): Promise<void> {
     const t = now();
     for (const run of [...staged.values()]) {
@@ -285,19 +366,56 @@ export function createAdDirectoryWriter(deps: AdDirectoryWriterDeps): AdDirector
         try {
           await applyRun(run);
         } catch (err) {
-          run.nextRetryAt = now() + retryBackoffMs;
-          deps.log.warn(
-            { runId: run.runId, domain: run.domain, err: (err as Error)?.name ?? 'Error' },
-            '[AD 目錄寫入] 套用失敗(保留 pending,稍後重試)',
-          );
+          run.failCount++;
+          const errInfo = extractSafeErrorInfo(err);
+          const nowMs = now();
+          if (nowMs - run.firstSeenAt >= segmentTimeoutMs || run.failCount >= maxApplyRetries) {
+            try {
+              await failRun(run, errInfo);
+            } catch (failErr) {
+              run.nextRetryAt = now() + retryBackoffMs;
+              const fe = extractSafeErrorInfo(failErr);
+              deps.log.warn(
+                {
+                  runId: run.runId,
+                  domain: run.domain,
+                  failCount: run.failCount,
+                  errName: fe.errName,
+                  ...(fe.errCode !== undefined ? { errCode: fe.errCode } : {}),
+                  ...(fe.sqlNumber !== undefined ? { sqlNumber: fe.sqlNumber } : {}),
+                },
+                '[AD 目錄寫入] 記錄套用失敗狀態時發生錯誤(保留 pending,稍後重試)',
+              );
+            }
+          } else {
+            run.nextRetryAt = nowMs + retryBackoffMs;
+            deps.log.warn(
+              {
+                runId: run.runId,
+                domain: run.domain,
+                failCount: run.failCount,
+                errName: errInfo.errName,
+                ...(errInfo.errCode !== undefined ? { errCode: errInfo.errCode } : {}),
+                ...(errInfo.sqlNumber !== undefined ? { sqlNumber: errInfo.sqlNumber } : {}),
+              },
+              '[AD 目錄寫入] 套用失敗(保留 pending,稍後重試)',
+            );
+          }
         }
       } else if (t - run.firstSeenAt >= segmentTimeoutMs) {
         try {
           await discardRun(run);
         } catch (err) {
           run.nextRetryAt = now() + retryBackoffMs;
+          const errInfo = extractSafeErrorInfo(err);
           deps.log.warn(
-            { runId: run.runId, domain: run.domain, err: (err as Error)?.name ?? 'Error' },
+            {
+              runId: run.runId,
+              domain: run.domain,
+              errName: errInfo.errName,
+              ...(errInfo.errCode !== undefined ? { errCode: errInfo.errCode } : {}),
+              ...(errInfo.sqlNumber !== undefined ? { sqlNumber: errInfo.sqlNumber } : {}),
+            },
             '[AD 目錄寫入] 記錄逾時丟棄失敗(保留 pending,稍後重試)',
           );
         }
@@ -362,7 +480,15 @@ export function createAdDirectoryWriter(deps: AdDirectoryWriterDeps): AdDirector
             await step(blockMs);
           } catch (err) {
             if (signal.aborted) break;
-            deps.log.warn({ err: (err as Error)?.name ?? 'Error' }, '[AD 目錄寫入] 讀取 Stream 失敗,稍後重試');
+            const errInfo = extractSafeErrorInfo(err);
+            deps.log.warn(
+              {
+                errName: errInfo.errName,
+                ...(errInfo.errCode !== undefined ? { errCode: errInfo.errCode } : {}),
+                ...(errInfo.sqlNumber !== undefined ? { sqlNumber: errInfo.sqlNumber } : {}),
+              },
+              '[AD 目錄寫入] 讀取 Stream 失敗,稍後重試',
+            );
             await sleep(5_000, signal);
           }
         }

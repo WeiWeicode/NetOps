@@ -8,8 +8,10 @@
 import { PassThrough, type Readable } from 'node:stream';
 import { AppError } from '../../errors.js';
 import { ClickHouseError } from '../../infra/clickhouse/index.js';
+import type { ClickHouseReader } from '../../infra/clickhouse/reader.js';
 import type { GpFailureDailyRow, GpQueryReader } from '../../infra/clickhouse/gp-reader.js';
 import type { AdDirectoryStore } from '../../infra/db/ad-directory.js';
+import type { Snapshot as PolicySnapshot } from '../pa-policy/core.js';
 import type {
   AccountLastLoginRow,
   EndReason,
@@ -19,6 +21,7 @@ import type {
   VpnSessionSort,
 } from '../../infra/db/vpn-sessions.js';
 import type { AdDirectoryService, AdVpnDirectorySnapshot } from '../ad-directory/service.js';
+import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../endpoints/service.js';
 import {
   buildHistoryInfo,
   buildLastLoginByUserGuid,
@@ -32,6 +35,12 @@ import {
   type VpnHistoryInfo,
   type VpnPermissionReviewResult,
 } from './core/ad-linkage.js';
+import {
+  computeVpnConsistencyCheck,
+  computeVpnUsageAudit,
+  type VpnConsistencyCheckResult,
+  type VpnUsageAuditResult,
+} from './core/usage-consistency.js';
 import {
   buildDayStatuses,
   compute15MinConcurrency,
@@ -74,6 +83,8 @@ export const VPN_EXPORT_MAX_ROWS = 100_000;
 export const VPN_TIMELINE_MAX_ACCOUNTS = 20;
 /** 分頁每頁上限(AGENT.md §8) */
 export const VPN_PAGE_MAX = 100;
+/** AO-6 V6: VPN 實際使用 vs 授權查詢上限(只讀 ClickHouse 原始 TRAFFIC 表,最多 30 天) */
+export const VPN_USAGE_AUDIT_MAX_DAYS = 30;
 /** 撞密碼「失敗很多又曾成功」標記門檻 */
 export const VPN_SUSPICIOUS_FAIL_MIN = 5;
 
@@ -164,6 +175,9 @@ export interface VpnSessionApiItem {
   clientVer: string;
   os: string;
   vpnGroups: VpnSessionGroupRef[];
+  /** AO-7 S1: 此連線電腦是否在 SmartIT 納管清單中(SmartIT 不可用或無主機名時為 null) */
+  smartItManaged: boolean | null;
+  smartItSerial: string | null;
 }
 
 /** 匿名失敗事件(V3-M1:不回傳 description / error / auth 原文,僅回傳白名單分類碼 reason) */
@@ -234,7 +248,15 @@ export interface VpnQueryService {
     page?: number;
     pageSize?: number;
     sort?: string;
-  }): Promise<{ items: VpnSessionApiItem[]; total: number; page: number; pageSize: number; adSynced: boolean; meta: VpnDataMeta }>;
+  }): Promise<{
+    items: VpnSessionApiItem[];
+    total: number;
+    page: number;
+    pageSize: number;
+    adSynced: boolean;
+    smartItAvailable: boolean;
+    meta: VpnDataMeta;
+  }>;
   sessionEvents(q: { account?: string; machine?: string; loginAt?: string }): Promise<{
     account: string;
     machine: string;
@@ -307,6 +329,10 @@ export interface VpnQueryService {
   permissionReview(q: { from?: string; to?: string; domain?: string; inactiveDays?: number }): Promise<
     VpnPermissionReviewResult & { meta: VpnDataMeta }
   >;
+  /** AO-6 V6:VPN 實際使用 vs 授權(ClickHouse 原始 TRAFFIC,最多 30 天) */
+  usageAudit(q: { days?: number; domain?: string }): Promise<VpnUsageAuditResult>;
+  /** AO-6 V7:VPN 設定一致性檢查(AD 說明 / 停用規則 / 無規則群組 / PA Group Mapping) */
+  consistency(q: { domain?: string }): Promise<VpnConsistencyCheckResult>;
   failures(q: {
     from?: string;
     to?: string;
@@ -338,7 +364,11 @@ export interface VpnQueryService {
   }): Promise<{ filename: string; stream: Readable }>;
 }
 
-const toApiSession = (s: VpnSessionRow, ad?: AdVpnDirectorySnapshot | null): VpnSessionApiItem => {
+const toApiSession = (
+  s: VpnSessionRow,
+  ad?: AdVpnDirectorySnapshot | null,
+  smartIt?: SmartItCrossRefSnapshot | null,
+): VpnSessionApiItem => {
   const c = sanitizeSession(s);
   const resolved = ad?.synced ? resolveAdUserForAccount(ad, c.account, c.accountRaw) : null;
   const adUser = resolved?.user ?? undefined;
@@ -350,6 +380,9 @@ const toApiSession = (s: VpnSessionRow, ad?: AdVpnDirectorySnapshot | null): Vpn
           kind: g.kind,
         }))
       : [];
+  const normMachine = normalizeComputerName(c.machine);
+  const smartItHit = smartIt?.available && normMachine ? smartIt.byName.get(normMachine) ?? null : null;
+  const smartItManaged = smartIt?.available && normMachine ? Boolean(smartItHit) : null;
   return {
     account: c.account,
     accountRaw: c.accountRaw,
@@ -367,6 +400,8 @@ const toApiSession = (s: VpnSessionRow, ad?: AdVpnDirectorySnapshot | null): Vpn
     clientVer: c.clientVer,
     os: c.os,
     vpnGroups,
+    smartItManaged,
+    smartItSerial: smartItHit?.serial ?? null,
   };
 };
 
@@ -417,8 +452,12 @@ function sortSessionsInMem(list: VpnSessionRow[], sort: VpnSessionSort): VpnSess
 export function createVpnQueryService(deps: {
   store: VpnSessionQueryStore | null;
   reader: GpQueryReader | null;
+  chReader?: Partial<Pick<ClickHouseReader, 'vpnTrafficByUserRule'>> | null;
   adDirectory?: AdDirectoryService | null;
   adDirStore?: AdDirectoryStore | null;
+  policySnapshot?: (() => Promise<PolicySnapshot | null>) | null;
+  smartItCrossRef?: (() => Promise<SmartItCrossRefSnapshot>) | null;
+  trafficTtlDays?: number | null;
   now?: () => number;
   log?: { warn(o: object, m: string): void };
   exportMaxRows?: number;
@@ -541,10 +580,44 @@ export function createVpnQueryService(deps: {
       return await run();
     } catch (err) {
       if (err instanceof AppError) throw err;
-      if (err instanceof ClickHouseError) {
-        throw Object.assign(new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'ClickHouse 查詢失敗,請稍後再試'), { cause: err });
+      if (err instanceof ClickHouseError || (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'))) {
+        throw Object.assign(new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'ClickHouse 查詢失敗或逾時,請稍後再試'), { cause: err });
       }
       throw err;
+    }
+  }
+
+  async function safePolicySnapshot(): Promise<PolicySnapshot | null> {
+    if (!deps.policySnapshot) return null;
+    try {
+      return await deps.policySnapshot();
+    } catch {
+      return null;
+    }
+  }
+
+  async function safeSmartItCrossRef(): Promise<SmartItCrossRefSnapshot> {
+    if (!deps.smartItCrossRef) {
+      return {
+        available: false,
+        reason: 'disabled',
+        notice: '尚未設定 SmartIT 資料庫連線，無法執行 SmartIT 交叉比對',
+        generatedAt: null,
+        byName: new Map(),
+        endpoints: [],
+      };
+    }
+    try {
+      return await deps.smartItCrossRef();
+    } catch {
+      return {
+        available: false,
+        reason: 'unavailable',
+        notice: 'SmartIT 無法連線，僅 SmartIT 交叉比對項目暫時無法顯示',
+        generatedAt: null,
+        byName: new Map(),
+        endpoints: [],
+      };
     }
   }
 
@@ -857,7 +930,10 @@ export function createVpnQueryService(deps: {
       const needsPastDb = r.from < today;
 
       const groupRef = q.group?.trim() || '';
-      const ad = groupRef ? await requireSyncedAdSnapshot() : await safeAdSnapshot();
+      const [ad, smartIt] = await Promise.all([
+        groupRef ? requireSyncedAdSnapshot() : safeAdSnapshot(),
+        safeSmartItCrossRef(),
+      ]);
       let groupAccounts: string[] | undefined;
       let groupAccountsSet: Set<string> | undefined;
       if (groupRef) {
@@ -891,11 +967,12 @@ export function createVpnQueryService(deps: {
         ]);
         const { meta } = buildDayStatuses(r.from, r.to, dbDays, today, false, earliestDay);
         return {
-          items: pageRes.items.map((s) => toApiSession(s, ad)),
+          items: pageRes.items.map((s) => toApiSession(s, ad, smartIt)),
           total: pageRes.total,
           page,
           pageSize,
           adSynced: Boolean(ad?.synced),
+          smartItAvailable: smartIt.available,
           meta,
         };
       }
@@ -924,11 +1001,12 @@ export function createVpnQueryService(deps: {
         const { meta } = buildDayStatuses(r.from, r.to, [], today, live.ok, earliestDay, false, todayDataAvailable);
         const sorted = sortSessionsInMem(liveFiltered, sort);
         return {
-          items: sorted.slice(start, start + pageSize).map((s) => toApiSession(s, ad)),
+          items: sorted.slice(start, start + pageSize).map((s) => toApiSession(s, ad, smartIt)),
           total: sorted.length,
           page,
           pageSize,
           adSynced: Boolean(ad?.synced),
+          smartItAvailable: smartIt.available,
           meta,
         };
       }
@@ -968,11 +1046,12 @@ export function createVpnQueryService(deps: {
         const pastRes = await fetchPastSlice(pastOffset, Math.max(remaining, 1));
         const pastItems = remaining > 0 ? pastRes.items.slice(0, remaining) : [];
         return {
-          items: [...liveSlice, ...pastItems].map((s) => toApiSession(s, ad)),
+          items: [...liveSlice, ...pastItems].map((s) => toApiSession(s, ad, smartIt)),
           total: liveSorted.length + pastRes.total,
           page,
           pageSize,
           adSynced: Boolean(ad?.synced),
+          smartItAvailable: smartIt.available,
           meta,
         };
       }
@@ -984,11 +1063,12 @@ export function createVpnQueryService(deps: {
         const liveStart = Math.max(0, start - pastRes.total);
         const liveSlice = remaining > 0 ? liveSorted.slice(liveStart, liveStart + remaining) : [];
         return {
-          items: [...pastRes.items, ...liveSlice].map((s) => toApiSession(s, ad)),
+          items: [...pastRes.items, ...liveSlice].map((s) => toApiSession(s, ad, smartIt)),
           total: pastRes.total + liveSorted.length,
           page,
           pageSize,
           adSynced: Boolean(ad?.synced),
+          smartItAvailable: smartIt.available,
           meta,
         };
       }
@@ -997,11 +1077,12 @@ export function createVpnQueryService(deps: {
       const pastRes = await fetchPastSlice(0, start + pageSize);
       const merged = sortSessionsInMem([...pastRes.items.map(sanitizeSession), ...liveFiltered], sort);
       return {
-        items: merged.slice(start, start + pageSize).map((s) => toApiSession(s, ad)),
+        items: merged.slice(start, start + pageSize).map((s) => toApiSession(s, ad, smartIt)),
         total: pastRes.total + liveFiltered.length,
         page,
         pageSize,
         adSynced: Boolean(ad?.synced),
+        smartItAvailable: smartIt.available,
         meta,
       };
     },
@@ -1229,9 +1310,10 @@ export function createVpnQueryService(deps: {
       const nowMs = now();
       const today = taipeiDay(nowMs);
 
-      const [cur, hist] = await Promise.all([
+      const [cur, hist, smartIt] = await Promise.all([
         loadPeriodData(r, { includePrevDay: false }),
         loadLastLoginAndHistory(today, nowMs, inactiveDays, ad),
+        safeSmartItCrossRef(),
       ]);
 
       const review = computeVpnPermissionReview({
@@ -1243,9 +1325,59 @@ export function createVpnQueryService(deps: {
         historyInfo: hist.historyInfo,
         inactiveDays,
         nowMs,
+        smartIt,
       });
 
       return { ...review, meta: cur.meta };
+    },
+
+    async usageAudit(q) {
+      const days = q.days === undefined ? VPN_USAGE_AUDIT_MAX_DAYS : Number(q.days);
+      if (!Number.isInteger(days) || days < 1) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'days 必須為大於 0 的整數');
+      }
+      if (days > VPN_USAGE_AUDIT_MAX_DAYS) {
+        throw new AppError(
+          422,
+          'NETOPS_VPN_RANGE_EXCEEDED',
+          `VPN 實際使用稽核只查原始流量表,查詢上限為 ${VPN_USAGE_AUDIT_MAX_DAYS} 天(目前為 ${days} 天)`,
+          { maxDays: VPN_USAGE_AUDIT_MAX_DAYS, days },
+        );
+      }
+      const ad = await requireSyncedAdSnapshot(q.domain);
+      if (!deps.chReader?.vpnTrafficByUserRule) {
+        throw new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', '尚未設定 ClickHouse,無法查詢 VPN 實際流量');
+      }
+      const nowMs = now();
+      const to = taipeiDay(nowMs);
+      const from = shiftDay(to, -(days - 1));
+      const fromMs = taipeiDayStart(from);
+      const [trafficRes, policySnap] = await Promise.all([
+        withClickHouse(() => deps.chReader!.vpnTrafficByUserRule!(fromMs, nowMs, { maxSeconds: 25 })),
+        safePolicySnapshot(),
+      ]);
+      return computeVpnUsageAudit({
+        ad,
+        policySnap,
+        trafficRows: trafficRes.rows,
+        ruleHits: trafficRes.ruleHits,
+        truncated: trafficRes.truncated,
+        days,
+        from,
+        to,
+        trafficTtlDays: deps.trafficTtlDays ?? null,
+        nowMs,
+      });
+    },
+
+    async consistency(q) {
+      const ad = await requireSyncedAdSnapshot(q.domain);
+      const policySnap = await safePolicySnapshot();
+      return computeVpnConsistencyCheck({
+        ad,
+        policySnap,
+        nowMs: now(),
+      });
     },
 
     async failures(q) {

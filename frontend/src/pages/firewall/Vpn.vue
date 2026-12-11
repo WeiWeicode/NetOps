@@ -17,6 +17,7 @@ import VpnOverviewTab from '@/components/vpn/VpnOverviewTab.vue';
 import VpnPermissionReviewTab from '@/components/vpn/VpnPermissionReviewTab.vue';
 import VpnSessionsTab from '@/components/vpn/VpnSessionsTab.vue';
 import VpnTimelineTab from '@/components/vpn/VpnTimelineTab.vue';
+import VpnUsageConsistencyTab from '@/components/vpn/VpnUsageConsistencyTab.vue';
 import { useVpn } from '@/composables/useVpn';
 import { toast } from '@/ui';
 
@@ -59,6 +60,10 @@ onMounted(() => {
     vpn.setTab('review');
     return;
   }
+  if (qTab === 'usage' && vpn.canAdObjects.value) {
+    vpn.setTab('usage');
+    return;
+  }
   if (qTab === 'timeline' && vpn.canPersonal.value) {
     vpn.setTab('timeline');
     return;
@@ -94,6 +99,7 @@ const activeMeta = computed(() => {
   if (vpn.activeTab.value === 'sessions') return vpn.sessionsPage.value?.meta ?? null;
   if (vpn.activeTab.value === 'groups') return vpn.groupsData.value?.meta ?? null;
   if (vpn.activeTab.value === 'review') return vpn.reviewData.value?.meta ?? null;
+  if (vpn.activeTab.value === 'usage') return null;
   if (vpn.activeTab.value === 'timeline') return vpn.timeline.value?.meta ?? null;
   return vpn.failures.value?.meta ?? null;
 });
@@ -266,7 +272,7 @@ function onPrint() {
       v-else-if="vpn.activeTab.value === 'groups' && vpn.canAdObjects.value"
       :data="vpn.groupsData.value"
       :loading="vpn.loading.value"
-      :ad-not-synced="vpn.adNotSynced.value"
+      :ad-not-synced="vpn.groupsAdNotSynced.value"
       v-model:drawer-open="vpn.groupDrawerOpen.value"
       :drawer-data="vpn.groupDrawerData.value"
       :drawer-loading="vpn.groupDrawerLoading.value"
@@ -280,7 +286,21 @@ function onPrint() {
       v-else-if="vpn.activeTab.value === 'review' && vpn.canAdObjects.value"
       :data="vpn.reviewData.value"
       :loading="vpn.loading.value"
-      :ad-not-synced="vpn.adNotSynced.value"
+      :ad-not-synced="vpn.reviewAdNotSynced.value"
+      @pick-account="vpn.jumpToAccountSessions"
+    />
+
+    <VpnUsageConsistencyTab
+      v-else-if="vpn.activeTab.value === 'usage' && vpn.canAdObjects.value"
+      :usage="vpn.usageAuditData.value"
+      :usage-loading="vpn.usageAuditLoading.value"
+      :usage-error="vpn.usageAuditError.value"
+      :usage-days="vpn.usageDays.value"
+      :consistency="vpn.consistencyData.value"
+      :consistency-loading="vpn.consistencyLoading.value"
+      :consistency-error="vpn.consistencyError.value"
+      :ad-not-synced="vpn.usageTabAdNotSynced.value"
+      @change-days="vpn.loadUsageAudit($event)"
       @pick-account="vpn.jumpToAccountSessions"
     />
 

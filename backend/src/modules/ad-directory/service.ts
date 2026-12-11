@@ -28,6 +28,7 @@ import { AD_DIR_RESYNC_COOLDOWN_SECONDS, type AdDirectoryRedis } from '../../inf
 import type { AdHeartbeatRaw, AdStatusRedis } from '../../infra/redis/ad-status.js';
 import { toCsv } from '../../shared/csv.js';
 import { agentState, type AgentState } from '../ad/agents.js';
+import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../endpoints/service.js';
 import type { Snapshot as PolicySnapshot } from '../pa-policy/core.js';
 import { computeAdHealthChecks, type AdHealthChecksResult } from './core/health.js';
 import {
@@ -298,6 +299,7 @@ export interface AdDirectoryServiceDeps {
   vpnBaseDestinations?: readonly string[];
   vpnBaseGroups?: readonly string[];
   policySnapshot?: () => Promise<PolicySnapshot | null>;
+  smartItCrossRef?: () => Promise<SmartItCrossRefSnapshot>;
   now?: () => number;
 }
 
@@ -798,27 +800,44 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         throw new AppError(424, 'NETOPS_REDIS_UNAVAILABLE', 'netops-redis 暫時無法使用');
       }
       const nowMs = now();
+      // 收集已知已納管網域(DB 已同步網域 ∪ Agent 心跳回報網域)
+      const knownDomains = new Set<string>();
+      const autoCandidates = new Set<string>();
+      if (deps.store) {
+        try {
+          const list = await deps.store.listDomainStatuses();
+          for (const d of list) {
+            const dom = d.domain.toLowerCase();
+            knownDomains.add(dom);
+            autoCandidates.add(dom);
+          }
+        } catch {
+          // DB 不可用時改由心跳推導
+        }
+      }
+      const agents = await readHeartbeatsSafe(nowMs);
+      for (const a of agents) {
+        if (!a.domain) continue;
+        const dom = a.domain.toLowerCase();
+        knownDomains.add(dom);
+        if (autoCandidates.size === 0 && a.directory?.enabled) {
+          autoCandidates.add(dom);
+        }
+      }
+
       let domain = rawDomain?.trim().toLowerCase() ?? '';
       if (domain) {
         if (!DOMAIN_RE.test(domain)) {
           throw new AppError(400, 'VALIDATION_FAILED', 'domain 格式錯誤', [{ field: 'domain', message: '請輸入合法的 AD 網域 DNS 名稱' }]);
         }
+        // N9: 明確指定 domain 時必須是已同步或有 Agent 心跳的網域,避免寫出不會被消費的孤兒 Redis key
+        if (!knownDomains.has(domain)) {
+          throw new AppError(400, 'VALIDATION_FAILED', `未知或未納管的 AD 網域:${domain}`, [
+            { field: 'domain', message: '請指定已同步或已有 Agent 回報的 AD 網域' },
+          ]);
+        }
       } else {
-        const candidates = new Set<string>();
-        if (deps.store) {
-          try {
-            const list = await deps.store.listDomainStatuses();
-            for (const d of list) candidates.add(d.domain.toLowerCase());
-          } catch {
-            // DB 不可用時改由心跳推導
-          }
-        }
-        if (candidates.size === 0) {
-          const agents = await readHeartbeatsSafe(nowMs);
-          for (const a of agents) {
-            if (a.domain && a.directory?.enabled) candidates.add(a.domain.toLowerCase());
-          }
-        }
+        const candidates = autoCandidates;
         if (candidates.size === 0) {
           throw new AppError(424, 'NETOPS_AD_DIRECTORY_NOT_SYNCED', '尚無已納管的 AD 目錄網域,請指定 domain 或確認 Agent 已啟用目錄同步');
         }
@@ -1155,11 +1174,46 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       const nowMs = now();
       const since30d = new Date(nowMs - 30 * DAY_MS);
 
-      const [{ objects, members, savedVpn }, recentGroupChanges, policySnap] = await Promise.all([
+      const [{ objects, members, savedVpn }, recentGroupChanges, policySnap, smartIt, heartbeats] = await Promise.all([
         loadDirectoryDataset(store, domain, dbDomains, nowMs),
         store.listRecentGroupChanges({ domain, since: since30d, limit: 200 }),
         readPolicySafe(),
+        deps.smartItCrossRef
+          ? deps.smartItCrossRef().catch(
+              (): SmartItCrossRefSnapshot => ({
+                available: false,
+                reason: 'unavailable',
+                notice: 'SmartIT 無法連線，僅 SmartIT 相關健康檢查項目暫時無法顯示',
+                generatedAt: null,
+                byName: new Map(),
+                endpoints: [],
+              }),
+            )
+          : Promise.resolve<SmartItCrossRefSnapshot>({
+              available: false,
+              reason: 'disabled',
+              notice: '尚未設定 SmartIT 資料庫連線，無法執行 SmartIT 交叉比對',
+              generatedAt: null,
+              byName: new Map(),
+              endpoints: [],
+            }),
+        deps.statusRedis ? deps.statusRedis.heartbeats().catch(() => ({} as Record<string, AdHeartbeatRaw>)) : Promise.resolve({} as Record<string, AdHeartbeatRaw>),
       ]);
+
+      // 彙整已知 DC 主機名稱(同步紀錄與 Agent 心跳),確保 S2 排除 DC
+      const knownDcHosts = new Set<string>();
+      for (const d of dbDomains) {
+        const c1 = normalizeComputerName(d.lastRun?.computer);
+        if (c1) knownDcHosts.add(c1);
+        const c2 = normalizeComputerName(d.lastFullRun?.computer);
+        if (c2) knownDcHosts.add(c2);
+      }
+      for (const [comp, hb] of Object.entries(heartbeats)) {
+        const c1 = normalizeComputerName(comp);
+        if (c1) knownDcHosts.add(c1);
+        const c2 = normalizeComputerName(hb?.computer);
+        if (c2) knownDcHosts.add(c2);
+      }
 
       const vpnGroups = resolveVpnGroups({
         objects,
@@ -1182,6 +1236,9 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         staleDays,
         lockoutDurationMin,
         nowMs,
+        smartIt,
+        knownDcHosts,
+        netbiosMap,
       });
     },
 

@@ -657,3 +657,145 @@ describe('測試區接收端驗證:轉送 Token、允許名單、對應表與一
     await prodOnly.close();
   });
 });
+
+describe('N11 / N12 / N13: healthz 統計、只轉送非重複事件、可設定防迴圈黑名單', () => {
+  it('N11: GET /healthz 在啟用轉送時回傳 mirror 數字統計(不含 Token/URL),未啟用時維持 {status: ok}', async () => {
+    const prodRedis = new FakeAdReceiverRedis();
+    const mirror = createAdMirror({
+      baseUrl: 'http://10.10.130.124:51295',
+      token: MIRROR_TOKEN,
+      queueMaxItems: 10,
+      queueMaxBytes: 1024 * 1024,
+      timeoutMs: 3000,
+      log: () => undefined,
+      fetchFn: async () => new Response('{}', { status: 200 }),
+    });
+    const appWithMirror = buildAdReceiverApp({ tokens: parseTokenTable(TOKEN_FILE), redis: prodRedis, mirror, log: () => undefined });
+    const appNoMirror = buildAdReceiverApp({ tokens: parseTokenTable(TOKEN_FILE), redis: new FakeAdReceiverRedis(), log: () => undefined });
+
+    try {
+      const rNo = await appNoMirror.inject({ method: 'GET', url: '/healthz' });
+      assert.equal(rNo.statusCode, 200);
+      assert.deepEqual(rNo.json(), { status: 'ok' });
+
+      const rYes = await appWithMirror.inject({ method: 'GET', url: '/healthz' });
+      assert.equal(rYes.statusCode, 200);
+      const body = rYes.json();
+      assert.equal(body.status, 'ok');
+      assert.deepEqual(body.mirror, { sent: 0, failed: 0, dropped: 0, queuedItems: 0 });
+      assert.doesNotMatch(JSON.stringify(body), new RegExp(MIRROR_TOKEN));
+      assert.doesNotMatch(JSON.stringify(body), /10\.10\.130\.124/);
+    } finally {
+      await mirror.close();
+      await appWithMirror.close();
+      await appNoMirror.close();
+    }
+  });
+
+  it('N12: POST /ad/v1/logs 只轉送實際接受(非重複)的事件子集,全重複批次不轉送', async () => {
+    const prodRedis = new FakeAdReceiverRedis();
+    const forwardedPayloads: { events: { recordId: number }[] }[] = [];
+    const mirror = createAdMirror({
+      baseUrl: 'http://10.10.130.124:51295',
+      token: MIRROR_TOKEN,
+      queueMaxItems: 10,
+      queueMaxBytes: 1024 * 1024,
+      timeoutMs: 3000,
+      log: () => undefined,
+      fetchFn: async (_url, init) => {
+        forwardedPayloads.push(JSON.parse(String(init?.body)) as { events: { recordId: number }[] });
+        return new Response('{}', { status: 200 });
+      },
+    });
+    const prodApp = buildAdReceiverApp({ tokens: parseTokenTable(TOKEN_FILE), redis: prodRedis, mirror, log: () => undefined });
+
+    try {
+      // 第 1 批: recordId 10, 11(皆為新事件) → 轉送 2 筆
+      const r1 = await prodApp.inject({
+        method: 'POST',
+        url: '/ad/v1/logs',
+        headers: { 'content-type': 'application/json', 'x-netops-ad-token': DC1_TOKEN },
+        payload: JSON.stringify({ computer: 'GSMC-DC1', domain: 'gsmc.com.tw', events: [agentEvent(10), agentEvent(11)] }),
+      });
+      assert.equal(r1.statusCode, 200);
+      assert.equal(r1.json().accepted, 2);
+      await mirror.drain();
+      assert.equal(forwardedPayloads.length, 1);
+      assert.deepEqual(forwardedPayloads[0]!.events.map((e) => Number(e.recordId)), [10, 11]);
+
+      // 第 2 批: 全重複(10, 11) → 正式區不轉送!
+      const r2 = await prodApp.inject({
+        method: 'POST',
+        url: '/ad/v1/logs',
+        headers: { 'content-type': 'application/json', 'x-netops-ad-token': DC1_TOKEN },
+        payload: JSON.stringify({ computer: 'GSMC-DC1', domain: 'gsmc.com.tw', events: [agentEvent(10), agentEvent(11)] }),
+      });
+      assert.equal(r2.statusCode, 200);
+      assert.equal(r2.json().accepted, 0);
+      assert.equal(r2.json().duplicates, 2);
+      await mirror.drain();
+      assert.equal(forwardedPayloads.length, 1, '全重複批次不可轉送');
+
+      // 第 3 批: 混合批次(11 重複 + 12 新事件) → 只轉送 recordId 12!
+      const r3 = await prodApp.inject({
+        method: 'POST',
+        url: '/ad/v1/logs',
+        headers: { 'content-type': 'application/json', 'x-netops-ad-token': DC1_TOKEN },
+        payload: JSON.stringify({ computer: 'GSMC-DC1', domain: 'gsmc.com.tw', events: [agentEvent(11), agentEvent(12)] }),
+      });
+      assert.equal(r3.statusCode, 200);
+      assert.equal(r3.json().accepted, 1);
+      assert.equal(r3.json().duplicates, 1);
+      await mirror.drain();
+      assert.equal(forwardedPayloads.length, 2);
+      assert.deepEqual(forwardedPayloads[1]!.events.map((e) => Number(e.recordId)), [12]);
+
+      // 同時確認 /healthz 統計正確反映 sent=2
+      const hz = await prodApp.inject({ method: 'GET', url: '/healthz' });
+      assert.equal(hz.json().mirror.sent, 2);
+    } finally {
+      await mirror.close();
+      await prodApp.close();
+    }
+  });
+
+  it('N13 / S1: NETOPS_AD_MIRROR_SELF_HOSTS 與正式區預設自身主機黑名單(10.10.130.122)合併追加,不可覆寫移除預設值', () => {
+    const dcTokensFile = path.join(tmp, 'ad_agent_tokens_n13');
+    const mirrorTokenFile = path.join(tmp, 'ad_mirror_token_n13');
+    fs.writeFileSync(dcTokensFile, TOKEN_FILE);
+    fs.writeFileSync(mirrorTokenFile, `${MIRROR_TOKEN}\n`);
+    const base = {
+      GW_ENV: 'prod',
+      REDIS_URL: 'redis://netops-redis:6379/0',
+      AD_AGENT_TOKENS_FILE: dcTokensFile,
+      NETOPS_AD_MIRROR_ENABLED: '1',
+      NETOPS_AD_MIRROR_TOKEN_FILE: mirrorTokenFile,
+    };
+
+    // 自訂追加 10.20.30.40,prod-ad.local → 同時阻擋追加項與預設正式區自身 IP(10.10.130.122)
+    for (const blockedUrl of [
+      'http://10.20.30.40:51295',
+      'http://prod-ad.local:51295',
+      'http://10.10.130.122:51295',
+    ]) {
+      assert.throws(
+        () =>
+          loadAdReceiverConfig({
+            ...base,
+            NETOPS_AD_MIRROR_SELF_HOSTS: '10.20.30.40, prod-ad.local',
+            NETOPS_AD_MIRROR_URL: blockedUrl,
+          }),
+        AdReceiverConfigError,
+        `應阻擋自身主機: ${blockedUrl}`,
+      );
+    }
+
+    // 測試區目標 10.10.130.124 不在黑名單中 → 放行
+    const ok = loadAdReceiverConfig({
+      ...base,
+      NETOPS_AD_MIRROR_SELF_HOSTS: '10.20.30.40,prod-ad.local',
+      NETOPS_AD_MIRROR_URL: 'http://10.10.130.124:51295',
+    });
+    assert.equal(ok.mirror?.url, 'http://10.10.130.124:51295');
+  });
+});

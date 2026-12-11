@@ -11,6 +11,7 @@ import {
   validateVpnQueryRange,
   vpnApi,
   VPN_TIMELINE_MAX,
+  type VpnConsistencyCheckResponse,
   type VpnEndReason,
   type VpnFailuresData,
   type VpnGroupMembersResponse,
@@ -26,6 +27,7 @@ import {
   type VpnSessionsPage,
   type VpnTab,
   type VpnTimelineData,
+  type VpnUsageAuditResponse,
 } from '@/api/vpn';
 
 export function useVpn() {
@@ -62,9 +64,23 @@ export function useVpn() {
   const sessionsPage = ref<VpnSessionsPage | null>(null);
   const groupsData = ref<VpnGroupsResponse | null>(null);
   const reviewData = ref<VpnPermissionReviewResponse | null>(null);
+  const usageAuditData = ref<VpnUsageAuditResponse | null>(null);
+  const usageAuditLoading = ref(false);
+  const usageAuditError = ref<string | null>(null);
+  const usageDays = ref(30);
+  const consistencyData = ref<VpnConsistencyCheckResponse | null>(null);
+  const consistencyLoading = ref(false);
+  const consistencyError = ref<string | null>(null);
   const timeline = ref<VpnTimelineData | null>(null);
   const failures = ref<VpnFailuresData | null>(null);
-  const adNotSynced = ref(false);
+  // S5: 各頁籤 / 載入器各自維護 424 未同步旗標,避免併發查詢互相覆寫
+  const groupsAdNotSynced = ref(false);
+  const reviewAdNotSynced = ref(false);
+  const usageAdNotSynced = ref(false);
+  const consistencyAdNotSynced = ref(false);
+  const usageTabAdNotSynced = computed(
+    () => (usageAdNotSynced.value || consistencyAdNotSynced.value) && !usageAuditData.value && !consistencyData.value,
+  );
   const inactiveDays = ref(90);
 
   // V1 / V5 供篩選與時間軸選人的群組選項(快取)
@@ -83,6 +99,8 @@ export function useVpn() {
   let groupsSeq = 0;
   let groupMembersSeq = 0;
   let reviewSeq = 0;
+  let usageAuditSeq = 0;
+  let consistencySeq = 0;
   let groupOptionsSeq = 0;
 
   // 單次連線原始事件對話框
@@ -106,6 +124,7 @@ export function useVpn() {
     if (canAdObjects.value) {
       list.push({ value: 'groups', label: 'VPN 群組' });
       list.push({ value: 'review', label: '權限盤點' });
+      list.push({ value: 'usage', label: '使用與一致性' });
     }
     if (canPersonal.value) {
       list.push({ value: 'timeline', label: '人員時間軸' });
@@ -119,7 +138,7 @@ export function useVpn() {
       activeTab.value = 'overview';
       return;
     }
-    if ((tab === 'groups' || tab === 'review') && !canAdObjects.value) {
+    if ((tab === 'groups' || tab === 'review' || tab === 'usage') && !canAdObjects.value) {
       activeTab.value = 'overview';
       return;
     }
@@ -139,7 +158,7 @@ export function useVpn() {
     }
   }
 
-  /** 靜默載入 VPN 群組選項(供 V1 篩選與 V5 時間軸依群組選人;AD 未同步或未授權時不阻斷頁面) */
+  /** 靜默載入 VPN 群組選項(供 V1 篩選與 V5 時間軸依群組選人;AD 未同步或未授權時不阻斷頁面,也不覆寫頁籤旗標) */
   async function ensureGroupOptions() {
     if (!canAdObjects.value || groupOptions.value.length > 0 || rangeError.value) return;
     const seq = ++groupOptionsSeq;
@@ -147,10 +166,8 @@ export function useVpn() {
       const res = await vpnApi.groups({ from: from.value, to: to.value, inactiveDays: inactiveDays.value });
       if (seq !== groupOptionsSeq) return;
       groupOptions.value = res.items;
-      adNotSynced.value = false;
-    } catch (e) {
-      if (seq !== groupOptionsSeq) return;
-      if (isNotSyncedError(e)) adNotSynced.value = true;
+    } catch {
+      // 靜默忽略,交由各專屬頁籤載入器處理錯誤與 424 狀態
     }
   }
 
@@ -217,7 +234,7 @@ export function useVpn() {
     const seq = ++groupsSeq;
     loading.value = true;
     error.value = null;
-    adNotSynced.value = false;
+    groupsAdNotSynced.value = false;
     try {
       const res = await vpnApi.groups({
         from: from.value,
@@ -230,7 +247,7 @@ export function useVpn() {
     } catch (e) {
       if (seq !== groupsSeq) return;
       if (isNotSyncedError(e)) {
-        adNotSynced.value = true;
+        groupsAdNotSynced.value = true;
         groupsData.value = null;
       } else if (activeTab.value === 'groups') {
         error.value = describeError(e);
@@ -267,7 +284,7 @@ export function useVpn() {
     const seq = ++reviewSeq;
     loading.value = true;
     error.value = null;
-    adNotSynced.value = false;
+    reviewAdNotSynced.value = false;
     try {
       const res = await vpnApi.permissionReview({
         from: from.value,
@@ -279,7 +296,7 @@ export function useVpn() {
     } catch (e) {
       if (seq !== reviewSeq) return;
       if (isNotSyncedError(e)) {
-        adNotSynced.value = true;
+        reviewAdNotSynced.value = true;
         reviewData.value = null;
       } else if (activeTab.value === 'review') {
         error.value = describeError(e);
@@ -350,7 +367,63 @@ export function useVpn() {
     }
   }
 
+  async function loadUsageAudit(daysOverride?: number) {
+    if (!canAdObjects.value) return;
+    if (daysOverride !== undefined) usageDays.value = daysOverride;
+    const seq = ++usageAuditSeq;
+    usageAuditLoading.value = true;
+    usageAuditError.value = null;
+    usageAdNotSynced.value = false;
+    try {
+      const res = await vpnApi.usageAudit({ days: usageDays.value });
+      if (seq !== usageAuditSeq) return;
+      usageAdNotSynced.value = false;
+      usageAuditData.value = res;
+    } catch (e) {
+      if (seq !== usageAuditSeq) return;
+      if (isNotSyncedError(e)) {
+        usageAdNotSynced.value = true;
+        usageAuditData.value = null;
+      } else {
+        usageAuditError.value = describeError(e);
+      }
+    } finally {
+      if (seq === usageAuditSeq) usageAuditLoading.value = false;
+    }
+  }
+
+  async function loadConsistency() {
+    if (!canAdObjects.value) return;
+    const seq = ++consistencySeq;
+    consistencyLoading.value = true;
+    consistencyError.value = null;
+    consistencyAdNotSynced.value = false;
+    try {
+      const res = await vpnApi.consistency();
+      if (seq !== consistencySeq) return;
+      consistencyAdNotSynced.value = false;
+      consistencyData.value = res;
+    } catch (e) {
+      if (seq !== consistencySeq) return;
+      if (isNotSyncedError(e)) {
+        consistencyAdNotSynced.value = true;
+        consistencyData.value = null;
+      } else {
+        consistencyError.value = describeError(e);
+      }
+    } finally {
+      if (seq === consistencySeq) consistencyLoading.value = false;
+    }
+  }
+
+  async function loadUsageAndConsistency() {
+    if (!canAdObjects.value) return;
+    error.value = null;
+    await Promise.all([loadUsageAudit(), loadConsistency()]);
+  }
+
   async function loadActiveTab() {
+    if (activeTab.value === 'usage') return loadUsageAndConsistency();
     if (rangeError.value) return;
     if (activeTab.value === 'overview') return loadOverview();
     if (activeTab.value === 'sessions') return loadSessions();
@@ -448,9 +521,20 @@ export function useVpn() {
     sessionsPage,
     groupsData,
     reviewData,
+    usageAuditData,
+    usageAuditLoading,
+    usageAuditError,
+    usageDays,
+    consistencyData,
+    consistencyLoading,
+    consistencyError,
     timeline,
     failures,
-    adNotSynced,
+    groupsAdNotSynced,
+    reviewAdNotSynced,
+    usageAdNotSynced,
+    consistencyAdNotSynced,
+    usageTabAdNotSynced,
     inactiveDays,
     groupOptions,
     selectedAccounts,
@@ -478,6 +562,9 @@ export function useVpn() {
     loadGroups,
     openGroupMembers,
     loadPermissionReview,
+    loadUsageAudit,
+    loadConsistency,
+    loadUsageAndConsistency,
     loadTimeline,
     pickTimelineGroup,
     loadFailures,

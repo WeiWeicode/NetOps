@@ -282,6 +282,40 @@ export interface EndpointDetail extends EndpointItem {
   history: MarkHistoryItem[];
 }
 
+/** AO-7: 標準化電腦名稱(去除網域後綴與尾端 $、轉大寫,不分大小寫比對 AD / PA / SmartIT) */
+export function normalizeComputerName(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let s = raw.trim();
+  if (!s) return '';
+  const dot = s.indexOf('.');
+  if (dot > 0) s = s.slice(0, dot);
+  if (s.endsWith('$')) s = s.slice(0, -1);
+  return s.trim().toUpperCase();
+}
+
+export interface SmartItCrossRefEndpoint {
+  serial: string;
+  computerName: string;
+  normalizedName: string;
+  domain: string | null;
+  ip: string | null;
+  userAccount: string | null;
+  userName: string | null;
+  department: string | null;
+  agentOnline: boolean;
+  agentLastCheckAt: string | null;
+  auditAt: string | null;
+}
+
+export interface SmartItCrossRefSnapshot {
+  available: boolean;
+  reason: 'ok' | 'disabled' | 'unavailable';
+  notice: string | null;
+  generatedAt: string | null;
+  byName: ReadonlyMap<string, SmartItCrossRefEndpoint>;
+  endpoints: readonly SmartItCrossRefEndpoint[];
+}
+
 export interface EndpointService {
   enabled: boolean;
   summary(): Promise<WinUpdateSummary>;
@@ -294,6 +328,8 @@ export interface EndpointService {
   refresh(): Promise<{ generatedAt: string; total: number }>;
   /** 啟動後預熱快取(失敗只記錄,不丟錯) */
   warm(): Promise<void>;
+  /** AO-7: 提供 AD / VPN 交叉比對用的 SmartIT 快照(重用 15 分鐘快取;未啟用或無法連線時降級回 available=false,絕不丟錯) */
+  crossReference(): Promise<SmartItCrossRefSnapshot>;
   setMark(id: string, body: { kind: MarkKind; note?: string; until?: string | null; incidentId?: string | null }, author: string): Promise<EndpointMark>;
   clearMark(id: string, author: string): Promise<void>;
   history(id?: string): MarkHistoryItem[];
@@ -1017,6 +1053,61 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     async warm() {
       if (!source) return;
       await load().catch(() => undefined);
+    },
+
+    async crossReference(): Promise<SmartItCrossRefSnapshot> {
+      if (!source) {
+        return {
+          available: false,
+          reason: 'disabled',
+          notice: '尚未設定 SmartIT 資料庫連線，無法執行 SmartIT 交叉比對',
+          generatedAt: null,
+          byName: new Map(),
+          endpoints: [],
+        };
+      }
+      try {
+        const s = await current();
+        const byName = new Map<string, SmartItCrossRefEndpoint>();
+        const endpoints: SmartItCrossRefEndpoint[] = [];
+        for (const it of s.items) {
+          const normalizedName = normalizeComputerName(it.computerName);
+          const ep: SmartItCrossRefEndpoint = {
+            serial: it.id,
+            computerName: it.computerName,
+            normalizedName,
+            domain: it.domain,
+            ip: it.ip,
+            userAccount: it.user.account,
+            userName: it.user.name,
+            department: it.user.department,
+            agentOnline: Boolean(it.agent.online),
+            agentLastCheckAt: it.agent.lastCheckAt,
+            auditAt: it.inventory.auditAt,
+          };
+          endpoints.push(ep);
+          if (normalizedName && !byName.has(normalizedName)) {
+            byName.set(normalizedName, ep);
+          }
+        }
+        return {
+          available: true,
+          reason: 'ok',
+          notice: null,
+          generatedAt: new Date(s.at).toISOString(),
+          byName,
+          endpoints,
+        };
+      } catch {
+        return {
+          available: false,
+          reason: 'unavailable',
+          notice: 'SmartIT 無法連線，僅 SmartIT 交叉比對項目暫時無法顯示',
+          generatedAt: null,
+          byName: new Map(),
+          endpoints: [],
+        };
+      }
     },
 
     async setMark(id, body, author) {

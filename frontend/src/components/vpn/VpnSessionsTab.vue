@@ -6,6 +6,7 @@
  *   - 匯出 Excel 按鈕(需 netops.vpn-page.export,超過 1 年先擋)
  */
 import { computed } from 'vue';
+import { useRouter } from 'vue-router';
 import {
   END_REASON_META,
   formatVpnDuration,
@@ -66,6 +67,7 @@ const columns: Column[] = [
   { key: 'account', label: '帳號 / 姓名', width: '150px' },
   { key: 'vpnGroups', label: 'VPN 群組', hideSm: true },
   { key: 'machine', label: '主機名稱', mono: true },
+  { key: 'smartItManaged', label: 'SmartIT 納管', align: 'center', width: '108px', hideSm: true },
   { key: 'loginAt', label: '登入時間', mono: true, width: '165px' },
   { key: 'logoutAt', label: '登出時間', mono: true, width: '165px' },
   { key: 'durationSec', label: '時長', align: 'right', width: '110px' },
@@ -108,6 +110,18 @@ const pageSizeOptions = [
   { value: '50', label: '每頁 50 筆' },
   { value: '100', label: '每頁 100 筆' },
 ];
+
+let router: ReturnType<typeof useRouter> | null = null;
+try {
+  router = useRouter();
+} catch {
+  router = null;
+}
+
+function openSmartItEndpoint(machine: string) {
+  if (!machine) return;
+  void router?.push({ path: '/smartit/endpoints', query: { q: machine } });
+}
 
 function rowKeyOf(row: VpnSessionItem): string {
   return `${row.account}|${row.machine}|${row.loginAt}`;
@@ -212,6 +226,28 @@ function rowKeyOf(row: VpnSessionItem): string {
             <span v-if="row.vpnGroups.length > 3" class="vpn-hint-inline">+{{ row.vpnGroups.length - 3 }}</span>
           </div>
           <span v-else class="vpn-hint-inline">—</span>
+        </template>
+        <template #cell-smartItManaged="{ row }">
+          <GBadge
+            v-if="row.smartItManaged === true"
+            tone="success"
+            variant="soft"
+            class="vpn-grp-pill"
+            data-testid="vpn-smartit-yes"
+            title="點此前往 SmartIT 端點電腦查詢"
+            @click.stop="openSmartItEndpoint(row.machine)"
+          >
+            是
+          </GBadge>
+          <GBadge
+            v-else-if="row.smartItManaged === false"
+            tone="warning"
+            variant="soft"
+            data-testid="vpn-smartit-no"
+          >
+            否
+          </GBadge>
+          <span v-else class="vpn-hint-inline" data-testid="vpn-smartit-na">—</span>
         </template>
         <template #cell-loginAt="{ row }">{{ formatVpnTime(row.loginAt) }}</template>
         <template #cell-logoutAt="{ row }">{{ formatVpnTime(row.logoutAt) }}</template>

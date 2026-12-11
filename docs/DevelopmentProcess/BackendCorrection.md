@@ -2,6 +2,28 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-11 AO-6 / AO-7 / N6–N13 MR !301 Claude 審查修正(M1、M2、S1–S4、S6)
+- 工作項目:MR !301(`feature/ao-6-7-n-fixes`)Claude 2026-12-11 審查意見 M1、M2、S1–S4、S6
+- 內容:
+  - **M1(`pa-collector/netops_pa/policies.py`、`backend/src/modules/pa-policy/core.ts`、`backend/src/modules/vpn/core/usage-consistency.ts`)**:`PolicyWorker.fetch_and_save` 將 `GROUP_MAPPING_CMD` 與 `parse_group_mappings` 移入獨立 `try/except`,單獨失敗時不寫入 `groupMappings`、僅記錯誤類別名稱於 `groupMappingsError`(不含原文),`rules` / `objects` / `hits` 與 `status="ok"` 照常寫入快照;`parseSnapshot` 解析 `groupMappingsError`,V7 顯示失敗原因且其餘 3 項照常檢查。
+  - **M2(`backend/src/infra/clickhouse/reader.ts`、`backend/src/modules/vpn/{query-service,core/usage-consistency}.ts`)**:`vpnTrafficByUserRule` 新增獨立輕量 `GROUP BY rule` 查詢回傳 `ruleHits`(不受 50,000 列使用者維度上限影響),`neverHitRules` 改依 `ruleHits` 計算;當 `truncated = true` 時停用 `unusedAuthorizedGroups`(回 `[]`、`summary.unusedAuthorizedCount: null`、`unusedAuthorizedIncomplete: true`、`truncatedNotice`、`groupUsageSummary[].unusedMemberCount: null`)避免誤報未使用;欄位由 `sessions` / `totalSessions` / `totalTrafficSessions` / `deniedEventsCount` 統一正名為 `logCount` / `totalLogCount` / `totalTrafficLogCount` / `deniedLogCount`。
+  - **S1(`backend/src/ad-receiver/config.ts`)**:`parseSelfHosts` 於 `GW_ENV=prod` 改將 `NETOPS_AD_MIRROR_SELF_HOSTS` 與 `DEFAULT_PROD_SELF_HOSTS`(`10.10.130.122`)合併追加而非覆蓋,移除多餘參數與 `void gwEnv;`。
+  - **S2(`backend/src/modules/vpn/core/usage-consistency.ts`)**:PA Group Mapping 遇未在 `NETOPS_AD_NETBIOS_MAP` 設定對應之 NetBIOS 名稱不再與 DNS 網域直接比對誤報差異,改列於 `groupMappingDiff.unmappedDomains` 並於 `notice` 提示補設定 `NETOPS_AD_NETBIOS_MAP`。
+  - **S3(`backend/src/modules/ad-directory/writer.ts`、`docs/API.md`)**:`failRun` 區分重試上限與逾時門檻訊息,且 `kind === 'incremental'` 時於 `ad_sync_run.message` 明註「增量異動將由下次每日完整快照補齊」;註解補記 `failCount` 僅存於記憶體(重啟歸零);補 `segmentTimeoutMs` 逾時失敗分支單元測試。
+  - **S4(`backend/src/modules/ad-directory/routes.ts`、`docs/API.md`)**:於 OpenAPI 說明與 `docs/API.md` §6.7 明文紀錄 S2 刻意沿用呼叫端 `staleDays`(預設 90、下限 30),使 `staleComputers`(> `staleDays`)與 S2(≤ `staleDays`)互補不重疊不漏網。
+  - **S6(`backend/test/integration/ad.int.test.ts`)**:新增真 Redis 整合測試驗證 `ACCEPT_LUA` 回傳精確 `acceptedEvents`(含單批次內重複、跨批次混合與全重複),並對齊 N12 更新鏡像整合測試斷言(`sent === 3` + 測試端直連重複去重)。
+- 檔案:`pa-collector/{netops_pa/policies.py,tests/test_policies.py}`、`backend/src/{ad-receiver/config.ts,infra/clickhouse/reader.ts,modules/pa-policy/core.ts,modules/ad-directory/{writer,routes}.ts,modules/vpn/{query-service,core/usage-consistency}.ts}`、`backend/test/{unit/{ao6-vpn-usage-consistency,ad-directory-writer,ad-receiver-mirror}.test.ts,integration/ad.int.test.ts}`、`docs/{API.md,test-reports/2026-12-11-ao-6-7-n-fixes.md}`
+- 驗證:`pa-collector` `py -m pytest -q`(133 通過);`backend` `typecheck`、`db:check-2012`(3 檔)、`build`、`npm test`(987 通過 / 256 suites / 0 失敗 / 0 略過)、`npm run openapi` 全過。
+
+## 2026-12-11 AO-6(V6/V7 + PA Group Mapping)、AO-7(SmartIT S1–S3)與審查建議 N6–N13(含敏感變更)
+- 工作項目:AO-6、AO-7、N6 / N7 / N9 / N11 / N12 / N13(`feature/ao-6-7-n-fixes`;審查者:Claude)
+- 內容:
+  - **AO-6(PA Group Mapping + V6 / V7)**:`pa-collector/netops_pa/policies.py` 白名單新增 `GROUP_MAPPING_CMD = config_cmd("group-mapping")` 與 `parse_group_mappings`（唯讀，不改 `content_hash`）；`backend/src/modules/pa-policy/core.ts` `parseSnapshot` 向下相容解析 `groupMappings`；`backend/src/infra/clickhouse/reader.ts` 新增 `vpnTrafficByUserRule`（查 `pa_traffic_logs` `from_zone='sslvpn'`，帶 `query_params`、`max_execution_time ≤ 25s`、`LIMIT 50000`）；新增 `modules/vpn/core/usage-consistency.ts`、`GET /v1/vpn/usage-audit`（`netops.ad-object.read`、`meta`、`x-timeout-ms: 30000`、>30 天回 422、ClickHouse 錯誤/逾時回 503）與 `GET /v1/vpn/consistency`。
+  - **AO-7(SmartIT S1–S3)**:`modules/endpoints/service.ts` 新增 `normalizeComputerName` 與非拋錯 `crossReference()`（重用 15 分鐘快取）；`modules/vpn/{core/ad-linkage,query-service,routes}.ts` 擴充 `/sessions`（`smartItManaged`/`smartItSerial`/`smartItAvailable`）與 `/permission-review`（⑥ `unmanagedVpnMachines`）；`modules/ad-directory/{core/health,service}.ts` 擴充 `/health-checks`（S2 `adComputersNotInSmartIt`/`adServersNotInSmartIt` 排除 DC，S3 `smartItDisabledUsers`）；`modules/incident/sources.ts` `ad-object` 白名單補安全欄位與 `computerName`/`serial` key。
+  - **N6 / N7 / N9 / N11 / N12 / N13**:`modules/ad-directory/writer.ts` 新增 `extractSafeErrorInfo`（N7 絕不記 `err.message`）與 `failRun`（N6 達 `maxApplyRetries` 或 `segmentTimeoutMs` 寫 `status='failed'` 並 XACK）；`modules/ad-directory/service.ts` `requestResync` 拒絕未知網域回 400（N9）；`infra/redis/ad-receiver.ts` `ACCEPT_LUA` 回傳實際接受索引、`ad-receiver/app.ts` 僅轉送實際接受事件（N12）並於 `/healthz` 附 mirror 數字統計（N11）；`ad-receiver/config.ts`、`deploy/docker-compose.yml`、`deploy/{netops-prod,test}.env.example` 新增 `NETOPS_AD_MIRROR_SELF_HOSTS`（N13，預設 `10.10.130.122`）。
+- 檔案:`pa-collector/{netops_pa/policies.py,tests/test_policies.py}`、`backend/src/{app.ts,infra/clickhouse/reader.ts,infra/redis/ad-receiver.ts,ad-receiver/{app,config}.ts,modules/pa-policy/core.ts,modules/endpoints/service.ts,modules/incident/sources.ts,modules/ad-directory/{writer,service,core/{health,vpn-groups}}.ts,modules/vpn/{query-service,routes,core/{ad-linkage,usage-consistency}}.ts}`、`backend/test/{fixtures/fake-ad-receiver.ts,unit/{ao6-vpn-usage-consistency,ao7-smartit-linkage,ad-directory-writer,ad-receiver-mirror}.test.ts}`、`deploy/{docker-compose.yml,netops-prod.env.example,test.env.example}`、`docs/{API.md,PROJECT-MAP.md,test-reports/2026-12-11-ao-6-7-n-fixes.md}`
+- 驗證:`pa-collector` `py -m pytest -q`(132 通過)；`backend` `typecheck`、`db:check-2012`(3 檔)、`build`、`npm test`(985 通過 / 0 失敗 / 0 略過)、`npm run openapi` 全過。
+
 ## 2026-12-11 AO-3 / AO-4 Claude 審查修正(M1–M5、S1–S3、S5–S7)
 - 工作項目:AO-3、AO-4(`feature/ao-3-4-objects-vpn`;Claude 2026-12-11 審查意見 M1–M5、S1–S7)
 - 內容:

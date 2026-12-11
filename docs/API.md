@@ -778,11 +778,11 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 | POST | `/ad/v1/logs` | 批次事件(≤ 1,000 筆、≤ 4 MB);依水位去重後寫 Stream `netops:ad:log:events`。回 `{ accepted, duplicates, rejected, rejectedItems, requestId }` |
 | POST | `/ad/v1/directory` | AD 目錄快照分段(≤ 500 筆、支援 `Content-Encoding: gzip`,壓縮前 ≤ 4 MB、解壓上限 8 MB;AO-2b);屬性白名單再過濾、保留 `lockoutTime` 三態、同一 `runId` + `segment` 冪等寫 Stream `netops:ad:dir`(TTL 2 天)。回 `{ ok, accepted, duplicate, runId, segment, segmentCount, objects, strippedFields, requestId }` |
 | POST | `/ad/v1/heartbeat` | 每 15 秒心跳(≤ 64 KB,支援 AO-1 `directory` 狀態物件)。回 `{ ok, serverTime, channels, directoryResync?, requestId }`:`channels` 是接收端的各記錄水位;當網域有「立即同步」旗標且心跳帶 `directory.enabled: true` 時原子消耗並帶 `directoryResync: true` |
-| GET | `/healthz` | 容器健康檢查(不需 Token、不碰 Redis) |
+| GET | `/healthz` | 容器健康檢查(不需 Token、不碰 Redis);正式區啟用轉送時另附 `mirror: { sent, failed, dropped, queuedItems }` 數字統計(N11,不含 URL / Token / 內容) |
 
 - 認證:標頭 `X-NetOps-Ad-Token`,每台 DC 一把;在讀 body / 解壓縮之前檢查。內容的 `computer` / `domain` 和 Token 對應的 DC 不一致回 403 `NETOPS_AD_IDENTITY_MISMATCH`。每台 DC 每分鐘最多 120 個請求,超過回 429 `NETOPS_AD_RATE_LIMITED`(`Retry-After: 60`),Agent 退避後重送同一批。
 - **正式區轉送測試區(需求方 2026-12-10 決定,ARCHITECTURE D52)**:
-  - 正式區(`GW_ENV=prod` 且 `NETOPS_AD_MIRROR_ENABLED=1`)在寫入正式區 Redis 成功後,於背景有限佇列非同步將已通過驗證與白名單過濾的 `/ad/v1/logs`、`/ad/v1/heartbeat`、`/ad/v1/directory`(重新 gzip)轉送一份到測試區(`NETOPS_AD_MIRROR_URL`),單次逾時 5 秒、最多重試 1 次;轉送失敗或逾時不影響正式區回應。
+  - 正式區(`GW_ENV=prod` 且 `NETOPS_AD_MIRROR_ENABLED=1`)在寫入正式區 Redis 成功後,於背景有限佇列非同步將已通過驗證與白名單過濾的 `/ad/v1/logs`(N12:僅轉送實際接受的非重複事件子集)、`/ad/v1/heartbeat`、`/ad/v1/directory`(重新 gzip)轉送一份到測試區(`NETOPS_AD_MIRROR_URL`),單次逾時 5 秒、最多重試 1 次;轉送失敗或逾時不影響正式區回應。自身主機防迴圈黑名單可由 `NETOPS_AD_MIRROR_SELF_HOSTS` 合併追加(N13 / S1,正式區一律保留預設 `10.10.130.122`,不會因設定環境變數而被覆蓋移除)。
   - **轉送標頭**:`X-NetOps-Ad-Mirror-Token`(轉送專用 Token,只接受 `*_FILE`)與 `X-NetOps-Ad-Mirror-Computer`(由正式區 Token 對應表核對後的 DC 主機名稱,不用 payload 自報值)。
   - **測試區接收驗證**:只有 `GW_ENV=test` 且設定 `NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE`(只存 `sha256:<64-hex>`)與 `NETOPS_AD_MIRROR_ALLOWED_COMPUTERS` 才接受轉送標頭。轉送 Token 錯誤回 `401 NETOPS_AD_TOKEN_INVALID`;未啟用轉送接收(含非測試區)、缺 `X-NetOps-Ad-Mirror-Computer`、DC 不在允許名單或不在測試區 `ad_agent_tokens` 對應表一律回 `403 NETOPS_AD_MIRROR_FORBIDDEN`。通過驗證後的 `computer` / `domain` 一律以測試區 Token 對應表為準;一般 `X-NetOps-Ad-Token` 行為不變;去重沿用既有 Redis 水位與 `runId+segment` 冪等機制。
   - **測試區心跳限制**:正式區不會把測試區的心跳回應(含 `directoryResync`)回傳給 Agent,因此**測試區的「立即同步」在轉送模式下無效**。
@@ -828,19 +828,20 @@ ARCHITECTURE D43、D44,IMPL-PLAN AC1(需求方 2026-11-13「每天對帳後一�
 | 方法 | 路徑 | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- |
 | GET | `/api/netops/ad/directory-status` | `netops.ad-object.read` | `meta` | 各網域物件計數(使用者啟用 / 停用、群組、電腦、OU)、最近一次同步與最近一次完整快照、`deleteWarningPending`(是否待人工確認刪除防護警告)、近期同步紀錄與 DC Agent 心跳 `directory` 狀態;逾 1 小時未成功同步標 `stale: true`;尚無任何同步快照回 424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` |
-| POST | `/api/netops/ad/directory-resyncs` | `netops.ad-object.write` | `meta` | 設定 `netops:ad:dir:resync:{domain}` 一次性旗標(請求 body `{ domain? }`,單一網域時可省略),由該網域啟用目錄同步的 DC Agent 在下一次心跳帶回 `directoryResync: true` 後執行增量同步;回 `202 { ok, domain, queued, cooldownSec, requestedAt }`。同網域冷卻 5 分鐘(可由 `NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC` 調整),冷卻中回 `429 NETOPS_AD_RESYNC_COOLDOWN` 並帶 `details.retryAfter`(秒) |
+| POST | `/api/netops/ad/directory-resyncs` | `netops.ad-object.write` | `meta` | 設定 `netops:ad:dir:resync:{domain}` 一次性旗標(請求 body `{ domain? }`,單一網域時可省略;明確指定 `domain` 時必須是已同步或有 Agent 心跳回報的網域,否則回 400 `VALIDATION_FAILED`,N9),由該網域啟用目錄同步的 DC Agent 在下一次心跳帶回 `directoryResync: true` 後執行增量同步;回 `202 { ok, domain, queued, cooldownSec, requestedAt }`。同網域冷卻 5 分鐘(可由 `NETOPS_AD_DIR_RESYNC_COOLDOWN_SEC` 調整),冷卻中回 `429 NETOPS_AD_RESYNC_COOLDOWN` 並帶 `details.retryAfter`(秒) |
 | POST | `/api/netops/ad/directory-runs/{runId}/deletion-confirmations` | `netops.ad-object.write` | `body` | 人工確認指定完整快照 warning 批次(`runId`)的 20% 刪除防護警告:單一交易內(`UPDLOCK, HOLDLOCK`)驗證該 `runId` 仍是該網域最新 `full` `warning` 批且尚未確認,才新增 `run_id = confirm-{runId}`、`computer = manual`、`kind = full`、`status = ok` 的新基準紀錄(`message` 只記操作者工號不記姓名);已被較新批次取代或重複確認皆回 409 `NETOPS_AD_NO_PENDING_WARNING` |
 | GET | `/api/netops/ad/ou-tree` | `netops.ad-object.read` | `meta` | 依網域(`?domain`)與 `ou_path` 建構階層式 OU 樹,每個節點含直屬與含子樹之各類別物件數與 `hasGpLink` 標記 |
 | GET | `/api/netops/ad/objects` | `netops.ad-object.read` | `meta` | 分頁查詢 AD 物件(`page`、`pageSize` ≤ 100),支援 `domain`、`objectClass`(`user`/`group`/`computer`/`organizationalUnit`)、`ouPath`、`q`(關鍵字;**不比對已遮罩的密碼疑慮說明欄**,防側通道猜測)、`flag`(`enabled`/`disabled`/`locked`/`pwd-never-expires`/`pwd-not-required`/`expired`/`stale`/`vpn-group`/`desc-pwd-suspect`)、`staleDays`(下限 30,預設 90)、`sort`。說明欄疑似含密碼(Q17)一律遮罩(`descriptionMasked: true`),鎖定狀態依 `lockoutKnown` + `lockoutAt` 採三態顯示(Q16) |
 | GET | `/api/netops/ad/objects/export` | `netops.ad-object.read` | `meta` | 依同上篩選條件匯出 UTF-8 BOM CSV(防公式注入、Q17 說明欄遮罩不輸出明文),上限 10,000 筆,超過回 422 `NETOPS_AD_EXPORT_TOO_LARGE` |
 | GET | `/api/netops/ad/objects/{guid}` | `netops.ad-object.read` | `meta` | 單一物件完整白名單屬性(說明欄 Q17 遮罩)、隸屬群組 `memberOf`(含遞迴展開巢狀來源)、群組成員 `members`、VPN 群組設定與對應 PA 規則(群組物件)、近期異動紀錄 `recentChanges`;找不到回 404 `NETOPS_AD_OBJECT_NOT_FOUND` |
 | GET | `/api/netops/ad/objects/{guid}/changes` | `netops.ad-object.read` | `meta` | 單一物件屬性異動與群組成員加入 / 移出歷史(`?limit` ≤ 500,依時間新到舊),異動 diff 中疑似含密碼的 `description` 亦一律遮罩 |
-| GET | `/api/netops/ad/health-checks` | `netops.ad-object.read` | `meta` | 9 項 AD 盤點報表(`?domain`、`?staleDays` ≥ 30,預設 90):停用帳號仍在群組、久未登入使用者 / 電腦、密碼永不過期、不需密碼、空群組、特權群組成員(含巢狀深度)、近 30 天群組異動、說明欄疑似含密碼(Q17 不回傳明文) |
+| GET | `/api/netops/ad/health-checks` | `netops.ad-object.read` | `meta` | 9 項 AD 盤點報表 + AO-7 SmartIT 交叉檢查(S2 / S3)(`?domain`、`?staleDays` ≥ 30,預設 90):停用帳號仍在群組、久未登入使用者 / 電腦(> `staleDays`)、密碼永不過期、不需密碼、空群組、特權群組成員(含巢狀深度)、近 30 天群組異動、說明欄疑似含密碼(Q17 不回傳明文);另附 S2 `adComputersNotInSmartIt` / `adServersNotInSmartIt`(排除 DC;刻意沿用呼叫端 `staleDays` 作為活躍門檻 ≤ `staleDays`,使 `staleComputers` 與 S2 互補不重疊不漏網)與 S3 `smartItDisabledUsers`,SmartIT 無法連線時僅標示 `smartItAvailable: false` 不影響其餘項目 |
 | GET | `/api/netops/ad/vpn-groups` | `netops.ad-object.read` | `meta` | 列出 VPN 群組清單(`?domain`),結合 PA 安全規則快照(`sourceUsers`)解析種類(`base` / `access`)、可連目標系統、說明欄與規則一致性、有效成員數與網管備註 |
 | PUT | `/api/netops/ad/vpn-groups/{guid}` | `netops.ad-object.write` | `meta` | 修正 VPN 群組種類(`kind: base \| access`)、`isManualKind` 與網管備註(`note` ≤ 1000 字);已存在紀錄時支援 `version` 樂觀鎖,衝突回 409 `NETOPS_AD_VPN_GROUP_VERSION_CONFLICT` |
 
 - **RBAC 與權限隔離**(敏感變更,只授予 `netops-admin`,`netops-viewer` 完全不給):選單節點 `netops.ad-object-page.read`(掛在 `netops.group.ad`,涵蓋 `netops.ad-object.read`),按鈕節點 `netops.ad-object.resync` 與 `netops.ad-vpn-group.write`(皆涵蓋 `netops.ad-object.write`)。
 - **可選環境變數**(全部有安全預設值):`NETOPS_AD_LOCKOUT_DURATION_MIN`(30)、`NETOPS_AD_STALE_DAYS`(90)、`NETOPS_AD_VPN_OU`(`VPN Group`)、`NETOPS_AD_RESIGNED_OUS`(`離職員工,離職`,精確比對 OU 名稱)、`NETOPS_AD_PRIVILEGED_GROUPS`、`NETOPS_AD_HIGH_PRIV_VPN_GROUPS`(`VPN-*-ALL,VPN-*-mgmt,VPN-*-RDP,VPN-*-Special`)、`NETOPS_AD_NETBIOS_MAP`(`gsmctw=gsmc.com.tw,wholesun=wholesun.com.tw`)、`NETOPS_AD_VPN_BASE_DESTINATIONS`(GSMC DC / SmartIT 目的清單)、`NETOPS_AD_VPN_BASE_GROUPS`(`VPNuse,VPNuse-Ameri,vpnuse-wholesun`)。
+- **背景寫入失敗保護(N6 / N7 / S3)**:若單一 `runId` 連續套用失敗超過重試上限(預設 10 次,記憶體計數,程序重啟歸零)或超過分段逾時門檻(預設 30 分鐘,依最早收到時間計算,重啟不重置),`AdDirectoryWriter` 會將 `ad_sync_run.status` 記為 `failed`(僅記安全錯誤碼 / SQL 編號,不含 `err.message`)並 `XACK` 避免永久卡住 pending;若該批為 `incremental`,`message` 會明註「增量異動將由下次每日完整快照補齊」,網管亦可直接執行一次「立即同步」或依 `deploy/RUNBOOK-ad.md` §10.5 處理。
 - **錯誤代碼**:400 `VALIDATION_FAILED`、403 `NETOPS_AD_ACTOR_UNKNOWN`、404 `NETOPS_AD_OBJECT_NOT_FOUND`、409 `NETOPS_AD_NO_PENDING_WARNING` / `NETOPS_AD_VPN_GROUP_VERSION_CONFLICT`、422 `NETOPS_AD_EXPORT_TOO_LARGE`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE` / `NETOPS_REDIS_UNAVAILABLE`、429 `NETOPS_AD_RESYNC_COOLDOWN`(`details.retryAfter`)。
 
 ---
@@ -1567,15 +1568,15 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 
 ---
 
-## 18. VPN 使用紀錄與 AD 群組連動 — VP-3 / AO-4(V1–V5;`docs/VPN-REPORT-PLAN.md`、`docs/AD-OBJECT-VPN-PLAN.md` §6–§8)
+## 18. VPN 使用紀錄與 AD 群組連動 — VP-3 / AO-4 / AO-6 / AO-7(`docs/VPN-REPORT-PLAN.md`、`docs/AD-OBJECT-VPN-PLAN.md` §6–§8)
 
-VPN 統計與個人明細分兩層權限(`netops.vpn.read` 與 `netops.vpn-session.read`);AO-4 新增的 AD 群組連動與權限盤點端點一律要求 `netops.ad-object.read`(僅納入網管專用按鈕 `netops.vpn-page.personal`,**不加入 `netops.vpn-page.read`**,確保 `netops-viewer` 零 AD 物件權限)。另因 Gateway `X-Internal-Token` 不帶個別權限清單且每條路由只支援單一 `x-permission`(見 `giga-api-gateway-bff/docs/BACKEND-GUIDE.md` §2.1 / §4.3 / §6.1),`/vpn/sessions`、`/vpn/people`、`/vpn/timeline` 維持以 `netops.vpn-session.read` 控管(目前僅 `netops-admin` 與 `netops.ad-object.read` 同步持有)。
+VPN 統計與個人明細分兩層權限(`netops.vpn.read` 與 `netops.vpn-session.read`);AO-4 / AO-6 新增的 AD 群組連動、權限盤點、實際使用稽核與設定一致性端點一律要求 `netops.ad-object.read`(僅納入網管專用按鈕 `netops.vpn-page.personal`,**不加入 `netops.vpn-page.read`**,確保 `netops-viewer` 零 AD 物件權限)。另因 Gateway `X-Internal-Token` 不帶個別權限清單且每條路由只支援單一 `x-permission`(見 `giga-api-gateway-bff/docs/BACKEND-GUIDE.md` §2.1 / §4.3 / §6.1),`/vpn/sessions`、`/vpn/people`、`/vpn/timeline` 維持以 `netops.vpn-session.read` 控管(目前僅 `netops-admin` 與 `netops.ad-object.read` 同步持有)。
 
 | 方法 | 路徑(對外 `/api/netops/*`) | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- |
 | GET | `/api/netops/vpn/overview` | `netops.vpn.read` | — | VPN 總覽統計圖表(G1–G11,不含個人帳號);期間上限 92 天 |
 | GET | `/api/netops/vpn/people` | `netops.vpn-session.read` | `meta` | 使用時數 Top 10 與目前在線名單;AD 已同步時自動補齊 AD `name` / `department`(AO-4 V1) |
-| GET | `/api/netops/vpn/sessions` | `netops.vpn-session.read` | `meta` | 連線紀錄分頁(`pageSize` ≤ 100);AO-4 V1 新增 `?group=`(AD VPN 群組 GUID 或名稱篩選),並於每列回傳 `vpnGroups` 與 AD `name` / `department` 與頂層 `adSynced` |
+| GET | `/api/netops/vpn/sessions` | `netops.vpn-session.read` | `meta` | 連線紀錄分頁(`pageSize` ≤ 100);AO-4 V1 新增 `?group=`(AD VPN 群組 GUID 或名稱篩選)並回傳 `vpnGroups` 與 AD `name`/`department`、`adSynced`;AO-7 S1 新增每列 `smartItManaged` / `smartItSerial` 與頂層 `smartItAvailable` |
 | GET | `/api/netops/vpn/session-events` | `netops.vpn-session.read` | `meta` | 單次連線前後的 GlobalProtect 原始事件 |
 | GET | `/api/netops/vpn/timeline` | `netops.vpn-session.read` | `meta` | 人員在線時間軸(甘特圖,最多 20 人);AO-4 V5 新增 `?group=` 依 AD VPN 群組選人,超過 20 人依期間時數排序截取前 20 並於 `group: { groupGuid, name, totalMembers, truncated }` 標示 |
 | GET | `/api/netops/vpn/failures` | `netops.vpn.read` | — | 登入失敗統計與去識別化清單(不含帳號與原文) |
@@ -1584,6 +1585,8 @@ VPN 統計與個人明細分兩層權限(`netops.vpn.read` 與 `netops.vpn-sessi
 | GET | `/api/netops/vpn/days` | `netops.vpn.read` | — | 每日日結狀態(`final`/`partial`/`failed`/`nodata`/`live`/`missing`) |
 | GET | `/api/netops/vpn/groups` | `netops.ad-object.read` | `meta` | **AO-4 V2**:結合 AD 目錄快照與 PA 安全規則快照,列出各 VPN 群組種類(`base`/`access`)、PA 目標與規則、成員數、期間活躍人數、總時數、最後使用時間與逾門檻(`inactiveDays` 預設 90,下限 30)未使用人數;附 `historyInfo` 提示歷史天數是否滿門檻 |
 | GET | `/api/netops/vpn/groups/{guid}/members` | `netops.ad-object.read` | `meta` | **AO-4 V2**:單一 VPN 群組有效成員明細(工號、姓名、部門、帳號狀態、最後 VPN 登入、期間時數與未使用標記)與群組近期成員異動紀錄 `recentChanges` |
-| GET | `/api/netops/vpn/permission-review` | `netops.ad-object.read` | `meta` | **AO-4 V3**:比對 AD VPN 群組與 VPN 連線紀錄,列出 5 項權限異常:① 停用 / 到期 / 離職 OU 仍在 VPN 群組 ② 群組成員逾門檻天數未使用 ③ 成功登入但不在 VPN 群組 / 不在基本權限群組 ④ AD 找不到帳號(明確區分 `unmanaged-domain` 與 `not-found`) ⑤ 非台灣地區登入且屬高權限 VPN 群組 |
+| GET | `/api/netops/vpn/permission-review` | `netops.ad-object.read` | `meta` | **AO-4 V3 / AO-7 S1**:比對 AD VPN 群組、VPN 連線紀錄與 SmartIT 端點清單,列出 6 項異常:① 停用 / 到期 / 離職 OU 仍在 VPN 群組 ② 群組成員逾門檻天數未使用 ③ 成功登入但不在 VPN 群組 / 不在基本權限群組 ④ AD 找不到帳號(明確區分 `unmanaged-domain` 與 `not-found`) ⑤ 非台灣地區登入且屬高權限 VPN 群組 ⑥ 非 SmartIT 納管電腦連線(`unmanagedVpnMachines`;SmartIT 無法連線時標 `smartItAvailable: false`,不影響 ①–⑤) |
+| GET | `/api/netops/vpn/usage-audit` | `netops.ad-object.read` | `meta` | **AO-6 V6**(`x-timeout-ms: 30000`,參數 `days` 1–30 預設 30、`domain?`):查詢 ClickHouse 原始 `pa_traffic_logs`(`from_zone = 'sslvpn'`),計數以 `logCount`(原始 TRAFFIC log 筆數,非去重連線數)呈現,比對 AD VPN 群組授權與 PA 規則(多群組規則歸屬到使用者所屬群組),產出「有授權但近 N 天未使用」「規則從未命中」「依 deny 規則被擋使用者」與群組實際使用彙總。`neverHitRules` 另以獨立輕量 `GROUP BY rule` 查詢計算,不受使用者維度 50,000 列上限影響;若使用者維度觸及截斷(`truncated: true`),為免將低流量群組成員誤報為「未使用」,`unusedAuthorizedGroups` 會回傳 `[]`、`summary.unusedAuthorizedCount` 為 `null`、`unusedAuthorizedIncomplete: true` 並附 `truncatedNotice` 提示縮小天數。超過 30 天回 422 `NETOPS_VPN_RANGE_EXCEEDED`,ClickHouse 不可用或逾時回 503 `NETOPS_CLICKHOUSE_UNAVAILABLE` |
+| GET | `/api/netops/vpn/consistency` | `netops.ad-object.read` | `meta` | **AO-6 V7**(參數 `domain?`):比對 AD VPN 群組、PA 安全規則與 PA Group Mapping 快照,產出「AD 說明欄 IP 與 PA 目的不符」「停用規則仍有群組成員」「有成員但無啟用 PA 規則」「PA Group Mapping 與 AD 差異」(區分未納管網域與 AD 查無;支援空白 include-list 全網域模式、舊快照未收集或 `groupMappingsError` 單獨抓取失敗降級提示,以及未在 `NETOPS_AD_NETBIOS_MAP` 設定對應之 NetBIOS 名稱列於 `unmappedDomains` 不誤報差異) |
 
 - **錯誤代碼**:400 `NETOPS_VPN_INVALID_RANGE` / `NETOPS_VPN_INVALID_PAGE` / `NETOPS_VPN_INVALID_FILTER` / `NETOPS_VPN_INVALID_SORT` / `NETOPS_VPN_TOO_MANY_ACCOUNTS`、404 `NETOPS_AD_OBJECT_NOT_FOUND`、422 `NETOPS_VPN_RANGE_EXCEEDED` / `NETOPS_VPN_EXPORT_TOO_LARGE`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE`、503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。

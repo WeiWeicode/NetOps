@@ -2,6 +2,23 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-11 AO-6 MR !301 Claude 審查修正(M1、M2、S2、S5)
+- 工作項目:MR !301(`feature/ao-6-7-n-fixes`)Claude 2026-12-11 審查意見 M1、M2、S2、S5
+- 內容:
+  - **M1 / S2(`api/vpn.ts`、`components/vpn/VpnUsageConsistencyTab.vue`)**:Group Mapping 差異型別補 `error` 與 `unmappedDomains`;`groupMappingsError` 時呈現失敗提示,未對應 NetBIOS 名稱以 `v7-gm-unmapped` 警告框提示補設定 `NETOPS_AD_NETBIOS_MAP`。
+  - **M2(`api/vpn.ts`、`components/vpn/VpnUsageConsistencyTab.vue`)**:配合後端將計數欄位正名為 `logCount` / `totalLogCount` / `totalTrafficLogCount` / `deniedLogCount`(畫面標示「Log 筆數」);當 `unusedAuthorizedIncomplete: true`(50,000 列截斷)時卡片顯示「不完整」並以 `v6-unused-truncated` 顯示截斷提醒,不顯示易誤導的 0 或不完整未使用清單。
+  - **S5(`composables/useVpn.ts`、`pages/firewall/Vpn.vue`)**:將單一共用 `adNotSynced` 拆分為 `groupsAdNotSynced`、`reviewAdNotSynced`、`usageAdNotSynced`、`consistencyAdNotSynced` 與 `usageTabAdNotSynced`,且 `ensureGroupOptions` 不再覆寫任何頁籤旗標,消除併發載入互相覆蓋風險。
+- 檔案:`frontend/src/{api/vpn.ts,composables/useVpn.ts,pages/firewall/Vpn.vue,components/vpn/VpnUsageConsistencyTab.vue}`、`frontend/test/vpnUsageConsistency.mount.test.ts`
+- 驗證:`frontend/` `typecheck`、`build`、`npm test`(66 檔 / 521 測試通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-11 AO-6「使用與一致性」分頁與 AO-7 SmartIT 串接(S1–S3)畫面
+- 工作項目:AO-6(V6 / V7)、AO-7(S1–S3)(`feature/ao-6-7-n-fixes`)
+- 內容:
+  - **AO-6(`api/vpn.ts`、`composables/useVpn.ts`、`components/vpn/VpnUsageConsistencyTab.vue`、`pages/firewall/Vpn.vue`)**:於 VPN 使用紀錄頁新增「使用與一致性」分頁（僅 `canAdObjects` 可見，`usageAuditSeq` / `consistencySeq` 獨立防並發競態、V6 ClickHouse 失敗不影響 V7 顯示），涵蓋 V6（近 7/14/30 天切換、有授權未使用、從未命中規則、遭 Deny 阻擋、群組實際使用彙總、保留期限提醒）與 V7（AD 說明與 PA 目的不符、停用規則仍有成員、有成員無規則、PA Group Mapping 與 AD 差異），每筆異常皆支援 V4 `MarkButton`。
+  - **AO-7(`api/{vpn,adObjects}.ts`、`components/vpn/{VpnSessionsTab,VpnPermissionReviewTab}.vue`、`components/ad-objects/AdHealthChecksTab.vue`)**:S1 於 VPN 連線紀錄加「SmartIT 納管」（是可點跳轉 `/smartit/endpoints?q=` / 否 / —），權限盤點新增第 6 卡「⑥ 非 SmartIT 納管電腦」；S2 / S3 於 AD 物件健康檢查新增「SmartIT 未納管電腦（工作站）」「SmartIT 未納管 Server（排除 DC）」「SmartIT 端點對應離職/停用帳號」（附最後回報時間、跳轉 SmartIT 端點按鈕與 `MarkButton`）。SmartIT 無法連線時僅於 SmartIT 卡片區顯示降級提醒，其餘功能完全不受影響。
+- 檔案:`frontend/src/{api/{vpn,adObjects}.ts,composables/useVpn.ts,pages/firewall/Vpn.vue,components/vpn/{VpnSessionsTab,VpnPermissionReviewTab,VpnUsageConsistencyTab}.vue,components/ad-objects/AdHealthChecksTab.vue}`、`frontend/test/{vpnUsageConsistency,ao7SmartItLinkage}.mount.test.ts`
+- 驗證:`frontend/` `typecheck`、`build`、`npm test`(66 檔 / 521 測試通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-11 AO-3 / AO-4 Claude 審查修正(M2 綁定 runId、S4 獨立 seq 防護)
 - 工作項目:AO-3、AO-4(`feature/ao-3-4-objects-vpn`;Claude 2026-12-11 審查意見 M2、S4)
 - 內容:

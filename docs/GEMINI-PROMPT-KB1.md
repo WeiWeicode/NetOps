@@ -44,7 +44,7 @@
 1. `feature/kb-1a-schema-msrc`(從最新 `origin/develop`):migration + `infra/db` 具名函式 + `infra/ms-update-catalog.ts` + 測試。**敏感變更**,MR 描述第一行寫「合併前必須先套 migration」,審查者:Claude。
 2. `feature/kb-1b-catalog-api`(從 1a 開):目錄 / 狀態 API、排程、事件單來源、RBAC。
 3. `feature/kb-1c-catalog-page`(從 1b 開):前端「KB 目錄」分頁與抽屜。
-- 三個 MR 都推 `origin` 和 `github`、開到 `develop`、只開不合併,描述寫依賴與合併順序;三個都開好後停下,告訴需求方「請 Claude 審查 !a、!b、!c」。
+- 三個 MR 都只推 `origin`(GitLab;GitHub 只同步 develop / main)、開到 `develop`、只開不合併,描述寫依賴與合併順序;三個都開好後停下,告訴需求方「請 Claude 審查 !a、!b、!c」。
 
 ### 規則(違反就退回)
 - **migration 只寫不套**:不在任何資料庫執行 `db:migrate`;`test:db-int` 只用 `giganexus_gw_poc_test`(需求方執行)。

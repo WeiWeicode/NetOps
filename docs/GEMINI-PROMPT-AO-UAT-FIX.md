@@ -20,6 +20,12 @@
 **P1(高)PA 規則用完整 DN 寫群組,VPN 群組全部對不到規則**
 - 測試區 PA 快照的 `sourceUsers` 是 `cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw` 這種完整 DN;`backend/src/modules/ad-directory/core/vpn-groups.ts` 的 `parsePolicySourceUser` 只處理 `網域\名稱`、`名稱@網域`、純名稱,所以 26 個群組 `paRules` 全空,V6 檢查 0 個群組卻顯示「全部有使用」,V7 誤報 23 筆。`usage-consistency.ts` 用同一個函式。
 - 改法:`parsePolicySourceUser` 支援 DN:優先用 DN(不分大小寫、去掉多餘空白)直接對 `ad_object.dn`;對不到時取第一個 `cn=` 當名稱、由 `dc=` 組出網域,再用 `(domain, sam 或 name)` 對。PA Group Mapping 的 `includeGroups` 也是 DN,一併用同一套解析。
+- **DN 解析集中一處,重用現有程式(照做)**:`backend/src/modules/vpn/core/usage-consistency.ts` 的 `matchGroupMappingEntry()`(約 L667–708)已經會處理 DN:先用完整 DN 查 `byDn`,再用私有函式 `extractDomainFromDn()`(`dc=gsmc,dc=com,dc=tw` → `gsmc.com.tw`)、`extractCnFromDn()`(取第一個 `cn=`)查 `(domain, sam/name)`。請:
+  1. 把 `extractDomainFromDn()`、`extractCnFromDn()` 搬到 `ad-directory/core/vpn-groups.ts` 並匯出(或放同層共用的 core 檔),`usage-consistency.ts` 改為匯入,不留兩份。
+  2. `parsePolicySourceUser()` 遇到含 `cn=` 與 `dc=` 的字串時回傳 `{ domain: 由 dc= 組出的網域, netbios: null, sam: CN 轉大寫, dn: 正規化後的 DN }`(新增選填欄位 `dn`);原本三種格式的回傳不變。
+  3. `resolveVpnGroups()`(約 L281–291)先用 `parsed.dn` 對群組的 `dn` 索引(新增 `byDn`,鍵為小寫、逗號兩側去空白),對不到再走 `(domain, sam)`。
+  4. 三個呼叫點都要吃到新邏輯:`resolveVpnGroups()`、`computeVpnConsistencyCheck()`(約 L798)、`matchGroupMappingEntry()`(約 L711;它自己的 DN 分支改用共用函式)。V6 `computeVpnUsageAudit()` 讀的是 AD 目錄快照的群組與規則對應,P1 修好後要確認它檢查的群組數不再是 0。
+  - 這是 graphify 知識圖與 CodeGraph 追出來的路徑(驗收報告 §4、本提示詞 P1 都指向 `parsePolicySourceUser()`),2026-12-11 補充。
 - V6:`authorizedGroupsChecked = 0` 時不可顯示「全部有使用」,改顯示「沒有可檢查的授權群組(群組未對應到 PA 規則)」。
 - 補測試:用驗收報告裡的實際 DN 格式(含 `ou=vpn group` 這種有空白的 OU)、大小寫混合、對不到的 DN。
 
@@ -44,4 +50,4 @@
 
 ### 完成標準與回報
 - 後端 typecheck、`db:check-2012`、test、build;前端 typecheck、test、build 全過;MR pipeline 通過。
-- 推 `origin` 和 `github`,開 MR 到 `develop`(只開不合併),描述列 P1–P4 與三個一起做的項目各怎麼改、哪個測試覆蓋,審查者:Claude。完成後停下,告訴需求方「請 Claude 審查 !xxx」。
+- 只推 `origin`(GitLab;GitHub 只同步 develop / main,工作分支不推),開 MR 到 `develop`(只開不合併),描述列 P1–P4 與三個一起做的項目各怎麼改、哪個測試覆蓋,審查者:Claude。完成後停下,告訴需求方「請 Claude 審查 !xxx」。

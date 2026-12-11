@@ -759,7 +759,7 @@ describe('N11 / N12 / N13: healthz 統計、只轉送非重複事件、可設定
     }
   });
 
-  it('N13: NETOPS_AD_MIRROR_SELF_HOSTS 可覆寫正式區防迴圈自身主機黑名單', () => {
+  it('N13 / S1: NETOPS_AD_MIRROR_SELF_HOSTS 與正式區預設自身主機黑名單(10.10.130.122)合併追加,不可覆寫移除預設值', () => {
     const dcTokensFile = path.join(tmp, 'ad_agent_tokens_n13');
     const mirrorTokenFile = path.join(tmp, 'ad_mirror_token_n13');
     fs.writeFileSync(dcTokensFile, TOKEN_FILE);
@@ -772,8 +772,12 @@ describe('N11 / N12 / N13: healthz 統計、只轉送非重複事件、可設定
       NETOPS_AD_MIRROR_TOKEN_FILE: mirrorTokenFile,
     };
 
-    // 自訂黑名單 10.20.30.40,prod-ad.local → 阻擋 10.20.30.40 與 prod-ad.local
-    for (const blockedUrl of ['http://10.20.30.40:51295', 'http://prod-ad.local:51295']) {
+    // 自訂追加 10.20.30.40,prod-ad.local → 同時阻擋追加項與預設正式區自身 IP(10.10.130.122)
+    for (const blockedUrl of [
+      'http://10.20.30.40:51295',
+      'http://prod-ad.local:51295',
+      'http://10.10.130.122:51295',
+    ]) {
       assert.throws(
         () =>
           loadAdReceiverConfig({
@@ -782,10 +786,11 @@ describe('N11 / N12 / N13: healthz 統計、只轉送非重複事件、可設定
             NETOPS_AD_MIRROR_URL: blockedUrl,
           }),
         AdReceiverConfigError,
+        `應阻擋自身主機: ${blockedUrl}`,
       );
     }
 
-    // 自訂黑名單不含 10.10.130.124 → 放行
+    // 測試區目標 10.10.130.124 不在黑名單中 → 放行
     const ok = loadAdReceiverConfig({
       ...base,
       NETOPS_AD_MIRROR_SELF_HOSTS: '10.20.30.40,prod-ad.local',

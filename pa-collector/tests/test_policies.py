@@ -84,6 +84,7 @@ class FakePolicyPa:
         self.idle = 90.0
         self.rules = RULES
         self.fail_rules = False
+        self.fail_group_mappings = False
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -116,7 +117,7 @@ class FakePolicyPa:
         if cmd == HITS_CMD:
             return HITS
         if cmd == GROUP_MAPPING_CMD:
-            return GROUP_MAPPINGS
+            return '<response status="error" code="13"><msg>Unauthorized sensitive detail</msg></response>' if self.fail_group_mappings else GROUP_MAPPINGS
         for tag, xml in OBJECTS.items():
             if cmd == config_cmd(tag):
                 return xml
@@ -219,6 +220,21 @@ def test_parse_group_mappings(monkeypatch):
     monkeypatch.setattr(pol, "MAX_ITEMS", 1)
     with pytest.raises(TooLargeError):
         parse_group_mappings(ET.fromstring(GROUP_MAPPINGS))
+
+
+def test_group_mapping_error_does_not_fail_policy_snapshot(pa):
+    """M1: group-mapping 回 error / 無權限時,rules、objects、hits 仍寫入新快照,只省略 groupMappings 並記錯誤類別。"""
+    w, r, _ = make(pa)
+    pa.fail_group_mappings = True
+    assert w.run_once() == "ok"
+    snap = json.loads(r.get(keys.POLICY_SNAPSHOT))
+    assert [x["name"] for x in snap["rules"]] == ["Allow-Web", "Old-Rule", "Deny-All"]
+    assert set(snap["objects"]) == {"addresses", "addressGroups", "services", "serviceGroups", "applicationGroups", "tags"}
+    assert "groupMappings" not in snap
+    assert snap["groupMappingsError"] == "PaApiError"
+    assert "Unauthorized" not in json.dumps(snap)
+    assert json.loads(r.get(keys.POLICY_HITS))["items"]["Allow-Web"]["hitCount"] == 1234
+    assert status(r)["state"] == "ok"
 
 
 def test_run_once_writes_snapshot_hits_status(pa):

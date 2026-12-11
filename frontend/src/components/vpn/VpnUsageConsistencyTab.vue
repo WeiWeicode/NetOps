@@ -52,11 +52,18 @@ const activeConsistency = ref<ConsistencySection>('descMismatch');
 
 const usageCards = computed(() => {
   const s = props.usage?.summary;
+  const incomplete = Boolean(props.usage?.unusedAuthorizedIncomplete || props.usage?.truncated);
   return [
-    { key: 'unused' as const, label: '① 有授權但未使用', count: s?.unusedAuthorizedCount ?? 0, tone: 'warning' },
-    { key: 'neverHit' as const, label: '② 規則從未命中', count: s?.neverHitRulesCount ?? 0, tone: 'info' },
-    { key: 'denied' as const, label: '③ 遭 Deny 規則阻擋', count: s?.deniedUsersCount ?? 0, tone: 'danger' },
-    { key: 'summary' as const, label: '群組實際使用彙總', count: s?.authorizedGroupsChecked ?? 0, tone: 'neutral' },
+    {
+      key: 'unused' as const,
+      label: '① 有授權但未使用',
+      count: s?.unusedAuthorizedCount ?? 0,
+      badgeText: incomplete ? '不完整' : String(s?.unusedAuthorizedCount ?? 0),
+      tone: 'warning',
+    },
+    { key: 'neverHit' as const, label: '② 規則從未命中', count: s?.neverHitRulesCount ?? 0, badgeText: String(s?.neverHitRulesCount ?? 0), tone: 'info' },
+    { key: 'denied' as const, label: '③ 遭 Deny 規則阻擋', count: s?.deniedUsersCount ?? 0, badgeText: String(s?.deniedUsersCount ?? 0), tone: 'danger' },
+    { key: 'summary' as const, label: '群組實際使用彙總', count: s?.authorizedGroupsChecked ?? 0, badgeText: String(s?.authorizedGroupsChecked ?? 0), tone: 'neutral' },
   ];
 });
 
@@ -175,10 +182,11 @@ function buildConsistencyDraft(
         </GAlert>
         <GAlert
           v-if="usage && usage.truncated"
-          tone="info"
-          title="流量組合筆數已達查詢上限（50,000 筆）"
+          tone="warning"
+          title="資料量超過上限，未使用清單不完整"
+          data-testid="v6-truncated-alert"
         >
-          僅載入連線數最多的前 50,000 組（帳號 × 規則 × 動作），低頻連線可能未納入。
+          {{ usage.truncatedNotice || '使用者流量組合超過 50,000 筆上限，為避免誤報不輸出「有授權但未使用」清單，請縮小查詢天數。' }}
         </GAlert>
 
         <div class="uc-cards">
@@ -192,8 +200,8 @@ function buildConsistencyDraft(
             @click="activeUsage = c.key"
           >
             <span class="uc-card-label">{{ c.label }}</span>
-            <GBadge :tone="c.key === 'summary' ? 'neutral' : c.count > 0 ? c.tone : 'success'" variant="soft">
-              {{ c.count }}
+            <GBadge :tone="c.key === 'summary' ? 'neutral' : c.badgeText === '不完整' || c.count > 0 ? c.tone : 'success'" variant="soft">
+              {{ c.badgeText }}
             </GBadge>
           </button>
         </div>
@@ -205,8 +213,16 @@ function buildConsistencyDraft(
 
           <!-- V6-① 群組有授權但近 N 天未使用 -->
           <template v-else-if="activeUsage === 'unused'">
+            <GAlert
+              v-if="usage.unusedAuthorizedIncomplete || usage.truncated"
+              tone="warning"
+              title="資料量超過上限，清單不完整"
+              data-testid="v6-unused-truncated"
+            >
+              {{ usage.truncatedNotice || '資料量超過上限，為避免誤報未使用人員，請縮小查詢天數（例如改查近 7 天或 14 天）。' }}
+            </GAlert>
             <GEmpty
-              v-if="!usage.unusedAuthorizedGroups.length"
+              v-else-if="!usage.unusedAuthorizedGroups.length"
               :title="`近 ${usage.days} 天內所有授權群組成員皆有實際流量`"
             />
             <div v-else class="uc-list" data-testid="v6-unused-list">
@@ -308,7 +324,7 @@ function buildConsistencyDraft(
                   <span v-if="d.department" class="muted xs">· {{ d.department }}</span>
                   <GBadge tone="danger" variant="soft">{{ d.action }}</GBadge>
                   <span class="mono xs">規則：{{ d.ruleName }}</span>
-                  <span class="muted xs">{{ d.sessions.toLocaleString() }} 次 · 最後：{{ formatVpnTime(d.lastBlockedAt) }}</span>
+                  <span class="muted xs">{{ d.logCount.toLocaleString() }} 筆 log · 最後：{{ formatVpnTime(d.lastBlockedAt) }}</span>
                   <GBadge v-for="g in d.vpnGroups" :key="g.groupGuid" tone="neutral" variant="soft">{{ g.name }}</GBadge>
                 </div>
                 <MarkButton
@@ -317,14 +333,14 @@ function buildConsistencyDraft(
                   :draft="
                     buildUsageDraft(
                       'vpn-denied-user',
-                      `${d.account} 遭規則 ${d.ruleName}（${d.action}）阻擋 ${d.sessions} 次`,
+                      `${d.account} 遭規則 ${d.ruleName}（${d.action}）阻擋 ${d.logCount} 筆`,
                       { type: 'account', value: d.account },
                       {
                         account: d.account,
                         domain: d.domain ?? undefined,
                         rule: d.ruleName,
                         action: d.action,
-                        sessionsCount: d.sessions,
+                        sessionsCount: d.logCount,
                         lastBlockedAt: d.lastBlockedAt,
                         groups: d.vpnGroups.map((g) => g.name),
                       },
@@ -348,7 +364,7 @@ function buildConsistencyDraft(
                     <th class="num">成員數</th>
                     <th class="num">已使用</th>
                     <th class="num">未使用</th>
-                    <th class="num">連線數</th>
+                    <th class="num">Log 筆數</th>
                     <th class="num">流量</th>
                     <th>最後命中</th>
                   </tr>
@@ -363,11 +379,12 @@ function buildConsistencyDraft(
                     <td class="num">{{ g.memberCount }}</td>
                     <td class="num">{{ g.usedMemberCount }}</td>
                     <td class="num">
-                      <GBadge :tone="g.unusedMemberCount > 0 ? 'warning' : 'success'" variant="soft">
+                      <span v-if="g.unusedMemberCount === null" class="muted">—</span>
+                      <GBadge v-else :tone="g.unusedMemberCount > 0 ? 'warning' : 'success'" variant="soft">
                         {{ g.unusedMemberCount }}
                       </GBadge>
                     </td>
-                    <td class="num">{{ g.totalSessions.toLocaleString() }}</td>
+                    <td class="num">{{ g.totalLogCount.toLocaleString() }}</td>
                     <td class="num">{{ formatBytes(g.totalBytes) }}</td>
                     <td class="xs muted">{{ formatVpnTime(g.lastUsedAt) }}</td>
                   </tr>
@@ -547,15 +564,25 @@ function buildConsistencyDraft(
             <div data-testid="v7-group-mapping-panel">
               <GAlert
                 v-if="!consistency.groupMappingDiff.available"
-                tone="info"
-                title="尚未取得 PA Group Mapping 快照"
+                :tone="consistency.groupMappingDiff.error ? 'warning' : 'info'"
+                :title="consistency.groupMappingDiff.error ? `PA Group Mapping 無法取得（${consistency.groupMappingDiff.error}）` : '尚未取得 PA Group Mapping 快照'"
                 data-testid="v7-gm-unavailable"
               >
                 {{ consistency.groupMappingDiff.notice }}
               </GAlert>
 
               <template v-else>
-                <GAlert v-if="consistency.groupMappingDiff.notice" tone="info" title="Group Mapping 比對說明" class="uc-mb">
+                <GAlert
+                  v-if="consistency.groupMappingDiff.unmappedDomains?.length"
+                  tone="warning"
+                  title="Group Mapping 網域未對應"
+                  class="uc-mb"
+                  data-testid="v7-gm-unmapped"
+                >
+                  未對應的 NetBIOS 網域名稱：{{ consistency.groupMappingDiff.unmappedDomains.join('、') }}。請在環境變數
+                  <code>NETOPS_AD_NETBIOS_MAP</code> 補上對應後再比對。
+                </GAlert>
+                <GAlert v-else-if="consistency.groupMappingDiff.notice" tone="info" title="Group Mapping 比對說明" class="uc-mb">
                   {{ consistency.groupMappingDiff.notice }}
                 </GAlert>
 

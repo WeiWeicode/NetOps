@@ -76,6 +76,7 @@ interface StagedRun {
   entryIds: string[];
   firstSeenAt: number;
   nextRetryAt: number;
+  /** N6 / S3: 失敗次數僅存於記憶體(程序重啟後歸零);逾時門檻仍沿用最早 receivedAt / Stream ID 計算,不因重啟重置 */
   failCount: number;
 }
 
@@ -314,12 +315,17 @@ export function createAdDirectoryWriter(deps: AdDirectoryWriterDeps): AdDirector
     );
   }
 
-  /** N6: 單筆 runId 連續套用失敗超過重試上限或超過逾時門檻時,寫 status='failed'(僅安全錯誤碼)並 XACK,避免永久卡在 pending */
+  /** N6 / S3: 單筆 runId 連續套用失敗超過重試上限或超過逾時門檻時,寫 status='failed'(僅安全錯誤碼)並 XACK,避免永久卡在 pending */
   async function failRun(run: StagedRun, errInfo: SafeErrorInfo): Promise<void> {
     const finishedAt = new Date(now());
     const startedMs = Date.parse(run.sync.startedAt);
     const startedAt = Number.isFinite(startedMs) ? new Date(startedMs) : finishedAt;
-    const msg = `套用失敗超過重試上限(失敗 ${run.failCount} 次;${errInfo.summary})`;
+    const reason =
+      run.failCount >= maxApplyRetries
+        ? `套用失敗超過重試上限(失敗 ${run.failCount} 次;${errInfo.summary})`
+        : `套用失敗超過逾時門檻(失敗 ${run.failCount} 次;${errInfo.summary})`;
+    const backfillNote = run.sync.kind === 'incremental' ? ';增量異動將由下次每日完整快照補齊' : '';
+    const msg = `${reason}${backfillNote}`;
 
     await deps.store.recordSyncRun({
       runId: run.runId,

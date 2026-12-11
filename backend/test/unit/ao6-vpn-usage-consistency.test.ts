@@ -293,6 +293,20 @@ describe('AO-6 PA Snapshot Group Mapping 解析', () => {
     const snap2 = parseSnapshot(rawLegacy);
     assert.ok(snap2);
     assert.equal(snap2.groupMappings, undefined);
+    assert.equal(snap2.groupMappingsError, undefined);
+
+    // M1: groupMappings 單獨抓失敗時快照保留 groupMappingsError,不影響主體
+    const rawErr = {
+      fetchedAt: '2026-12-11T07:00:00Z',
+      hash: 'b'.repeat(64),
+      rules: [],
+      objects: {},
+      groupMappingsError: 'PaApiError',
+    };
+    const snap3 = parseSnapshot(rawErr);
+    assert.ok(snap3);
+    assert.equal(snap3.groupMappings, undefined);
+    assert.equal(snap3.groupMappingsError, 'PaApiError');
   });
 });
 
@@ -315,7 +329,7 @@ describe('AO-6 V6 實際使用 vs 授權純函式', () => {
         srcUser: 'gsmctw\\s100001',
         rule: 'Rule-Shared-Apps',
         action: 'allow',
-        sessions: 42,
+        logCount: 42,
         bytes: 120_000,
         lastSeenMs: NOW_MS - 3_600_000,
       },
@@ -323,7 +337,7 @@ describe('AO-6 V6 實際使用 vs 授權純函式', () => {
         srcUser: 'gsmctw\\s100002',
         rule: 'Rule-VPN-Deny',
         action: 'deny',
-        sessions: 7,
+        logCount: 7,
         bytes: 500,
         lastSeenMs: NOW_MS - 1_800_000,
       },
@@ -333,6 +347,7 @@ describe('AO-6 V6 實際使用 vs 授權純函式', () => {
       ad: adSnap,
       policySnap,
       trafficRows,
+      ruleHits: { 'Rule-Shared-Apps': 42 },
       truncated: false,
       days: 30,
       from: '2026-11-12',
@@ -343,6 +358,10 @@ describe('AO-6 V6 實際使用 vs 授權純函式', () => {
 
     assert.equal(res.retentionShorterThanDays, true);
     assert.ok(res.retentionNotice?.includes('3 天'));
+    assert.equal(res.unusedAuthorizedIncomplete, false);
+    assert.equal(res.truncatedNotice, null);
+    assert.equal(res.summary.totalTrafficLogCount, 49);
+    assert.equal(res.summary.deniedLogCount, 7);
 
     // G_ERP 有 Alice(已用) + Bob(未用);G_CRM 有 Bob(未用)
     const erpSummary = res.groupUsageSummary.find((g) => g.name === 'VPN-ERP');
@@ -350,6 +369,7 @@ describe('AO-6 V6 實際使用 vs 授權純函式', () => {
     assert.equal(erpSummary.memberCount, 2);
     assert.equal(erpSummary.usedMemberCount, 1);
     assert.equal(erpSummary.unusedMemberCount, 1);
+    assert.equal(erpSummary.totalLogCount, 42);
 
     const unusedKeys = res.unusedAuthorizedGroups.map((u) => `${u.groupName}:${u.account}`);
     assert.deepEqual(unusedKeys.sort(), ['VPN-CRM:S100002', 'VPN-ERP:S100002']);
@@ -361,13 +381,61 @@ describe('AO-6 V6 實際使用 vs 授權純函式', () => {
     // Bob 遭 Rule-VPN-Deny 阻擋 7 次
     assert.equal(res.deniedVpnUsers.length, 1);
     assert.equal(res.deniedVpnUsers[0]?.account, 'S100002');
-    assert.equal(res.deniedVpnUsers[0]?.sessions, 7);
+    assert.equal(res.deniedVpnUsers[0]?.logCount, 7);
     assert.equal(res.deniedVpnUsers[0]?.ruleName, 'Rule-VPN-Deny');
     assert.equal(res.deniedVpnUsers[0]?.vpnGroups.length, 2);
 
     // topAccountRuleUsage 確認多群組規則僅歸屬到 Alice 所屬的 VPN-ERP(不含 VPN-CRM)
     assert.equal(res.topAccountRuleUsage.length, 1);
+    assert.equal(res.topAccountRuleUsage[0]?.logCount, 42);
     assert.deepEqual(res.topAccountRuleUsage[0]?.attributedGroups.map((g) => g.name), ['VPN-ERP']);
+  });
+
+  it('M2: truncated=true 時停用 unusedAuthorizedGroups 避免誤報,neverHitRules 仍以獨立 ruleHits 精準判斷', async () => {
+    const { store, policySnap } = buildFixture();
+    const adSvc = createAdDirectoryService({
+      store,
+      dirRedis: null,
+      statusRedis: null,
+      heartbeat: { staleSec: 300, offlineSec: 900 },
+      policySnapshot: async () => policySnap,
+      now: () => NOW_MS,
+    });
+    const adSnap = await adSvc.getVpnDirectorySnapshot();
+
+    // 模擬 50,000 列截斷:trafficRows 裡只有 Rule-Shared-Apps,低流量的 Rule-Never-Hit 被截斷沒出現在 trafficRows,
+    // 但獨立的 ruleHits(GROUP BY rule)有命中 Rule-Never-Hit → 不可誤報 Rule-Never-Hit 從未命中!
+    const res = computeVpnUsageAudit({
+      ad: adSnap,
+      policySnap,
+      trafficRows: [
+        {
+          srcUser: 'gsmctw\\s100001',
+          rule: 'Rule-Shared-Apps',
+          action: 'allow',
+          logCount: 100,
+          bytes: 500_000,
+          lastSeenMs: NOW_MS - 1_000,
+        },
+      ],
+      ruleHits: { 'Rule-Shared-Apps': 100, 'Rule-Never-Hit': 2 },
+      truncated: true,
+      days: 30,
+      from: '2026-11-12',
+      to: '2026-12-11',
+      trafficTtlDays: 30,
+      nowMs: NOW_MS,
+    });
+
+    assert.equal(res.truncated, true);
+    assert.equal(res.unusedAuthorizedIncomplete, true);
+    assert.ok(res.truncatedNotice?.includes('50,000'));
+    assert.deepEqual(res.unusedAuthorizedGroups, []);
+    assert.equal(res.summary.unusedAuthorizedCount, null);
+    assert.equal(res.groupUsageSummary[0]?.unusedMemberCount, null);
+    // 獨立 ruleHits 顯示兩條 allow 規則都有命中 → neverHitRules 應為空!
+    assert.deepEqual(res.neverHitRules, []);
+    assert.equal(res.summary.neverHitRulesCount, 0);
   });
 });
 
@@ -437,7 +505,35 @@ describe('AO-6 V7 設定一致性純函式', () => {
     delete legacySnap.groupMappings;
     const rLegacy = computeVpnConsistencyCheck({ ad: adSnap, policySnap: legacySnap, nowMs: NOW_MS });
     assert.equal(rLegacy.groupMappingDiff.available, false);
+    assert.equal(rLegacy.groupMappingDiff.error, null);
     assert.ok(rLegacy.groupMappingDiff.notice?.includes('pa-collector'));
+
+    // M1: groupMappings 單獨抓失敗(groupMappingsError)時顯示錯誤原因,其餘 3 項照常檢查
+    const errSnap: PolicySnapshot = { ...legacySnap, groupMappingsError: 'PaApiError' };
+    const rErr = computeVpnConsistencyCheck({ ad: adSnap, policySnap: errSnap, nowMs: NOW_MS });
+    assert.equal(rErr.groupMappingDiff.available, false);
+    assert.equal(rErr.groupMappingDiff.error, 'PaApiError');
+    assert.ok(rErr.groupMappingDiff.notice?.includes('PaApiError'));
+    assert.equal(rErr.summary.descPolicyMismatch, 1);
+
+    // S2: 未在 NETOPS_AD_NETBIOS_MAP 設定的 NetBIOS 名稱不誤報差異,改列於 unmappedDomains 提醒補設定
+    const unmappedSnap: PolicySnapshot = {
+      ...policySnap,
+      groupMappings: [
+        {
+          name: 'AD-GSC',
+          disabled: false,
+          userDomain: 'gsc',
+          serverProfile: 'LDAP-GSC',
+          includeGroups: ['gsc\\vpn-gsc-erp'],
+        },
+      ],
+    };
+    const rUnmapped = computeVpnConsistencyCheck({ ad: adSnap, policySnap: unmappedSnap, nowMs: NOW_MS });
+    assert.equal(rUnmapped.groupMappingDiff.available, true);
+    assert.deepEqual(rUnmapped.groupMappingDiff.unmappedDomains, ['gsc']);
+    assert.ok(rUnmapped.groupMappingDiff.notice?.includes('NETOPS_AD_NETBIOS_MAP'));
+    assert.equal(rUnmapped.groupMappingDiff.paOnly.length, 0);
   });
 });
 
@@ -482,8 +578,9 @@ describe('AO-6 HTTP API 整合測試(權限、days 上限 422、ClickHouse 逾�
         return {
           truncated: false,
           rows: [
-            { srcUser: 'gsmctw\\s100001', rule: 'Rule-Shared-Apps', action: 'allow', sessions: 5, bytes: 1000, lastSeenMs: NOW_MS - 1000 },
+            { srcUser: 'gsmctw\\s100001', rule: 'Rule-Shared-Apps', action: 'allow', logCount: 5, bytes: 1000, lastSeenMs: NOW_MS - 1000 },
           ],
+          ruleHits: { 'Rule-Shared-Apps': 5 },
         };
       },
     } as unknown as ClickHouseReader;

@@ -355,7 +355,6 @@ class PolicyWorker:
             if not rules:
                 return self._fail("PA-560 回傳的安全規則是空的,保留上一份快照", trigger, cpu)
             objects = {k: parse_objects(k, self.api.op(config_cmd(x))) for k, (x, _) in OBJECT_KINDS.items()}
-            group_mappings = parse_group_mappings(self.api.op(GROUP_MAPPING_CMD))
             hits = parse_hits(self.api.op(HITS_CMD))
         except PaApiError as e:
             return self._fail(str(e), trigger, cpu)
@@ -363,16 +362,30 @@ class PolicyWorker:
             return self._fail(f"{e},為避免不完整的資料本次不更新", trigger, cpu)
         except Exception as e:  # noqa: BLE001 — 解析失敗也要寫狀態,畫面才不會把舊快照當成最新(審查 #1)
             return self._fail(f"解析 PA 回應失敗:{type(e).__name__}", trigger, cpu)
+        # M1: group-mapping 獨立讀取,API Key 沒權限或 PA 回 error 時不讓整份安全規則快照失敗(省略 groupMappings,只記錯誤類別)
+        group_mappings: list[dict[str, Any]] | None = None
+        group_mappings_error: str | None = None
+        try:
+            group_mappings = parse_group_mappings(self.api.op(GROUP_MAPPING_CMD))
+        except (PaApiError, TooLargeError) as e:
+            group_mappings_error = type(e).__name__
+            log.warning("讀取 PA Group Mapping 失敗(保留安全規則快照):%s", group_mappings_error)
+        except Exception as e:  # noqa: BLE001 — 只記錯誤類別,不記原文也不中斷快照
+            group_mappings_error = type(e).__name__
+            log.warning("解析 PA Group Mapping 失敗(保留安全規則快照):%s", group_mappings_error)
         now = iso()
         digest = content_hash(rules, objects)
-        snapshot = {
+        snapshot: dict[str, Any] = {
             "fetchedAt": now,
             "hash": digest,
             "vsys": "vsys1",
             "rules": rules,
             "objects": objects,
-            "groupMappings": group_mappings,
         }
+        if group_mappings is not None:
+            snapshot["groupMappings"] = group_mappings
+        elif group_mappings_error is not None:
+            snapshot["groupMappingsError"] = group_mappings_error
         with self.r.pipeline() as p:
             p.set(keys.POLICY_SNAPSHOT, json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), ex=keys.POLICY_TTL)
             p.set(keys.POLICY_HITS, json.dumps({"fetchedAt": now, "items": hits}, ensure_ascii=False, separators=(",", ":")), ex=keys.POLICY_TTL)

@@ -403,8 +403,8 @@ export interface VpnUsageGroupSummary {
   targetSummary: string;
   memberCount: number;
   usedMemberCount: number;
-  unusedMemberCount: number;
-  totalSessions: number;
+  unusedMemberCount: number | null;
+  totalLogCount: number;
   totalBytes: number;
   lastUsedAt: string | null;
 }
@@ -447,7 +447,7 @@ export interface VpnDeniedUserItem {
   department: string | null;
   ruleName: string;
   action: string;
-  sessions: number;
+  logCount: number;
   bytes: number;
   lastBlockedAt: string;
   vpnGroups: VpnSessionGroupRef[];
@@ -462,13 +462,15 @@ export interface VpnUsageAuditResponse {
   retentionShorterThanDays: boolean;
   retentionNotice: string | null;
   truncated: boolean;
+  unusedAuthorizedIncomplete: boolean;
+  truncatedNotice: string | null;
   summary: {
     authorizedGroupsChecked: number;
-    unusedAuthorizedCount: number;
+    unusedAuthorizedCount: number | null;
     neverHitRulesCount: number;
-    deniedEventsCount: number;
+    deniedLogCount: number;
     deniedUsersCount: number;
-    totalTrafficSessions: number;
+    totalTrafficLogCount: number;
   };
   groupUsageSummary: VpnUsageGroupSummary[];
   unusedAuthorizedGroups: VpnUnusedAuthorizedItem[];
@@ -481,7 +483,7 @@ export interface VpnUsageAuditResponse {
     displayName: string | null;
     ruleName: string;
     attributedGroups: { groupGuid: string; name: string }[];
-    sessions: number;
+    logCount: number;
     bytes: number;
     lastUsedAt: string;
   }[];
@@ -537,7 +539,9 @@ export interface VpnConsistencyCheckResponse {
   }[];
   groupMappingDiff: {
     available: boolean;
+    error: string | null;
     notice: string | null;
+    unmappedDomains: string[];
     mappings: {
       name: string;
       disabled: boolean;

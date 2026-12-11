@@ -345,7 +345,7 @@ const adDirectoryRoutes: FastifyPluginAsync<AdDirectoryRouteOptions> = async (ap
         operationId: 'netops.ad-object.health-checks',
         summary: '查詢 AD 網域物件健康檢查盤點報表',
         description:
-          '產出 9 項 AD 盤點報表:停用帳號仍在群組、久未登入使用者 / 電腦(門檻可調,預設 90 天、下限 30 天)、密碼永不過期、不需密碼、空群組、特權群組成員(含巢狀深度)、近 30 天群組異動、說明欄疑似含密碼(Q17 一律遮罩不回傳明文)。',
+          '產出 9 項 AD 盤點報表 + AO-7 SmartIT 交叉檢查(S2 / S3):停用帳號仍在群組、久未登入使用者 / 電腦(門檻 staleDays 可調,預設 90 天、下限 30 天)、密碼永不過期、不需密碼、空群組、特權群組成員(含巢狀深度)、近 30 天群組異動、說明欄疑似含密碼(Q17 一律遮罩不回傳明文);另附 S2(近 staleDays 天內有活動、未進 SmartIT 的 AD 電腦 / 伺服器,排除 DC;與久未登入電腦 > staleDays 互補不重疊不漏網)與 S3(SmartIT 仍在用但 AD 已停用帳號)。',
         'x-permission': 'netops.ad-object.read',
         'x-audit-level': 'meta',
         'x-gherkin': [

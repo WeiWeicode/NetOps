@@ -1360,6 +1360,7 @@ export function createVpnQueryService(deps: {
         ad,
         policySnap,
         trafficRows: trafficRes.rows,
+        ruleHits: trafficRes.ruleHits,
         truncated: trafficRes.truncated,
         days,
         from,

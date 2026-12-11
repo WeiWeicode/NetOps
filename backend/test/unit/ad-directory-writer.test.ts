@@ -930,4 +930,74 @@ describe('AO-2c API(GET /v1/ad/directory-status、POST /v1/ad/directory-resyncs)
     assert.equal(errLogs[0]?.sqlNumber, 2627);
     assert.doesNotMatch(JSON.stringify(logs), new RegExp(SENSITIVE_ROW_DATA));
   });
+
+  it('S3: 未達 maxApplyRetries 但超過 segmentTimeoutMs 時亦寫 failed + XACK,且 incremental 註記將由下次完整快照補齊', async () => {
+    let clock = Date.UTC(2026, 11, 11, 5, 0, 0);
+    const logs: Record<string, unknown>[] = [];
+    const log = {
+      info: (o: Record<string, unknown>) => logs.push({ level: 'info', ...o }),
+      warn: (o: Record<string, unknown>) => logs.push({ level: 'warn', ...o }),
+      error: (o: Record<string, unknown>) => logs.push({ level: 'error', ...o }),
+    };
+    const redis = new FakeAdDirectoryRedis(() => clock);
+    const store = new FakeAdDirectoryStore();
+    const SENSITIVE_TEXT = 'SECRET_INCREMENTAL_DETAIL_444';
+    store.applySyncBatch = async () => {
+      throw Object.assign(new Error(`Timeout writing ${SENSITIVE_TEXT}`), {
+        name: 'RequestError',
+        code: 'ETIMEOUT',
+      });
+    };
+
+    redis.pushMessage(
+      {
+        schemaVersion: 1,
+        computer: 'GSMC-DC1',
+        domain: 'gsmc.com.tw',
+        agentVersion: '0.2.0',
+        receivedAt: new Date(clock).toISOString(),
+        sync: {
+          ...FIXTURE.sync,
+          kind: 'incremental',
+          runId: 'run-inc-timeout-s3',
+          snapshotId: undefined,
+          usnFrom: 120000,
+          segment: 1,
+          segmentCount: 1,
+          totalObjects: 1,
+        },
+        objects: [FIXTURE.objects[0]!],
+      },
+      clock,
+    );
+
+    const w = createAdDirectoryWriter({
+      redis,
+      store,
+      log,
+      maxApplyRetries: 10,
+      retryBackoffMs: 1_000,
+      segmentTimeoutMs: 60_000,
+      now: () => clock,
+    });
+
+    // 第 1 次失敗(尚未逾時、未達 maxApplyRetries):保留 pending
+    await w.step(0);
+    assert.equal(w.pendingRunCount(), 1);
+    assert.equal(redis.acked.size, 0);
+
+    // 推進時間超過 segmentTimeoutMs(60 秒)後再失敗(failCount=2 < maxApplyRetries=10)→ 寫 failed 並 XACK
+    clock += 65_000;
+    await w.flush();
+    assert.equal(w.pendingRunCount(), 0);
+    assert.equal(redis.acked.size, 1);
+    const failedRun = store.runs.get('run-inc-timeout-s3');
+    assert.ok(failedRun);
+    assert.equal(failedRun.status, 'failed');
+    assert.match(failedRun.message ?? '', /逾時門檻/);
+    assert.match(failedRun.message ?? '', /ETIMEOUT/);
+    assert.match(failedRun.message ?? '', /將由下次每日完整快照補齊/);
+    assert.ok(!failedRun.message?.includes(SENSITIVE_TEXT));
+    assert.doesNotMatch(JSON.stringify(logs), new RegExp(SENSITIVE_TEXT));
+  });
 });

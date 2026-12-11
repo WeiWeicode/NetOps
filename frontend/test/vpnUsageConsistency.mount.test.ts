@@ -29,13 +29,15 @@ const SAMPLE_USAGE: VpnUsageAuditResponse = {
   retentionShorterThanDays: true,
   retentionNotice: 'ClickHouse 原始流量表目前僅保留 3 天(少於查詢的 30 天)',
   truncated: false,
+  truncatedNotice: null,
+  unusedAuthorizedIncomplete: false,
   summary: {
     authorizedGroupsChecked: 1,
     unusedAuthorizedCount: 1,
     neverHitRulesCount: 1,
-    deniedEventsCount: 7,
+    deniedLogCount: 7,
     deniedUsersCount: 1,
-    totalTrafficSessions: 49,
+    totalTrafficLogCount: 49,
   },
   groupUsageSummary: [
     {
@@ -49,7 +51,7 @@ const SAMPLE_USAGE: VpnUsageAuditResponse = {
       memberCount: 2,
       usedMemberCount: 1,
       unusedMemberCount: 1,
-      totalSessions: 42,
+      totalLogCount: 42,
       totalBytes: 120000,
       lastUsedAt: '2026-12-11T15:00:00+08:00',
     },
@@ -95,7 +97,7 @@ const SAMPLE_USAGE: VpnUsageAuditResponse = {
       department: '財會部',
       ruleName: 'Rule-VPN-Deny',
       action: 'deny',
-      sessions: 7,
+      logCount: 7,
       bytes: 500,
       lastBlockedAt: '2026-12-11T15:30:00+08:00',
       vpnGroups: [{ groupGuid: 'g-1', name: 'VPN-ERP', kind: 'access' }],
@@ -160,7 +162,9 @@ const SAMPLE_CONSISTENCY: VpnConsistencyCheckResponse = {
   ],
   groupMappingDiff: {
     available: true,
+    error: null,
     notice: null,
+    unmappedDomains: [],
     mappings: [
       { name: 'AD-GSMC', disabled: false, userDomain: 'gsmctw', serverProfile: 'LDAP-GSMC', includeCount: 3, mode: 'include-list' },
     ],
@@ -218,7 +222,7 @@ describe('VpnUsageConsistencyTab (AO-6 V6 & V7)', () => {
     w.unmount();
   });
 
-  it('V6 ClickHouse 失敗時獨立顯示錯誤且不影響 V7 正常顯示', async () => {
+  it('V6 ClickHouse 失敗時獨立顯示錯誤且不影響 V7 正常顯示,並支援 M1 groupMappingsError 與 S2 unmappedDomains 提示', async () => {
     const w = mount(VpnUsageConsistencyTab, {
       attachTo: document.body,
       global: { plugins: [ui] },
@@ -229,7 +233,15 @@ describe('VpnUsageConsistencyTab (AO-6 V6 & V7)', () => {
         usageDays: 30,
         consistency: {
           ...SAMPLE_CONSISTENCY,
-          groupMappingDiff: { available: false, notice: '待 pa-collector 升級', mappings: [], paOnly: [], adOnly: [] },
+          groupMappingDiff: {
+            available: false,
+            error: 'PaApiError',
+            notice: 'PA Group Mapping 上次收集失敗(PaApiError)',
+            unmappedDomains: [],
+            mappings: [],
+            paOnly: [],
+            adOnly: [],
+          },
         },
         consistencyLoading: false,
         consistencyError: null,
@@ -240,8 +252,45 @@ describe('VpnUsageConsistencyTab (AO-6 V6 & V7)', () => {
     expect(w.find('[data-testid="v6-usage-error"]').text()).toContain('ClickHouse 查詢逾時');
     expect(w.find('[data-testid="v7-desc-mismatch-list"]').text()).toContain('VPN-ERP');
     await w.find('[data-testid="v7-card-groupMapping"]').trigger('click');
-    expect(w.find('[data-testid="v7-gm-unavailable"]').text()).toContain('pa-collector');
+    expect(w.find('[data-testid="v7-gm-unavailable"]').text()).toContain('PaApiError');
 
     w.unmount();
+
+    // M2 truncated=true 與 S2 unmappedDomains 畫面提示
+    const w2 = mount(VpnUsageConsistencyTab, {
+      attachTo: document.body,
+      global: { plugins: [ui] },
+      props: {
+        usage: {
+          ...SAMPLE_USAGE,
+          truncated: true,
+          unusedAuthorizedIncomplete: true,
+          truncatedNotice: '使用者 × 規則明細超過 50,000 列上限,已停用未使用清單',
+          unusedAuthorizedGroups: [],
+          summary: { ...SAMPLE_USAGE.summary, unusedAuthorizedCount: null },
+        },
+        usageLoading: false,
+        usageError: null,
+        usageDays: 30,
+        consistency: {
+          ...SAMPLE_CONSISTENCY,
+          groupMappingDiff: {
+            ...SAMPLE_CONSISTENCY.groupMappingDiff,
+            unmappedDomains: ['gsc'],
+          },
+        },
+        consistencyLoading: false,
+        consistencyError: null,
+        adNotSynced: false,
+      },
+    });
+
+    expect(w2.find('[data-testid="v6-card-unused"]').text()).toContain('不完整');
+    expect(w2.find('[data-testid="v6-unused-truncated"]').text()).toContain('50,000');
+    await w2.find('[data-testid="v7-card-groupMapping"]').trigger('click');
+    expect(w2.find('[data-testid="v7-gm-unmapped"]').text()).toContain('NETOPS_AD_NETBIOS_MAP');
+    expect(w2.find('[data-testid="v7-gm-unmapped"]').text()).toContain('gsc');
+
+    w2.unmount();
   });
 });

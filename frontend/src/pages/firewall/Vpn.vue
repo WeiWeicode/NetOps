@@ -272,7 +272,7 @@ function onPrint() {
       v-else-if="vpn.activeTab.value === 'groups' && vpn.canAdObjects.value"
       :data="vpn.groupsData.value"
       :loading="vpn.loading.value"
-      :ad-not-synced="vpn.adNotSynced.value"
+      :ad-not-synced="vpn.groupsAdNotSynced.value"
       v-model:drawer-open="vpn.groupDrawerOpen.value"
       :drawer-data="vpn.groupDrawerData.value"
       :drawer-loading="vpn.groupDrawerLoading.value"
@@ -286,7 +286,7 @@ function onPrint() {
       v-else-if="vpn.activeTab.value === 'review' && vpn.canAdObjects.value"
       :data="vpn.reviewData.value"
       :loading="vpn.loading.value"
-      :ad-not-synced="vpn.adNotSynced.value"
+      :ad-not-synced="vpn.reviewAdNotSynced.value"
       @pick-account="vpn.jumpToAccountSessions"
     />
 
@@ -299,7 +299,7 @@ function onPrint() {
       :consistency="vpn.consistencyData.value"
       :consistency-loading="vpn.consistencyLoading.value"
       :consistency-error="vpn.consistencyError.value"
-      :ad-not-synced="vpn.adNotSynced.value"
+      :ad-not-synced="vpn.usageTabAdNotSynced.value"
       @change-days="vpn.loadUsageAudit($event)"
       @pick-account="vpn.jumpToAccountSessions"
     />

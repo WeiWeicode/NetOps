@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-11 AO-6 MR !301 Claude 審查修正(M1、M2、S2、S5)
+- 工作項目:MR !301(`feature/ao-6-7-n-fixes`)Claude 2026-12-11 審查意見 M1、M2、S2、S5
+- 內容:
+  - **M1 / S2(`api/vpn.ts`、`components/vpn/VpnUsageConsistencyTab.vue`)**:Group Mapping 差異型別補 `error` 與 `unmappedDomains`;`groupMappingsError` 時呈現失敗提示,未對應 NetBIOS 名稱以 `v7-gm-unmapped` 警告框提示補設定 `NETOPS_AD_NETBIOS_MAP`。
+  - **M2(`api/vpn.ts`、`components/vpn/VpnUsageConsistencyTab.vue`)**:配合後端將計數欄位正名為 `logCount` / `totalLogCount` / `totalTrafficLogCount` / `deniedLogCount`(畫面標示「Log 筆數」);當 `unusedAuthorizedIncomplete: true`(50,000 列截斷)時卡片顯示「不完整」並以 `v6-unused-truncated` 顯示截斷提醒,不顯示易誤導的 0 或不完整未使用清單。
+  - **S5(`composables/useVpn.ts`、`pages/firewall/Vpn.vue`)**:將單一共用 `adNotSynced` 拆分為 `groupsAdNotSynced`、`reviewAdNotSynced`、`usageAdNotSynced`、`consistencyAdNotSynced` 與 `usageTabAdNotSynced`,且 `ensureGroupOptions` 不再覆寫任何頁籤旗標,消除併發載入互相覆蓋風險。
+- 檔案:`frontend/src/{api/vpn.ts,composables/useVpn.ts,pages/firewall/Vpn.vue,components/vpn/VpnUsageConsistencyTab.vue}`、`frontend/test/vpnUsageConsistency.mount.test.ts`
+- 驗證:`frontend/` `typecheck`、`build`、`npm test`(66 檔 / 521 測試通過 / 0 失敗 / 0 略過)。
+
 ## 2026-12-11 AO-6「使用與一致性」分頁與 AO-7 SmartIT 串接(S1–S3)畫面
 - 工作項目:AO-6(V6 / V7)、AO-7(S1–S3)(`feature/ao-6-7-n-fixes`)
 - 內容:

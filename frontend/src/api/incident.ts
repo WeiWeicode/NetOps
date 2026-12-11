@@ -9,7 +9,7 @@ export type IncidentCategory = 'threat' | 'scan' | 'bruteforce' | 'lockout' | 'p
 export type IncidentStatus = 'open' | 'investigating' | 'resolved' | 'false-positive';
 export type IncidentRootCause = 'external-attack' | 'internal-device' | 'user-action' | 'misconfiguration' | 'false-positive' | 'other';
 export type IncidentEntryType = 'note' | 'action' | 'status' | 'assign' | 'evidence' | 'reopen';
-export type IncidentKeyType = 'ip' | 'account' | 'threat' | 'host' | 'serial';
+export type IncidentKeyType = 'ip' | 'account' | 'threat' | 'host' | 'serial' | 'group';
 
 export interface IncidentActor {
   emp: string;
@@ -160,8 +160,8 @@ export interface CreateIncidentPayload {
 
 /** 各頁共用「標記為事件單」按鈕與對話框的證據草稿(IR-4 / MR !246 L3) */
 export interface MarkEvidenceDraft {
-  source: 'pa' | 'ad' | 'endpoint';
-  kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat' | 'endpoint' | 'winupdate';
+  source: 'pa' | 'ad' | 'endpoint' | 'ad-object';
+  kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat' | 'endpoint' | 'winupdate' | 'group' | 'vpn-review' | 'health-check';
   summary: string;
   data: Record<string, unknown>;
   eventFrom?: string | null;
@@ -234,6 +234,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   pa: 'PA-560',
   ad: 'AD 網域',
   endpoint: 'SmartIT 端點電腦',
+  'ad-object': 'AD 網域物件 / VPN 權限',
 };
 
 const TAIPEI_FMT = new Intl.DateTimeFormat('zh-TW', {
@@ -279,8 +280,8 @@ export function isEvidenceLinkExpired(
   nowMs = Date.now(),
   retention?: IncidentRetentionDays,
 ): boolean {
-  // SmartIT 端點電腦非 ClickHouse 原始 log,沒有 30/90 天保留期限
-  if (ev.source === 'endpoint') return false;
+  // SmartIT 端點電腦與 AD 網域物件非 ClickHouse 原始 log,沒有 30/90 天保留期限
+  if (ev.source === 'endpoint' || ev.source === 'ad-object') return false;
   const refIso = ev.eventTo ?? ev.eventFrom ?? ev.capturedAt;
   const refMs = Date.parse(refIso);
   if (!Number.isFinite(refMs)) return false;
@@ -342,6 +343,25 @@ export function evidenceDigest(
       ['statusLabel', '更新狀態'],
     ];
     conditions = endpointFields
+      .filter(([k]) => data[k] !== null && data[k] !== undefined && data[k] !== '')
+      .map(([k, label]) => ({ key: label, value: digestValue(data[k]) }));
+  } else if (!conditions.length && ev.source === 'ad-object') {
+    const adObjFields: [string, string][] = [
+      ['account', '帳號'],
+      ['sam', '帳號'],
+      ['displayName', '姓名'],
+      ['department', '部門'],
+      ['domain', '網域'],
+      ['ouPath', 'OU'],
+      ['groupName', '群組'],
+      ['groups', '所屬群組'],
+      ['checkType', '異常類型'],
+      ['reason', '原因'],
+      ['region', '地區'],
+      ['lastVpnLoginAt', '最後 VPN 登入'],
+      ['lastLogonAt', '最後 AD 登入'],
+    ];
+    conditions = adObjFields
       .filter(([k]) => data[k] !== null && data[k] !== undefined && data[k] !== '')
       .map(([k, label]) => ({ key: label, value: digestValue(data[k]) }));
   }

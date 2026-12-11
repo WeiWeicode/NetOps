@@ -75,6 +75,25 @@ export interface VpnSessionPageFilter extends VpnSessionRangeFilter {
   sort?: VpnSessionSort;
 }
 
+/** M4:單次 SQL IN 參數上限(遠低於 SQL Server 2100 參數上限);超過此數量由 store 分批查詢再合併,絕不靜默截斷 */
+export const VPN_ACCOUNTS_BATCH_SIZE = 500;
+
+export interface AccountLastLoginRow {
+  account: string;
+  accountRaw: string;
+  lastLoginAt: number;
+}
+
+/** 將帳號清單去重正規化為大寫後切分為每批 <= batchSize */
+export function chunkAccounts(accounts: readonly string[], batchSize = VPN_ACCOUNTS_BATCH_SIZE): string[][] {
+  const uniq = [...new Set(accounts.map((a) => a.trim().toUpperCase()).filter(Boolean))];
+  const out: string[][] = [];
+  for (let i = 0; i < uniq.length; i += batchSize) {
+    out.push(uniq.slice(i, i + batchSize));
+  }
+  return out;
+}
+
 /** VP-3 / VP-5 擴充查詢介面(createVpnSessionDbStore 一併實作;不影響 VP-2 既有測試假物件) */
 export interface VpnSessionQueryStore extends VpnSessionStore {
   readSessions(filter: VpnSessionRangeFilter): Promise<VpnSessionRow[]>;
@@ -87,6 +106,12 @@ export interface VpnSessionQueryStore extends VpnSessionStore {
   ): Promise<{ items: VpnSessionRow[]; total: number }>;
   /** VP-5:計算期間內去重使用人數(排除 unknown),供管理報告 R9 與 VPN 頁一致 */
   countDistinctUsers?(fromDay: string, toDay: string): Promise<number>;
+  /** AO-4:查詢各帳號自 fromDay(可選至 toDay)的最後成功 VPN 登入時間(ms),排除 unknown */
+  readAccountLastLogin?(fromDay: string, toDay?: string): Promise<Map<string, number>>;
+  /** AO-4 M3:查詢各 (account, accountRaw) 自 fromDay 的最後成功 VPN 登入時間(保留 NetBIOS 網域前綴避免跨網域同名帳號混算) */
+  readAccountLastLoginRows?(fromDay: string, toDay?: string): Promise<AccountLastLoginRow[]>;
+  /** AO-4:查詢 vpn_session_day 最早有資料(final / partial)的日期 YYYY-MM-DD,用來判斷歷史是否滿 90 天 */
+  readEarliestDay?(): Promise<string | null>;
 }
 
 const fmtDay = (v: Date | string) => (typeof v === 'string' ? v.slice(0, 10) : v.toISOString().slice(0, 10));
@@ -154,13 +179,20 @@ function buildWhere(req: sql.Request, f: VpnSessionRangeFilter): string {
     req.input('accLike', sql.NVarChar(260), likeContains(cut(f.account.trim(), 256)));
     conds.push("(account LIKE @accLike ESCAPE '\\' OR account_raw LIKE @accLike ESCAPE '\\')");
   }
-  if (f.accounts && f.accounts.length > 0) {
-    const names = f.accounts.slice(0, 20).map((acc, i) => {
-      const k = `acc_${i}`;
-      req.input(k, sql.NVarChar(256), cut(acc.trim().toUpperCase(), 256));
-      return `@${k}`;
-    });
-    conds.push(`account IN (${names.join(', ')})`);
+  if (f.accounts !== undefined) {
+    if (f.accounts.length === 0) {
+      conds.push('1 = 0');
+    } else {
+      if (f.accounts.length > VPN_ACCOUNTS_BATCH_SIZE) {
+        throw new Error(`accounts 單批不可超過 ${VPN_ACCOUNTS_BATCH_SIZE} 筆(實際 ${f.accounts.length}),請使用分批查詢`);
+      }
+      const names = f.accounts.map((acc, i) => {
+        const k = `acc_${i}`;
+        req.input(k, sql.NVarChar(256), cut(acc.trim().toUpperCase(), 256));
+        return `@${k}`;
+      });
+      conds.push(`account IN (${names.join(', ')})`);
+    }
   }
   if (f.machine) {
     req.input('machLike', sql.NVarChar(260), likeContains(cut(f.machine.trim(), 256)));
@@ -175,6 +207,35 @@ function buildWhere(req: sql.Request, f: VpnSessionRangeFilter): string {
     conds.push('end_reason = @endReason');
   }
   return conds.join(' AND ');
+}
+
+function sortMergedSessions(rows: VpnSessionRow[], sort: VpnSessionSort): VpnSessionRow[] {
+  const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return rows.sort((a, b) => {
+    switch (sort) {
+      case 'loginAt:asc':
+        return a.loginAt - b.loginAt || cmpStr(a.account, b.account) || cmpStr(a.machine, b.machine);
+      case 'durationSec:desc': {
+        if (a.durationSec === null && b.durationSec === null) return b.loginAt - a.loginAt;
+        if (a.durationSec === null) return 1;
+        if (b.durationSec === null) return -1;
+        return b.durationSec - a.durationSec || b.loginAt - a.loginAt;
+      }
+      case 'durationSec:asc': {
+        if (a.durationSec === null && b.durationSec === null) return b.loginAt - a.loginAt;
+        if (a.durationSec === null) return 1;
+        if (b.durationSec === null) return -1;
+        return a.durationSec - b.durationSec || b.loginAt - a.loginAt;
+      }
+      case 'account:asc':
+        return cmpStr(a.account, b.account) || b.loginAt - a.loginAt;
+      case 'account:desc':
+        return cmpStr(b.account, a.account) || b.loginAt - a.loginAt;
+      case 'loginAt:desc':
+      default:
+        return b.loginAt - a.loginAt || cmpStr(a.account, b.account) || cmpStr(a.machine, b.machine);
+    }
+  });
 }
 
 export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQueryStore {
@@ -294,20 +355,40 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
 
     async readSessions(filter) {
       return client.withDb(async (_db, pool) => {
-        const req = pool.request();
-        const where = buildWhere(req, filter);
-        const topClause =
-          filter.maxRows !== undefined && Number.isInteger(filter.maxRows) && filter.maxRows > 0
-            ? (req.input('maxRows', sql.Int, filter.maxRows), 'TOP (@maxRows) ')
-            : '';
-        const res = await req.query<DbSessionRecord>(
-          `SELECT ${topClause}login_day, account, account_raw, machine, login_at, logout_at, duration_sec, end_reason,
-                  public_ip, private_ip, region, client_ver, os
-             FROM netops.vpn_session
-            WHERE ${where}
-            ORDER BY login_at ASC, account ASC, machine ASC`,
-        );
-        return res.recordset.map(mapSessionRow);
+        const chunks = filter.accounts !== undefined ? chunkAccounts(filter.accounts) : null;
+        if (chunks && chunks.length === 0) return [];
+        const queryOne = async (subFilter: VpnSessionRangeFilter): Promise<VpnSessionRow[]> => {
+          const req = pool.request();
+          const where = buildWhere(req, subFilter);
+          const topClause =
+            subFilter.maxRows !== undefined && Number.isInteger(subFilter.maxRows) && subFilter.maxRows > 0
+              ? (req.input('maxRows', sql.Int, subFilter.maxRows), 'TOP (@maxRows) ')
+              : '';
+          const res = await req.query<DbSessionRecord>(
+            `SELECT ${topClause}login_day, account, account_raw, machine, login_at, logout_at, duration_sec, end_reason,
+                    public_ip, private_ip, region, client_ver, os
+               FROM netops.vpn_session
+              WHERE ${where}
+              ORDER BY login_at ASC, account ASC, machine ASC`,
+          );
+          return res.recordset.map(mapSessionRow);
+        };
+
+        if (!chunks || chunks.length === 1) {
+          return queryOne(chunks ? { ...filter, accounts: chunks[0] } : filter);
+        }
+
+        // M4:超過 500 人時分批查詢再合併排序,不靜默截斷
+        const merged: VpnSessionRow[] = [];
+        for (const chunk of chunks) {
+          const rows = await queryOne({ ...filter, accounts: chunk });
+          merged.push(...rows);
+        }
+        sortMergedSessions(merged, 'loginAt:asc');
+        if (filter.maxRows !== undefined && Number.isInteger(filter.maxRows) && filter.maxRows > 0) {
+          return merged.slice(0, filter.maxRows);
+        }
+        return merged;
       });
     },
 
@@ -315,29 +396,72 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
       return client.withDb(async (_db, pool) => {
         const safeOffset = Math.max(0, Math.trunc(offset));
         const safeLimit = Math.max(0, Math.trunc(limit));
-        const orderBy = SORT_SQL[filter.sort ?? 'loginAt:desc'] ?? SORT_SQL['loginAt:desc'];
+        const sort = filter.sort ?? 'loginAt:desc';
+        const orderBy = SORT_SQL[sort] ?? SORT_SQL['loginAt:desc'];
 
-        const countReq = pool.request();
-        const whereCount = buildWhere(countReq, filter);
-        const countRes = await countReq.query<{ total: number }>(
-          `SELECT COUNT(*) AS total FROM netops.vpn_session WHERE ${whereCount}`,
-        );
-        const total = Number(countRes.recordset[0]?.total ?? 0);
+        const chunks = filter.accounts !== undefined ? chunkAccounts(filter.accounts) : null;
+        if (chunks && chunks.length === 0) return { items: [], total: 0 };
+
+        if (!chunks || chunks.length === 1) {
+          const singleFilter = chunks ? { ...filter, accounts: chunks[0] } : filter;
+          const countReq = pool.request();
+          const whereCount = buildWhere(countReq, singleFilter);
+          const countRes = await countReq.query<{ total: number }>(
+            `SELECT COUNT(*) AS total FROM netops.vpn_session WHERE ${whereCount}`,
+          );
+          const total = Number(countRes.recordset[0]?.total ?? 0);
+          if (total === 0 || safeLimit === 0 || safeOffset >= total) return { items: [], total };
+
+          const pageReq = pool.request();
+          const wherePage = buildWhere(pageReq, singleFilter);
+          pageReq.input('offset', sql.Int, safeOffset);
+          pageReq.input('limit', sql.Int, safeLimit);
+          const rowsRes = await pageReq.query<DbSessionRecord>(
+            `SELECT login_day, account, account_raw, machine, login_at, logout_at, duration_sec, end_reason,
+                    public_ip, private_ip, region, client_ver, os
+               FROM netops.vpn_session
+              WHERE ${wherePage}
+              ORDER BY ${orderBy}
+             OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`,
+          );
+          return { items: rowsRes.recordset.map(mapSessionRow), total };
+        }
+
+        // M4:超過 500 人時分批統計總數(各批帳號互斥,加總為精確 total),再各自取前 offset+limit 筆合併排序切片
+        const batchCounts: { chunk: string[]; count: number }[] = [];
+        let total = 0;
+        for (const chunk of chunks) {
+          const countReq = pool.request();
+          const whereCount = buildWhere(countReq, { ...filter, accounts: chunk });
+          const countRes = await countReq.query<{ total: number }>(
+            `SELECT COUNT(*) AS total FROM netops.vpn_session WHERE ${whereCount}`,
+          );
+          const cnt = Number(countRes.recordset[0]?.total ?? 0);
+          batchCounts.push({ chunk, count: cnt });
+          total += cnt;
+        }
         if (total === 0 || safeLimit === 0 || safeOffset >= total) return { items: [], total };
 
-        const pageReq = pool.request();
-        const wherePage = buildWhere(pageReq, filter);
-        pageReq.input('offset', sql.Int, safeOffset);
-        pageReq.input('limit', sql.Int, safeLimit);
-        const rowsRes = await pageReq.query<DbSessionRecord>(
-          `SELECT login_day, account, account_raw, machine, login_at, logout_at, duration_sec, end_reason,
-                  public_ip, private_ip, region, client_ver, os
-             FROM netops.vpn_session
-            WHERE ${wherePage}
-            ORDER BY ${orderBy}
-           OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`,
-        );
-        return { items: rowsRes.recordset.map(mapSessionRow), total };
+        const need = safeOffset + safeLimit;
+        const merged: VpnSessionRow[] = [];
+        for (const { chunk, count } of batchCounts) {
+          if (count === 0) continue;
+          const pageReq = pool.request();
+          const wherePage = buildWhere(pageReq, { ...filter, accounts: chunk });
+          pageReq.input('offset', sql.Int, 0);
+          pageReq.input('limit', sql.Int, Math.min(count, need));
+          const rowsRes = await pageReq.query<DbSessionRecord>(
+            `SELECT login_day, account, account_raw, machine, login_at, logout_at, duration_sec, end_reason,
+                    public_ip, private_ip, region, client_ver, os
+               FROM netops.vpn_session
+              WHERE ${wherePage}
+              ORDER BY ${orderBy}
+             OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`,
+          );
+          merged.push(...rowsRes.recordset.map(mapSessionRow));
+        }
+        sortMergedSessions(merged, sort);
+        return { items: merged.slice(safeOffset, safeOffset + safeLimit), total };
       });
     },
 
@@ -358,6 +482,58 @@ export function createVpnSessionDbStore(client: NetOpsDbClient): VpnSessionQuery
             WHERE login_day >= @from AND login_day <= @to AND end_reason <> 'unknown'`,
         );
         return Number(res.recordset[0]?.cnt ?? 0);
+      });
+    },
+
+    async readAccountLastLogin(fromDay, toDay) {
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('from', sql.Date, fromDay);
+        const toClause = toDay ? (req.input('to', sql.Date, toDay), ' AND login_day <= @to') : '';
+        const res = await req.query<{ account: string; last_login_at: Date | string }>(
+          `SELECT account, MAX(login_at) AS last_login_at
+             FROM netops.vpn_session
+            WHERE login_day >= @from${toClause} AND end_reason <> 'unknown'
+            GROUP BY account`,
+        );
+        const out = new Map<string, number>();
+        for (const r of res.recordset) {
+          if (r.account) out.set(r.account.toUpperCase(), toMs(r.last_login_at));
+        }
+        return out;
+      });
+    },
+
+    async readAccountLastLoginRows(fromDay, toDay) {
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('from', sql.Date, fromDay);
+        const toClause = toDay ? (req.input('to', sql.Date, toDay), ' AND login_day <= @to') : '';
+        const res = await req.query<{ account: string; account_raw: string; last_login_at: Date | string }>(
+          `SELECT account, account_raw, MAX(login_at) AS last_login_at
+             FROM netops.vpn_session
+            WHERE login_day >= @from${toClause} AND end_reason <> 'unknown'
+            GROUP BY account, account_raw`,
+        );
+        return res.recordset
+          .filter((r) => Boolean(r.account))
+          .map((r) => ({
+            account: r.account.toUpperCase(),
+            accountRaw: r.account_raw ?? '',
+            lastLoginAt: toMs(r.last_login_at),
+          }));
+      });
+    },
+
+    async readEarliestDay() {
+      return client.withDb(async (_db, pool) => {
+        const res = await pool.request().query<{ earliest: Date | string | null }>(
+          `SELECT MIN(day) AS earliest
+             FROM netops.vpn_session_day
+            WHERE status IN ('final', 'partial')`,
+        );
+        const v = res.recordset[0]?.earliest;
+        return v ? fmtDay(v) : null;
       });
     },
   };

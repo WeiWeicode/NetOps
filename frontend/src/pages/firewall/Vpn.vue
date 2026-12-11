@@ -8,16 +8,25 @@
  *   - 所有 PA 字串一律純文字輸出,不使用 v-html
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { useRoute } from 'vue-router';
 import { formatVpnTime, vpnIncompleteNotice, VPN_PRESET_OPTIONS, type VpnPreset, type VpnTab } from '@/api/vpn';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
 import VpnFailuresTab from '@/components/vpn/VpnFailuresTab.vue';
+import VpnGroupsTab from '@/components/vpn/VpnGroupsTab.vue';
 import VpnOverviewTab from '@/components/vpn/VpnOverviewTab.vue';
+import VpnPermissionReviewTab from '@/components/vpn/VpnPermissionReviewTab.vue';
 import VpnSessionsTab from '@/components/vpn/VpnSessionsTab.vue';
 import VpnTimelineTab from '@/components/vpn/VpnTimelineTab.vue';
 import { useVpn } from '@/composables/useVpn';
 import { toast } from '@/ui';
 
 const vpn = useVpn();
+let route: ReturnType<typeof useRoute> | null = null;
+try {
+  route = useRoute();
+} catch {
+  route = null;
+}
 
 const themeTick = ref(0);
 const printedAt = ref('');
@@ -29,6 +38,31 @@ onMounted(() => {
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style'] });
   }
   printedAt.value = formatVpnTime(new Date().toISOString());
+
+  // AO-3 / AO-4 跨頁跳轉參數(?tab=sessions&account=S112009 / ?tab=groups&group=...)
+  const q = route?.query;
+  const qTab = typeof q?.tab === 'string' ? q.tab.trim() : '';
+  const qAcc = typeof q?.account === 'string' ? q.account.trim() : '';
+  const qGrp = typeof q?.group === 'string' ? q.group.trim() : '';
+  if (qAcc) vpn.filters.account = qAcc;
+  if (qTab === 'sessions' && vpn.canPersonal.value) {
+    if (qGrp) vpn.filters.group = qGrp;
+    vpn.setTab('sessions');
+    return;
+  }
+  if (qTab === 'groups' && vpn.canAdObjects.value) {
+    vpn.setTab('groups');
+    if (qGrp) void vpn.openGroupMembers(qGrp);
+    return;
+  }
+  if (qTab === 'review' && vpn.canAdObjects.value) {
+    vpn.setTab('review');
+    return;
+  }
+  if (qTab === 'timeline' && vpn.canPersonal.value) {
+    vpn.setTab('timeline');
+    return;
+  }
   void vpn.loadActiveTab();
 });
 
@@ -58,6 +92,8 @@ const tokens = computed<ChartThemeTokens>(() => ({
 const activeMeta = computed(() => {
   if (vpn.activeTab.value === 'overview') return vpn.overview.value?.meta ?? null;
   if (vpn.activeTab.value === 'sessions') return vpn.sessionsPage.value?.meta ?? null;
+  if (vpn.activeTab.value === 'groups') return vpn.groupsData.value?.meta ?? null;
+  if (vpn.activeTab.value === 'review') return vpn.reviewData.value?.meta ?? null;
   if (vpn.activeTab.value === 'timeline') return vpn.timeline.value?.meta ?? null;
   return vpn.failures.value?.meta ?? null;
 });
@@ -208,6 +244,8 @@ function onPrint() {
       :exporting="vpn.exporting.value"
       :can-export="vpn.canExport.value"
       v-model:account="vpn.filters.account"
+      v-model:group="vpn.filters.group"
+      :vpn-groups="vpn.groupOptions.value"
       v-model:machine="vpn.filters.machine"
       v-model:region="vpn.filters.region"
       v-model:end-reason="vpn.filters.endReason"
@@ -224,12 +262,37 @@ function onPrint() {
       @open-events="vpn.openSessionEvents"
     />
 
+    <VpnGroupsTab
+      v-else-if="vpn.activeTab.value === 'groups' && vpn.canAdObjects.value"
+      :data="vpn.groupsData.value"
+      :loading="vpn.loading.value"
+      :ad-not-synced="vpn.adNotSynced.value"
+      v-model:drawer-open="vpn.groupDrawerOpen.value"
+      :drawer-data="vpn.groupDrawerData.value"
+      :drawer-loading="vpn.groupDrawerLoading.value"
+      :drawer-error="vpn.groupDrawerError.value"
+      @open-group="vpn.openGroupMembers"
+      @pick-account="vpn.jumpToAccountSessions"
+      @pick-group-sessions="vpn.jumpToGroupSessions"
+    />
+
+    <VpnPermissionReviewTab
+      v-else-if="vpn.activeTab.value === 'review' && vpn.canAdObjects.value"
+      :data="vpn.reviewData.value"
+      :loading="vpn.loading.value"
+      :ad-not-synced="vpn.adNotSynced.value"
+      @pick-account="vpn.jumpToAccountSessions"
+    />
+
     <VpnTimelineTab
       v-else-if="vpn.activeTab.value === 'timeline' && vpn.canPersonal.value"
       :data="vpn.timeline.value"
       v-model:selected-accounts="vpn.selectedAccounts.value"
+      :selected-group="vpn.timelineGroup.value"
+      :vpn-groups="vpn.groupOptions.value"
       :loading="vpn.loading.value"
       :tokens="tokens"
+      @pick-group="vpn.pickTimelineGroup"
       @refresh="vpn.loadTimeline()"
     />
 

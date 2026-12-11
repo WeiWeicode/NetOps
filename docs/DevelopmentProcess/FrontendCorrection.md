@@ -2,6 +2,24 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-11 AO-3 / AO-4 Claude 審查修正(M2 綁定 runId、S4 獨立 seq 防護)
+- 工作項目:AO-3、AO-4(`feature/ao-3-4-objects-vpn`;Claude 2026-12-11 審查意見 M2、S4)
+- 內容:
+  - **M2(`api/adObjects.ts`、`composables/useAdObjects.ts`、`pages/ad/Objects.vue`)**:刪除警告確認按鈕改呼叫 `POST /api/netops/ad/directory-runs/{runId}/deletion-confirmations`,帶入畫面上顯示之 `wd.lastFullRun.runId`,確認對話框明列批次 `runId` 避免期間新進更差批次被誤確認。
+  - **S4(`composables/useAdObjects.ts`、`composables/useVpn.ts`)**:`openDetail`、`loadHealth`、`loadOuTree` 與 `openGroupMembers`、`loadGroups`、`loadPermissionReview`、`ensureGroupOptions` 各自配置獨立 seq 計數器,慢速舊回應不再覆蓋新結果或錯清載入狀態。
+- 檔案:`frontend/src/{api/adObjects.ts,composables/{useAdObjects,useVpn}.ts,pages/ad/Objects.vue}`、`frontend/test/{adObjects,vpnAdLinkage}.mount.test.ts`
+- 驗證:`frontend/` `typecheck`、`build`、`npm test`(64 檔 / 516 測試通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-11 AO-3「AD 網域 › 網域物件」頁與 AO-4 VPN 群組連動前端畫面(V1–V5)
+- 工作項目:AO-3、AO-4 V1–V5(`feature/ao-3-4-objects-vpn`;`docs/AD-OBJECT-VPN-PLAN.md` §6 V1–V5、§7、§8、§10)
+- 內容:
+  - **權限與路由**:`frontend/src/api/perms.ts` 新增 `NETOPS.adObjectPage`、`UI.adObjectResync`、`UI.adVpnGroupWrite`、`API.adObjectRead`、`API.adObjectWrite`;`frontend/src/router.ts` 新增 `/ad/objects`(需 `netops.ad-object-page.read` 與 `netops.ad-object.read`)。
+  - **AO-3 網域物件頁**:新增 `api/adObjects.ts`、`composables/useAdObjects.ts`、`pages/ad/Objects.vue`、`components/ad-objects/{AdOuTree,AdObjectDrawer,AdHealthChecksTab}.vue`,支援 424 未同步引導、KPI 卡片點選篩選、20% 刪除防護警告人工確認橫幅與彈窗、立即同步與近期紀錄彈窗、左側可收合 OU 樹、分頁清單與 CSV 匯出、單筆明細抽屜(三態鎖定、Q17 遮罩提示、隸屬/成員/異動歷史、VPN 群組設定編輯、跨頁跳轉 VPN / AD 明細 / SmartIT 端點)、以及 9 大項健康檢查分頁。
+  - **AO-4 VPN 群組連動(V1–V5)**:擴充 `api/vpn.ts`、`composables/useVpn.ts`(`canAdObjects = canPersonal && can(API.adObjectRead)`)、`pages/firewall/Vpn.vue`(相容無 router 掛載測試的 query 深層連結)、`VpnSessionsTab.vue`(V1 群組篩選、AD 姓名部門與可點 VPN 群組徽章)、新增 `VpnGroupsTab.vue`(V2 群組總覽、歷史天數提示、成員抽屜與異動歷史)與 `VpnPermissionReviewTab.vue`(V3 五大盤點異常與未納管網域區分 + V4 一鍵開事件單)、`VpnTimelineTab.vue`(V5「依群組選人」與 >20 截取提示)。
+  - **V4 事件單標記**:擴充 `api/incident.ts` 與 `components/incident/MarkDialog.vue` 支援 `ad-object` 來源、`group` key 類型、不自動過期連結、預設分類 `privilege` 與防禦性移除 `description`/`message`。
+- 檔案:`frontend/src/{api/{perms,adObjects,vpn,incident}.ts,router.ts,composables/{useAdObjects,useVpn}.ts,pages/{ad/Objects,firewall/Vpn}.vue,components/ad-objects/{AdOuTree,AdObjectDrawer,AdHealthChecksTab}.vue,components/vpn/{VpnSessionsTab,VpnGroupsTab,VpnPermissionReviewTab,VpnTimelineTab}.vue,components/incident/MarkDialog.vue}`、`frontend/test/{adObjects,vpnAdLinkage}.mount.test.ts`
+- 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`(64 檔 / 514 測試通過 / 0 失敗 / 0 略過)全數通過。
+
 ## 2026-12-10 VP-6 VPN 登入失敗分頁新增「AI 判斷撞密碼」面板
 - 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
 - 內容:

@@ -75,6 +75,13 @@ class FakeAdDirectoryStore implements AdDirectoryStore {
     const d = domain.toLowerCase();
     return [...this.objects.values()].filter((o) => o.domain === d && o.deletedAt === null);
   }
+  async listAllActiveObjects(domain?: string) {
+    if (domain) return this.listActiveObjectsByDomain(domain);
+    return [...this.objects.values()].filter((o) => o.deletedAt === null);
+  }
+  async getObjectByGuid(guid: string) {
+    return this.objects.get(guid.toLowerCase()) ?? null;
+  }
   async listObjectsByGuids(guids: readonly string[]) {
     return guids.map((g) => this.objects.get(g.toLowerCase())).filter((x): x is AdObjectRow => Boolean(x));
   }
@@ -85,6 +92,13 @@ class FakeAdDirectoryStore implements AdDirectoryStore {
   async listAllGroupMembersByDomain(domain: string) {
     const d = domain.toLowerCase();
     return [...this.members.values()].filter((m) => this.objects.get(m.groupGuid)?.domain === d);
+  }
+  async listAllGroupMembers(domain?: string) {
+    if (domain) return this.listAllGroupMembersByDomain(domain);
+    return [...this.members.values()];
+  }
+  async listMemberOfGroups() {
+    return [];
   }
   async applySyncBatch(batch: ApplyAdSyncBatchInput): Promise<ApplyAdSyncBatchResult> {
     if (this.failNextApply > 0) {
@@ -165,6 +179,9 @@ class FakeAdDirectoryStore implements AdDirectoryStore {
     });
     return true;
   }
+  async confirmDeletionWarning() {
+    return { ok: false as const, reason: 'not-found' as const };
+  }
   async listDomainStatuses(): Promise<AdDirectoryDomainSummary[]> {
     this.listDomainStatusesCalls++;
     const byDomain = new Map<string, AdDirectoryDomainSummary>();
@@ -213,8 +230,14 @@ class FakeAdDirectoryStore implements AdDirectoryStore {
   async listObjectChanges(guid: string) {
     return this.changes.filter((c) => c.objectGuid === guid || c.relatedGuid === guid);
   }
+  async listRecentGroupChanges() {
+    return this.changes.filter((c) => c.changeType === 'member_add' || c.changeType === 'member_remove');
+  }
   async upsertVpnGroup(): Promise<never> {
     throw new Error('not implemented');
+  }
+  async getVpnGroup() {
+    return null;
   }
   async listVpnGroups() {
     return [];

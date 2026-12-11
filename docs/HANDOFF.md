@@ -4,6 +4,26 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-11(紀錄,Gemini 寫):AO-3「AD 網域 › 網域物件」頁與 AO-4「VPN 使用紀錄與 AD 群組連動」V1–V5 開發完成(待 Claude 審查)
+
+- **已完成**(分支 `feature/ao-3-4-objects-vpn`,基於 `origin/develop` `d6c6147`,不含 DB migration;已依 Claude 2026-12-11 審查修正 M1–M5、S1–S5、S7 並推送開 MR):
+  - **AO-3 後端 + 前端**:
+    - 新增 `POST /v1/ad/directory-runs/:runId/deletion-confirmations`(20% 刪除防護人工確認入口,單一交易 `UPDLOCK, HOLDLOCK` 綁定 `runId`,寫入 `confirm-{runId}`、`computer='manual'`、`status='ok'` 新基準,`message` 只記工號、`x-audit-level: body`)、`GET /v1/ad/ou-tree`、`GET /v1/ad/objects`(分頁與篩選,Q17 NFKC 遮罩且關鍵字搜尋排除已遮罩密碼說明防側通道)、`GET /v1/ad/objects/export`(UTF-8 BOM CSV,上限 10,000 筆回 422,Q17 遮罩)、`GET /v1/ad/objects/:guid`、`GET /v1/ad/objects/:guid/changes`、`GET /v1/ad/health-checks`(9 大盤點,Q17 不回明文)、`GET /v1/ad/vpn-groups`(依 DC/SmartIT 目的與協定判 `base`/`access`,排除 `database` 與 `ms-ds-smb`)、`PUT /v1/ad/vpn-groups/:guid`(樂觀鎖 409),並加 60 秒以 `finished_at` 失效的記憶體快取(S3)。
+    - 順修 HANDOFF **N8**:`backend/src/print-openapi.ts` 傳入 `adDirectory: { worker: false }`,避免產生 OpenAPI 時啟動背景寫入工作。
+    - 前端新增 `pages/ad/Objects.vue`(KPI 卡點選篩選、424 未同步引導、刪除警告確認橫幅與彈窗、立即同步與同步紀錄彈窗、左側 OU 樹 + 右側清單 + 匯出 + 明細抽屜 + 健康檢查分頁)與 `components/ad-objects/*`、`api/adObjects.ts`、`composables/useAdObjects.ts`。
+  - **AO-4 V1–V5 後端 + 前端**:
+    - V1:`GET /v1/vpn/sessions` 支援 `?group=` 篩選並補齊 AD 姓名 / 部門 / `vpnGroups`;`GET /v1/vpn/people` 補齊 AD 姓名 / 部門;`infra/db/vpn-sessions.ts` 提高 `accounts` IN 條件上限至 500 並正確處理 0 成員空陣列(`1 = 0`)。
+    - V2:`GET /v1/vpn/groups`、`GET /v1/vpn/groups/:guid/members`(含群組成員異動紀錄與 VPN 歷史天數不足門檻提示)與前端 `VpnGroupsTab.vue`。
+    - V3:`GET /v1/vpn/permission-review`(五大權限盤點異常,④ 明確區分 `unmanaged-domain` 與 `not-found`)與前端 `VpnPermissionReviewTab.vue`。
+    - V4:事件單新增 `ad-object` 來源(`account`/`group`/`vpn-review`/`health-check`,白名單清理不存 `description` / `message`)與 `group` key 類型,物件明細抽屜、健康檢查與 VPN 權限盤點皆可一鍵開事件單。
+    - V5:`GET /v1/vpn/timeline` 支援 `?group=` 依群組選人(超過 20 人依期間時數截取並標示 `truncated`),前端 `VpnTimelineTab.vue` 新增群組選單與截取提示。
+  - **敏感變更(需 Claude 重點審查)**:`deploy/gateway-rbac.yaml` 新增選單 `netops.ad-object-page.read` 與按鈕 `netops.ad-object.resync`、`netops.ad-vpn-group.write`(皆只給 `netops-admin`);`netops.vpn-page.personal` 納入 `netops.ad-object.read`,**不改動 `netops.vpn-page.read`**,確保 `netops-viewer` 零 AD 物件權限。
+  - **文件與報告**:同步更新 `docs/API.md`(§6.7、§15、§18)、`docs/PROJECT-MAP.md`、`docs/DevelopmentProcess/{NewFeatures,BackendCorrection,FrontendCorrection}.md` 與測試報告 `docs/test-reports/2026-12-11-ao-3-4-objects-vpn.md`。
+- **下一步**:
+  1. 請 **Claude** 審查 `feature/ao-3-4-objects-vpn`(重點:敏感變更 `deploy/gateway-rbac.yaml`、Q17 密碼遮罩與搜尋防側通道、VPN 群組 / 權限盤點邏輯與前後端測試)。
+  2. 合併後確認測試區 `rbac-test` 與 GigaItApp 新路由草稿發佈(12 支 AO-3 / AO-4 端點),再進行測試區畫面驗收。
+  3. 依企劃後續推進 AO-6(V6–V7 PA 流量交叉)與 AO-7(SmartIT S1–S3,含 V3-⑥)。
+
 ## 2026-12-11:AO-2c 已合併上測試區,receiver 轉送(!298)解完衝突待審查
 
 - **已完成**:

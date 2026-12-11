@@ -4,7 +4,7 @@
  *   - 選取人員(最多 20 人)與期間,以甘特圖(沿用 IR 時間線 custom series 模式)顯示每天在線時段
  */
 import { computed, ref } from 'vue';
-import { VPN_TIMELINE_MAX, type VpnTimelineData } from '@/api/vpn';
+import { VPN_TIMELINE_MAX, type VpnGroupStatsItem, type VpnTimelineData } from '@/api/vpn';
 import type { ChartThemeTokens } from '@/components/incident/timelineOption';
 import { buildVpnTimelineOption } from '@/components/vpn/vpnCharts';
 import GEChart from '@/ui/charts/GEChart.vue';
@@ -12,14 +12,22 @@ import GEChart from '@/ui/charts/GEChart.vue';
 const props = defineProps<{
   data: VpnTimelineData | null;
   selectedAccounts: string[];
+  selectedGroup?: string;
+  vpnGroups?: VpnGroupStatsItem[];
   loading: boolean;
   tokens: ChartThemeTokens;
 }>();
 
 const emit = defineEmits<{
   (e: 'update:selectedAccounts', v: string[]): void;
+  (e: 'pick-group', groupGuid: string): void;
   (e: 'refresh'): void;
 }>();
+
+const groupOptions = computed(() => [
+  { value: '', label: '依 VPN 群組選人…' },
+  ...(props.vpnGroups ?? []).map((g) => ({ value: g.groupGuid, label: `${g.name} (${g.memberCount} 人)` })),
+]);
 
 const manualInput = ref('');
 const limitMsg = ref<string | null>(null);
@@ -83,6 +91,13 @@ const chartHeight = computed(() => `${Math.max(240, Math.min(720, 96 + gantt.val
   <div class="vpn-timeline no-print" data-testid="vpn-timeline-tab">
     <GCard class="vpn-tl-picker">
       <div class="vpn-tl-controls">
+        <GSelect
+          v-if="(vpnGroups?.length ?? 0) > 0"
+          :model-value="selectedGroup ?? ''"
+          :options="groupOptions"
+          data-testid="vpn-timeline-group-select"
+          @update:model-value="emit('pick-group', String($event))"
+        />
         <GInput
           v-model="manualInput"
           placeholder="輸入工號新增（逗號分隔，最多 20 人）"
@@ -92,6 +107,12 @@ const chartHeight = computed(() => `${Math.max(240, Math.min(720, 96 + gantt.val
         <GButton v-if="selectedAccounts.length" size="sm" variant="ghost" @click="clearSelection">改看前 10 名</GButton>
         <span class="vpn-muted">已選 {{ selectedAccounts.length }} / {{ VPN_TIMELINE_MAX }}（未選時預設顯示本期前 10 名）</span>
       </div>
+      <GAlert
+        v-if="data?.group?.truncated"
+        tone="warning"
+        :title="`群組「${data.group.name}」共 ${data.group.totalMembers} 位成員，時間軸上限 ${VPN_TIMELINE_MAX} 人，已依本期使用時數前 ${VPN_TIMELINE_MAX} 名顯示`"
+        class="vpn-tl-alert"
+      />
       <GAlert v-if="limitMsg" tone="warning" :title="limitMsg" class="vpn-tl-alert" />
       <div v-if="data?.availableAccounts.length" class="vpn-chips">
         <GButton

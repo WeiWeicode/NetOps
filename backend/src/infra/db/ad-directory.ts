@@ -328,6 +328,8 @@ export interface AdDirectoryDomainSummary {
 export interface AdDirectoryStore {
   /** 依 runId 查同步紀錄(冪等檢查用) */
   getRunById(runId: string): Promise<AdSyncRunRow | null>;
+  /** 讀取指定網域最近一次 status = 'ok' 的完整快照物件數(刪除防護基準用,MR !296 審查 M1) */
+  getLastOkFullRunTotal(domain: string): Promise<number | null>;
   /** 讀取指定網域目前未刪除的物件 */
   listActiveObjectsByDomain(domain: string): Promise<AdObjectRow[]>;
   /** 依 object_guid 清單讀取物件(含已軟刪除,增量比對與還原用) */
@@ -695,6 +697,23 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
       });
     },
 
+    async getLastOkFullRunTotal(domain) {
+      return client.withDb(async (_db, pool) => {
+        const req = pool.request();
+        req.input('domain', sql.VarChar(253), cut(domain.toLowerCase(), 253));
+        const res = await req.query<{ total_objects: number }>(
+          `SELECT TOP (1) total_objects
+             FROM netops.ad_sync_run
+            WHERE domain = @domain
+              AND kind = 'full'
+              AND status = 'ok'
+            ORDER BY started_at DESC, finished_at DESC`,
+        );
+        const row = res.recordset[0];
+        return row ? Number(row.total_objects) : null;
+      });
+    },
+
     async listActiveObjectsByDomain(domain) {
       return client.withDb(async (_db, pool) => {
         const req = pool.request();
@@ -869,9 +888,11 @@ export function createAdDirectoryDbStore(client: NetOpsDbClient): AdDirectorySto
           );
         }
 
-        // 6. 寫入同步執行紀錄
+        // 6. 寫入同步執行紀錄(審查 N4:若有被略過的成員邊,併入 message)
+        const skipNote = skippedMembers > 0 ? `略過 ${skippedMembers} 筆不存在物件的群組成員` : null;
+        const runMessage = skipNote ? (batch.run.message ? `${batch.run.message}；${skipNote}` : skipNote) : batch.run.message;
         const insRun = new sql.Request(tx);
-        bindSyncRun(insRun, batch.run);
+        bindSyncRun(insRun, { ...batch.run, message: runMessage });
         await insRun.query(INSERT_SYNC_RUN_SQL);
 
         return { applied: true, duplicateRun: false, skippedMembers };

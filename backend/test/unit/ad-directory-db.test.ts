@@ -141,6 +141,7 @@ describe('AO-2a AdDirectoryStore 查詢語法(SQL 2012 合規與分批參數保�
     );
 
     await store.getRunById('run-1');
+    await store.getLastOkFullRunTotal('gsmc.com.tw');
     await store.listActiveObjectsByDomain('GSMC.COM.TW');
     await store.listObjectsByGuids(['13121110-1514-1716-1819-1a1b1c1d1e1f']);
     await store.listGroupMembersByGroups(['23222120-2524-2726-2829-2a2b2c2d2e2f']);
@@ -151,7 +152,7 @@ describe('AO-2a AdDirectoryStore 查詢語法(SQL 2012 合規與分批參數保�
     await store.listObjectChanges('13121110-1514-1716-1819-1a1b1c1d1e1f', 50);
     await store.listVpnGroups('gsmc.com.tw');
 
-    assert.ok(queries.length >= 12);
+    assert.ok(queries.length >= 13);
     for (const q of queries) {
       assert.deepEqual(findSql2012Violations(q), [], `SQL 違反 2012 語法:${q}`);
       assert.deepEqual(findMigrationBoundaryViolations(q), [], `SQL 越界:${q}`);
@@ -258,5 +259,25 @@ describe('AO-2a AdDirectoryStore 查詢語法(SQL 2012 合規與分批參數保�
     const src = readFileSync(path.resolve(process.cwd(), 'src/infra/db/ad-directory.ts'), 'utf8');
     assert.match(src, /IF EXISTS \(SELECT 1 FROM netops\.ad_object WHERE object_guid = @memberGuid\)/);
     assert.match(src, /skippedMembers/);
+  });
+
+  it('MR !296 M1:getLastOkFullRunTotal 只查指定網域最近一次 kind = full 且 status = ok 的 total_objects', async () => {
+    const captured: { sql: string; params: Record<string, unknown> }[] = [];
+    const storeHit = createAdDirectoryDbStore(
+      createMockClient((q, params) => {
+        captured.push({ sql: q, params });
+        return [{ total_objects: 1600 }];
+      }),
+    );
+    const hit = await storeHit.getLastOkFullRunTotal('GSMC.COM.TW');
+    assert.equal(hit, 1600);
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.params.domain, 'gsmc.com.tw');
+    assert.match(captured[0]!.sql, /kind\s*=\s*'full'/);
+    assert.match(captured[0]!.sql, /status\s*=\s*'ok'/);
+    assert.doesNotMatch(captured[0]!.sql, /warning/);
+
+    const storeEmpty = createAdDirectoryDbStore(createMockClient(() => []));
+    assert.equal(await storeEmpty.getLastOkFullRunTotal('gsmc.com.tw'), null);
   });
 });

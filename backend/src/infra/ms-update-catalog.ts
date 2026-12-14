@@ -9,13 +9,13 @@
 import type { EndpointMarkStore } from './store/endpoints.js';
 import { readLimitedText } from './ms-release-health.js';
 import { safeMsUrl } from '../modules/endpoints/known-issues.js';
-import type { KbCategory, KbCveEntry, KbSeverity } from './db/kb-catalog.js';
+import { KB_CATEGORIES, type KbCategory, type KbCveEntry, type KbSeverity } from './db/kb-catalog.js';
 
 export const DEFAULT_MSRC_BASE_URL = 'https://api.msrc.microsoft.com/cvrf/v3.0';
 export const DEFAULT_MSRC_MONTHS = 4; // 當月 + 前 3 個月
 export const DEFAULT_MSRC_INTERVAL_MS = 24 * 60 * 60 * 1000; // 每天更新一次
-export const DEFAULT_MSRC_TIMEOUT_MS = 15_000;
-export const DEFAULT_MSRC_MAX_BYTES = 30 * 1024 * 1024; // 30 MB / 月份 CVRF JSON(大型 Patch Tuesday 防截斷;審查 S3)
+export const DEFAULT_MSRC_TIMEOUT_MS = 45_000; // B2: 大型月份檔(如 32.9 MB)放寬逾時至 45 秒(仍在上限 60000 內)
+export const DEFAULT_MSRC_MAX_BYTES = 64 * 1024 * 1024; // B2: 調高至 64 MB / 月份 CVRF JSON(2026-Oct 實測 32.9 MB)
 export const DEFAULT_MSRC_COOLDOWN_SEC = 600; // 手動更新冷卻 10 分鐘
 const MAX_REDIRECT_HOPS = 3;
 const MAX_CVES_PER_KB = 200;
@@ -90,7 +90,7 @@ const SEVERITY_RANK: Record<KbSeverity, number> = {
   low: 1,
 };
 
-const VALID_CATEGORIES = new Set<string>(['os-quality', 'os-feature', 'security', 'dotnet', 'office', 'defender', 'other']);
+const VALID_CATEGORIES = new Set<string>(KB_CATEGORIES);
 const VALID_SEVERITIES = new Set<string>(['critical', 'important', 'moderate', 'low']);
 
 export function normalizeSeverity(raw: unknown): KbSeverity | null {
@@ -241,8 +241,12 @@ const isPureWindowsOsProduct = (p: string) =>
   !isDefenderProduct(p) &&
   /\bWindows\s+(?:10|11|Server\s+20\d\d)\b/i.test(p);
 
-function classifyMsrcKb(products: readonly string[], subTypes: readonly string[]): { category: KbCategory; isLcu: boolean } {
+export function classifyMsrcKb(products: readonly string[], subTypes: readonly string[]): { category: KbCategory; isLcu: boolean } {
   const joinedSub = subTypes.join(' | ');
+  // B5(需求方 2026-12-14 決定):公司未使用 Hotpatch,排除於 LCU 與推算需要未裝之外,另標示 hotpatch 分類
+  if (/\bHotpatch\b/i.test(joinedSub)) {
+    return { category: 'hotpatch', isLcu: false };
+  }
   const hasPureWindowsOs = products.some(isPureWindowsOsProduct);
   const hasDefender = products.some(isDefenderProduct);
   const hasDotnet = products.some(isDotnetProduct);
@@ -251,7 +255,7 @@ function classifyMsrcKb(products: readonly string[], subTypes: readonly string[]
   // 先判斷純 Windows OS(只有純 Windows OS 產品才能成為 LCU);否則依 .NET / Office / Defender 分類(審查 !315 M2)
   if (hasPureWindowsOs) {
     const nonLcu = /\b(?:Security\s+Only|IE\s+Cumulative|Servicing\s+Stack|Feature\s+Pack)\b/i.test(joinedSub);
-    const explicitLcu = /\b(?:Monthly\s+Rollup|Cumulative|Security\s+Update|Hotpatch)\b/i.test(joinedSub) || subTypes.length === 0;
+    const explicitLcu = /\b(?:Monthly\s+Rollup|Cumulative|Security\s+Update)\b/i.test(joinedSub) || subTypes.length === 0;
     return { category: 'os-quality', isLcu: !nonLcu && explicitLcu };
   }
   if (hasDefender) return { category: 'defender', isLcu: false };
@@ -264,17 +268,19 @@ function classifyMsrcKb(products: readonly string[], subTypes: readonly string[]
 function buildMsrcTitle(kb: string, releaseId: string, products: readonly string[], category: KbCategory, isLcu: boolean): string {
   const sampleProducts = summarizeProductsForTitle(products);
   const typeLabel =
-    category === 'os-quality'
-      ? isLcu
-        ? '累積安全性更新'
-        : 'Windows 安全性更新'
-      : category === 'dotnet'
-        ? '.NET 安全性更新'
-        : category === 'office'
-          ? 'Office 安全性更新'
-          : category === 'defender'
-            ? 'Defender 更新'
-            : '微軟安全性更新';
+    category === 'hotpatch'
+      ? 'Hotpatch 安全性更新'
+      : category === 'os-quality'
+        ? isLcu
+          ? '累積安全性更新'
+          : 'Windows 安全性更新'
+        : category === 'dotnet'
+          ? '.NET 安全性更新'
+          : category === 'office'
+            ? 'Office 安全性更新'
+            : category === 'defender'
+              ? 'Defender 更新'
+              : '微軟安全性更新';
   const suffix = sampleProducts ? `（${sampleProducts}）` : '';
   return `${releaseId} ${typeLabel} ${kb}${suffix}`.slice(0, 300);
 }
@@ -503,21 +509,33 @@ export function mergeMsrcItems(lists: readonly (readonly MsrcKbItem[])[]): MsrcK
       }
       const products = [...new Set([...prev.products, ...item.products])].sort((a, b) => a.localeCompare(b));
       const supersedes = [...new Set([...prev.supersedes, ...item.supersedes])].sort();
-      const newerRelease = releaseIdSortKey(item.releaseId) >= releaseIdSortKey(prev.releaseId);
+      // B1: 同一 KB 跨月重複出現於較新 CVRF 時,publishedAt / releaseId / title 改取最早出現的月份(CVE 與產品清單仍合併)
+      const prevKey = releaseIdSortKey(prev.releaseId);
+      const itemKey = releaseIdSortKey(item.releaseId);
+      const itemIsEarlier =
+        itemKey > 0 && prevKey > 0 ? itemKey < prevKey : itemKey > 0 && prevKey === 0;
       const publishedAt =
         prev.publishedAt && item.publishedAt
-          ? prev.publishedAt >= item.publishedAt
+          ? prev.publishedAt <= item.publishedAt
             ? prev.publishedAt
             : item.publishedAt
           : (prev.publishedAt ?? item.publishedAt);
+      const isHotpatch = prev.category === 'hotpatch' || item.category === 'hotpatch';
+      const category: KbCategory = isHotpatch
+        ? 'hotpatch'
+        : prev.category === 'os-quality' || item.category === 'os-quality'
+          ? 'os-quality'
+          : itemIsEarlier
+            ? item.category
+            : prev.category;
       const cveList = [...cveMap.values()]
         .sort((a, b) => (SEVERITY_RANK[b.severity ?? 'low'] ?? 0) - (SEVERITY_RANK[a.severity ?? 'low'] ?? 0) || a.cve.localeCompare(b.cve))
         .slice(0, MAX_CVES_PER_KB);
       map.set(item.kb, {
         kb: prev.kb,
-        title: newerRelease ? item.title : prev.title,
-        category: prev.category === 'os-quality' || item.category === 'os-quality' ? 'os-quality' : item.category,
-        isLcu: prev.isLcu || item.isLcu,
+        title: itemIsEarlier ? item.title : prev.title,
+        category,
+        isLcu: isHotpatch ? false : prev.isLcu || item.isLcu,
         publishedAt,
         products,
         supersedes,
@@ -525,8 +543,8 @@ export function mergeMsrcItems(lists: readonly (readonly MsrcKbItem[])[]): MsrcK
         cveCount: Math.max(prev.cveCount, item.cveCount, cveMap.size),
         cves: cveList,
         maxSeverity: higherSeverity(prev.maxSeverity, item.maxSeverity),
-        infoUrl: item.infoUrl ?? prev.infoUrl,
-        releaseId: newerRelease ? item.releaseId : prev.releaseId,
+        infoUrl: (itemIsEarlier ? item.infoUrl : prev.infoUrl) ?? item.infoUrl ?? prev.infoUrl,
+        releaseId: itemIsEarlier ? item.releaseId : prev.releaseId,
       });
     }
   }
@@ -812,25 +830,37 @@ export function createMsrcCatalogProvider({
     const errors: string[] = [];
     const rawDetails: string[] = [];
     const failedIds: string[] = [];
+    const cachedFallbackIds: string[] = [];
+    const missingIds: string[] = [];
+    const failedDetails: { releaseId: string; errorType: string; detail: string; usedCache: boolean }[] = [];
+
+    const recordReleaseFailure = (releaseId: string, errorType: string, detail: string) => {
+      const prevItems = prevByRelease[releaseId];
+      const hasPrevCache = Array.isArray(prevItems) && prevItems.length > 0;
+      if (hasPrevCache) {
+        nextByRelease[releaseId] = prevItems;
+        cachedFallbackIds.push(releaseId);
+      } else {
+        missingIds.push(releaseId);
+      }
+      errors.push(errorType);
+      rawDetails.push(`${releaseId}:${detail}`);
+      failedIds.push(releaseId);
+      failedDetails.push({ releaseId, errorType, detail, usedCache: hasPrevCache });
+    };
 
     for (const rel of releases) {
       try {
         const res = await fetchSafeMsrc(fetchFn, rel.url, config.timeoutMs);
         if (!res.ok) {
           await res.body?.cancel().catch(() => undefined);
-          errors.push(`HTTP ${res.status}`);
-          rawDetails.push(`${rel.id}:HTTP ${res.status}`);
-          failedIds.push(rel.id);
-          if (prevByRelease[rel.id]) nextByRelease[rel.id] = prevByRelease[rel.id]!;
+          recordReleaseFailure(rel.id, `HTTP ${res.status}`, `HTTP ${res.status}`);
           continue;
         }
         const body = await readLimitedText(res, config.maxBytes);
         const parsed = parseMsrcCvrfDocument(body, rel.id);
         if (parsed.items.length === 0 && parsed.skipped > 0) {
-          errors.push('格式錯誤');
-          rawDetails.push(`${rel.id}:malformed CVRF`);
-          failedIds.push(rel.id);
-          if (prevByRelease[rel.id]) nextByRelease[rel.id] = prevByRelease[rel.id]!;
+          recordReleaseFailure(rel.id, '格式錯誤', 'malformed CVRF');
           continue;
         }
         // 補上 /updates 裡的發布日(若 CVRF 文件本身未填)
@@ -843,19 +873,20 @@ export function createMsrcCatalogProvider({
         okCount++;
       } catch (err) {
         const { publicLabel, rawDetail } = classifyFetchError(err);
-        errors.push(publicLabel);
-        rawDetails.push(`${rel.id}:${rawDetail}`);
-        failedIds.push(rel.id);
-        if (prevByRelease[rel.id]) nextByRelease[rel.id] = prevByRelease[rel.id]!;
+        recordReleaseFailure(rel.id, publicLabel, rawDetail);
       }
     }
 
     if (okCount === 0) {
-      lastError = `無法取得 MSRC 安全更新資料（${errors[0] ?? '連線失敗'}）`;
+      const hasAnyCache = Boolean(cached && cached.items.length > 0);
+      lastError =
+        !hasAnyCache && missingIds.length > 0
+          ? `無法取得 MSRC 安全更新資料（${errors[0] ?? '連線失敗'}；以下月份沒有資料：${missingIds.join('、')}）`
+          : `無法取得 MSRC 安全更新資料（${errors[0] ?? '連線失敗'}）`;
       lastErrorAt = nowIso;
-      onLog?.('warn', 'MSRC 安全更新抓取全部失敗，保留舊快取', {
+      onLog?.('warn', hasAnyCache ? 'MSRC 安全更新抓取全部失敗，保留舊快取' : 'MSRC 安全更新抓取全部失敗，目前無快取', {
         releasesTotal: releases.length,
-        failedReleases: failedIds,
+        failedReleases: failedDetails,
         err: lastError,
         details: rawDetails,
       });
@@ -874,8 +905,22 @@ export function createMsrcCatalogProvider({
     };
     cached = next;
     if (okCount < releases.length) {
-      lastError = `部分 MSRC 月份抓取失敗（成功 ${okCount}/${releases.length}；失敗：${failedIds.join('、')}，失敗月份沿用舊快取）`;
+      // B4: 區分有舊快取與完全無資料的月份,不對無快取月份顯示「沿用舊快取」
+      const msgParts: string[] = [`成功 ${okCount}/${releases.length}`];
+      if (cachedFallbackIds.length > 0) {
+        msgParts.push(`${cachedFallbackIds.join('、')} 失敗並沿用舊快取`);
+      }
+      if (missingIds.length > 0) {
+        msgParts.push(`以下月份沒有資料：${missingIds.join('、')}`);
+      }
+      lastError = `部分 MSRC 月份抓取失敗（${msgParts.join('；')}）`;
       lastErrorAt = nowIso;
+      // B3: 部分月份失敗時以 warn 記錄各失敗月份的 releaseId 與錯誤類型(不記回應內容)
+      onLog?.('warn', '部分 MSRC 月份抓取失敗', {
+        releasesOk: okCount,
+        releasesTotal: releases.length,
+        failedReleases: failedDetails,
+      });
     } else {
       lastError = null;
       lastErrorAt = null;

@@ -3,7 +3,7 @@
  *   - 非同步載入(清單 / 明細 / 電腦分布 / 歷程)各自有獨立 seq 序號防護,避免舊請求覆寫新結果
  *   - 權限檢查:canMark 僅看 UI.winUpdateKbMark;canCreateIncident 看 UI.incidentWrite / API.incidentWrite
  */
-import { computed, reactive, ref } from 'vue';
+import { computed, getCurrentScope, onScopeDispose, reactive, ref } from 'vue';
 import { can } from '@/api/gateway';
 import {
   kbCatalogApi,
@@ -50,6 +50,53 @@ export function useKbCatalog() {
   const loading = ref(false);
   const error = ref<unknown>(null);
   const refreshing = ref(false);
+  const cooldownRemaining = ref(0);
+  const conflictNotice = ref<string | null>(null);
+
+  let cooldownTimer: ReturnType<typeof setInterval> | null = null;
+
+  function stopCooldownTimer() {
+    if (cooldownTimer !== null) {
+      clearInterval(cooldownTimer);
+      cooldownTimer = null;
+    }
+  }
+
+  function startCooldown(seconds: number) {
+    const sec = Math.ceil(Number(seconds));
+    if (!Number.isFinite(sec) || sec <= 0) return;
+    cooldownRemaining.value = sec;
+    stopCooldownTimer();
+    cooldownTimer = setInterval(() => {
+      if (cooldownRemaining.value <= 1) {
+        cooldownRemaining.value = 0;
+        stopCooldownTimer();
+      } else {
+        cooldownRemaining.value -= 1;
+      }
+    }, 1000);
+  }
+
+  if (getCurrentScope()) {
+    onScopeDispose(stopCooldownTimer);
+  }
+
+  function extractRetryAfter(err: unknown): number {
+    if (!err || typeof err !== 'object') return 0;
+    const e = err as { status?: unknown; code?: unknown; details?: unknown };
+    if (e.status !== 429 && e.code !== 'NETOPS_KB_CATALOG_COOLDOWN') return 0;
+    if (e.details && typeof e.details === 'object') {
+      const ra = Number((e.details as { retryAfter?: unknown }).retryAfter);
+      if (Number.isFinite(ra) && ra > 0) return Math.ceil(ra);
+    }
+    return 0;
+  }
+
+  function isVersionConflict(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { status?: unknown; code?: unknown };
+    return e.status === 409 || e.code === 'NETOPS_KB_STATUS_VERSION_CONFLICT';
+  }
 
   const detailOpen = ref(false);
   const detail = ref<KbCatalogDetailResponse | null>(null);
@@ -96,6 +143,8 @@ export function useKbCatalog() {
       total.value = r.total;
       legacyUnsupported.value = r.legacyUnsupported;
       sources.value = r.sources;
+      const serverCool = r.sources?.msrc?.cooldownRemainingSec ?? 0;
+      if (serverCool > 0) startCooldown(serverCool);
     } catch (e) {
       if (seq === listSeq) error.value = e;
     } finally {
@@ -171,6 +220,7 @@ export function useKbCatalog() {
     detail.value = null;
     detailError.value = null;
     detailLoading.value = true;
+    conflictNotice.value = null;
     epFilters.state = initialEpFilter?.state ?? '';
     epFilters.product = initialEpFilter?.product ?? '';
     epFilters.version = initialEpFilter?.version ?? '';
@@ -212,6 +262,7 @@ export function useKbCatalog() {
     // 審查 !317:記住儲存前 detailSeq,避免儲存期間切換抽屜被舊 KB 的 get(kb) 覆蓋
     const seqBefore = detailSeq;
     saving.value = true;
+    conflictNotice.value = null;
     try {
       const res = await kbCatalogApi.setStatus(kb, body);
       toast.success(
@@ -230,6 +281,23 @@ export function useKbCatalog() {
       }
       return true;
     } catch (e) {
+      // B7: 409 版本衝突後自動重讀該 KB 最新狀態並提示使用者確認
+      if (isVersionConflict(e) && seqBefore === detailSeq && detailOpen.value && detail.value?.kb === kb) {
+        try {
+          const refreshSeq = ++detailSeq;
+          const refreshed = await kbCatalogApi.get(kb);
+          if (refreshSeq === detailSeq && detailOpen.value) {
+            detail.value = refreshed;
+            historyItems.value = refreshed.history;
+            conflictNotice.value = 'KB 狀態已被其他人更新，已自動重新載入最新狀態，請確認後再儲存。';
+          }
+          void loadList();
+          toast.warning('KB 狀態已被其他人更新，已自動重新載入最新狀態');
+          return false;
+        } catch {
+          // 重讀失敗時退回原本錯誤提示
+        }
+      }
       toast.fromError(e, '更新 KB 狀態失敗');
       return false;
     } finally {
@@ -238,12 +306,18 @@ export function useKbCatalog() {
   }
 
   async function refreshCatalog() {
+    if (refreshing.value || cooldownRemaining.value > 0) return;
     refreshing.value = true;
     try {
-      // 審查 !316 M2:後端改為非同步背景更新並立即回 202,前端提示後不等待抓取完成
-      await kbCatalogApi.refresh();
+      // 審查 !316 M2 + B6:後端立即回 202 並帶 retryAfter,前端啟動冷卻倒數停用按鈕
+      const res = await kbCatalogApi.refresh();
+      if (res?.retryAfter && res.retryAfter > 0) {
+        startCooldown(res.retryAfter);
+      }
       toast.info('已送出，約 1–2 分鐘後重新整理查看資料日期');
     } catch (e) {
+      const retryAfter = extractRetryAfter(e);
+      if (retryAfter > 0) startCooldown(retryAfter);
       toast.fromError(e, '更新 MSRC 目錄失敗');
     } finally {
       refreshing.value = false;
@@ -274,6 +348,8 @@ export function useKbCatalog() {
     loading,
     error,
     refreshing,
+    cooldownRemaining,
+    conflictNotice,
     detailOpen,
     detail,
     detailLoading,

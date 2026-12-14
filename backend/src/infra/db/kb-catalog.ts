@@ -11,7 +11,16 @@ import { AppError } from '../../errors.js';
 import type { NetOpsDbClient } from './client.js';
 import { rowVerFromHex, rowVerToHex } from './schema.js';
 
-export const KB_CATEGORIES = ['os-quality', 'os-feature', 'security', 'dotnet', 'office', 'defender', 'other'] as const;
+export const KB_CATEGORIES = [
+  'os-quality',
+  'os-feature',
+  'security',
+  'dotnet',
+  'office',
+  'defender',
+  'hotpatch',
+  'other',
+] as const;
 export type KbCategory = (typeof KB_CATEGORIES)[number];
 
 export const KB_SEVERITIES = ['critical', 'important', 'moderate', 'low'] as const;
@@ -116,6 +125,22 @@ export interface SetKbStatusInput {
   actor: KbActor;
   at: Date;
   meta?: Record<string, unknown> | null;
+  /** B8: 預設 true;建單兩段式寫入時第一段設 false,待建單成功由第二段帶 incidentId 寫單筆歷程 */
+  recordHistory?: boolean;
+  /** B8: 搭配兩段式寫入覆寫歷程 fromStatus,保留狀態變更前的原始狀態 */
+  fromStatusOverride?: KbCompanyStatus | null;
+}
+
+export interface AppendKbHistoryInput {
+  kb: string;
+  fromStatus: KbCompanyStatus | null;
+  toStatus: KbCompanyStatus;
+  reason: string | null;
+  until: string | null;
+  incidentId: string | null;
+  actor: KbActor;
+  at: Date;
+  meta?: Record<string, unknown> | null;
 }
 
 export interface EnsureAutoStatusInput {
@@ -133,6 +158,7 @@ export interface KbCatalogStore {
   listStatuses(): Promise<KbStatusRecord[]>;
   getStatus(kb: string): Promise<KbStatusRecord | null>;
   setStatus(input: SetKbStatusInput): Promise<{ status: KbStatusRecord; previousStatus: KbCompanyStatus | null }>;
+  appendHistory(input: AppendKbHistoryInput): Promise<void>;
   ensureAutoStatus(input: EnsureAutoStatusInput): Promise<{ created: boolean; status: KbStatusRecord }>;
   listHistory(kb: string, limit?: number): Promise<KbStatusHistoryRecord[]>;
 }
@@ -552,23 +578,26 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
             `);
           }
 
-          const histReq = new sql.Request(tx);
-          histReq.input('kb', sql.VarChar(16), input.kb);
-          histReq.input('fromStatus', sql.VarChar(24), previousStatus);
-          histReq.input('toStatus', sql.VarChar(24), input.status);
-          histReq.input('reason', sql.NVarChar(500), reason);
-          histReq.input('until', sql.Date, untilDate);
-          histReq.input('incidentId', sql.VarChar(20), incidentId);
-          histReq.input('emp', sql.NVarChar(20), emp);
-          histReq.input('name', sql.NVarChar(50), name);
-          histReq.input('at', sql.DateTime2(3), input.at);
-          histReq.input('meta', sql.NVarChar(sql.MAX), input.meta ? JSON.stringify(input.meta) : null);
-          await histReq.query(`
-            INSERT INTO [netops].[kb_status_history]
-              (kb, from_status, to_status, reason, until, incident_id, by_emp, by_name, at, meta)
-            VALUES
-              (@kb, @fromStatus, @toStatus, @reason, @until, @incidentId, @emp, @name, @at, @meta)
-          `);
+          if (input.recordHistory !== false) {
+            const histFrom = input.fromStatusOverride !== undefined ? input.fromStatusOverride : previousStatus;
+            const histReq = new sql.Request(tx);
+            histReq.input('kb', sql.VarChar(16), input.kb);
+            histReq.input('fromStatus', sql.VarChar(24), histFrom);
+            histReq.input('toStatus', sql.VarChar(24), input.status);
+            histReq.input('reason', sql.NVarChar(500), reason);
+            histReq.input('until', sql.Date, untilDate);
+            histReq.input('incidentId', sql.VarChar(20), incidentId);
+            histReq.input('emp', sql.NVarChar(20), emp);
+            histReq.input('name', sql.NVarChar(50), name);
+            histReq.input('at', sql.DateTime2(3), input.at);
+            histReq.input('meta', sql.NVarChar(sql.MAX), input.meta ? JSON.stringify(input.meta) : null);
+            await histReq.query(`
+              INSERT INTO [netops].[kb_status_history]
+                (kb, from_status, to_status, reason, until, incident_id, by_emp, by_name, at, meta)
+              VALUES
+                (@kb, @fromStatus, @toStatus, @reason, @until, @incidentId, @emp, @name, @at, @meta)
+            `);
+          }
 
           const readReq = new sql.Request(tx);
           readReq.input('kb', sql.VarChar(16), input.kb);
@@ -579,6 +608,34 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
           `);
           return { status: mapStatusRow(readRes.recordset[0]!), previousStatus };
         });
+      });
+    },
+
+    async appendHistory(input: AppendKbHistoryInput): Promise<void> {
+      return client.withDb(async (_db, pool) => {
+        const reason = input.reason !== null ? input.reason.slice(0, 500) : null;
+        const untilDate = input.until ? new Date(`${input.until}T00:00:00Z`) : null;
+        const incidentId = input.incidentId ? input.incidentId.slice(0, 20) : null;
+        const emp = input.actor.emp.slice(0, 20);
+        const name = input.actor.name.slice(0, 50);
+
+        const histReq = pool.request();
+        histReq.input('kb', sql.VarChar(16), input.kb);
+        histReq.input('fromStatus', sql.VarChar(24), input.fromStatus);
+        histReq.input('toStatus', sql.VarChar(24), input.toStatus);
+        histReq.input('reason', sql.NVarChar(500), reason);
+        histReq.input('until', sql.Date, untilDate);
+        histReq.input('incidentId', sql.VarChar(20), incidentId);
+        histReq.input('emp', sql.NVarChar(20), emp);
+        histReq.input('name', sql.NVarChar(50), name);
+        histReq.input('at', sql.DateTime2(3), input.at);
+        histReq.input('meta', sql.NVarChar(sql.MAX), input.meta ? JSON.stringify(input.meta) : null);
+        await histReq.query(`
+          INSERT INTO [netops].[kb_status_history]
+            (kb, from_status, to_status, reason, until, incident_id, by_emp, by_name, at, meta)
+          VALUES
+            (@kb, @fromStatus, @toStatus, @reason, @until, @incidentId, @emp, @name, @at, @meta)
+        `);
       });
     },
 

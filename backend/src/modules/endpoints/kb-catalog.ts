@@ -71,7 +71,7 @@ export interface KbCatalogItemView {
   updatedAt: string;
   companyStatus: KbCatalogStatusView;
   installedCount: number;
-  /** 只對 MSRC 標示適用產品計算;無 MSRC 適用產品資訊或 SmartIT 不可用時為 null */
+  /** 只對 MSRC 標示適用產品計算;無 MSRC 適用產品資訊、Hotpatch 排除(B5)或 SmartIT 不可用時為 null */
   neededCount: number | null;
   failedCount: number;
   osBreakdown: KbOsDistributionRow[];
@@ -348,11 +348,13 @@ export function buildSupersededClosure(
 /** 判斷單台電腦對某支 KB 的狀態(依 SmartIT 安裝紀錄推算) */
 export function evaluateEndpointKbState(
   ep: SmartItKbEndpointEntry,
-  item: Pick<KbItemRecord, 'kb' | 'products' | 'supersededBy'>,
+  item: Pick<KbItemRecord, 'kb' | 'products' | 'supersededBy'> & { category?: KbCategory },
   supersededByClosure?: ReadonlySet<string>,
 ): 'installed' | 'needed' | 'failed' | 'none' {
   if (ep.installedKbs.has(item.kb)) return 'installed';
   if (ep.failedKbs.has(item.kb)) return 'failed';
+  // B5: 公司未啟用 Hotpatch,任何電腦皆不計入推算需要未裝
+  if (item.category === 'hotpatch') return 'none';
   if (!item.products.length) return 'none';
   if (!matchesMsrcProducts(ep.os, item.products)) return 'none';
   // 若此 KB 已被任何較新 KB(含傳遞閉包)取代且電腦已安裝任一取代者,不再計入推算需要未裝(審查 !316 M1)
@@ -398,7 +400,7 @@ export function computeKbCatalogItem(
   today: string,
   supersededByClosure?: ReadonlySet<string>,
 ): KbCatalogItemView {
-  const canInferNeeded = smartItAvailable && item.products.length > 0;
+  const canInferNeeded = smartItAvailable && item.products.length > 0 && item.category !== 'hotpatch';
   let installedCount = 0;
   let neededCount = canInferNeeded ? 0 : null;
   let failedCount = 0;
@@ -547,6 +549,7 @@ const KB_CATEGORY_LABEL: Record<KbCategory, string> = {
   dotnet: '.NET 更新',
   office: 'Office 更新',
   defender: 'Defender 更新',
+  hotpatch: 'Hotpatch',
   other: '其他',
 };
 
@@ -591,7 +594,7 @@ export function buildKbCatalogCsv(items: readonly KbCatalogItemView[]): string {
     i.cveCount,
     i.maxSeverity ? KB_SEVERITY_LABEL[i.maxSeverity] : '',
     i.installedCount,
-    i.neededCount === null ? '無法推算' : i.neededCount,
+    i.neededCount === null ? (i.category === 'hotpatch' ? '不適用(Hotpatch)' : '無法推算') : i.neededCount,
     i.failedCount,
     i.knownIssueCount,
     KB_STATUS_LABEL[i.companyStatus.status] + (i.companyStatus.expired ? '(已過期)' : ''),

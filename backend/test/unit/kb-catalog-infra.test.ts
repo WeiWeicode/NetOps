@@ -22,9 +22,11 @@ import {
 } from '../../src/infra/db/index.js';
 import {
   classifyFetchError,
+  classifyMsrcKb,
   createMsrcCatalogProvider,
   DEFAULT_MSRC_BASE_URL,
   DEFAULT_MSRC_MAX_BYTES,
+  DEFAULT_MSRC_TIMEOUT_MS,
   mergeMsrcItems,
   normalizeMsrcKbId,
   parseMsrcCvrfDocument,
@@ -198,6 +200,114 @@ describe('KB-1a MSRC CVRF v3.0 解析與合併(純函式)', () => {
     assert.deepEqual(oldKb.supersededBy, ['KB5135566']);
   });
 
+  it('B1: 同一 KB 出現在 9 月與 12 月 CVRF 時,publishedAt / releaseId / title 取最早的 9 月並合併 CVE 與產品', () => {
+    const sepDoc = JSON.stringify({
+      DocumentTracking: {
+        Identification: { ID: { Value: '2026-Sep' } },
+        InitialReleaseDate: '2026-09-08T08:00:00Z',
+      },
+      ProductTree: {
+        FullProductName: [{ ProductID: 'P-W11-24H2', Value: 'Windows 11 Version 24H2 for x64-based Systems' }],
+      },
+      Vulnerability: [
+        {
+          CVE: 'CVE-2026-70001',
+          Title: { Value: 'Sep Kernel Fix' },
+          Threats: [{ Type: 3, Description: { Value: 'Important' }, ProductID: ['P-W11-24H2'] }],
+          Remediations: [
+            {
+              Type: 2,
+              SubType: 'Security Update',
+              Description: { Value: '5122876' },
+              ProductID: ['P-W11-24H2'],
+            },
+          ],
+        },
+      ],
+    });
+    const decDoc = JSON.stringify({
+      DocumentTracking: {
+        Identification: { ID: { Value: '2026-Dec' } },
+        InitialReleaseDate: '2026-12-08T08:00:00Z',
+      },
+      ProductTree: {
+        FullProductName: [
+          { ProductID: 'P-W11-24H2', Value: 'Windows 11 Version 24H2 for x64-based Systems' },
+          { ProductID: 'P-W11-25H2', Value: 'Windows 11 Version 25H2 for x64-based Systems' },
+        ],
+      },
+      Vulnerability: [
+        {
+          CVE: 'CVE-2026-99001',
+          Title: { Value: 'Dec Re-referenced CVE' },
+          Threats: [{ Type: 3, Description: { Value: 'Critical' }, ProductID: ['P-W11-25H2'] }],
+          Remediations: [
+            {
+              Type: 2,
+              SubType: 'Security Update',
+              Description: { Value: '5122876' },
+              ProductID: ['P-W11-25H2'],
+            },
+          ],
+        },
+      ],
+    });
+
+    const sepItems = parseMsrcCvrfDocument(sepDoc, '2026-Sep').items;
+    const decItems = parseMsrcCvrfDocument(decDoc, '2026-Dec').items;
+
+    // 不論 [dec, sep] 或 [sep, dec] 順序,皆取 9 月
+    for (const merged of [mergeMsrcItems([decItems, sepItems]), mergeMsrcItems([sepItems, decItems])]) {
+      const kb = merged.find((x) => x.kb === 'KB5122876');
+      assert.ok(kb);
+      assert.equal(kb.publishedAt, '2026-09-08');
+      assert.equal(kb.releaseId, '2026-Sep');
+      assert.match(kb.title, /^2026-Sep\b/);
+      assert.equal(kb.cveCount, 2);
+      assert.equal(kb.maxSeverity, 'critical');
+      assert.deepEqual(kb.products, [
+        'Windows 11 Version 24H2 for x64-based Systems',
+        'Windows 11 Version 25H2 for x64-based Systems',
+      ]);
+    }
+  });
+
+  it('B5: classifyMsrcKb 與 parseMsrcCvrfDocument 將 Security Hotpatch Update 歸為 hotpatch 且非 LCU', () => {
+    const res = classifyMsrcKb(['Windows 11 Version 24H2 for x64-based Systems'], ['Security Hotpatch Update']);
+    assert.deepEqual(res, { category: 'hotpatch', isLcu: false });
+
+    const hotpatchDoc = JSON.stringify({
+      DocumentTracking: {
+        Identification: { ID: { Value: '2026-Dec' } },
+        InitialReleaseDate: '2026-12-08T08:00:00Z',
+      },
+      ProductTree: {
+        FullProductName: [{ ProductID: 'P-W11-24H2', Value: 'Windows 11 Version 24H2 for x64-based Systems' }],
+      },
+      Vulnerability: [
+        {
+          CVE: 'CVE-2026-95001',
+          Title: { Value: 'Hotpatch Fix' },
+          Threats: [{ Type: 3, Description: { Value: 'Important' }, ProductID: ['P-W11-24H2'] }],
+          Remediations: [
+            {
+              Type: 2,
+              SubType: 'Security Hotpatch Update',
+              Description: { Value: '5143587' },
+              ProductID: ['P-W11-24H2'],
+            },
+          ],
+        },
+      ],
+    });
+    const parsed = parseMsrcCvrfDocument(hotpatchDoc, '2026-Dec');
+    const hp = parsed.items.find((x) => x.kb === 'KB5143587');
+    assert.ok(hp);
+    assert.equal(hp.category, 'hotpatch');
+    assert.equal(hp.isLcu, false);
+    assert.match(hp.title, /Hotpatch/);
+  });
+
   it('防禦解析:格式錯誤與空字串不拋例外', () => {
     const bad = parseMsrcCvrfDocument('not json', '2026-Dec');
     assert.equal(bad.items.length, 0);
@@ -331,7 +441,7 @@ describe('KB-1a MSRC Provider 抓取、快取與容錯(不回 5xx)', () => {
     assert.equal(s4.state, 'error');
     assert.match(s4.lastError ?? '', /非微軟網域重導/);
 
-    // 5. !315 S2: /updates 非 2xx 時應呼叫 res.body.cancel(); S3: 預設 maxBytes = 30 MB
+    // 5. !315 S2: /updates 非 2xx 時應呼叫 res.body.cancel(); B2: 預設 maxBytes = 64 MB、timeout = 45 秒
     let cancelled = false;
     const errStream = new ReadableStream<Uint8Array>({
       cancel() {
@@ -346,8 +456,72 @@ describe('KB-1a MSRC Provider 抓取、快取與容錯(不回 5xx)', () => {
     assert.equal(s5.state, 'error');
     assert.match(s5.lastError ?? '', /HTTP 503/);
     assert.equal(cancelled, true, '非 2xx 回應應釋放 body stream');
-    assert.equal(DEFAULT_MSRC_MAX_BYTES, 30 * 1024 * 1024);
+    assert.equal(DEFAULT_MSRC_MAX_BYTES, 64 * 1024 * 1024);
+    assert.equal(DEFAULT_MSRC_TIMEOUT_MS, 45_000);
+    const defaultCfg = loadEndpointsConfig({});
+    assert.equal(defaultCfg.kbCatalog.maxBytes, 64 * 1024 * 1024);
+    assert.equal(defaultCfg.kbCatalog.timeoutMs, 45_000);
     assert.equal(classifyFetchError(new Error('internal secret details')).publicLabel, '連線失敗');
+  });
+
+  it('B3 / B4: 部分月份失敗時寫入 warn 日誌(含 releaseId 與錯誤類型、不含回應內容),且無舊快取月份明確標示沒有資料', async () => {
+    const logs: { level: string; msg: string; meta?: Record<string, unknown> }[] = [];
+    let phase = 1;
+    const provider = createMsrcCatalogProvider({
+      config: baseConfig({ months: 3, maxBytes: 4096 }),
+      onLog: (level, msg, meta) => logs.push({ level, msg, meta }),
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/updates')) {
+          return new Response(UPDATES_FIXTURE, { status: 200 });
+        }
+        if (url.endsWith('/2026-Dec')) {
+          return new Response(FIXTURE_JSON, { status: 200 });
+        }
+        if (url.endsWith('/2026-Nov')) {
+          if (phase === 1) return new Response(NOV_FIXTURE, { status: 200 });
+          // 第 2 次抓取時 11 月回 503(有舊快取)
+          return new Response('SECRET_UPSTREAM_BODY_DO_NOT_LOG', { status: 503 });
+        }
+        if (url.endsWith('/2026-Oct')) {
+          // 10 月永遠超過大小上限(從未有舊快取)
+          return new Response('X'.repeat(8192), { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    // 第 1 次:Dec/Nov 成功,Oct 超限且無舊快取
+    const snap1 = await provider.refresh();
+    assert.equal(snap1.state, 'error');
+    assert.equal(snap1.releasesOk, 2);
+    assert.equal(snap1.releasesTotal, 3);
+    assert.match(snap1.lastError ?? '', /沒有資料：2026-Oct/);
+    assert.equal((snap1.lastError ?? '').includes('沿用舊快取'), false, '無舊快取月份不得顯示沿用舊快取');
+
+    const warn1 = logs.find((l) => l.level === 'warn' && l.msg.includes('部分 MSRC 月份抓取失敗'));
+    assert.ok(warn1, '部分失敗應記錄 warn 日誌');
+    const failed1 = warn1.meta?.failedReleases as { releaseId: string; errorType: string; usedCache: boolean }[];
+    assert.equal(failed1.length, 1);
+    assert.equal(failed1[0]?.releaseId, '2026-Oct');
+    assert.equal(failed1[0]?.errorType, '回應超過大小上限');
+    assert.equal(failed1[0]?.usedCache, false);
+
+    // 第 2 次:Dec 成功,Nov 503(有舊快取),Oct 逾時(無舊快取)
+    logs.length = 0;
+    phase = 2;
+    const snap2 = await provider.refresh();
+    assert.equal(snap2.releasesOk, 1);
+    assert.match(snap2.lastError ?? '', /2026-Nov.*沿用舊快取/);
+    assert.match(snap2.lastError ?? '', /沒有資料：2026-Oct/);
+
+    const warn2 = logs.find((l) => l.level === 'warn' && l.msg.includes('部分 MSRC 月份抓取失敗'));
+    assert.ok(warn2);
+    const failed2 = warn2.meta?.failedReleases as { releaseId: string; errorType: string; usedCache: boolean }[];
+    assert.equal(failed2.length, 2);
+    assert.ok(failed2.some((f) => f.releaseId === '2026-Nov' && f.errorType === 'HTTP 503' && f.usedCache === true));
+    assert.ok(failed2.some((f) => f.releaseId === '2026-Oct' && f.errorType === '回應超過大小上限' && f.usedCache === false));
+    assert.equal(JSON.stringify(logs).includes('SECRET_UPSTREAM_BODY_DO_NOT_LOG'), false, '日誌不得包含上游回應內容');
   });
 
   it('validateMsrcCache 遇損壞結構回 null', () => {
@@ -525,7 +699,21 @@ describe('KB-1a KbCatalogDbStore 具名函式驗證(mock DB + SQL 2012 檢查)',
     assert.equal(list.length, 1);
     const hist = await store.listHistory('KB5135566', 50);
     assert.equal(hist.length, 0);
-    assert.ok(executedSql.length >= 3);
+    await store.appendHistory({
+      kb: 'KB5135566',
+      fromStatus: 'paused',
+      toStatus: 'observing',
+      reason: '補寫歷程測試',
+      until: null,
+      incidentId: 'INC-2026-0001',
+      actor: { emp: 'S112009', name: '測試' },
+      at: new Date('2026-12-14T00:00:00Z'),
+      meta: { createdIncidentId: 'INC-2026-0001' },
+    });
+    const histAfter = await store.listHistory('KB5135566', 50);
+    assert.equal(histAfter.length, 1);
+    assert.equal(histAfter[0]?.incidentId, 'INC-2026-0001');
+    assert.ok(executedSql.length >= 4);
     assert.ok(AppError);
   });
 });

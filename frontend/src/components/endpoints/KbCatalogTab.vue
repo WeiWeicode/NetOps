@@ -94,6 +94,15 @@ const sortOptions = [
   { value: 'kb', label: '依 KB 編號' },
 ];
 
+const msrcAlertTitle = computed(() => {
+  const m = kb.sources.value?.msrc;
+  if (!m) return 'MSRC 資料更新失敗';
+  if (m.releasesOk > 0 && m.releasesOk < m.releasesTotal) {
+    return '部分 MSRC 月份資料抓取失敗';
+  }
+  return m.fetchedAt ? 'MSRC 資料更新失敗，沿用上一次資料' : 'MSRC 資料更新失敗，目前沒有資料';
+});
+
 function onSaveStatus(kbCode: string, body: UpdateKbStatusPayload) {
   void kb.saveStatus(kbCode, body);
 }
@@ -131,9 +140,10 @@ watch(
           variant="secondary"
           icon="refresh"
           :loading="kb.refreshing.value"
+          :disabled="kb.refreshing.value || kb.cooldownRemaining.value > 0"
           @click="kb.refreshCatalog()"
         >
-          更新 MSRC 目錄
+          {{ kb.cooldownRemaining.value > 0 ? `更新 MSRC 目錄（${kb.cooldownRemaining.value}s）` : '更新 MSRC 目錄' }}
         </GButton>
         <GButton size="sm" variant="secondary" icon="download" @click="kb.exportCsv()">匯出 CSV</GButton>
       </span>
@@ -141,7 +151,7 @@ watch(
 
     <GAlert v-if="kb.error.value" tone="danger">{{ describeError(kb.error.value) }}</GAlert>
 
-    <GAlert v-if="kb.sources.value?.msrc.lastError" tone="warning" title="MSRC 資料更新失敗，沿用上一次資料">
+    <GAlert v-if="kb.sources.value?.msrc.lastError" tone="warning" :title="msrcAlertTitle">
       {{ kb.sources.value.msrc.lastError }}
       <template v-if="kb.sources.value.msrc.fetchedAt">
         （資料日期：{{ fmtTime(kb.sources.value.msrc.fetchedAt) }}）
@@ -219,6 +229,7 @@ watch(
                 <div class="kb-title">{{ item.title }}</div>
                 <div class="xs meta-sub">
                   <GBadge v-if="item.isLcu" tone="info">LCU</GBadge>
+                  <GBadge v-if="item.category === 'hotpatch'" tone="neutral">Hotpatch</GBadge>
                   <span v-if="item.supersededBy.length" class="faint">
                     已被 <span class="mono">{{ item.supersededBy.join('、') }}</span> 取代
                   </span>
@@ -265,7 +276,17 @@ watch(
                 >
                   {{ item.neededCount }}
                 </button>
-                <span v-else class="faint" title="無 MSRC 適用產品資訊，無法推算需要未裝">—</span>
+                <span
+                  v-else
+                  class="faint"
+                  :title="
+                    item.category === 'hotpatch'
+                      ? 'Hotpatch 更新（公司未使用，不計入推算需要未裝）'
+                      : '無 MSRC 適用產品資訊，無法推算需要未裝'
+                  "
+                >
+                  —
+                </span>
                 <div v-if="item.failedCount > 0" class="xs danger">失敗 {{ item.failedCount }}</div>
               </td>
               <td class="nowrap">
@@ -380,6 +401,7 @@ watch(
       :loading="kb.detailLoading.value"
       :error="kb.detailError.value"
       :saving="kb.saving.value"
+      :conflict-notice="kb.conflictNotice.value"
       :can-mark="kb.canMark.value"
       :can-create-incident="kb.canCreateIncident.value"
       :ep-filters="kb.epFilters"

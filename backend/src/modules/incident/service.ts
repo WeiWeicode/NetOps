@@ -299,7 +299,7 @@ export function createIncidentService(deps: {
         assignee: q.assignee?.trim() || undefined,
         q: q.q?.trim() || undefined,
         from: parseDateOpt(q.from, 'from') ?? undefined,
-        to: parseDateOpt(q.to, 'to') ?? undefined,
+        to: parseDateOpt(q.to, 'to', 'end') ?? undefined,
         page,
         pageSize,
       };
@@ -319,7 +319,7 @@ export function createIncidentService(deps: {
     async timeline(q) {
       const store = requireStore();
       const from = parseDateOpt(q.from, 'from');
-      const to = parseDateOpt(q.to, 'to');
+      const to = parseDateOpt(q.to, 'to', 'end');
       if (!from || !to || to.getTime() < from.getTime()) {
         throw new AppError(400, 'VALIDATION_FAILED', 'from 與 to 為必填且 to 必須晚於或等於 from');
       }
@@ -349,7 +349,7 @@ export function createIncidentService(deps: {
     async stats(fromStr, toStr) {
       const store = requireStore();
       const from = parseDateOpt(fromStr, 'from');
-      const to = parseDateOpt(toStr, 'to');
+      const to = parseDateOpt(toStr, 'to', 'end');
       if (!from || !to || to.getTime() < from.getTime()) {
         throw new AppError(400, 'VALIDATION_FAILED', 'from 與 to 為必填且 to 必須晚於或等於 from');
       }

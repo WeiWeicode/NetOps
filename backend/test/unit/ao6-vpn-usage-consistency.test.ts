@@ -721,6 +721,33 @@ describe('P1 PA 規則以完整 DN 指定群組', () => {
     assert.ok(!resolved.some((g) => g.paRuleNames.includes('R-GHOST')), '對不到的 DN(含其他網域同名群組)不配對');
   });
 
+  it('同網域 name / sam 不同:sam 優先;DN 沒有 dc= 時改以 DN 或 sam 比對(code-reviewer 建議 3、4)', () => {
+    const G_A = '36000000-0000-4000-8000-000000000011';
+    const G_B = '36000000-0000-4000-8000-000000000012';
+    const objects = [
+      // G_A 的 sam 是 VPN-X;G_B 的 name(CN)也是 VPN-X 但 sam 不同
+      makeObj({ objectGuid: G_A, objectClass: 'group', name: 'VPN-A', sam: 'VPN-X', dn: 'CN=VPN-A,OU=VPN Group,DC=gsmc,DC=com,DC=tw' }),
+      makeObj({ objectGuid: G_B, objectClass: 'group', name: 'VPN-X', sam: 'VPNXOLD', dn: 'CN=VPN-X,OU=VPN Group,DC=gsmc,DC=com,DC=tw' }),
+    ];
+    const policySnap: PolicySnapshot = {
+      fetchedAt: '2026-12-11T07:30:00Z',
+      hash: 'c'.repeat(64),
+      objects: { addresses: [], addressGroups: [], services: [], serviceGroups: [], applicationGroups: [], tags: [] },
+      rules: [
+        makeRule({ position: 1, name: 'R-SAM', sourceUsers: ['gsmctw\\vpn-x'], destinations: ['10.10.1.1'] }),
+        makeRule({ position: 2, name: 'R-DN', sourceUsers: ['cn=vpn-x,ou=vpn group,dc=gsmc,dc=com,dc=tw'], destinations: ['10.10.1.2'] }),
+        makeRule({ position: 3, name: 'R-NODC', sourceUsers: ['CN=VPN-A, OU=VPN Group'], destinations: ['10.10.1.3'] }),
+      ],
+    };
+    assert.deepEqual(parsePolicySourceUser('CN=VPN-A, OU=VPN Group', NB), { domain: null, netbios: null, sam: 'VPN-A', dn: 'cn=vpn-a,ou=vpn group' });
+    const resolved = resolveVpnGroups({ objects, savedVpnGroups: [], policySnap, vpnOu: 'VPN Group', netbiosMap: NB });
+    const byGuid = new Map(resolved.map((g) => [g.groupGuid, g.paRuleNames]));
+    assert.deepEqual(byGuid.get(G_A), ['R-SAM'], 'NetBIOS\\名稱 先比 sam');
+    assert.deepEqual(byGuid.get(G_B), ['R-DN'], '完整 DN 直接命中 G_B(不因 sam 不同而對不到)');
+    // 沒有 dc= 的 DN:完整 DN 對不到,sam VPN-A 也不存在 → 不配對(不猜 name)
+    assert.ok(!resolved.some((g) => g.paRuleNames.includes('R-NODC')));
+  });
+
   /** 把 AO-6 fixture 改成測試區實際格式:AD dn 在 "OU=VPN Group",PA sourceUsers 用小寫完整 DN */
   function buildDnFixture() {
     const fx = buildFixture();

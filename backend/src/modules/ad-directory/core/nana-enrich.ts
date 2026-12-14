@@ -93,26 +93,39 @@ export function createNanaPeopleLookup(deps: {
   const now = deps.now ?? Date.now;
   const cache = new Map<string, { info: NanaPersonInfo | null; expiresAt: number }>();
   let failUntil = 0;
+  /** 同時進來的請求共用同一次查詢(code-reviewer 建議 7:避免並行重複連線) */
+  let inflight: Promise<void> | null = null;
+
+  async function fill(missing: string[], t: number): Promise<void> {
+    try {
+      const idx = indexNanaPeople(await deps.fetchPeople(missing));
+      for (const id of missing) {
+        const p = idx.get(id);
+        cache.set(id, { info: p ? { name: p.name, deptName: p.deptName } : null, expiresAt: t + ttlMs });
+      }
+    } catch (err) {
+      failUntil = t + failCooldownMs;
+      const reason = (err as { reason?: string })?.reason ?? (err as Error)?.name ?? 'unknown';
+      deps.log?.warn({ reason, count: missing.length }, 'NaNa 人員讀取失敗,姓名部門維持 AD 原值');
+    }
+  }
 
   return {
     async lookup(employeeIds) {
-      const t = now();
       const ids = [...new Set(employeeIds.map((x) => x.trim().toUpperCase()).filter((x) => EMPLOYEE_ID.test(x)))];
+      if (inflight) await inflight;
+      const t = now();
       const missing = ids.filter((id) => {
         const c = cache.get(id);
         return !c || c.expiresAt <= t;
       });
       if (missing.length > 0 && t >= failUntil) {
+        const run = fill(missing, t);
+        inflight = run;
         try {
-          const idx = indexNanaPeople(await deps.fetchPeople(missing));
-          for (const id of missing) {
-            const p = idx.get(id);
-            cache.set(id, { info: p ? { name: p.name, deptName: p.deptName } : null, expiresAt: t + ttlMs });
-          }
-        } catch (err) {
-          failUntil = t + failCooldownMs;
-          const reason = (err as { reason?: string })?.reason ?? (err as Error)?.name ?? 'unknown';
-          deps.log?.warn({ reason, count: missing.length }, 'NaNa 人員讀取失敗,姓名部門維持 AD 原值');
+          await run;
+        } finally {
+          if (inflight === run) inflight = null;
         }
       }
       const out = new Map<string, NanaPersonInfo>();

@@ -373,7 +373,8 @@ describe('P3 立即同步冷卻秒數倒數', () => {
       ...SAMPLE_STATUS,
       domains: [{ ...SAMPLE_STATUS.domains[0]!, resyncCooldownSec: 3 }],
     };
-    apiMocks.status.mockResolvedValueOnce(SAMPLE_STATUS).mockResolvedValue(cooling);
+    // 每次回新物件(同實際 fetch 解析 JSON)
+    apiMocks.status.mockResolvedValueOnce(SAMPLE_STATUS).mockImplementation(async () => structuredClone(cooling));
     const w = mountPage();
     await flushPromises();
     const btn = () => w.get('[data-testid="ad-resync-btn"]');
@@ -392,8 +393,15 @@ describe('P3 立即同步冷卻秒數倒數', () => {
     expect(btn().attributes('disabled')).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
 
+    // 再按一次,伺服器又回同樣的 3 秒:要重新倒數(code-reviewer 建議 1)
+    await btn().trigger('click');
+    await flushPromises();
+    expect(btn().text()).toContain('冷卻中 (3s)');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(btn().text()).toContain('立即同步');
+
     // 冷卻中卸載:計時器要清掉
-    apiMocks.status.mockResolvedValue(cooling);
+    apiMocks.status.mockImplementation(async () => structuredClone(cooling));
     const w2 = mountPage();
     await flushPromises();
     expect(vi.getTimerCount()).toBeGreaterThan(0);

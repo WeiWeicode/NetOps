@@ -127,4 +127,19 @@ describe('AO 驗收:AD 姓名部門以 NaNa 補', () => {
     assert.deepEqual(out.map((o) => o.personSource), ['ad', 'ad']);
     assert.equal(applyNanaFill([user({ objectGuid: 'z', sam: 'S1' })], new Map())[0]!.personSource, undefined);
   });
+
+  it('同時進來的查詢共用一次 NaNa 連線', async () => {
+    let calls = 0;
+    const lookup = createNanaPeopleLookup({
+      fetchPeople: async () => {
+        calls++;
+        await new Promise((r) => setTimeout(r, 10));
+        return PEOPLE;
+      },
+    });
+    const [a, b] = await Promise.all([lookup.lookup(['S100004']), lookup.lookup(['S100004'])]);
+    assert.equal(calls, 1);
+    assert.equal(a.get('S100004')?.deptName, '總經理室');
+    assert.equal(b.get('S100004')?.deptName, '總經理室');
+  });
 });

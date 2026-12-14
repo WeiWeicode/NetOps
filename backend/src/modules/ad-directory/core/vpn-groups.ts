@@ -108,10 +108,11 @@ function rdnParts(rdn: string): { type: string; value: string } | null {
   return { type: rdn.slice(0, eq).trim().toLowerCase(), value: rdn.slice(eq + 1).trim() };
 }
 
-/** 判斷字串是否像 DN(含 cn= 與 dc=) */
+/** 判斷字串是否像 DN:第一段是 cn=,且至少還有一段 ou= / dc= / cn=(沒有 dc= 時網域為 null,改以 DN 或 sam 比對) */
 export function looksLikeDn(raw: string): boolean {
   const rdns = splitDnRdns(raw).map(rdnParts);
-  return rdns.some((r) => r?.type === 'cn') && rdns.some((r) => r?.type === 'dc');
+  if (rdns.length < 2 || rdns[0]?.type !== 'cn') return false;
+  return rdns.slice(1).every((r) => r !== null && ['ou', 'dc', 'cn', 'o', 'l'].includes(r.type));
 }
 
 /** DN 正規化:不分大小寫、逗號與等號兩側去空白(例 "CN=VPN-ERP, OU=VPN Group,DC=gsmc" → "cn=vpn-erp,ou=vpn group,dc=gsmc") */

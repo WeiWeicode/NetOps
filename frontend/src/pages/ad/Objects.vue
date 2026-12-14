@@ -157,11 +157,12 @@ function clearResyncCooldownTimer() {
   }
 }
 
+// 監聽 domainSummary 物件本身:每次重新載入都換新物件,伺服器回相同冷卻秒數時也會重新倒數(code-reviewer 建議 1)
 watch(
-  () => ad.domainSummary.value?.resyncCooldownSec ?? 0,
-  (sec) => {
+  () => ad.domainSummary.value,
+  (ds) => {
     clearResyncCooldownTimer();
-    resyncCooldown.value = Math.max(0, Math.ceil(sec));
+    resyncCooldown.value = Math.max(0, Math.ceil(ds?.resyncCooldownSec ?? 0));
     if (resyncCooldown.value > 0) {
       resyncCooldownTimer = setInterval(() => {
         resyncCooldown.value = Math.max(0, resyncCooldown.value - 1);

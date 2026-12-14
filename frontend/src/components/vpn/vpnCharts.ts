@@ -9,6 +9,19 @@ import { escapeHtml, type ChartThemeTokens } from '@/components/incident/timelin
 const WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
 const HOURS = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}時`);
 
+/** 查詢期間內各星期(0=週日)的日期清單,格式 MM/DD;日期缺漏或格式不符時回空清單 */
+function datesByWeekday(from: string | undefined, to: string | undefined): string[][] {
+  const out: string[][] = WEEKDAYS.map(() => []);
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  if (Number.isNaN(start) || Number.isNaN(end)) return out;
+  for (let t = start; t <= end; t += 86_400_000) {
+    const d = new Date(t);
+    out[d.getUTCDay()]!.push(`${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`);
+  }
+  return out;
+}
+
 /** 圖表無資料時的純文字空狀態(不畫格線與座標軸) */
 function emptyChartOption(tokens: ChartThemeTokens, message = '所選期間沒有資料'): Record<string, unknown> {
   return {
@@ -160,6 +173,10 @@ export function buildG5HeatmapOption(data: VpnOverviewData, tokens: ChartThemeTo
   if (data.meta?.hasData === false || !hasSample || maxVal <= 0) {
     return emptyChartOption(tokens);
   }
+  // 期間內某星期只有一天時直接標日期;多天是跨日平均,日期改列在提示框
+  const dates = datesByWeekday(data.meta?.from, data.meta?.to);
+  const yLabels = WEEKDAYS.map((w, i) => (dates[i]!.length === 1 ? `${w} ${dates[i]![0]}` : w));
+  const hasDateLabel = dates.some((d) => d.length === 1);
   return {
     tooltip: {
       trigger: 'item',
@@ -167,13 +184,15 @@ export function buildG5HeatmapOption(data: VpnOverviewData, tokens: ChartThemeTo
       formatter: (raw: unknown) => {
         const v = (raw as { value?: [number, number, number] }).value;
         if (!v) return '';
-        return `<div><strong>${escapeHtml(WEEKDAYS[v[1]] ?? '')} ${String(v[0]).padStart(2, '0')}:00</strong></div><div>平均同時在線：${v[2].toFixed(2)} 人</div>`;
+        const list = dates[v[1]] ?? [];
+        const more = list.length > 1 ? `<div>${list.length} 天平均：${list.slice(-4).join('、')}${list.length > 4 ? '（僅列最近 4 天）' : ''}</div>` : '';
+        return `<div><strong>${escapeHtml(yLabels[v[1]] ?? '')} ${String(v[0]).padStart(2, '0')}:00</strong></div><div>平均同時在線：${v[2].toFixed(2)} 人</div>${more}`;
       },
     },
     // 不用 splitArea:ECharts 預設的淺灰 / 白交錯底色在深色主題下,未取樣格子會變成刺眼的棋盤格;改用主題色細格線
-    grid: { top: 8, right: 14, bottom: 56, left: 46 },
+    grid: { top: 8, right: 14, bottom: 56, left: hasDateLabel ? 82 : 46 },
     xAxis: { type: 'category', data: HOURS, axisLabel: { color: tokens.text2, fontSize: 10, margin: 6 }, splitArea: { show: false }, splitLine: { show: true, lineStyle: { color: tokens.line } } },
-    yAxis: { type: 'category', data: WEEKDAYS, axisLabel: { color: tokens.text2, fontSize: 10 }, splitArea: { show: false }, splitLine: { show: true, lineStyle: { color: tokens.line } } },
+    yAxis: { type: 'category', data: yLabels, axisLabel: { color: tokens.text2, fontSize: 10 }, splitArea: { show: false }, splitLine: { show: true, lineStyle: { color: tokens.line } } },
     visualMap: {
       min: 0,
       max: Math.max(1, maxVal),

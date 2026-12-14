@@ -2,6 +2,11 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-14 VPN 熱力圖(G5)星期列加月/日
+- 內容:需求方 2026-12-14 要求。查詢期間內某星期只有一天時,軸上標「週六 12/12」;同一星期有多天(期間超過 7 天)時維持「週六」,提示框列出平均的天數與最近 4 個日期。
+- 檔案:`frontend/src/components/vpn/vpnCharts.ts`、`frontend/test/vpn.test.ts`
+- 驗證:見 `docs/test-reports/2026-12-14-vpn-heatmap-date.md`。
+
 ## 2026-12-14 AO 測試區驗收修正(P1 V6 顯示、P3、P4、NaNa 來源標示、權限盤點 ④⑥)
 - 工作項目:驗收報告 `docs/test-reports/2026-12-11-ao-3-7-uat.md` P1、P3、P4 與觀察項(分支 `fix/ao-uat-findings`)
 - 內容:

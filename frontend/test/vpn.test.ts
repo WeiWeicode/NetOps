@@ -207,6 +207,17 @@ describe('VP-4 圖表建構與 XSS 跳脫', () => {
     expect(cells).toEqual([[9, 1, 3.5]]);
   });
 
+  it('G5 星期列加月/日:期間內只有一天時標在軸上,多天時列在提示框', () => {
+    const make = (from: string, to: string) =>
+      ({ heatmap: [{ weekday: 0, hour: 7, avgOnline: 1, sampleDays: 1 }], meta: { hasData: true, from, to } }) as unknown as VpnOverviewData;
+    const week = buildG5HeatmapOption(make('2026-12-08', '2026-12-14'), TOKENS);
+    expect((week.yAxis as { data: string[] }).data).toEqual(['週日 12/13', '週一 12/14', '週二 12/08', '週三 12/09', '週四 12/10', '週五 12/11', '週六 12/12']);
+    const two = buildG5HeatmapOption(make('2026-12-01', '2026-12-14'), TOKENS);
+    expect((two.yAxis as { data: string[] }).data[0]).toBe('週日');
+    const tip = (two.tooltip as { formatter: (v: unknown) => string }).formatter({ value: [7, 0, 1] });
+    expect(tip).toContain('2 天平均：12/06、12/13');
+  });
+
   it('驗收複查:G5 有部分資料時不畫 splitArea 交錯底色(未取樣格子不成棋盤格),改用主題色格線', () => {
     const withData = {
       heatmap: [{ weekday: 1, hour: 9, avgOnline: 3.5, sampleDays: 2 }],

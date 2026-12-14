@@ -9,7 +9,7 @@
 請修正 NetOps AO 系列在測試區驗收發現的問題。本機原目錄(`D:\檔案分享\程式碼\GigaNexusAI\NetOps`),不開 worktree。
 
 ### 先讀
-- 驗收報告 `docs/test-reports/2026-12-11-ao-3-7-uat.md` §3、§4(MR !303;已合併就直接讀 develop 上的檔案,還沒合併就用 `git show origin/docs/ao-3-7-uat:docs/test-reports/2026-12-11-ao-3-7-uat.md` 讀)
+- 驗收報告 `docs/archive/test-reports/2026-12-11-ao-3-7-uat.md` §3、§4(MR !303;已合併就直接讀 develop 上的檔案,還沒合併就用 `git show origin/docs/ao-3-7-uat:docs/archive/test-reports/2026-12-11-ao-3-7-uat.md` 讀)
 - `docs/AD-OBJECT-VPN-PLAN.md` §5.3、§6、§7
 
 ### 分支

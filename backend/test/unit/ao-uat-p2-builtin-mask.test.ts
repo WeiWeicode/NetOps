@@ -1,5 +1,5 @@
 /**
- * P2(2026-12-11 驗收 docs/test-reports/2026-12-11-ao-3-7-uat.md §4):
+ * P2(2026-12-11 驗收 docs/archive/test-reports/2026-12-11-ao-3-7-uat.md §4):
  * Windows 內建 / 預設群組(CN=Builtin、CN=Users)的微軟預設說明含「密碼」字樣;只放過預設片語,其他文字照常遮罩(security-auditor M1)。
  */
 import assert from 'node:assert/strict';

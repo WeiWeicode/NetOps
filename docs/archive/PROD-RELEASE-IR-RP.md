@@ -3,7 +3,7 @@
 > 依據：`docs/INCIDENT-REPORT-PLAN.md`（§6 RP-4）、`docs/DATABASE.md`、`docs/API.md` §15–§16、`deploy/db/README.md`。
 > **AI 不執行本清單的主機與資料庫指令**（機密、root、正式庫 migration；`AGENT.md` §6、§7.5）。所有步驟由需求方 / Maintainer 確認並執行。
 > 前置：IR-3 ~ RP-4 已審查，測試區四輪驗收（含需求方 2026-12-07 自行驗收）已完成，驗收中修正的 B1–B11、N2–N6 已合併（NetOps !234–!237）。由 Maintainer 開 `develop` → `main` MR 合併上架。
-> 驗收紀錄：`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`；修正報告：`docs/test-reports/2026-12-07-ir-rp-acceptance-fix*.md`。
+> 驗收紀錄：`docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md`；修正報告：`docs/test-reports/2026-12-07-ir-rp-acceptance-fix*.md`。
 
 ## 0. 上架前先知道
 
@@ -91,7 +91,7 @@ try {
 | 2026-12-07 | 第一次上線：Gateway !42（含 !41）、NetOps !239（IR / RP 全系列與驗收修正） | main pipeline #1533 |
 | 2026-12-07 | 第二次上線：NetOps !241（!240 上線後改善 P1–P5：週期下拉、對照前期日期、`nodata` 狀態、R5 排除私有網段） | main pipeline #1538 |
 
-- 上線後唯讀驗證結果：`docs/test-reports/2026-12-07-ir-rp-prod-verify.md`。
+- 上線後唯讀驗證結果：`docs/archive/test-reports/2026-12-07-ir-rp-prod-verify.md`。
 - 上線後仍待需求方操作的項目見 `docs/HANDOFF.md` 最上方。
 
 ## 4. 回滾

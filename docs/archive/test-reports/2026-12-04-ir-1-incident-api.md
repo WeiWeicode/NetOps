@@ -2,7 +2,7 @@
 
 ## 1. 環境
 
-- 分支:`feature/ir-1-incident-api`(自 `origin/develop` `3133a20` 開出;含 MR !225 審查修正 M1、M2、S1、S2 與建議 1–2,見 `docs/reviews/2026-12-04-ir-1-incident-api.md`)
+- 分支:`feature/ir-1-incident-api`(自 `origin/develop` `3133a20` 開出;含 MR !225 審查修正 M1、M2、S1、S2 與建議 1–2,見 `docs/archive/reviews/2026-12-04-ir-1-incident-api.md`)
 - 部署區:本機開發機(Windows,Node v24);本機無 `backend/.env` 故未直連 `10.10.130.220` 執行 `test:db-int`
 - 執行指令(皆於 `backend/` 目錄):
   1. `npm run typecheck`

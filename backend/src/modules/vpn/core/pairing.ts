@@ -1,5 +1,5 @@
 /**
- * VPN 連線紀錄配對(VP-2;docs/VPN-REPORT-PLAN.md §3,依 VP-0 報告 docs/test-reports/2026-12-09-vpn-vp0.md §3 定稿)。純函式,不依賴資料庫。
+ * VPN 連線紀錄配對(VP-2;docs/VPN-REPORT-PLAN.md §3,依 VP-0 報告 docs/archive/test-reports/2026-12-09-vpn-vp0.md §3 定稿)。純函式,不依賴資料庫。
  *
  * 規則:
  *   1. 一組 = 正規化帳號 + 主機名稱(account + machine);同一人兩台電腦各算一筆。帳號空白的事件不配對。

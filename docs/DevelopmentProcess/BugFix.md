@@ -3,14 +3,14 @@
 > Bug 修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
 ## 2026-12-14 KB-1 Windows 更新 KB 目錄測試區驗收修正(B1–B4)
-- 工作項目:KB-1 測試區驗收修正(`docs/test-reports/2026-12-14-kb-1-uat.md` §4 B1–B4;分支 `fix/kb-1-uat-findings`)
+- 工作項目:KB-1 測試區驗收修正(`docs/archive/test-reports/2026-12-14-kb-1-uat.md` §4 B1–B4;分支 `fix/kb-1-uat-findings`)
 - 內容:
   - **B1(高)舊月份 KB 顯示成較新月份**:`ms-update-catalog.ts` `mergeMsrcItems` 跨月合併改取最早出現月份的 `publishedAt`、`releaseId`、`title`(CVE 與產品清單仍合併);既有 `kb_item` 列於下次同步 upsert 時自動改正。
   - **B2(高)2026-10 月檔(32.9 MB)超限抓不到**:`DEFAULT_MSRC_MAX_BYTES` 30 MB → 64 MB、`DEFAULT_MSRC_TIMEOUT_MS` 15 秒 → 45 秒(仍在 `config.ts` 上限 64 MB / 60 秒內,不新增必填環境變數;抓取採單月串行解析,記憶體釋放無疊加)。
   - **B3(中)部分月份失敗沒有記原因**:部分失敗時以 `warn` 日誌記錄每個失敗月份的 `releaseId`、錯誤類型(`連線逾時` / `回應超過大小上限` / `HTTP 狀態碼` 等)與是否沿用快取,不記錄上游回應內容。
   - **B4(中)提示文字與事實不符**:區分有舊快取與無快取之失敗月份,無舊快取時不再顯示「失敗月份沿用舊快取」,改明確列出「以下月份沒有資料:…」,前端警告標題亦改為依實際情境動態顯示。
 - 檔案:`backend/src/infra/ms-update-catalog.ts`、`frontend/src/components/endpoints/KbCatalogTab.vue`、`backend/test/unit/kb-catalog-infra.test.ts`、`frontend/test/kbCatalog.mount.test.ts`
-- 驗證:見 `docs/test-reports/2026-12-14-kb-1-uat-fix.md`(`backend` `typecheck`、`db:check-2012`、`build`、1031 測試通過;`frontend` `typecheck`、`build`、536 測試通過)
+- 驗證:見 `docs/archive/test-reports/2026-12-14-kb-1-uat-fix.md`(`backend` `typecheck`、`db:check-2012`、`build`、1031 測試通過;`frontend` `typecheck`、`build`、536 測試通過)
 
 ## 2026-12-14 網域物件頁 OU 樹超出卡片邊框
 - 內容:需求方正式區回報。`.ou-pane` 讓卡片本身捲動,玻璃邊框(`.glass-edge::before`)跟著內容移動,邊框停在清單中段。改由卡片內層 `.body` 捲動。
@@ -27,7 +27,7 @@
 - 工作項目:C3
 - 內容:正式區大缺口的自動補漏(2026/11/24 等)讓 `netops-ingest` 反覆 heap out of memory。原因(假資料重現):`seqno` 是整行 CSV 的子字串,放進 Set 後整行無法回收;一個 FTP 檔的待補列以字串暫存在 heap。改為複製 seqno、待補列存成 Buffer(heap 外);`--max-old-space-size` 160 → 256,容器上限預設 256m → 512m。
 - 檔案:`backend/src/ingest/backfill.ts`、`deploy/docker-compose.yml`
-- 驗證:typecheck 通過、`npm test` 714 通過;重現與量測見 `docs/test-reports/2026-12-03-ingest-backfill-oom.md`。容器內與測試區未驗。
+- 驗證:typecheck 通過、`npm test` 714 通過;重現與量測見 `docs/archive/test-reports/2026-12-03-ingest-backfill-oom.md`。容器內與測試區未驗。
 
 ## 2026-11-18 戰情室右側網段連線延伸到畫面下方(SG-0)
 

@@ -1,6 +1,6 @@
 # 2026-12-07 IR/RP 測試區驗收問題修正 測試報告
 
-> 對應驗收報告:`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md` §3(B1–B5)。
+> 對應驗收報告:`docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md` §3(B1–B5)。
 
 ## 1. 環境
 

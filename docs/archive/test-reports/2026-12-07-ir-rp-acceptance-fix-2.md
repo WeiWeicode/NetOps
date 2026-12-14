@@ -1,6 +1,6 @@
 # 2026-12-07 IR/RP 驗收第二輪修正(B6、B7、B8、B10)測試報告
 
-> 對應驗收報告 `docs/test-reports/2026-12-07-ir-rp-test-acceptance.md` 第二階段與 §6。
+> 對應驗收報告 `docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md` 第二階段與 §6。
 
 ## 1. 環境
 

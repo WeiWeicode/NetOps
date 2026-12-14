@@ -18,7 +18,7 @@
   - **AO-7(SmartIT S1–S3)**:`EndpointService` 新增重用 15 分鐘快取且不拋錯的 `crossReference()`；S1 於 `/v1/vpn/sessions` 附 `smartItManaged` / `smartItSerial`、於 `/v1/vpn/permission-review` 新增 ⑥ 非 SmartIT 納管電腦；S2 於 `/v1/ad/health-checks` 新增 AD 工作站 / Server 未納管 SmartIT（分開呈現並排除 DC）；S3 新增 SmartIT 端點對應 AD 停用 / 到期 / 離職 OU 帳號（附最後回報時間與跳轉 SmartIT 端點頁連結）。SmartIT 無法連線時僅標示 `smartItAvailable: false`，完全不影響其餘項目與頁面。
   - **審查建議 N6 / N7 / N9 / N11 / N12 / N13**:`AdDirectoryWriter` 套用失敗達上限寫 `status='failed'` 並 XACK（N6）、日誌只記 `errName`/`errCode`/`sqlNumber` 絕不記 `err.message`（N7）；`POST /v1/ad/directory-resyncs` 拒絕未知網域回 400（N9）；`netops-ad-receiver` `/healthz` 附 mirror 數字統計（N11）、`acceptEvents` 回實際接受子集且正式區只轉送非重複事件（N12）、自身防迴圈黑名單改由 `NETOPS_AD_MIRROR_SELF_HOSTS` 設定（N13）。
 - 檔案:見 `BackendCorrection.md` 與 `FrontendCorrection.md` 同日紀錄
-- 驗證:`pa-collector` 132/132 通過、後端 985/985 通過、前端 66 檔 / 521 測試通過、OpenAPI 產生通過,報告 `docs/test-reports/2026-12-11-ao-6-7-n-fixes.md`
+- 驗證:`pa-collector` 132/132 通過、後端 985/985 通過、前端 66 檔 / 521 測試通過、OpenAPI 產生通過,報告 `docs/archive/test-reports/2026-12-11-ao-6-7-n-fixes.md`
 
 ## 2026-12-11 AO-3「AD 網域 › 網域物件」頁與 AO-4「VPN 使用紀錄與 AD 群組連動」V1–V5
 - 工作項目:AO-3、AO-4 V1–V5(`feature/ao-3-4-objects-vpn`;`docs/AD-OBJECT-VPN-PLAN.md` §5.3、§6 V1–V5、§7、§8、§10、§11 Q1–Q18;Gemini 開發、待 Claude 審查)
@@ -27,7 +27,7 @@
   - **AO-4 VPN 使用紀錄與 AD 群組連動(V1–V5)**:V1 連線紀錄與在線/Top 10 補 AD 姓名/部門與 VPN 群組徽章並支援群組篩選；V2「VPN 群組」分頁（種類、PA 目標、活躍度、90 天未使用與歷史不足門檻提示、成員抽屜與異動歷史）；V3「權限盤點」分頁（五大異常，④ 區分未納管網域與 AD 查無此帳號）；V4 事件單新增 `ad-object` 來源與 `group` key 類型（不存 `description` / `message`）；V5 人員時間軸「依群組選人」（超過 20 人依期間時數截取並提示）。
   - **RBAC 敏感變更**(`deploy/gateway-rbac.yaml`,待 Claude 審查):新增 `netops.ad-object-page.read`、`netops.ad-object.resync`、`netops.ad-vpn-group.write`(皆僅授 `netops-admin`),僅於 `netops.vpn-page.personal` 納入 `netops.ad-object.read`,維持 `netops-viewer` 零 AD 物件權限。
 - 檔案:見 `BackendCorrection.md` 與 `FrontendCorrection.md` 同日紀錄
-- 驗證:後端 967/967 通過、前端 64 檔 / 514 測試通過、OpenAPI 產生通過,報告 `docs/test-reports/2026-12-11-ao-3-4-objects-vpn.md`
+- 驗證:後端 967/967 通過、前端 64 檔 / 514 測試通過、OpenAPI 產生通過,報告 `docs/archive/test-reports/2026-12-11-ao-3-4-objects-vpn.md`
 
 ## 2026-12-10 AD receiver 正式區非同步轉送一份到測試區(D52)
 - 工作項目:AD receiver 正式區轉送測試區(`feature/ad-receiver-mirror`;需求方 2026-12-10 決定,`docs/ARCHITECTURE.md` D52)
@@ -45,7 +45,7 @@
 - 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/VPN-REPORT-PLAN.md` §5.4、§7、`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
 - 內容:`POST /api/netops/ai/explanations` 新增 `kind: "vpn"`，後端 `vpnQuerySvc.failuresForAi()` 僅向 ClickHouse 讀取彙整統計（期間、整體失敗 KPI、來源 IP 失敗次數、嘗試不同帳號數、是否曾成功、地區、每日趨勢），完全不呼叫 `failureEventsPage`，且不附 IP 對照表與知識庫筆記，嚴格確保不送帳號原文、個資與原始 log。前端 VPN 使用紀錄 › 登入失敗分頁掛上共用 `AiExplainPanel`（「AI 判斷撞密碼」），沿用既有權限節點 `netops.vpn-page.ai`（不動 `deploy/gateway-rbac.yaml`）。
 - 檔案:`backend/src/modules/ai/{core/vpn-explain.ts,service.ts,routes.ts}`、`backend/src/modules/vpn/query-service.ts`、`backend/src/app.ts`、`backend/test/{helpers.ts,unit/vpn-ai.test.ts}`、`frontend/src/{api/ai.ts,composables/useAiExplain.ts,composables/useVpn.ts,pages/firewall/Vpn.vue,components/vpn/VpnFailuresTab.vue}`、`frontend/test/vpn.mount.test.ts`、`docs/API.md`
-- 驗證:後端 `typecheck` / `build` / `npm test`（920/920 通過），前端 `typecheck` / `build` / `npm test`（62 檔 / 503 測試通過），報告 `docs/test-reports/2026-12-10-vpn-ai-kind.md`
+- 驗證:後端 `typecheck` / `build` / `npm test`（920/920 通過），前端 `typecheck` / `build` / `npm test`（62 檔 / 503 測試通過），報告 `docs/archive/test-reports/2026-12-10-vpn-ai-kind.md`
 
 ## 2026-12-10 企劃:AD 網域物件與 VPN 群組連動(AO)、Windows 更新 KB 目錄與 Agent 派送(KB)
 - 工作項目:AO-0 ~ AO-6、KB-0 ~ KB-5(RustIt RU-1 ~ RU-4)(只寫企劃,不改程式碼)
@@ -97,7 +97,7 @@
 
 ## 2026-12-03 AD / AV 正式區上架文件
 - 工作項目:AV-6(只改文件,不改程式碼)
-- 內容:新增 `docs/PROD-RELEASE-AV.md`;`API.md` §6.2、§6.6、§10.5、§11 與錯誤代碼;`ARCHITECTURE.md` D50;`PROJECT-MAP.md`;`AD-VIZ-PLAN.md` 狀態;`RUNBOOK-prod.md` §10 SmartIT 與 NAS 分享名稱更正;`HANDOFF.md`;AV 測試報告封存到 `docs/archive/test-reports/`。AV-0 ~ AV-4 功能紀錄見各 MR(!202–!217)。
+- 內容:新增 `docs/archive/PROD-RELEASE-AV.md`;`API.md` §6.2、§6.6、§10.5、§11 與錯誤代碼;`ARCHITECTURE.md` D50;`PROJECT-MAP.md`;`AD-VIZ-PLAN.md` 狀態;`RUNBOOK-prod.md` §10 SmartIT 與 NAS 分享名稱更正;`HANDOFF.md`;AV 測試報告封存到 `docs/archive/test-reports/`。AV-0 ~ AV-4 功能紀錄見各 MR(!202–!217)。
 - 檔案:`docs/`、`deploy/RUNBOOK-prod.md`、`deploy/RUNBOOK-ad.md`
 - 驗證:路由、參數、回應欄位對照 `backend/src/`;未執行測試(沒有程式變更);主機指令未實機執行。
 

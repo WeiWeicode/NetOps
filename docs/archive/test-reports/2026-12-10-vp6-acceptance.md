@@ -25,7 +25,7 @@
 | 6 | 缺資料的日子不顯示成 0 | 通過 | 12-04~12-06(`status: missing`)的 `dailyTrend`、`successVsFail` 各欄都是 `null`,不是 0;畫面註明「缺漏日在趨勢圖以斷點顯示、不補 0」 |
 | 7 | !282 今天日狀態為 `nodata` | 略過 | 今天是 `live`(有資料、目前在線 1),`meta.nodataDays = []`,測試區無法重現;單元與元件測試涵蓋 |
 | 8 | !282 92 天查詢回應時間 | 通過 | 2026-09-10~12-10:`days` 444 ms、`overview` 298 ms、`people` 152 ms、`sessions` 118 ms、`timeline` 117 ms、`failures` 120 ms、`export.xlsx` 230 ms,全部 200。注意測試區實際資料只從 12-07 起,不代表滿量效能 |
-| 9 | !282 catchUp 重試上限、草稿容錯 | 略過(依指示不觸發寫入) | 近 40 分鐘 `netops-api` log 沒有 error 等級訊息,沒有 VPN 日結重試或草稿重算失敗的警告;行為由單元測試涵蓋(`docs/test-reports/2026-12-10-vpn-vp6-lows.md`) |
+| 9 | !282 catchUp 重試上限、草稿容錯 | 略過(依指示不觸發寫入) | 近 40 分鐘 `netops-api` log 沒有 error 等級訊息,沒有 VPN 日結重試或草稿重算失敗的警告;行為由單元測試涵蓋(`docs/archive/test-reports/2026-12-10-vpn-vp6-lows.md`) |
 | 10 | 回歸:VPN 四個分頁 | 通過 | 總覽(G3–G6、G8–G11)、連線紀錄、人員時間軸(甘特圖有畫出)、登入失敗都正常,沒有錯誤訊息 |
 | 11 | 回歸:G5 熱力圖 | 通過 | 星期 × 小時棋盤格正常顯示(截圖確認) |
 | 12 | 回歸:API 狀態碼 | 通過 | VPN API 全部 200;唯一的 422 是刻意查超過一年(`NETOPS_VPN_RANGE_EXCEEDED`) |

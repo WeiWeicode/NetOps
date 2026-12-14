@@ -1,6 +1,6 @@
 # 2026-12-14 AO 測試區驗收修正測試報告
 
-> 修正 `docs/test-reports/2026-12-11-ao-3-7-uat.md` §3–§4 的 P1–P4 與需求方 2026-12-11 決定的三項(NaNa 補姓名部門、權限盤點 ④ 事件單按鈕、⑥ 行動裝置小節)。規格:`docs/GEMINI-PROMPT-AO-UAT-FIX.md`(需求方 2026-12-14 改交 Claude)。
+> 修正 `docs/archive/test-reports/2026-12-11-ao-3-7-uat.md` §3–§4 的 P1–P4 與需求方 2026-12-11 決定的三項(NaNa 補姓名部門、權限盤點 ④ 事件單按鈕、⑥ 行動裝置小節)。規格:`docs/archive/GEMINI-PROMPT-AO-UAT-FIX.md`(需求方 2026-12-14 改交 Claude)。
 
 ## 1. 環境
 

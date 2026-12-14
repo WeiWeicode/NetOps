@@ -1,5 +1,5 @@
 /**
- * VP-1 GlobalProtect 逐筆保存(docs/VPN-REPORT-PLAN.md §4;VP-0 報告 docs/test-reports/2026-12-09-vpn-vp0.md):
+ * VP-1 GlobalProtect 逐筆保存(docs/VPN-REPORT-PLAN.md §4;VP-0 報告 docs/archive/test-reports/2026-12-09-vpn-vp0.md):
  * 帳號正規化、列轉換、即時與 FTP 的去重鍵一致、獨立 Writer、FTP 自動補漏(只補缺的列、範圍、重做、失敗)、心跳、設定。
  * 測試資料全部是假的(帳號 S000001 等、IP 用文件保留網段 203.0.113.0/24、198.51.100.0/24)。
  * 真 ClickHouse 的 ReplacingMergeTree 去重與 gpKeys 查詢在 test/integration/gp.int.test.ts。

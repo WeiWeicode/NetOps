@@ -5,3 +5,4 @@ export * from './incidents.js';
 export * from './daily-metrics.js';
 export * from './reports.js';
 export * from './ad-directory.js';
+export * from './kb-catalog.js';

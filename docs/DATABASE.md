@@ -1,9 +1,9 @@
 # NetOps — 資料庫設計(SQL Server 2012,schema `netops`)
 
 > 本文件為 NetOps 關聯式資料表的**唯一維護來源**(ARCHITECTURE **D51**,修改 D20);`docs/INCIDENT-REPORT-PLAN.md` §3.6、§4.4、§4.5 之後以本文件為準。
-> **資料表數量**:NetOps 業務資料表共 **17 張**(事件單 5 張、每日統計 3 張、管理報告 2 張、VPN 連線紀錄 2 張、AD 網域目錄快照 5 張;不含 Drizzle 系統紀錄表 `netops.__netops_migrations`)。
+> **資料表數量**:NetOps 業務資料表共 **20 張**(事件單 5 張、每日統計 3 張、管理報告 2 張、VPN 連線紀錄 2 張、AD 網域目錄快照 5 張、Windows 更新 KB 目錄 3 張;不含 Drizzle 系統紀錄表 `netops.__netops_migrations`)。
 > 初始建表:`deploy/db/01-netops-schema.sql`(DB-0,schema 與帳號)、`deploy/db/02-netops-tables.sql`(需求方 2026-12-04 手動於三個庫建立初始 10 張表與 DENY)。
-> Drizzle migrations:`20261204023759_init`(baseline 10 張表)、`20261209011235_vp2-vpn-session`(VP-2 2 張表)、`20261210071320_ao2a-ad-directory`(AO-2a 5 張表與 `ad_object_change` DENY);紀錄表 `netops.__netops_migrations`。
+> Drizzle migrations:`20261204023759_init`(baseline 10 張表)、`20261209011235_vp2-vpn-session`(VP-2 2 張表)、`20261210071320_ao2a-ad-directory`(AO-2a 5 張表與 `ad_object_change` DENY)、`20261214025856_kb1-winupdate-catalog`(KB-1a 3 張表與 `kb_status_history` DENY);紀錄表 `netops.__netops_migrations`。
 
 ---
 
@@ -14,7 +14,7 @@
 | 主機 | `10.10.130.220`(公司 Microsoft SQL Server **2012 RTM** `11.00.2100`,Standard 版,與 Gateway 同一台) |
 | 資料庫 | **沿用 Gateway 既有資料庫**(量小,不另建資料庫,比照附件服務 `file_svc`):正式 `giganexus_gw`、開發 + 測試 `giganexus_gw_test`、整合測試專用 `giganexus_gw_poc_test` |
 | Schema | **`netops`**;由 DBA 透過 DB-0 建立,本服務只讀寫 `netops.*`,**不讀寫 `gw.*` 或 `file_svc.*`**,亦不跨 schema 建 FK |
-| 帳號(強制隔離) | 測試 / 整合測試庫:`netops_app` / `netops_migrate`;正式庫:`netops_prod_app` / `netops_prod_migrate`(跨庫 SID 檢查禁止共用)。App 帳號經 `netops_app_role` 擁有 `netops` 的 `SELECT / INSERT / UPDATE / DELETE`,對 `incident_entry` / `incident_evidence` / `ad_object_change` 設 `DENY UPDATE, DELETE`,對 `vpn_session` 設 `DENY UPDATE`。Migrate 帳號僅具 `CREATE TABLE` + `CONTROL ON SCHEMA::[netops]`(不進 `db_ddladmin`),**不放任何主機** |
+| 帳號(強制隔離) | 測試 / 整合測試庫:`netops_app` / `netops_migrate`;正式庫:`netops_prod_app` / `netops_prod_migrate`(跨庫 SID 檢查禁止共用)。App 帳號經 `netops_app_role` 擁有 `netops` 的 `SELECT / INSERT / UPDATE / DELETE`,對 `incident_entry` / `incident_evidence` / `ad_object_change` / `kb_status_history` 設 `DENY UPDATE, DELETE`,對 `vpn_session` 設 `DENY UPDATE`。Migrate 帳號僅具 `CREATE TABLE` + `CONTROL ON SCHEMA::[netops]`(不進 `db_ddladmin`),**不放任何主機** |
 | 連線加密 | 內網**不加密**(`encrypt: false`,SQL Server 2012 RTM 不支援 TLS 1.2;比照 Gateway `DATABASE.md` §0) |
 | 連線逾時與降級 | 連線逾時上限 **5 秒**(預設 `5000ms`);資料庫連不上時事件單與報告 API 回 **HTTP 424 `NETOPS_DB_UNAVAILABLE`**(不回 5xx,不觸發 BFF 斷路器),PA / AD 其他頁面不受影響 |
 | 語法限制 | 僅使用 SQL Server 2012 RTM 支援語法(不可用 JSON 函式、`CREATE OR ALTER`、`DROP … IF EXISTS`、`STRING_AGG`、`TRIM`、`CONCAT_WS` 等),見 Gateway `docs/DATABASE.md` §0 |
@@ -180,6 +180,30 @@ npm run test:db-int
 
 ---
 
-## 6. 系統管理表
+## 6. Windows 更新 KB 目錄資料表(KB-1a;`docs/WINUPDATE-KB-PLAN.md` §5)
+
+> 2026-12-11 需求方決定:WSUS 與派送維持暫停,本次僅建立 KB 主檔、公司狀態與異動歷程 3 張表(不建 `kb_endpoint_state`、`kb_rollout*`、`ad_agent_job`)。所有索引鍵 ≤ 900 bytes,JSON 欄位一律於應用層解析。
+
+### 6.1 `netops.kb_item` — KB 主檔
+- 主鍵:`kb VARCHAR(16)` (`pk_kb_item`,大寫 `KB\d{6,8}`)
+- 欄位:`title NVARCHAR(300)`、`category VARCHAR(32)` (`os-quality` / `os-feature` / `security` / `dotnet` / `office` / `defender` / `other`)、`is_lcu BIT DEFAULT 0`(Windows 累積更新,供 Q11 自動進觀察中)、`published_at DATE`、`products NVARCHAR(MAX)`(JSON 陣列:適用微軟產品清單)、`supersedes NVARCHAR(1000)`(JSON 陣列:取代的舊 KB,有資料才填)、`superseded_by NVARCHAR(1000)`(JSON 陣列:被取代的新 KB,有資料才填)、`cve_count INT DEFAULT 0`、`cves NVARCHAR(MAX)`(JSON 陣列:CVE 摘要)、`max_severity VARCHAR(16)` (`critical` / `important` / `moderate` / `low`)、`info_url NVARCHAR(500)`(經 `safeMsUrl` 驗證之微軟說明連結)、`source VARCHAR(24)` (`msrc` / `smartit` / `msrc+smartit`)、`release_id VARCHAR(20)`(MSRC 月份 ID,例 `2026-Dec`)、`updated_at DATETIME2(3)`
+- 索引:`ix_kb_item_published (published_at, kb)`、`ix_kb_item_category_severity (category, max_severity)`
+
+### 6.2 `netops.kb_status` — KB 公司狀態
+- 主鍵:`kb VARCHAR(16)` (`pk_kb_status`)
+- 外鍵:`kb → netops.kb_item(kb)` (`fk_kb_status_item`)
+- 欄位:`status VARCHAR(24)` (`new` / `observing` / `approved` / `paused` / `recalled` / `not-applicable` / `superseded`)、`reason NVARCHAR(500)`(`paused` 時必填)、`until DATE`(有效到,選填)、`incident_id VARCHAR(20)`(關聯事件單單號,選填)、`updated_at DATETIME2(3)`、`updated_by_emp NVARCHAR(20)`(系統自動寫 `system`)、`updated_by_name NVARCHAR(50)`(系統自動寫 `系統自動`)、`row_ver ROWVERSION`(樂觀鎖)
+- 索引:`ix_kb_status_status (status, updated_at)`
+
+### 6.3 `netops.kb_status_history` — KB 狀態異動歷程(**只 INSERT,禁止 UPDATE / DELETE**)
+- 主鍵:`id BIGINT IDENTITY(1,1)` (`pk_kb_status_history`)
+- 外鍵:`kb → netops.kb_item(kb)` (`fk_kb_status_history_item`)
+- 欄位:`kb VARCHAR(16)`、`from_status VARCHAR(24)`(初始自動建立時為 NULL)、`to_status VARCHAR(24)`、`reason NVARCHAR(500)`、`until DATE`、`incident_id VARCHAR(20)`、`by_emp NVARCHAR(20)`、`by_name NVARCHAR(50)`、`at DATETIME2(3)`、`meta NVARCHAR(MAX)`(JSON 選填補充)
+- 索引:`ix_kb_status_history_kb_at (kb, at)`
+- 權限:`netops_app_role` 被設 `DENY UPDATE, DELETE`(比照 `ad_object_change` / IR 稽核表)。
+
+---
+
+## 7. 系統管理表
 
 - `netops.__netops_migrations`:Drizzle migrator 自動建立與維護的 migration 執行紀錄表。

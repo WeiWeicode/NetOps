@@ -444,3 +444,102 @@ export const adSyncRun = netopsSchema.table(
     index('ix_ad_sync_run_domain_started').on(t.domain, t.startedAt),
   ],
 );
+
+// ===== Windows 更新 KB 目錄與標記(KB-1a;docs/WINUPDATE-KB-PLAN.md §5、docs/DATABASE.md §6)=====
+// 2026-12-11 需求方決定:本次不含 WSUS 與派送(不建 kb_endpoint_state、kb_rollout*、ad_agent_job);
+// kb_status_history 只 INSERT,netops_app_role 被 DENY UPDATE / DELETE(比照 ad_object_change)。
+
+/** KB 主檔(MSRC 與 SmartIT 出現過的 KB) */
+export const kbItem = netopsSchema.table(
+  'kb_item',
+  {
+    /** KB 編號(大寫,例 KB5071959),主鍵 */
+    kb: varchar('kb', { length: 16 }).notNull(),
+    /** 標題 */
+    title: nvarchar('title', { length: 300 }).notNull(),
+    /** 分類:os-quality / os-feature / security / dotnet / office / defender / other */
+    category: varchar('category', { length: 32 }).notNull(),
+    /** 是否為 Windows 累積更新(LCU;供 Q11 新 LCU 自動進觀察中) */
+    isLcu: bit('is_lcu').notNull().default(false),
+    /** 微軟發布日(YYYY-MM-DD;SmartIT 僅見安裝紀錄時可為 NULL) */
+    publishedAt: date('published_at', { mode: 'string' }),
+    /** JSON 陣列:適用微軟產品名稱清單(應用層解析,SQL Server 2012 不使用 JSON 函式) */
+    products: nvarchar('products', { length: 'max' }).notNull(),
+    /** JSON 陣列:此 KB 取代的舊 KB 編號(有資料才填,否則 NULL) */
+    supersedes: nvarchar('supersedes', { length: 1000 }),
+    /** JSON 陣列:取代此 KB 的新 KB 編號(有資料才填,否則 NULL) */
+    supersededBy: nvarchar('superseded_by', { length: 1000 }),
+    /** 修補的 CVE 數 */
+    cveCount: int('cve_count').notNull().default(0),
+    /** JSON 陣列:CVE 摘要 [{ cve, severity, title? }](有資料才填) */
+    cves: nvarchar('cves', { length: 'max' }),
+    /** 最高嚴重度:critical / important / moderate / low;無 CVE 時為 NULL */
+    maxSeverity: varchar('max_severity', { length: 16 }),
+    /** 微軟官方說明連結(經 safeMsUrl 驗證為 https://*.microsoft.com) */
+    infoUrl: nvarchar('info_url', { length: 500 }),
+    /** 來源:msrc / smartit / msrc+smartit */
+    source: varchar('source', { length: 24 }).notNull(),
+    /** MSRC 月份識別碼(例 2026-Dec;僅 SmartIT 來源時為 NULL) */
+    releaseId: varchar('release_id', { length: 20 }),
+    /** 最後更新時間(UTC) */
+    updatedAt: ts('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'pk_kb_item', columns: [t.kb] }),
+    index('ix_kb_item_published').on(t.publishedAt, t.kb),
+    index('ix_kb_item_category_severity').on(t.category, t.maxSeverity),
+  ],
+);
+
+/** KB 公司狀態(每支 KB 一筆,以 row_ver 樂觀鎖防覆蓋) */
+export const kbStatus = netopsSchema.table(
+  'kb_status',
+  {
+    kb: varchar('kb', { length: 16 }).notNull(),
+    /** new / observing / approved / paused / recalled / not-applicable / superseded */
+    status: varchar('status', { length: 24 }).notNull(),
+    /** 原因或備註(paused 時必填) */
+    reason: nvarchar('reason', { length: 500 }),
+    /** 有效到哪天(YYYY-MM-DD,選填) */
+    until: date('until', { mode: 'string' }),
+    /** 關聯事件單單號(例 INC-2026-0001,選填) */
+    incidentId: varchar('incident_id', { length: 20 }),
+    updatedAt: ts('updated_at').notNull(),
+    /** 操作者工號(系統自動寫 system) */
+    updatedByEmp: nvarchar('updated_by_emp', { length: 20 }).notNull(),
+    /** 操作者姓名(系統自動寫 系統自動) */
+    updatedByName: nvarchar('updated_by_name', { length: 50 }).notNull(),
+    rowVer: rowversion('row_ver').notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'pk_kb_status', columns: [t.kb] }),
+    foreignKey({ name: 'fk_kb_status_item', columns: [t.kb], foreignColumns: [kbItem.kb] }),
+    index('ix_kb_status_status').on(t.status, t.updatedAt),
+  ],
+);
+
+/** KB 公司狀態異動歷程:只 INSERT,netops_app_role 被 DENY UPDATE / DELETE(比照 ad_object_change) */
+export const kbStatusHistory = netopsSchema.table(
+  'kb_status_history',
+  {
+    id: bigint('id', { mode: 'number' }).identity().notNull(),
+    kb: varchar('kb', { length: 16 }).notNull(),
+    /** 變更前狀態(初始自動建立時為 NULL) */
+    fromStatus: varchar('from_status', { length: 24 }),
+    /** 變更後狀態 */
+    toStatus: varchar('to_status', { length: 24 }).notNull(),
+    reason: nvarchar('reason', { length: 500 }),
+    until: date('until', { mode: 'string' }),
+    incidentId: varchar('incident_id', { length: 20 }),
+    byEmp: nvarchar('by_emp', { length: 20 }).notNull(),
+    byName: nvarchar('by_name', { length: 50 }).notNull(),
+    at: ts('at').notNull(),
+    /** JSON 補充資訊(選填) */
+    meta: nvarchar('meta', { length: 'max' }),
+  },
+  (t) => [
+    primaryKey({ name: 'pk_kb_status_history', columns: [t.id] }),
+    foreignKey({ name: 'fk_kb_status_history_item', columns: [t.kb], foreignColumns: [kbItem.kb] }),
+    index('ix_kb_status_history_kb_at').on(t.kb, t.at),
+  ],
+);

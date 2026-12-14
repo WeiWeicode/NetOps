@@ -1,0 +1,116 @@
+{
+  "DocumentTitle": { "Value": "December 2026 Security Updates" },
+  "DocumentTracking": {
+    "Identification": {
+      "ID": { "Value": "2026-Dec" }
+    },
+    "InitialReleaseDate": "2026-12-08T08:00:00Z",
+    "CurrentReleaseDate": "2026-12-08T08:00:00Z"
+  },
+  "ProductTree": {
+    "FullProductName": [
+      { "ProductID": "P-W11-24H2", "Value": "Windows 11 Version 24H2 for x64-based Systems" },
+      { "ProductID": "P-W10-22H2", "Value": "Windows 10 Version 22H2 for x64-based Systems" },
+      { "ProductID": "P-SRV-2022", "Value": "Windows Server 2022" }
+    ],
+    "Branch": [
+      {
+        "Type": 0,
+        "Name": "Microsoft",
+        "Items": [
+          {
+            "Type": 1,
+            "Name": "Windows",
+            "Items": [
+              { "ProductID": "P-W11-25H2", "Value": "Windows 11 Version 25H2 for x64-based Systems" },
+              { "ProductID": "P-DOTNET-8", "Value": ".NET 8.0" },
+              { "ProductID": "P-DOTNET-ON-W11", "Value": "Microsoft .NET Framework 3.5 and 4.8.1 on Windows 11 Version 22H2 for x64-based Systems" }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "Vulnerability": [
+    {
+      "CVE": "CVE-2026-90001",
+      "Title": { "Value": "Windows Kernel Remote Code Execution Vulnerability" },
+      "Threats": [
+        { "Type": 0, "Description": { "Value": "Remote Code Execution" }, "ProductID": ["P-W11-24H2", "P-W11-25H2"] },
+        { "Type": 3, "Description": { "Value": "Critical" }, "ProductID": ["P-W11-24H2", "P-W11-25H2"] },
+        { "Type": 3, "Description": { "Value": "Important" }, "ProductID": ["P-W10-22H2"] }
+      ],
+      "Remediations": [
+        {
+          "Type": 2,
+          "SubType": "Security Update",
+          "Description": { "Value": "5135566" },
+          "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5135566",
+          "Supercedence": "5132061; 5131001",
+          "ProductID": ["P-W11-24H2", "P-W11-25H2"]
+        },
+        {
+          "Type": 2,
+          "SubType": "Security Update",
+          "Description": { "Value": "KB5135510" },
+          "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5135510",
+          "Supercedence": "KB5132010",
+          "ProductID": ["P-W10-22H2"]
+        },
+        {
+          "Type": 5,
+          "Description": { "Value": "Release Notes" },
+          "URL": "https://support.microsoft.com/help/5135566",
+          "ProductID": ["P-W11-24H2"]
+        }
+      ]
+    },
+    {
+      "CVE": "CVE-2026-90002",
+      "Title": { "Value": "Windows Elevation of Privilege Vulnerability" },
+      "Threats": [
+        { "Type": 3, "Description": { "Value": "Important" }, "ProductID": ["P-W11-24H2", "P-SRV-2022"] }
+      ],
+      "Remediations": [
+        {
+          "Type": 2,
+          "SubType": "Monthly Rollup",
+          "Description": { "Value": "5135566" },
+          "URL": "https://evil.example.com/phish",
+          "ProductID": ["P-W11-24H2"]
+        },
+        {
+          "Type": 2,
+          "SubType": "Security Update",
+          "Description": { "Value": "5135522" },
+          "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5135522",
+          "ProductID": ["P-SRV-2022"]
+        }
+      ]
+    },
+    {
+      "CVE": "CVE-2026-90003",
+      "Title": { "Value": ".NET 8 Denial of Service Vulnerability" },
+      "Threats": [
+        { "Type": 3, "Description": { "Value": "Moderate" }, "ProductID": ["P-DOTNET-8", "P-DOTNET-ON-W11"] }
+      ],
+      "Remediations": [
+        {
+          "Type": 2,
+          "SubType": "Security Update",
+          "Description": { "Value": "5135243" },
+          "URL": "https://support.microsoft.com/help/5135243",
+          "ProductID": ["P-DOTNET-8"]
+        },
+        {
+          "Type": 2,
+          "SubType": "Security Update",
+          "Description": { "Value": "5135299" },
+          "URL": "https://support.microsoft.com/help/5135299",
+          "ProductID": ["P-DOTNET-ON-W11"]
+        }
+      ]
+    },
+    "invalid-vuln-entry"
+  ]
+}

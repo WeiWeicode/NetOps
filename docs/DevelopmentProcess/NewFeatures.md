@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-14 KB-1a Windows 更新 KB 目錄資料庫層與 MSRC 抓取(不含 WSUS / 派送)
+- 工作項目:KB-1a(`feature/kb-1a-schema-msrc`;`docs/WINUPDATE-KB-PLAN.md` §3、§5、§10;需求方 2026-12-11 決定改以 SmartIT + MSRC 規劃,Gemini 實作、Claude 審查)
+- 內容:
+  - 依需求方 2026-12-11 決定更新 `docs/WINUPDATE-KB-PLAN.md` 開頭狀態與 §10(KB-0 WSUS 納管暫停、KB-2~KB-5 派送維持暫停、KB-1 改以 SmartIT + MSRC 為資料來源、權限改為 `netops.kb-catalog.{read,write}`)。
+  - 新增 SQL Server 2012 `netops` schema 三張表 `kb_item`、`kb_status`(含 `row_ver` 樂觀鎖)、`kb_status_history`(只 INSERT,`netops_app_role` 設 `DENY UPDATE, DELETE`,比照 `ad_object_change`)與離線產生之冪等 migration `20261214025856_kb1-winupdate-catalog`(只寫不套,合併前須由需求方手動套用)。本次不建 WSUS / 派送相關表。
+  - 新增 `backend/src/infra/db/kb-catalog.ts` 具名存取函式與 `backend/src/infra/ms-update-catalog.ts`(MSRC CVRF v3.0 公開 API 抓取、解析 CVE / 嚴重度 / 適用產品 / 取代關係、逾時與大小上限、微軟 HTTPS 重導白名單、連不到保留舊快取不回 5xx)。
+- 檔案:見 `BackendCorrection.md` 同日紀錄
+- 驗證:`backend` `npm run db:check-2012`、`npm run typecheck`、`npm run build`、`npm test` 全數通過
+
 ## 2026-12-11 AO-6「VPN 實際使用與設定一致性」、AO-7「SmartIT 串接(S1–S3)」與審查建議修正(N6–N13)
 - 工作項目:AO-6(V6 / V7 + PA Group Mapping)、AO-7(S1–S3)、審查建議 N6 / N7 / N9 / N11 / N12 / N13(`feature/ao-6-7-n-fixes`;`docs/AD-OBJECT-VPN-PLAN.md` §6 V6/V7、§7.1 S1–S3、§11 Q12–Q15;Gemini 開發、待 Claude 審查)
 - 內容:

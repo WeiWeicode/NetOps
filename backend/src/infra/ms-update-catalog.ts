@@ -15,7 +15,7 @@ export const DEFAULT_MSRC_BASE_URL = 'https://api.msrc.microsoft.com/cvrf/v3.0';
 export const DEFAULT_MSRC_MONTHS = 4; // 當月 + 前 3 個月
 export const DEFAULT_MSRC_INTERVAL_MS = 24 * 60 * 60 * 1000; // 每天更新一次
 export const DEFAULT_MSRC_TIMEOUT_MS = 15_000;
-export const DEFAULT_MSRC_MAX_BYTES = 15 * 1024 * 1024; // 15 MB / 月份 CVRF JSON
+export const DEFAULT_MSRC_MAX_BYTES = 30 * 1024 * 1024; // 30 MB / 月份 CVRF JSON(大型 Patch Tuesday 防截斷;審查 S3)
 export const DEFAULT_MSRC_COOLDOWN_SEC = 600; // 手動更新冷卻 10 分鐘
 const MAX_REDIRECT_HOPS = 3;
 const MAX_CVES_PER_KB = 200;
@@ -121,6 +121,27 @@ export function normalizeMsrcKbId(raw: unknown): string | null {
   return null;
 }
 
+/**
+ * 解析 MSRC Supercedence 欄位(支援分號、逗號或空白分隔多筆 KB,審查 !315 M1):
+ *   例 "5034763; 5034441"、"KB5034763,KB5034441" → ['KB5034763', 'KB5034441']
+ *   自動正規化、去重並排除 selfKb。
+ */
+export function parseSupercedence(raw: unknown, selfKb?: string): string[] {
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const selfNorm = selfKb ? normalizeMsrcKbId(selfKb) : null;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of trimmed.split(/[;,\s]+/)) {
+    const kb = normalizeMsrcKbId(part);
+    if (!kb || kb === selfNorm || seen.has(kb)) continue;
+    seen.add(kb);
+    out.push(kb);
+  }
+  return out;
+}
+
 function extractIsoDay(raw: unknown): string | null {
   const s = String(raw ?? '').trim();
   const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
@@ -206,22 +227,36 @@ function walkProductTree(node: unknown, map: Map<string, string>, depth = 0): vo
   if (Array.isArray(obj.Items)) walkProductTree(obj.Items, map, depth + 1);
 }
 
-function classifyMsrcKb(products: readonly string[], subTypes: readonly string[]): { category: KbCategory; isLcu: boolean } {
-  const joinedProd = products.join(' | ');
-  const joinedSub = subTypes.join(' | ');
-  const hasWindowsOs = /\bWindows\s+(?:10|11|Server\s+20\d\d)\b/i.test(joinedProd);
-  const isDotnet = /\.NET(?:\s+Framework|\s+Core|\s+\d)?\b/i.test(joinedProd) && !hasWindowsOs;
-  const isOffice = /\b(?:Microsoft\s+Office|Microsoft\s+365|Word|Excel|Outlook|PowerPoint|SharePoint|Exchange)\b/i.test(joinedProd) && !hasWindowsOs;
-  const isDefender = /\bDefender\b/i.test(joinedProd) && !hasWindowsOs;
+const isDotnetProduct = (p: string) =>
+  /^\s*(?:Microsoft\s+)?\.NET\b|\b\.NET\s+(?:Framework|Core|\d)/i.test(p);
+const isOfficeProduct = (p: string) =>
+  /\b(?:Microsoft\s+Office|Microsoft\s+365|Microsoft\s+(?:Word|Excel|Outlook|PowerPoint|SharePoint|Exchange|Visio|Project|Access|OneNote)|Office\s+20\d\d)\b/i.test(
+    p,
+  );
+const isDefenderProduct = (p: string) => /\b(?:Microsoft|Windows)\s+Defender\b/i.test(p);
+/** 審查 !315 M2:排除「.NET Framework ... on Windows 11」等附掛在 Windows 上的元件產品,只認真正屬於 Windows OS 本身的產品 */
+const isPureWindowsOsProduct = (p: string) =>
+  !isDotnetProduct(p) &&
+  !isOfficeProduct(p) &&
+  !isDefenderProduct(p) &&
+  /\bWindows\s+(?:10|11|Server\s+20\d\d)\b/i.test(p);
 
-  if (isDefender) return { category: 'defender', isLcu: false };
-  if (isDotnet) return { category: 'dotnet', isLcu: false };
-  if (isOffice) return { category: 'office', isLcu: false };
-  if (hasWindowsOs) {
+function classifyMsrcKb(products: readonly string[], subTypes: readonly string[]): { category: KbCategory; isLcu: boolean } {
+  const joinedSub = subTypes.join(' | ');
+  const hasPureWindowsOs = products.some(isPureWindowsOsProduct);
+  const hasDefender = products.some(isDefenderProduct);
+  const hasDotnet = products.some(isDotnetProduct);
+  const hasOffice = products.some(isOfficeProduct);
+
+  // 先判斷純 Windows OS(只有純 Windows OS 產品才能成為 LCU);否則依 .NET / Office / Defender 分類(審查 !315 M2)
+  if (hasPureWindowsOs) {
     const nonLcu = /\b(?:Security\s+Only|IE\s+Cumulative|Servicing\s+Stack|Feature\s+Pack)\b/i.test(joinedSub);
     const explicitLcu = /\b(?:Monthly\s+Rollup|Cumulative|Security\s+Update|Hotpatch)\b/i.test(joinedSub) || subTypes.length === 0;
     return { category: 'os-quality', isLcu: !nonLcu && explicitLcu };
   }
+  if (hasDefender) return { category: 'defender', isLcu: false };
+  if (hasDotnet) return { category: 'dotnet', isLcu: false };
+  if (hasOffice) return { category: 'office', isLcu: false };
   if (/\bSecurity\b/i.test(joinedSub)) return { category: 'security', isLcu: false };
   return { category: 'other', isLcu: false };
 }
@@ -247,6 +282,18 @@ function buildMsrcTitle(kb: string, releaseId: string, products: readonly string
 function summarizeProductsForTitle(products: readonly string[]): string {
   const tags = new Set<string>();
   for (const p of products) {
+    if (isDotnetProduct(p)) {
+      tags.add('.NET');
+      continue;
+    }
+    if (isOfficeProduct(p)) {
+      tags.add('Office');
+      continue;
+    }
+    if (isDefenderProduct(p)) {
+      tags.add('Defender');
+      continue;
+    }
     const w11 = /Windows\s+11\s+Version\s+(\d\dH\d)/i.exec(p);
     if (w11) {
       tags.add(`Windows 11 ${w11[1]!.toUpperCase()}`);
@@ -262,8 +309,6 @@ function summarizeProductsForTitle(products: readonly string[]): string {
       tags.add(`Windows Server ${srv[1]}`);
       continue;
     }
-    if (/\.NET/i.test(p)) tags.add('.NET');
-    else if (/Office|Microsoft\s+365/i.test(p)) tags.add('Office');
   }
   const list = [...tags];
   if (list.length <= 3) return list.join(' / ');
@@ -377,8 +422,7 @@ export function parseMsrcCvrfDocument(rawJson: string, fallbackReleaseId: string
       if (typeof rr.SubType === 'string' && rr.SubType.trim()) {
         acc.subTypes.add(rr.SubType.trim());
       }
-      const supKb = normalizeMsrcKbId(rr.Supercedence);
-      if (supKb && supKb !== kb) {
+      for (const supKb of parseSupercedence(rr.Supercedence, kb)) {
         acc.supersedes.add(supKb);
       }
       if (!acc.infoUrl && typeof rr.URL === 'string') {
@@ -578,10 +622,21 @@ export function validateMsrcCache(raw: unknown): MsrcCatalogCacheFile | null {
   };
 }
 
+/** 分類 MSRC 抓取錯誤代碼(供對外固定文案;審查 !315 S1,原始錯誤只寫日誌) */
+class MsrcFetchError extends Error {
+  constructor(
+    readonly publicLabel: string,
+    readonly detail: string,
+  ) {
+    super(publicLabel);
+    this.name = 'MsrcFetchError';
+  }
+}
+
 /** 安全抓取微軟 MSRC 端點:只送 GET、不帶任何公司資料、redirect: 'manual' 限制微軟 HTTPS 網域 */
 async function fetchSafeMsrc(fetchFn: typeof fetch, initialUrl: string, timeoutMs: number): Promise<Response> {
   if (!safeMsUrl(initialUrl)) {
-    throw new Error('MSRC 位址非微軟 HTTPS 網域，已拒絕');
+    throw new MsrcFetchError('非微軟網域重導', 'initialUrl rejected by safeMsUrl');
   }
   const signal = AbortSignal.timeout(timeoutMs);
   let currentUrl = initialUrl;
@@ -597,32 +652,47 @@ async function fetchSafeMsrc(fetchFn: typeof fetch, initialUrl: string, timeoutM
     });
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
-      if (!loc) throw new Error(`HTTP ${res.status} 缺少 Location`);
+      await res.body?.cancel().catch(() => undefined);
+      if (!loc) throw new MsrcFetchError(`HTTP ${res.status}`, 'missing redirect Location');
       let resolved: string;
       try {
         resolved = new URL(loc, currentUrl).toString();
       } catch {
-        throw new Error('無效的重導位址');
+        throw new MsrcFetchError('非微軟網域重導', 'invalid redirect URL');
       }
       if (!safeMsUrl(resolved)) {
-        throw new Error('重導目標非微軟 HTTPS 網域，已拒絕');
+        throw new MsrcFetchError('非微軟網域重導', 'redirect target outside *.microsoft.com');
       }
-      if (hop === MAX_REDIRECT_HOPS) throw new Error('重導次數超過上限');
+      if (hop === MAX_REDIRECT_HOPS) throw new MsrcFetchError('連線失敗', 'redirect hop limit exceeded');
       currentUrl = resolved;
       continue;
     }
     if (res.url && !safeMsUrl(res.url)) {
-      throw new Error('最終回應位址非微軟 HTTPS 網域，已拒絕');
+      await res.body?.cancel().catch(() => undefined);
+      throw new MsrcFetchError('非微軟網域重導', 'final response URL outside *.microsoft.com');
     }
     return res;
   }
-  throw new Error('重導次數超過上限');
+  throw new MsrcFetchError('連線失敗', 'redirect hop limit exceeded');
 }
 
-function classifyFetchError(err: unknown): string {
+/** 審查 !315 S1:對外只回固定分類文字,不外洩原始 cause.code 或上游錯誤原文 */
+export function classifyFetchError(err: unknown): { publicLabel: string; rawDetail: string } {
+  if (err instanceof MsrcFetchError) {
+    return { publicLabel: err.publicLabel, rawDetail: err.detail };
+  }
   const e = err as { cause?: { code?: string }; name?: string; message?: string };
-  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return '連線逾時';
-  return e?.cause?.code || e?.message || e?.name || '連線失敗';
+  const rawDetail = e?.cause?.code || e?.message || e?.name || 'unknown';
+  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+    return { publicLabel: '連線逾時', rawDetail };
+  }
+  if (typeof e?.message === 'string' && /回應大小超過上限/.test(e.message)) {
+    return { publicLabel: '回應超過大小上限', rawDetail };
+  }
+  if (typeof e?.message === 'string' && /JSON|value 陣列|格式/.test(e.message)) {
+    return { publicLabel: '格式錯誤', rawDetail };
+  }
+  return { publicLabel: '連線失敗', rawDetail };
 }
 
 export function createMsrcCatalogProvider({
@@ -719,17 +789,19 @@ export function createMsrcCatalogProvider({
     try {
       const res = await fetchSafeMsrc(fetchFn, updatesUrl, config.timeoutMs);
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        await res.body?.cancel().catch(() => undefined);
+        throw new MsrcFetchError(`HTTP ${res.status}`, `updates HTTP ${res.status}`);
       }
       const body = await readLimitedText(res, Math.min(config.maxBytes, 5 * 1024 * 1024));
       releases = selectRecentMsrcReleases(body, baseUrl, config.months);
       if (!releases.length) {
-        throw new Error('MSRC 更新清單為空');
+        throw new MsrcFetchError('格式錯誤', 'updates empty list');
       }
     } catch (err) {
-      lastError = `無法取得 MSRC 更新清單（${classifyFetchError(err)}）`;
+      const { publicLabel, rawDetail } = classifyFetchError(err);
+      lastError = `無法取得 MSRC 更新清單（${publicLabel}）`;
       lastErrorAt = nowIso;
-      onLog?.('warn', 'MSRC 更新清單抓取失敗，保留舊快取', { err: lastError });
+      onLog?.('warn', 'MSRC 更新清單抓取失敗，保留舊快取', { err: publicLabel, detail: rawDetail });
       return getSnapshot();
     }
 
@@ -738,13 +810,16 @@ export function createMsrcCatalogProvider({
     let okCount = 0;
     let skipped = 0;
     const errors: string[] = [];
+    const rawDetails: string[] = [];
     const failedIds: string[] = [];
 
     for (const rel of releases) {
       try {
         const res = await fetchSafeMsrc(fetchFn, rel.url, config.timeoutMs);
         if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
           errors.push(`HTTP ${res.status}`);
+          rawDetails.push(`${rel.id}:HTTP ${res.status}`);
           failedIds.push(rel.id);
           if (prevByRelease[rel.id]) nextByRelease[rel.id] = prevByRelease[rel.id]!;
           continue;
@@ -752,7 +827,8 @@ export function createMsrcCatalogProvider({
         const body = await readLimitedText(res, config.maxBytes);
         const parsed = parseMsrcCvrfDocument(body, rel.id);
         if (parsed.items.length === 0 && parsed.skipped > 0) {
-          errors.push('格式異常');
+          errors.push('格式錯誤');
+          rawDetails.push(`${rel.id}:malformed CVRF`);
           failedIds.push(rel.id);
           if (prevByRelease[rel.id]) nextByRelease[rel.id] = prevByRelease[rel.id]!;
           continue;
@@ -766,7 +842,9 @@ export function createMsrcCatalogProvider({
         skipped += parsed.skipped;
         okCount++;
       } catch (err) {
-        errors.push(classifyFetchError(err));
+        const { publicLabel, rawDetail } = classifyFetchError(err);
+        errors.push(publicLabel);
+        rawDetails.push(`${rel.id}:${rawDetail}`);
         failedIds.push(rel.id);
         if (prevByRelease[rel.id]) nextByRelease[rel.id] = prevByRelease[rel.id]!;
       }
@@ -779,6 +857,7 @@ export function createMsrcCatalogProvider({
         releasesTotal: releases.length,
         failedReleases: failedIds,
         err: lastError,
+        details: rawDetails,
       });
       return getSnapshot();
     }

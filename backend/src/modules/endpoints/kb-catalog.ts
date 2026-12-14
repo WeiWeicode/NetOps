@@ -216,7 +216,8 @@ export function mergeCatalogSources(
       title: title.slice(0, 300),
       category: prev && prev.category !== 'other' ? prev.category : kbCat,
       isLcu: prev?.isLcu ?? false,
-      publishedAt: prev?.publishedAt ?? obs.latestDay ?? null,
+      // 審查 !316 S10:僅在 SmartIT 出現、無 MSRC 發布日者維持 null,避免誤將端點最後安裝日當作微軟發布日
+      publishedAt: prev?.publishedAt ?? null,
       products: prev?.products ?? [],
       supersedes: prev?.supersedes ?? [],
       supersededBy: prev?.supersededBy ?? [],
@@ -304,17 +305,61 @@ export function matchesMsrcProducts(
   return false;
 }
 
+const MAX_SUPERSEDE_CLOSURE_DEPTH = 24;
+
+/**
+ * 審查 !316 M1:建立 KB 取代關係的傳遞閉包(沿 supersededBy 往上找出所有較新的取代者)。
+ * - 深度上限 24、使用 visited 防循環,供清單、明細與電腦分布共用(不每台電腦重算)。
+ */
+export function buildSupersededClosure(
+  items: readonly Pick<KbItemRecord, 'kb' | 'supersededBy'>[],
+): Map<string, Set<string>> {
+  const direct = new Map<string, readonly string[]>();
+  for (const it of items) {
+    direct.set(it.kb, it.supersededBy);
+  }
+  const closure = new Map<string, Set<string>>();
+  for (const it of items) {
+    const acc = new Set<string>();
+    const visited = new Set<string>([it.kb]);
+    let frontier: string[] = [...it.supersededBy];
+    let depth = 0;
+    while (frontier.length > 0 && depth < MAX_SUPERSEDE_CLOSURE_DEPTH) {
+      const next: string[] = [];
+      for (const newer of frontier) {
+        if (visited.has(newer)) continue;
+        visited.add(newer);
+        acc.add(newer);
+        const upstream = direct.get(newer);
+        if (upstream?.length) {
+          for (const up of upstream) {
+            if (!visited.has(up)) next.push(up);
+          }
+        }
+      }
+      frontier = next;
+      depth++;
+    }
+    closure.set(it.kb, acc);
+  }
+  return closure;
+}
+
 /** 判斷單台電腦對某支 KB 的狀態(依 SmartIT 安裝紀錄推算) */
 export function evaluateEndpointKbState(
   ep: SmartItKbEndpointEntry,
   item: Pick<KbItemRecord, 'kb' | 'products' | 'supersededBy'>,
+  supersededByClosure?: ReadonlySet<string>,
 ): 'installed' | 'needed' | 'failed' | 'none' {
   if (ep.installedKbs.has(item.kb)) return 'installed';
   if (ep.failedKbs.has(item.kb)) return 'failed';
   if (!item.products.length) return 'none';
   if (!matchesMsrcProducts(ep.os, item.products)) return 'none';
-  // 若此 KB 已被更新的 KB 取代且電腦已安裝任一取代 KB,不再計入推算需要未裝
-  if (item.supersededBy.some((newer) => ep.installedKbs.has(newer))) return 'none';
+  // 若此 KB 已被任何較新 KB(含傳遞閉包)取代且電腦已安裝任一取代者,不再計入推算需要未裝(審查 !316 M1)
+  const superseding: Iterable<string> = supersededByClosure ?? item.supersededBy;
+  for (const newer of superseding) {
+    if (ep.installedKbs.has(newer)) return 'none';
+  }
   return 'needed';
 }
 
@@ -351,6 +396,7 @@ export function computeKbCatalogItem(
   smartItAvailable: boolean,
   knownIssues: readonly KbKnownIssueRef[],
   today: string,
+  supersededByClosure?: ReadonlySet<string>,
 ): KbCatalogItemView {
   const canInferNeeded = smartItAvailable && item.products.length > 0;
   let installedCount = 0;
@@ -364,7 +410,7 @@ export function computeKbCatalogItem(
 
   if (smartItAvailable) {
     for (const ep of endpoints) {
-      const state = evaluateEndpointKbState(ep, item);
+      const state = evaluateEndpointKbState(ep, item, supersededByClosure);
       if (state === 'installed') installedCount++;
       else if (state === 'needed' && neededCount !== null) neededCount++;
       else if (state === 'failed') failedCount++;

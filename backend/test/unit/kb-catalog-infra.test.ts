@@ -21,11 +21,14 @@ import {
   type NetOpsDbClient,
 } from '../../src/infra/db/index.js';
 import {
+  classifyFetchError,
   createMsrcCatalogProvider,
   DEFAULT_MSRC_BASE_URL,
+  DEFAULT_MSRC_MAX_BYTES,
   mergeMsrcItems,
   normalizeMsrcKbId,
   parseMsrcCvrfDocument,
+  parseSupercedence,
   selectRecentMsrcReleases,
   validateMsrcCache,
   type MsrcCatalogConfig,
@@ -145,12 +148,20 @@ describe('KB-1a MSRC CVRF v3.0 解析與合併(純函式)', () => {
     assert.throws(() => selectRecentMsrcReleases('{}', DEFAULT_MSRC_BASE_URL, 4), /value/);
   });
 
-  it('parseMsrcCvrfDocument 正確解析 CVE、嚴重度、產品樹(含巢狀 Branch)、取代關係與 LCU 分類', () => {
+  it('parseSupercedence 解析分號 / 逗號 / 空白多值並去重與排除自身(!315 M1)', () => {
+    assert.deepEqual(parseSupercedence('5034763; 5034441'), ['KB5034763', 'KB5034441']);
+    assert.deepEqual(parseSupercedence('KB5034763,KB5034441'), ['KB5034763', 'KB5034441']);
+    assert.deepEqual(parseSupercedence('  5034763 ;  kb5034763 , 5034441  ', 'KB5034441'), ['KB5034763']);
+    assert.deepEqual(parseSupercedence(''), []);
+    assert.deepEqual(parseSupercedence(null), []);
+  });
+
+  it('parseMsrcCvrfDocument 正確解析 CVE、嚴重度、產品樹(含巢狀 Branch)、多值取代關係與 .NET on Windows 分類(!315 M1/M2)', () => {
     const res = parseMsrcCvrfDocument(FIXTURE_JSON, '2026-Dec');
     assert.equal(res.releaseId, '2026-Dec');
     assert.equal(res.publishedAt, '2026-12-08');
     assert.equal(res.skipped, 1, '非物件漏洞項目應略過並計數');
-    assert.equal(res.items.length, 4);
+    assert.equal(res.items.length, 5);
 
     const w11 = res.items.find((x) => x.kb === 'KB5135566');
     assert.ok(w11);
@@ -158,7 +169,7 @@ describe('KB-1a MSRC CVRF v3.0 解析與合併(純函式)', () => {
     assert.equal(w11.isLcu, true);
     assert.equal(w11.cveCount, 2);
     assert.equal(w11.maxSeverity, 'critical');
-    assert.deepEqual(w11.supersedes, ['KB5132061']);
+    assert.deepEqual(w11.supersedes, ['KB5131001', 'KB5132061']);
     assert.deepEqual(w11.products, [
       'Windows 11 Version 24H2 for x64-based Systems',
       'Windows 11 Version 25H2 for x64-based Systems',
@@ -170,6 +181,12 @@ describe('KB-1a MSRC CVRF v3.0 解析與合併(純函式)', () => {
     assert.equal(dotnet.category, 'dotnet');
     assert.equal(dotnet.isLcu, false);
     assert.equal(dotnet.maxSeverity, 'moderate');
+
+    // !315 M2: "Microsoft .NET Framework 3.5 and 4.8.1 on Windows 11 Version 22H2..." 必須歸為 dotnet 且 isLcu = false
+    const dotnetOnWin = res.items.find((x) => x.kb === 'KB5135299');
+    assert.ok(dotnetOnWin);
+    assert.equal(dotnetOnWin.category, 'dotnet');
+    assert.equal(dotnetOnWin.isLcu, false);
   });
 
   it('mergeMsrcItems 合併跨月資料並反推 supersededBy', () => {
@@ -229,21 +246,31 @@ describe('KB-1a MSRC Provider 抓取、快取與容錯(不回 5xx)', () => {
       assert.equal(first.releasesOk, 2);
       assert.equal(first.fetchedAt, '2026-12-14T02:00:00.000Z');
       assert.equal(first.lastError, null);
-      assert.equal(first.items.length, 5);
+      assert.equal(first.items.length, 6);
 
       // 驗證重啟後可從 store 讀回快取
       const reloaded = createMsrcCatalogProvider({ config: baseConfig({ months: 2 }), store, fetchFn });
       assert.equal(reloaded.getSnapshot().state, 'ready');
-      assert.equal(reloaded.getSnapshot().items.length, 5);
+      assert.equal(reloaded.getSnapshot().items.length, 6);
 
-      // 模擬網路中斷:沿用上一次資料與資料日期,標 lastError,不拋錯
+      // 模擬網路中斷:沿用上一次資料與資料日期,對外只顯示固定分類(不外洩 ECONNREFUSED;!315 S1)
+      const logs: { level: string; msg: string; meta?: Record<string, unknown> }[] = [];
+      const loggedProvider = createMsrcCatalogProvider({
+        config: baseConfig({ months: 2 }),
+        store,
+        fetchFn,
+        now: () => t,
+        onLog: (level, msg, meta) => logs.push({ level, msg, meta }),
+      });
       failNetwork = true;
       t += 3600_000;
-      const degraded = await provider.refresh();
+      const degraded = await loggedProvider.refresh();
       assert.equal(degraded.state, 'error');
       assert.equal(degraded.fetchedAt, '2026-12-14T02:00:00.000Z');
-      assert.equal(degraded.items.length, 5);
-      assert.match(degraded.lastError ?? '', /ECONNREFUSED/);
+      assert.equal(degraded.items.length, 6);
+      assert.match(degraded.lastError ?? '', /連線失敗/);
+      assert.equal((degraded.lastError ?? '').includes('ECONNREFUSED'), false, '對外錯誤不應洩漏原始 cause.code');
+      assert.ok(logs.some((l) => l.meta?.detail === 'ECONNREFUSED'), '原始 cause.code 只寫進日誌');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -292,7 +319,7 @@ describe('KB-1a MSRC Provider 抓取、快取與容錯(不回 5xx)', () => {
     });
     const s3 = await bigProvider.refresh();
     assert.equal(s3.state, 'error');
-    assert.match(s3.lastError ?? '', /超過上限/);
+    assert.match(s3.lastError ?? '', /超過大小上限/);
 
     // 4. 非微軟重導拒絕
     const redirectProvider = createMsrcCatalogProvider({
@@ -302,7 +329,25 @@ describe('KB-1a MSRC Provider 抓取、快取與容錯(不回 5xx)', () => {
     });
     const s4 = await redirectProvider.refresh();
     assert.equal(s4.state, 'error');
-    assert.match(s4.lastError ?? '', /非微軟 HTTPS 網域/);
+    assert.match(s4.lastError ?? '', /非微軟網域重導/);
+
+    // 5. !315 S2: /updates 非 2xx 時應呼叫 res.body.cancel(); S3: 預設 maxBytes = 30 MB
+    let cancelled = false;
+    const errStream = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const errProvider = createMsrcCatalogProvider({
+      config: baseConfig({ months: 1 }),
+      fetchFn: async () => new Response(errStream, { status: 503 }),
+    });
+    const s5 = await errProvider.refresh();
+    assert.equal(s5.state, 'error');
+    assert.match(s5.lastError ?? '', /HTTP 503/);
+    assert.equal(cancelled, true, '非 2xx 回應應釋放 body stream');
+    assert.equal(DEFAULT_MSRC_MAX_BYTES, 30 * 1024 * 1024);
+    assert.equal(classifyFetchError(new Error('internal secret details')).publicLabel, '連線失敗');
   });
 
   it('validateMsrcCache 遇損壞結構回 null', () => {

@@ -232,6 +232,7 @@ export async function buildApp(
     kbCatalog?: {
       store?: KbCatalogStore | null;
       msrc?: MsrcCatalogProvider | null;
+      msrcFactory?: (onSynced: () => Promise<void>) => MsrcCatalogProvider;
       schedule?: boolean;
       cooldownSec?: number;
       now?: () => number;
@@ -750,19 +751,23 @@ export async function buildApp(
   const kbCatalogStore = deps.kbCatalog?.store !== undefined ? deps.kbCatalog.store : dbClient ? createKbCatalogDbStore(dbClient) : null;
   let syncKbCatalogAfterMsrc: (() => Promise<void>) | null = null;
   const msrcProvider: MsrcCatalogProvider | null =
-    deps.kbCatalog?.msrc !== undefined
-      ? deps.kbCatalog.msrc
-      : config.endpoints.kbCatalog.enabled
-        ? createMsrcCatalogProvider({
-            config: config.endpoints.kbCatalog,
-            store: app.store.endpoints,
-            now: deps.kbCatalog?.now ?? deps.endpoints?.now,
-            onLog: (level, msg, meta) => app.log[level](meta ?? {}, msg),
-            onSynced: async () => {
-              await syncKbCatalogAfterMsrc?.();
-            },
-          })
-        : null;
+    deps.kbCatalog?.msrcFactory !== undefined
+      ? deps.kbCatalog.msrcFactory(async () => {
+          await syncKbCatalogAfterMsrc?.();
+        })
+      : deps.kbCatalog?.msrc !== undefined
+        ? deps.kbCatalog.msrc
+        : config.endpoints.kbCatalog.enabled
+          ? createMsrcCatalogProvider({
+              config: config.endpoints.kbCatalog,
+              store: app.store.endpoints,
+              now: deps.kbCatalog?.now ?? deps.endpoints?.now,
+              onLog: (level, msg, meta) => app.log[level](meta ?? {}, msg),
+              onSynced: async () => {
+                await syncKbCatalogAfterMsrc?.();
+              },
+            })
+          : null;
   const kbCatalogSvc = createKbCatalogService({
     kbStore: kbCatalogStore,
     msrc: msrcProvider,

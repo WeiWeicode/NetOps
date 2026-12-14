@@ -23,7 +23,8 @@
             "Name": "Windows",
             "Items": [
               { "ProductID": "P-W11-25H2", "Value": "Windows 11 Version 25H2 for x64-based Systems" },
-              { "ProductID": "P-DOTNET-8", "Value": ".NET 8.0" }
+              { "ProductID": "P-DOTNET-8", "Value": ".NET 8.0" },
+              { "ProductID": "P-DOTNET-ON-W11", "Value": "Microsoft .NET Framework 3.5 and 4.8.1 on Windows 11 Version 22H2 for x64-based Systems" }
             ]
           }
         ]
@@ -45,7 +46,7 @@
           "SubType": "Security Update",
           "Description": { "Value": "5135566" },
           "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5135566",
-          "Supercedence": "5132061",
+          "Supercedence": "5132061; 5131001",
           "ProductID": ["P-W11-24H2", "P-W11-25H2"]
         },
         {
@@ -91,7 +92,7 @@
       "CVE": "CVE-2026-90003",
       "Title": { "Value": ".NET 8 Denial of Service Vulnerability" },
       "Threats": [
-        { "Type": 3, "Description": { "Value": "Moderate" }, "ProductID": ["P-DOTNET-8"] }
+        { "Type": 3, "Description": { "Value": "Moderate" }, "ProductID": ["P-DOTNET-8", "P-DOTNET-ON-W11"] }
       ],
       "Remediations": [
         {
@@ -100,6 +101,13 @@
           "Description": { "Value": "5135243" },
           "URL": "https://support.microsoft.com/help/5135243",
           "ProductID": ["P-DOTNET-8"]
+        },
+        {
+          "Type": 2,
+          "SubType": "Security Update",
+          "Description": { "Value": "5135299" },
+          "URL": "https://support.microsoft.com/help/5135299",
+          "ProductID": ["P-DOTNET-ON-W11"]
         }
       ]
     },

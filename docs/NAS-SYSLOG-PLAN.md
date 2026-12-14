@@ -5,7 +5,9 @@
 > **分工建議**:後端(接收容器、解析、ClickHouse、API、規則)由 **Claude** 實作、**Gemini** 審查;頁面與圖表由 **Gemini** 實作、**Claude** 審查;NAS 設定、主機防火牆、樣本與核准由**需求方 / 網管**。Compose、`.env*` 範本、ClickHouse DDL / migration、`gateway-rbac.yaml`、CI/CD 屬敏感變更,合併前必須有另一方的審查紀錄(`AGENT.md`「AI 分工」)。
 > **相關文件**:[ARCHITECTURE.md](ARCHITECTURE.md)(D20、D27、D37–D39、D49–D52)、[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(接收容器、Redis Stream、ClickHouse、去重的範本)、[AD-VIZ-PLAN.md](AD-VIZ-PLAN.md)(儀表板、熱力圖、IP 對照表連動)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單來源擴充)、[PA-LOG-CLICKHOUSE-GUIDE.md](PA-LOG-CLICKHOUSE-GUIDE.md)(保留期、Parquet 歸檔)、`deploy/RUNBOOK-ad.md`(portproxy 與防火牆)。
 
-**標記說明**:本文件標 **〔待實測〕** 的項目是 DSM 版本差異或實際訊息格式,規劃時無法查證,**一律以需求方提供的樣本(NS-1)為準**,不先假設欄位。
+**DSM 版本(需求方 2026-12-14 提供)**:**DSM 7.3.2-86009 Update 1**。Log Center 傳送設定、日誌來源一律以此版本為準;NAS 升級 DSM 後要重新確認 §2 與解析對照表(NS-2)。
+
+**標記說明**:本文件標 **〔待實測〕** 的項目是在 DSM 7.3.2-86009 Update 1 上的實際選項或訊息格式,規劃時無法查證,**一律以需求方提供的樣本(NS-1)為準**,不先假設欄位。
 
 ---
 
@@ -56,7 +58,18 @@
 
 ## 2. NAS 端設定(需求方 / 網管)
 
-> AI 不連 NAS、不改 NAS 設定。以下是給需求方 / 網管的設定清單;DSM 實際選項名稱與位置依 NAS 上的 DSM 版本而定,**設定時請截圖附在 NS-1 回覆**,本節之後依截圖修正。
+> AI 不連 NAS、不改 NAS 設定。以下是給需求方 / 網管的設定清單,**以 DSM 7.3.2-86009 Update 1 為準**;實際選項名稱與位置**設定時請截圖附在 NS-1 回覆**,本節之後依截圖修正。
+
+### 2.0 環境
+
+| 項目 | 內容 | 狀態 |
+| --- | --- | --- |
+| 型號 | Synology RS4021xs+ | 需求方 2026-12-14 提供 |
+| DSM 版本 | **DSM 7.3.2-86009 Update 1** | 需求方 2026-12-14 提供;升級後重新確認 §2、NS-2 |
+| AD | 已加入 AD 網域並建立信任 | 需求方 2026-12-14 提供;網域名稱待提供 |
+| NAS IP / Syslog 主機名稱 | 待提供 | NS-1(§9 第 1 項) |
+| 是否為 `10.10.130.31` | 待確認 | NS-1(§9 第 2 項,影響 NQ10) |
+| 時間同步(NTP 來源) | 待提供 | NS-1 |
 
 ### 2.1 Log Center「傳送日誌」(Log Sending)
 
@@ -81,7 +94,7 @@
 
 - 確認「自動封鎖」「帳號保護」已啟用,且門檻與 NetOps 規則不衝突(NetOps 只記錄、不封鎖)。
 - administrators 群組只放必要帳號;內建 `admin` 停用(和 NC-2 規則搭配)。
-- 快照設定「不可變快照(Immutable Snapshot)」是否可用 **〔待實測,依 DSM 版本〕**;可用時強烈建議開啟,讓 NB-1 就算觸發也刪不掉。
+- 快照設定「不可變快照(Immutable Snapshot)」是否可用 **〔待實測,在 DSM 7.3.2 上確認〕**;可用時強烈建議開啟,讓 NB-1 就算觸發也刪不掉。
 
 ---
 
@@ -466,7 +479,7 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 
 ## 9. 需求方要先提供的東西
 
-1. **NAS 基本資料**:DSM 版本(例 7.2.x)、NAS IP、Syslog 會帶的主機名稱、是否有第二台 NAS 也要納管。
+1. **NAS 基本資料**:DSM 版本**已提供(DSM 7.3.2-86009 Update 1)**;還需要 NAS IP、Syslog 會帶的主機名稱、加入的 AD 網域、是否有第二台 NAS 也要納管。
 2. **這台 NAS 是不是 `10.10.130.31`(NetOps / 附件服務的 `docker-folder` 備份目的地)**:是的話歸檔位置要重新考慮(NQ10)。
 3. **Log Center 截圖**:「傳送日誌」設定畫面(協定、格式、能否多個目的地、TLS 選項);檔案傳輸日誌設定畫面(可選的操作類型、能否依資料夾設定)。
 4. **原始 Syslog 樣本(遮罩後,每類各 3–5 筆)**:可先在 DSM 送到一台測試用 Syslog 接收器(或 DSM 自己的 Log Center 接收)擷取。**遮罩規則**:帳號換成 `user01` 這類代號、IP 最後一段換成 `x`、路徑只保留結構(`/share/dirA/file01.docx`),**不改訊息的格式與欄位順序**。需要的事件:

@@ -28,6 +28,16 @@ import {
   DEFAULT_KNOWN_ISSUES_URLS,
   type KnownIssuesConfig,
 } from './infra/ms-release-health.js';
+import {
+  DEFAULT_MSRC_BASE_URL,
+  DEFAULT_MSRC_COOLDOWN_SEC,
+  DEFAULT_MSRC_INTERVAL_MS,
+  DEFAULT_MSRC_MAX_BYTES,
+  DEFAULT_MSRC_MONTHS,
+  DEFAULT_MSRC_TIMEOUT_MS,
+  type MsrcCatalogConfig,
+} from './infra/ms-update-catalog.js';
+import { safeMsUrl } from './modules/endpoints/known-issues.js';
 
 /** 服務代碼與 port(ARCHITECTURE D1、Gateway BACKEND-GUIDE §3.3) */
 export const SERVICE_CODE = 'netops-api';
@@ -215,6 +225,7 @@ export interface Config {
     zone: EndpointZoneConfig;
     health: EndpointHealthRules;
     knownIssues: KnownIssuesConfig;
+    kbCatalog: MsrcCatalogConfig;
     audit: { bulkUploadMbPerDay: number };
   };
   /** 啟動時要寫進服務日誌的設定提醒(例:不再使用的設定);不含機密 */
@@ -702,6 +713,12 @@ export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] =
   }
   const kiEnabledRaw = str(env, 'NETOPS_KNOWN_ISSUES_ENABLED');
   const kiEnabled = kiEnabledRaw ? bool(env, 'NETOPS_KNOWN_ISSUES_ENABLED') : true;
+  const kbCatalogEnabledRaw = str(env, 'NETOPS_KB_CATALOG_ENABLED');
+  const kbCatalogEnabled = kbCatalogEnabledRaw ? bool(env, 'NETOPS_KB_CATALOG_ENABLED') : true;
+  const kbCatalogBaseUrl = str(env, 'NETOPS_KB_CATALOG_BASE_URL', DEFAULT_MSRC_BASE_URL).replace(/\/+$/, '');
+  if (!safeMsUrl(kbCatalogBaseUrl)) {
+    throw new GatewayEnvError(`NETOPS_KB_CATALOG_BASE_URL 必須是微軟 HTTPS 網域(https://*.microsoft.com):${kbCatalogBaseUrl}`);
+  }
   return {
     zone: {
       deptCodes: zoneDeptCodes(splitBy('NETOPS_ENDPOINT_ZONE_DEPT_CODES', ',')),
@@ -721,6 +738,15 @@ export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] =
       intervalMs: int(env, 'NETOPS_KNOWN_ISSUES_INTERVAL_MS', DEFAULT_KNOWN_ISSUES_INTERVAL_MS, 60_000, 7 * 86_400_000),
       timeoutMs: int(env, 'NETOPS_KNOWN_ISSUES_TIMEOUT_MS', DEFAULT_KNOWN_ISSUES_TIMEOUT_MS, 1000, 30_000),
       maxBytes: int(env, 'NETOPS_KNOWN_ISSUES_MAX_BYTES', DEFAULT_KNOWN_ISSUES_MAX_BYTES, 16_384, 10 * 1024 * 1024),
+    },
+    kbCatalog: {
+      enabled: kbCatalogEnabled,
+      baseUrl: kbCatalogBaseUrl,
+      months: int(env, 'NETOPS_KB_CATALOG_MONTHS', DEFAULT_MSRC_MONTHS, 1, 12),
+      intervalMs: int(env, 'NETOPS_KB_CATALOG_INTERVAL_MS', DEFAULT_MSRC_INTERVAL_MS, 300_000, 7 * 86_400_000),
+      timeoutMs: int(env, 'NETOPS_KB_CATALOG_TIMEOUT_MS', DEFAULT_MSRC_TIMEOUT_MS, 1000, 60_000),
+      maxBytes: int(env, 'NETOPS_KB_CATALOG_MAX_BYTES', DEFAULT_MSRC_MAX_BYTES, 65_536, 50 * 1024 * 1024),
+      cooldownSec: int(env, 'NETOPS_KB_CATALOG_COOLDOWN_SEC', DEFAULT_MSRC_COOLDOWN_SEC, 10, 3600),
     },
     audit: {
       bulkUploadMbPerDay: int(env, 'NETOPS_AUDIT_BULK_UPLOAD_MB', DEFAULT_BULK_UPLOAD_MB_PER_DAY, 1, 102400),

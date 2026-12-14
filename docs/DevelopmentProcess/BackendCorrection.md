@@ -2,6 +2,17 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-14 KB-1a Windows 更新 KB 目錄 Schema、Migration、DB 存取層與 MSRC 抓取(敏感變更)
+- 工作項目:KB-1a(`feature/kb-1a-schema-msrc`;`docs/WINUPDATE-KB-PLAN.md` §3、§5、`docs/DATABASE.md` §6;審查者:Claude)
+- 內容:
+  - `backend/src/infra/db/schema.ts`:新增 `kb_item`、`kb_status`(`row_ver` 樂觀鎖)、`kb_status_history`(只 INSERT)。不建 WSUS / 派送表(`kb_endpoint_state`、`kb_rollout*`、`ad_agent_job`)。
+  - `backend/db/migrations/20261214025856_kb1-winupdate-catalog/`:以 `npm run db:generate` 產生並人工補齊 `NOT NULL`、冪等保護(`IF OBJECT_ID` / `sys.foreign_keys` / `sys.indexes`)與 `DENY UPDATE, DELETE ON OBJECT::[netops].[kb_status_history] TO [netops_app_role]`(只寫不套,不對任何資料庫執行 `db:migrate`)。
+  - `backend/src/infra/db/kb-catalog.ts`:具名函式 `listItems` / `getItem` / `upsertItems` / `listStatuses` / `getStatus` / `setStatus`(交易 + `row_ver` 樂觀鎖 + 寫歷程)/ `ensureAutoStatus`(Q11 冪等自動狀態)/ `listHistory`,全數參數化與筆數上限、SQL Server 2012 相容。
+  - `backend/src/infra/ms-update-catalog.ts` 與 `infra/store/endpoints.ts`:MSRC CVRF v3.0 公開 API(只送 GET、不帶公司資料、微軟 HTTPS 重導防護、逾時與大小上限、分月快取降級與 `msrc-catalog.json` 持久化)。
+  - `backend/src/config.ts`:新增非機密環境變數 `NETOPS_KB_CATALOG_{ENABLED,BASE_URL,MONTHS,INTERVAL_MS,TIMEOUT_MS,MAX_BYTES,COOLDOWN_SEC}`。
+- 檔案:`backend/src/{config.ts,infra/db/{schema,kb-catalog,index}.ts,infra/ms-update-catalog.ts,infra/store/endpoints.ts}`、`backend/db/migrations/20261214025856_kb1-winupdate-catalog/*`、`backend/test/{fixtures/msrc-cvrf-sample.json,unit/kb-catalog-infra.test.ts}`、`docs/{WINUPDATE-KB-PLAN,DATABASE,PROJECT-MAP}.md`
+- 驗證:`backend` `npm run db:check-2012`、`npm run typecheck`、`npm run build`、`npm test` 全數通過
+
 ## 2026-12-14 AO 測試區驗收修正(P1–P4 與需求方 12-11 決定三項)
 - 工作項目:驗收報告 `docs/test-reports/2026-12-11-ao-3-7-uat.md` §3–§4 的 P1(高)、P2–P4(低)與觀察項;規格 `docs/GEMINI-PROMPT-AO-UAT-FIX.md`(需求方 2026-12-14 改交 Claude;分支 `fix/ao-uat-findings`)
 - 內容:

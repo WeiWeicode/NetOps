@@ -1,6 +1,6 @@
 # Windows 更新合規:KB 目錄、微軟連動與 ad-agent 分批派送 / 移除企劃(KB)
 
-> 狀態:**已定案(需求方 2026-12-10:§11 全部照建議;Q1、Q2、Q4 同日經 WSUS 實測確認)**,KB-0(WSUS 納管)與 KB-1 可先開工(2026-12-10 Claude 撰寫;同日依需求方決定改寫:**不使用 RustIt,由 NetOps `ad-agent` 派送;安裝走 WSUS 核准(A)、移除走 GPO + 排程工作(B)**)。時程以 NexusPlan 甘特圖為準,本文件不列日期。
+> 狀態:**2026-12-11 需求方決定:WSUS 暫不納管(KB-0 暫停)、派送相關(KB-2 ~ KB-5)維持暫停;KB-1 改以 SmartIT(唯讀)+ MSRC + Windows release health 為資料來源先行實作(含標記與事件單連動,不含 WSUS 指標與欄位);權限代碼改為 `netops.kb-catalog.read` / `netops.kb-catalog.write`(避開既有知識庫 `netops.kb.*`)**。前版定案紀錄(2026-12-10:§11 全部照建議;Q1、Q2、Q4 同日經 WSUS 實測確認;不使用 RustIt,由 NetOps `ad-agent` 派送:安裝走 WSUS 核准(A)、移除走 GPO + 排程工作(B))保留於下供日後重啟派送時參考。時程以 NexusPlan 甘特圖為準,本文件不列日期。
 > 需求來源:需求方 2026-12-10:「SmartIT 與 Agent 新增功能,目標是能更方便使用微軟更新」(2-1 Windows 更新合規:KB 列表、微軟連動、安裝分布與適用 OS、標記與事件、分批派送;2-2 Agent:派發更新包、移除更新包)。
 > 範圍:**只動 NetOps**(`backend/`、`frontend/`、`ad-agent/`、`netops-ad-receiver`);不動 RustIt、GigaItApp。WSUS 與 GPO 的一次性設定由需求方 / 網管在主控台手動做(§6.3、§7.3)。
 > 相關文件:[SMARTIT-PLAN.md](SMARTIT-PLAN.md)(SI / P1–P11,已上正式區)、[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(ad-agent、receiver,D49)、[AD-OBJECT-VPN-PLAN.md](AD-OBJECT-VPN-PLAN.md)(AD 物件同步,供「依物件分批」)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單 IR,D51)。
@@ -242,15 +242,17 @@ flowchart LR
 
 ## 10. 工作分批
 
+> **2026-12-11 範圍調整**:需求方決定 **KB-0(WSUS 納管)暫停**、**派送相關(KB-2 ~ KB-5)維持暫停**;**KB-1 改以 SmartIT(唯讀)+ MSRC + Release Health 為資料來源**,並提前納入 §6.2 標記與事件單連動(本次不建 `kb_endpoint_state`、`kb_rollout*`、`ad_agent_job`,畫面不放 WSUS 指標與欄位,且於「核准 / 暫緩 / 撤回」旁註明「目前只記錄,派送功能上線後才會作用」)。權限改用 `netops.kb-catalog.read` / `netops.kb-catalog.write`(避開既有知識庫的 `netops.kb.read` / `netops.kb.write`)。
+
 | 批 | 內容 | 依賴 |
 | --- | --- | --- |
-| KB-0 | **WSUS 納管**(現況與原因已於 2026-12-10 查明,§2.2):① **先救磁碟**:WSUS 主控台「伺服器清理精靈」(拒絕已取代與過期更新、刪除不需要的更新檔案)、自動核准規則限縮產品與分類(先拿掉不需要的 Office 2010 / 2013、.NET 5 / 6 / 7 等)、必要時擴充 E: 或改「只在核准後才下載」,清到缺檔 861 → 0;② 清掉 WSUS 中 `gsc.com.tw` 舊紀錄;WSUS GPO 連到還沒涵蓋的 OU(`Certone-Computer-*`、`尚未歸類`、`CHT-THA`、`CA-US`;放在預設 `CN=Computers` 的 11 台要先移到 OU);抽 2–3 台「有 GPO 卻沒回報」的電腦跑 `gpresult /r`、看 WindowsUpdate 原則機碼與 `Get-WindowsUpdateLog`;③ 目標:近 7 天回報台數接近 AD 活躍電腦數;④ 建 `NetOps-R0/R1/R2` 群組;⑤ 在 KB-4 上線前把 `update security patches` 規則改為只核准定義檔等非品質更新(或停用),品質更新改由 NetOps 分環核准 | 需求方 / 網管(Claude 可唯讀協助查) |
-| KB-1 | 微軟資料(MSRC)、KB 主檔、migration;KB 目錄先用 SmartIT + MSRC 上線(唯讀) | KB-0 |
-| KB-2 | ad-agent 工作通道(receiver `/ad/v1/jobs`、`job-results`;Agent pull、白名單、驗證);WSUS 模組 `wsus.sync-report`(唯讀) | AD-AGENT 現有架構 |
-| KB-3 | KB 目錄改以 WSUS 狀態為主;公司狀態、標記、事件單連動 | KB-1、KB-2 |
-| KB-4 | 安裝(A):`wsus.group.set-members`、`wsus.approve`;派送計畫、分環、放行、第二人核可 | KB-3、網管建 `NetOps-R*` 群組 |
-| KB-5 | 移除(B):`ad.remove-group.set-members`、`kb.remove.publish / collect`、`kb-remove.ps1`(簽章)、GPO 設定手冊 | KB-2、網管建 GPO 與共用資料夾 |
-| KB-6 | 測試區驗收(測試 VM 加入網域、單台核准與移除)、文件(API、DATABASE、ARCHITECTURE 新決策、RUNBOOK-ad、手冊)、正式區上架 | 全部 |
+| KB-0 | **〔2026-12-11 暫停〕WSUS 納管**(現況與原因已於 2026-12-10 查明,§2.2):① **先救磁碟**:WSUS 主控台「伺服器清理精靈」(拒絕已取代與過期更新、刪除不需要的更新檔案)、自動核准規則限縮產品與分類(先拿掉不需要的 Office 2010 / 2013、.NET 5 / 6 / 7 等)、必要時擴充 E: 或改「只在核准後才下載」,清到缺檔 861 → 0;② 清掉 WSUS 中 `gsc.com.tw` 舊紀錄;WSUS GPO 連到還沒涵蓋的 OU(`Certone-Computer-*`、`尚未歸類`、`CHT-THA`、`CA-US`;放在預設 `CN=Computers` 的 11 台要先移到 OU);抽 2–3 台「有 GPO 卻沒回報」的電腦跑 `gpresult /r`、看 WindowsUpdate 原則機碼與 `Get-WindowsUpdateLog`;③ 目標:近 7 天回報台數接近 AD 活躍電腦數;④ 建 `NetOps-R0/R1/R2` 群組;⑤ 在 KB-4 上線前把 `update security patches` 規則改為只核准定義檔等非品質更新(或停用),品質更新改由 NetOps 分環核准 | 需求方 / 網管(暫停) |
+| KB-1 | **〔進行中,改以 SmartIT + MSRC 為資料來源〕**微軟資料(MSRC)、KB 主檔 / 狀態 / 歷程 migration(`kb_item`、`kb_status`、`kb_status_history`);KB 目錄分頁與抽屜(SmartIT 推算安裝分布 + MSRC + Release Health + Win7 停止支援區)、公司狀態標記與事件單連動(不含派送與 WSUS) | 無(改依既有 SmartIT / Release Health / IR) |
+| KB-2 | **〔暫停〕**ad-agent 工作通道(receiver `/ad/v1/jobs`、`job-results`;Agent pull、白名單、驗證);WSUS 模組 `wsus.sync-report`(唯讀) | KB-0、AD-AGENT 現有架構 |
+| KB-3 | **〔暫停〕**KB 目錄接入 WSUS 狀態(`kb_endpoint_state`) | KB-1、KB-2 |
+| KB-4 | **〔暫停〕**安裝(A):`wsus.group.set-members`、`wsus.approve`;派送計畫、分環、放行、第二人核可 | KB-3、網管建 `NetOps-R*` 群組 |
+| KB-5 | **〔暫停〕**移除(B):`ad.remove-group.set-members`、`kb.remove.publish / collect`、`kb-remove.ps1`(簽章)、GPO 設定手冊 | KB-2、網管建 GPO 與共用資料夾 |
+| KB-6 | 測試區驗收、文件(API、DATABASE、ARCHITECTURE 新決策、RUNBOOK-ad、手冊)、正式區上架 | 各批對應驗收 |
 
 - KB-1 唯讀可先上;KB-2 起動 ad-agent,要改版、S1 簽章、需求方在 DC 與 WSUS 主機升級。
 - 分工建議:Agent、後端、migration、腳本由 Claude;前端可交 Gemini;migration、compose、RBAC、CI、GPO 設定手冊互相審查。

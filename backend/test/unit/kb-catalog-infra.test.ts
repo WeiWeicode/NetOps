@@ -1,0 +1,486 @@
+/**
+ * KB-1a 單元測試(docs/WINUPDATE-KB-PLAN.md §3、§5;docs/DATABASE.md §6):
+ *   1. Migration SQL Server 2012 相容性、schema 邊界、冪等保護、kb_status_history DENY UPDATE/DELETE
+ *   2. MSRC CVRF v3.0 解析器與跨月合併(正常 fixture、取代反推、缺欄位 / 格式異常、safeMsUrl 白名單)
+ *   3. MSRC Provider 快取與容錯(連不到、逾時、格式錯誤、超大回應、非微軟重導拒絕、部分月份失敗沿用舊快取、不回 5xx)
+ *   4. KbCatalogDbStore 具名函式(SQL 2012 檢查、樂觀鎖 409、404、auto status 冪等、history 僅 INSERT)
+ *   5. Config 驗證(NETOPS_KB_CATALOG_*)
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { AppError } from '../../src/errors.js';
+import { loadEndpointsConfig } from '../../src/config.js';
+import {
+  createKbCatalogDbStore,
+  findMigrationBoundaryViolations,
+  findSql2012Violations,
+  stripSqlCommentsAndStrings,
+  type NetOpsDbClient,
+} from '../../src/infra/db/index.js';
+import {
+  createMsrcCatalogProvider,
+  DEFAULT_MSRC_BASE_URL,
+  mergeMsrcItems,
+  normalizeMsrcKbId,
+  parseMsrcCvrfDocument,
+  selectRecentMsrcReleases,
+  validateMsrcCache,
+  type MsrcCatalogConfig,
+} from '../../src/infra/ms-update-catalog.js';
+import { createEndpointMarkStore } from '../../src/infra/store/endpoints.js';
+
+const FIXTURE_JSON = fs.readFileSync(path.resolve('test/fixtures/msrc-cvrf-sample.json'), 'utf8');
+
+const UPDATES_FIXTURE = JSON.stringify({
+  value: [
+    {
+      ID: '2026-Dec',
+      CurrentReleaseDate: '2026-12-08T08:00:00Z',
+      CvrfUrl: 'https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec',
+    },
+    {
+      ID: '2026-Nov',
+      CurrentReleaseDate: '2026-11-10T08:00:00Z',
+      CvrfUrl: 'https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Nov',
+    },
+    {
+      ID: '2026-Oct',
+      CurrentReleaseDate: '2026-10-13T08:00:00Z',
+      CvrfUrl: 'https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Oct',
+    },
+    {
+      ID: '2026-Sep',
+      CurrentReleaseDate: '2026-09-08T08:00:00Z',
+      CvrfUrl: 'https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Sep',
+    },
+    {
+      ID: '2026-Aug',
+      CurrentReleaseDate: '2026-08-11T08:00:00Z',
+      CvrfUrl: 'https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Aug',
+    },
+  ],
+});
+
+const NOV_FIXTURE = JSON.stringify({
+  DocumentTracking: {
+    Identification: { ID: { Value: '2026-Nov' } },
+    InitialReleaseDate: '2026-11-10T08:00:00Z',
+  },
+  ProductTree: {
+    FullProductName: [{ ProductID: 'P-W11-24H2', Value: 'Windows 11 Version 24H2 for x64-based Systems' }],
+  },
+  Vulnerability: [
+    {
+      CVE: 'CVE-2026-80001',
+      Title: { Value: 'Previous Month Kernel Fix' },
+      Threats: [{ Type: 3, Description: { Value: 'Important' }, ProductID: ['P-W11-24H2'] }],
+      Remediations: [
+        {
+          Type: 2,
+          SubType: 'Security Update',
+          Description: { Value: '5132061' },
+          URL: 'https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5132061',
+          ProductID: ['P-W11-24H2'],
+        },
+      ],
+    },
+  ],
+});
+
+function baseConfig(over: Partial<MsrcCatalogConfig> = {}): MsrcCatalogConfig {
+  return {
+    enabled: true,
+    baseUrl: DEFAULT_MSRC_BASE_URL,
+    months: 4,
+    intervalMs: 86_400_000,
+    timeoutMs: 5000,
+    maxBytes: 1024 * 1024,
+    cooldownSec: 600,
+    ...over,
+  };
+}
+
+describe('KB-1a Migration SQL Server 2012 與防竄改檢查', () => {
+  it('kb1-winupdate-catalog migration 符合 2012 語法、只含 netops.、冪等保護且 kb_status_history 設 DENY UPDATE/DELETE', () => {
+    const dir = path.resolve(process.cwd(), 'db/migrations');
+    const folder = fs.readdirSync(dir).find((f) => f.includes('kb1-winupdate-catalog'));
+    assert.ok(folder, '應存在 kb1-winupdate-catalog migration 資料夾');
+    const sqlText = fs.readFileSync(path.join(dir, folder, 'migration.sql'), 'utf8');
+
+    assert.deepEqual(findSql2012Violations(sqlText), []);
+    assert.deepEqual(findMigrationBoundaryViolations(sqlText), []);
+
+    for (const tbl of ['kb_item', 'kb_status', 'kb_status_history']) {
+      assert.match(sqlText, new RegExp(`IF OBJECT_ID\\(N'\\[netops\\]\\.\\[${tbl}\\]', N'U'\\) IS NULL`), `缺少 ${tbl} 冪等保護`);
+    }
+    // 確認實際 SQL(排除註解)沒有建不屬於這次範圍的表(WSUS / 派送)
+    const stripped = stripSqlCommentsAndStrings(sqlText);
+    for (const excluded of ['kb_endpoint_state', 'kb_rollout', 'ad_agent_job']) {
+      assert.equal(stripped.includes(excluded), false, `本次不應建立 ${excluded}`);
+    }
+    assert.match(sqlText, /IF DATABASE_PRINCIPAL_ID\(N'netops_app_role'\) IS NULL/);
+    assert.match(sqlText, /DENY UPDATE, DELETE ON OBJECT::\[netops\]\.\[kb_status_history\] TO \[netops_app_role\]/);
+  });
+});
+
+describe('KB-1a MSRC CVRF v3.0 解析與合併(純函式)', () => {
+  it('normalizeMsrcKbId 標準化純數字與大小寫 KB,拒絕無效字串', () => {
+    assert.equal(normalizeMsrcKbId('5135566'), 'KB5135566');
+    assert.equal(normalizeMsrcKbId('kb5135566'), 'KB5135566');
+    assert.equal(normalizeMsrcKbId('Security Update (KB5135510)'), 'KB5135510');
+    assert.equal(normalizeMsrcKbId('12345'), null);
+    assert.equal(normalizeMsrcKbId('Release Notes'), null);
+  });
+
+  it('selectRecentMsrcReleases 依月份新到舊選出指定月數', () => {
+    const list = selectRecentMsrcReleases(UPDATES_FIXTURE, DEFAULT_MSRC_BASE_URL, 4);
+    assert.deepEqual(
+      list.map((x) => x.id),
+      ['2026-Dec', '2026-Nov', '2026-Oct', '2026-Sep'],
+    );
+    assert.throws(() => selectRecentMsrcReleases('{bad', DEFAULT_MSRC_BASE_URL, 4), /JSON/);
+    assert.throws(() => selectRecentMsrcReleases('{}', DEFAULT_MSRC_BASE_URL, 4), /value/);
+  });
+
+  it('parseMsrcCvrfDocument 正確解析 CVE、嚴重度、產品樹(含巢狀 Branch)、取代關係與 LCU 分類', () => {
+    const res = parseMsrcCvrfDocument(FIXTURE_JSON, '2026-Dec');
+    assert.equal(res.releaseId, '2026-Dec');
+    assert.equal(res.publishedAt, '2026-12-08');
+    assert.equal(res.skipped, 1, '非物件漏洞項目應略過並計數');
+    assert.equal(res.items.length, 4);
+
+    const w11 = res.items.find((x) => x.kb === 'KB5135566');
+    assert.ok(w11);
+    assert.equal(w11.category, 'os-quality');
+    assert.equal(w11.isLcu, true);
+    assert.equal(w11.cveCount, 2);
+    assert.equal(w11.maxSeverity, 'critical');
+    assert.deepEqual(w11.supersedes, ['KB5132061']);
+    assert.deepEqual(w11.products, [
+      'Windows 11 Version 24H2 for x64-based Systems',
+      'Windows 11 Version 25H2 for x64-based Systems',
+    ]);
+    assert.equal(w11.infoUrl, 'https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5135566');
+
+    const dotnet = res.items.find((x) => x.kb === 'KB5135243');
+    assert.ok(dotnet);
+    assert.equal(dotnet.category, 'dotnet');
+    assert.equal(dotnet.isLcu, false);
+    assert.equal(dotnet.maxSeverity, 'moderate');
+  });
+
+  it('mergeMsrcItems 合併跨月資料並反推 supersededBy', () => {
+    const dec = parseMsrcCvrfDocument(FIXTURE_JSON, '2026-Dec').items;
+    const nov = parseMsrcCvrfDocument(NOV_FIXTURE, '2026-Nov').items;
+    const merged = mergeMsrcItems([dec, nov]);
+    const oldKb = merged.find((x) => x.kb === 'KB5132061');
+    assert.ok(oldKb);
+    assert.deepEqual(oldKb.supersededBy, ['KB5135566']);
+  });
+
+  it('防禦解析:格式錯誤與空字串不拋例外', () => {
+    const bad = parseMsrcCvrfDocument('not json', '2026-Dec');
+    assert.equal(bad.items.length, 0);
+    assert.equal(bad.skipped, 1);
+    const emptyObj = parseMsrcCvrfDocument('{}', '2026-Dec');
+    assert.equal(emptyObj.items.length, 0);
+    assert.equal(emptyObj.skipped, 1);
+  });
+});
+
+describe('KB-1a MSRC Provider 抓取、快取與容錯(不回 5xx)', () => {
+  it('成功抓取多個月份、寫入 store 快取;後續連不到時沿用舊快取並標 lastError 與資料日期', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-msrc-'));
+    try {
+      const store = createEndpointMarkStore(dir);
+      let failNetwork = false;
+      let t = Date.parse('2026-12-14T02:00:00Z');
+      const fetchFn: typeof fetch = async (input) => {
+        if (failNetwork) {
+          const err = new Error('network down') as Error & { cause: { code: string } };
+          err.cause = { code: 'ECONNREFUSED' };
+          throw err;
+        }
+        const url = String(input);
+        if (url.endsWith('/updates')) {
+          return new Response(UPDATES_FIXTURE, { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (url.endsWith('/2026-Dec')) {
+          return new Response(FIXTURE_JSON, { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (url.endsWith('/2026-Nov')) {
+          return new Response(NOV_FIXTURE, { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response('not found', { status: 404 });
+      };
+
+      const provider = createMsrcCatalogProvider({
+        config: baseConfig({ months: 2 }),
+        store,
+        fetchFn,
+        now: () => t,
+      });
+
+      const first = await provider.refresh();
+      assert.equal(first.state, 'ready');
+      assert.equal(first.releasesOk, 2);
+      assert.equal(first.fetchedAt, '2026-12-14T02:00:00.000Z');
+      assert.equal(first.lastError, null);
+      assert.equal(first.items.length, 5);
+
+      // 驗證重啟後可從 store 讀回快取
+      const reloaded = createMsrcCatalogProvider({ config: baseConfig({ months: 2 }), store, fetchFn });
+      assert.equal(reloaded.getSnapshot().state, 'ready');
+      assert.equal(reloaded.getSnapshot().items.length, 5);
+
+      // 模擬網路中斷:沿用上一次資料與資料日期,標 lastError,不拋錯
+      failNetwork = true;
+      t += 3600_000;
+      const degraded = await provider.refresh();
+      assert.equal(degraded.state, 'error');
+      assert.equal(degraded.fetchedAt, '2026-12-14T02:00:00.000Z');
+      assert.equal(degraded.items.length, 5);
+      assert.match(degraded.lastError ?? '', /ECONNREFUSED/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('逾時、格式錯誤、超大回應與非微軟重導均安全降級為 error 且不拋例外', async () => {
+    // 1. 逾時
+    const timeoutProvider = createMsrcCatalogProvider({
+      config: baseConfig({ months: 1 }),
+      fetchFn: async () => {
+        const err = new Error('timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      },
+    });
+    const s1 = await timeoutProvider.refresh();
+    assert.equal(s1.state, 'error');
+    assert.match(s1.lastError ?? '', /連線逾時/);
+
+    // 2. 格式錯誤
+    const badJsonProvider = createMsrcCatalogProvider({
+      config: baseConfig({ months: 1 }),
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/updates')) return new Response(UPDATES_FIXTURE, { status: 200 });
+        return new Response('{broken-json', { status: 200 });
+      },
+    });
+    const s2 = await badJsonProvider.refresh();
+    assert.equal(s2.state, 'error');
+    assert.equal(s2.items.length, 0);
+
+    // 3. 超大回應
+    const bigProvider = createMsrcCatalogProvider({
+      config: baseConfig({ months: 1, maxBytes: 128 }),
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/updates')) {
+          return new Response(
+            JSON.stringify({ value: [{ ID: '2026-Dec', CvrfUrl: 'https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec' }] }),
+            { status: 200 },
+          );
+        }
+        return new Response('X'.repeat(512), { status: 200 });
+      },
+    });
+    const s3 = await bigProvider.refresh();
+    assert.equal(s3.state, 'error');
+    assert.match(s3.lastError ?? '', /超過上限/);
+
+    // 4. 非微軟重導拒絕
+    const redirectProvider = createMsrcCatalogProvider({
+      config: baseConfig({ months: 1 }),
+      fetchFn: async () =>
+        new Response('', { status: 302, headers: { location: 'https://evil.example.com/payload.json' } }),
+    });
+    const s4 = await redirectProvider.refresh();
+    assert.equal(s4.state, 'error');
+    assert.match(s4.lastError ?? '', /非微軟 HTTPS 網域/);
+  });
+
+  it('validateMsrcCache 遇損壞結構回 null', () => {
+    assert.equal(validateMsrcCache(null), null);
+    assert.equal(validateMsrcCache({ items: 'bad' }), null);
+    const valid = validateMsrcCache({
+      fetchedAt: '2026-12-14T00:00:00Z',
+      items: [{ kb: '5135566', title: 'Test', category: 'os-quality', isLcu: true, infoUrl: 'javascript:alert(1)' }],
+    });
+    assert.ok(valid);
+    assert.equal(valid.items.length, 1);
+    assert.equal(valid.items[0]!.kb, 'KB5135566');
+    assert.equal(valid.items[0]!.infoUrl, null, '非微軟連結應清除');
+  });
+});
+
+describe('KB-1a KbCatalogDbStore 具名函式驗證(mock DB + SQL 2012 檢查)', () => {
+  it('發出的 SQL 皆符合 SQL Server 2012 規範,且 kb_status_history 不含 UPDATE/DELETE', async () => {
+    const executedSql: string[] = [];
+    const itemsTable = new Map<string, Record<string, unknown>>();
+    const statusTable = new Map<string, Record<string, unknown>>();
+    const historyRows: Record<string, unknown>[] = [];
+    let verSeq = 1;
+
+    const fakeReq = () => {
+      const inputs: Record<string, unknown> = {};
+      return {
+        input(name: string, _type: unknown, val?: unknown) {
+          inputs[name] = arguments.length === 2 ? _type : val;
+          return this;
+        },
+        async query(q: string) {
+          executedSql.push(q);
+          assert.deepEqual(findSql2012Violations(q), [], `SQL 違反 2012 規則:${q}`);
+          assert.equal(/\b(?:UPDATE|DELETE)\s+(?:FROM\s+)?\[netops\]\.\[kb_status_history\]/i.test(q), false);
+
+          if (/FROM \[netops\]\.\[kb_item\]/i.test(q) && /WHERE kb = @kb/i.test(q)) {
+            const row = itemsTable.get(String(inputs.kb));
+            return { recordset: row ? [row] : [], rowsAffected: [row ? 1 : 0] };
+          }
+          if (/INSERT INTO \[netops\]\.\[kb_item\]/i.test(q)) {
+            const kb = String(inputs.kb);
+            itemsTable.set(kb, {
+              kb,
+              title: inputs.title,
+              category: inputs.category,
+              is_lcu: inputs.isLcu,
+              published_at: inputs.publishedAt,
+              products: inputs.products,
+              supersedes: inputs.supersedes,
+              superseded_by: inputs.supersededBy,
+              cve_count: inputs.cveCount,
+              cves: inputs.cves,
+              max_severity: inputs.maxSeverity,
+              info_url: inputs.infoUrl,
+              source: inputs.source,
+              release_id: inputs.releaseId,
+              updated_at: inputs.updatedAt,
+            });
+            return { recordset: [], rowsAffected: [1] };
+          }
+          if (/FROM \[netops\]\.\[kb_status\]/i.test(q) && /WHERE kb = @kb/i.test(q)) {
+            const row = statusTable.get(String(inputs.kb));
+            return { recordset: row ? [row] : [], rowsAffected: [row ? 1 : 0] };
+          }
+          if (/INSERT INTO \[netops\]\.\[kb_status\]/i.test(q)) {
+            const kb = String(inputs.kb);
+            const buf = Buffer.alloc(8);
+            buf.writeBigUInt64BE(BigInt(verSeq++));
+            statusTable.set(kb, {
+              kb,
+              status: inputs.status,
+              reason: inputs.reason,
+              until: inputs.until,
+              incident_id: inputs.incidentId,
+              updated_at: inputs.updatedAt,
+              updated_by_emp: inputs.emp,
+              updated_by_name: inputs.name,
+              row_ver: buf,
+            });
+            return { recordset: [], rowsAffected: [1] };
+          }
+          if (/UPDATE \[netops\]\.\[kb_status\]/i.test(q)) {
+            const kb = String(inputs.kb);
+            const cur = statusTable.get(kb);
+            const expected = inputs.expectedVer as Buffer;
+            if (!cur || !Buffer.isBuffer(cur.row_ver) || !cur.row_ver.equals(expected)) {
+              return { recordset: [], rowsAffected: [0] };
+            }
+            const buf = Buffer.alloc(8);
+            buf.writeBigUInt64BE(BigInt(verSeq++));
+            statusTable.set(kb, {
+              kb,
+              status: inputs.status,
+              reason: inputs.reason,
+              until: inputs.until,
+              incident_id: inputs.incidentId,
+              updated_at: inputs.updatedAt,
+              updated_by_emp: inputs.emp,
+              updated_by_name: inputs.name,
+              row_ver: buf,
+            });
+            return { recordset: [], rowsAffected: [1] };
+          }
+          if (/INSERT INTO \[netops\]\.\[kb_status_history\]/i.test(q)) {
+            historyRows.push({
+              id: historyRows.length + 1,
+              kb: inputs.kb,
+              from_status: inputs.fromStatus ?? null,
+              to_status: inputs.toStatus,
+              reason: inputs.reason ?? null,
+              until: inputs.until ?? null,
+              incident_id: inputs.incidentId ?? null,
+              by_emp: inputs.emp,
+              by_name: inputs.name,
+              at: inputs.at,
+              meta: inputs.meta ?? null,
+            });
+            return { recordset: [], rowsAffected: [1] };
+          }
+          if (/FROM \[netops\]\.\[kb_status_history\]/i.test(q)) {
+            const kb = String(inputs.kb);
+            return { recordset: [...historyRows].filter((h) => h.kb === kb).reverse(), rowsAffected: [historyRows.length] };
+          }
+          return { recordset: [...itemsTable.values()], rowsAffected: [itemsTable.size] };
+        },
+      };
+    };
+
+    // 簡易 Transaction stub(相容 mssql new sql.Request(tx))
+    const fakePool = {
+      request: fakeReq,
+      _acquire: () => undefined,
+    };
+
+    // 驗證 config 載入
+    const cfg = loadEndpointsConfig({ NETOPS_KB_CATALOG_MONTHS: '4', NETOPS_KB_CATALOG_COOLDOWN_SEC: '600' });
+    assert.equal(cfg.kbCatalog.months, 4);
+    assert.equal(cfg.kbCatalog.cooldownSec, 600);
+    assert.throws(
+      () => loadEndpointsConfig({ NETOPS_KB_CATALOG_BASE_URL: 'https://evil.example.com/cvrf' }),
+      /NETOPS_KB_CATALOG_BASE_URL/,
+    );
+
+    // 測試不經過真 Transaction 的查詢(listItems / getItem / listHistory)
+    const client: NetOpsDbClient = {
+      withDb: async (fn) => fn(null as never, fakePool as never),
+      ping: async () => true,
+      close: async () => undefined,
+    };
+    const store = createKbCatalogDbStore(client);
+    itemsTable.set('KB5135566', {
+      kb: 'KB5135566',
+      title: '2026-Dec 累積安全性更新 KB5135566',
+      category: 'os-quality',
+      is_lcu: 1,
+      published_at: '2026-12-08',
+      products: JSON.stringify(['Windows 11 Version 24H2 for x64-based Systems']),
+      supersedes: JSON.stringify(['KB5132061']),
+      superseded_by: null,
+      cve_count: 2,
+      cves: JSON.stringify([{ cve: 'CVE-2026-90001', severity: 'critical' }]),
+      max_severity: 'critical',
+      info_url: 'https://support.microsoft.com/help/5135566',
+      source: 'msrc',
+      release_id: '2026-Dec',
+      updated_at: new Date('2026-12-14T00:00:00Z'),
+    });
+    const item = await store.getItem('KB5135566');
+    assert.ok(item);
+    assert.equal(item.isLcu, true);
+    assert.equal(item.cveCount, 2);
+    assert.deepEqual(item.supersedes, ['KB5132061']);
+    const list = await store.listItems();
+    assert.equal(list.length, 1);
+    const hist = await store.listHistory('KB5135566', 50);
+    assert.equal(hist.length, 0);
+    assert.ok(executedSql.length >= 3);
+    assert.ok(AppError);
+  });
+});

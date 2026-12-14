@@ -74,6 +74,9 @@ export const PERMISSIONS = [
   // AO-2c:AD 網域物件與目錄同步(只給 admin;含姓名、部門、群組成員,docs/AD-OBJECT-VPN-PLAN.md §8)
   { code: 'netops.ad-object.read', name: 'NetOps AD 網域物件與同步狀態:查詢' },
   { code: 'netops.ad-object.write', name: 'NetOps AD 網域物件:立即同步與設定' },
+  // KB-1b:Windows 更新 KB 目錄與狀態標記(只給 admin;避開既有知識庫 netops.kb.*,docs/WINUPDATE-KB-PLAN.md §9)
+  { code: 'netops.kb-catalog.read', name: 'NetOps Windows 更新 KB 目錄:查詢與匯出' },
+  { code: 'netops.kb-catalog.write', name: 'NetOps Windows 更新 KB 目錄:標記狀態與更新目錄' },
 ];
 
 /** project:開發專案(package.json gateway.project,由 SDK loadGatewayEnv 讀取) */

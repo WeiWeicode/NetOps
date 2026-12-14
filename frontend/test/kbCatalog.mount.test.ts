@@ -9,19 +9,24 @@
  *   - 非同步 seq 防護:舊清單回應較晚到達不會覆蓋較新的搜尋結果
  */
 import { flushPromises, mount } from '@vue/test-utils';
+import { reactive } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   KbCatalogDetailResponse,
   KbCatalogItemView,
   KbCatalogListResponse,
   KbEndpointsResponse,
+  KbStatusHistoryRecord,
 } from '@/api/kbCatalog';
 import KbCatalogTab from '@/components/endpoints/KbCatalogTab.vue';
+import { useKbCatalog } from '@/composables/useKbCatalog';
 import WinUpdate from '@/pages/smartit/WinUpdate.vue';
 import ui from '@/ui';
+import { toast } from '@/ui/feedback';
 
 const perms = vi.hoisted(() => ({
   kbCatalogRead: true,
+  winUpdateKbMark: true,
   kbCatalogWrite: true,
   incidentWrite: true,
   endpointMark: true,
@@ -33,8 +38,10 @@ const routeState = vi.hoisted(() => ({
   query: {} as Record<string, string>,
 }));
 
+const reactiveRoute = reactive(routeState);
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ path: routeState.path, query: routeState.query }),
+  useRoute: () => reactiveRoute,
   useRouter: () => ({ push: vi.fn() }),
   RouterLink: {
     name: 'RouterLink',
@@ -49,7 +56,8 @@ vi.mock('@/api/gateway', async (orig) => {
     ...real,
     can: (code: string) => {
       if (code === 'netops.kb-catalog.read') return perms.kbCatalogRead;
-      if (code === 'netops.winupdate-kb.mark' || code === 'netops.kb-catalog.write') return perms.kbCatalogWrite;
+      if (code === 'netops.winupdate-kb.mark') return perms.winUpdateKbMark;
+      if (code === 'netops.kb-catalog.write') return perms.kbCatalogWrite;
       if (code === 'netops.incident-page.write' || code === 'netops.incident.write') return perms.incidentWrite;
       if (code === 'netops.winupdate-page.mark' || code === 'netops.endpoint-mark.write') return perms.endpointMark;
       if (code === 'netops.ai.use') return perms.aiUse;
@@ -288,13 +296,15 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     perms.kbCatalogRead = true;
+    perms.winUpdateKbMark = true;
     perms.kbCatalogWrite = true;
     perms.incidentWrite = true;
-    routeState.query = {};
+    reactiveRoute.query = {};
 
     kbMocks.list.mockResolvedValue(sampleListResponse());
     kbMocks.get.mockResolvedValue(sampleDetailResponse());
     kbMocks.endpoints.mockResolvedValue(sampleEndpointsResponse());
+    kbMocks.history.mockResolvedValue({ kb: 'KB5135566', items: sampleDetailResponse().history });
     kbMocks.setStatus.mockResolvedValue({
       kb: 'KB5135566',
       companyStatus: {
@@ -306,14 +316,9 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
       createdIncidentId: null,
     });
     kbMocks.refresh.mockResolvedValue({
-      fetchedAt: '2026-12-14T03:00:00.000Z',
-      releasesOk: 2,
-      releasesTotal: 2,
-      releaseIds: ['2026-Dec', '2026-Nov'],
-      kbCount: 2,
-      upserted: 2,
-      autoObservingCount: 0,
-      lastError: null,
+      accepted: true,
+      startedAt: '2026-12-14T03:00:00.000Z',
+      retryAfter: 600,
     });
 
     epMocks.summary.mockResolvedValue({
@@ -411,8 +416,9 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
       }),
     );
 
-    // 無寫入權限時隱藏「更新 MSRC 目錄」與「儲存狀態」
-    perms.kbCatalogWrite = false;
+    // 無按鈕權限(UI.winUpdateKbMark=false,即使 API.kbCatalogWrite=true)時隱藏「更新 MSRC 目錄」與「儲存狀態」(!317)
+    perms.winUpdateKbMark = false;
+    perms.kbCatalogWrite = true;
     const ro = mount(KbCatalogTab, { global: globalMountOpts });
     await flushPromises();
     expect(ro.text()).not.toContain('更新 MSRC 目錄');
@@ -421,26 +427,158 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
     expect(ro.text()).not.toContain('儲存狀態');
   });
 
-  it('seq 競態防護:較早發出的清單請求晚回時不覆蓋較新結果', async () => {
+  it('!316 M2 / !317:更新目錄提示非同步送出、過期 until 預填留空、route.query 響應式切換分頁', async () => {
+    // 1. 按下「更新 MSRC 目錄」顯示非同步提示且不重載清單
+    const w = mount(KbCatalogTab, { global: globalMountOpts });
+    await flushPromises();
+    const listCallsBefore = kbMocks.list.mock.calls.length;
+    const refreshBtn = w.findAll('button').find((b) => b.text().includes('更新 MSRC 目錄'));
+    expect(refreshBtn).toBeTruthy();
+    await refreshBtn!.trigger('click');
+    await flushPromises();
+    expect(kbMocks.refresh).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith('已送出，約 1–2 分鐘後重新整理查看資料日期');
+    expect(kbMocks.list.mock.calls.length).toBe(listCallsBefore);
+
+    // 2. 過期的 until 預填留空
+    kbMocks.get.mockResolvedValueOnce({
+      ...sampleDetailResponse(),
+      companyStatus: {
+        ...sampleDetailResponse().companyStatus,
+        status: 'paused',
+        reason: '舊暫緩',
+        until: '2020-01-01',
+        expired: true,
+      },
+    });
+    await w.find('tbody tr.click').trigger('click');
+    await flushPromises();
+    const dateInput = w.find('input[type="date"]');
+    expect((dateInput.element as HTMLInputElement).value).toBe('');
+
+    // 3. WinUpdate.vue watch(route.query) 響應式切換至 KB 目錄並開啟指定 KB
+    const page = mount(WinUpdate, { global: globalMountOpts });
+    await flushPromises();
+    expect(page.findComponent(KbCatalogTab).exists()).toBe(false);
+    reactiveRoute.query = { tab: 'catalog', kb: 'KB5135566' };
+    await flushPromises();
+    expect(page.findComponent(KbCatalogTab).exists()).toBe(true);
+    expect(kbMocks.get).toHaveBeenCalledWith('KB5135566');
+  });
+
+  it('seq 競態防護:清單、明細、電腦清單、歷程與 saveStatus 舊請求晚回時均不覆蓋新結果(!317)', async () => {
+    // 1. 清單 seq
     let resolveFirst!: (v: KbCatalogListResponse) => void;
     let resolveSecond!: (v: KbCatalogListResponse) => void;
     kbMocks.list
       .mockImplementationOnce(() => new Promise<KbCatalogListResponse>((r) => (resolveFirst = r)))
       .mockImplementationOnce(() => new Promise<KbCatalogListResponse>((r) => (resolveSecond = r)));
 
+    const kbA = sampleKb({ kb: 'KB5111111', title: 'KB-A 舊明細' });
+    const kbB = sampleKb({ kb: 'KB5222222', title: 'KB-B 新明細' });
     const w = mount(KbCatalogTab, { global: globalMountOpts });
     const searchBtn = w.findAll('button').find((b) => b.text().trim() === '查詢');
     await searchBtn!.trigger('click');
 
-    // 第 2 個請求先回
-    resolveSecond(sampleListResponse([sampleKb({ kb: 'KB5999999', title: '較新結果' })]));
+    resolveSecond(sampleListResponse([kbA, kbB]));
     await flushPromises();
-    expect(w.text()).toContain('KB5999999');
+    expect(w.text()).toContain('KB5222222');
 
-    // 第 1 個請求較晚回,應被忽略
-    resolveFirst(sampleListResponse([sampleKb({ kb: 'KB5111111', title: '過期舊結果' })]));
+    resolveFirst(sampleListResponse([sampleKb({ kb: 'KB5000000', title: '過期舊清單' })]));
     await flushPromises();
-    expect(w.text()).toContain('KB5999999');
-    expect(w.text()).not.toContain('KB5111111');
+    expect(w.text()).toContain('KB5222222');
+    expect(w.text()).not.toContain('過期舊清單');
+
+    // 2. 明細 seq + 電腦清單 seq(openDetail 開頭遞增 endpointsSeq)
+    let resolveDetailA!: (v: KbCatalogDetailResponse) => void;
+    let resolveDetailB!: (v: KbCatalogDetailResponse) => void;
+    let resolveEpA!: (v: KbEndpointsResponse) => void;
+    let resolveEpB!: (v: KbEndpointsResponse) => void;
+
+    kbMocks.get
+      .mockImplementationOnce(() => new Promise<KbCatalogDetailResponse>((r) => (resolveDetailA = r)))
+      .mockImplementationOnce(() => new Promise<KbCatalogDetailResponse>((r) => (resolveDetailB = r)));
+    kbMocks.endpoints
+      .mockImplementationOnce(() => new Promise<KbEndpointsResponse>((r) => (resolveEpA = r)))
+      .mockImplementationOnce(() => new Promise<KbEndpointsResponse>((r) => (resolveEpB = r)));
+
+    const rows = w.findAll('tbody tr.click');
+    await rows[0]!.trigger('click');
+    await rows[1]!.trigger('click');
+
+    // B 明細先回、A 明細晚回 → 抽屜仍顯示 B
+    const drawer = w.findComponent({ name: 'KbDetailDrawer' });
+    resolveDetailB({ ...sampleDetailResponse(), ...kbB });
+    await flushPromises();
+    expect(drawer.text()).toContain('KB-B 新明細');
+    resolveDetailA({ ...sampleDetailResponse(), ...kbA });
+    await flushPromises();
+    expect(drawer.text()).toContain('KB-B 新明細');
+    expect(drawer.text()).not.toContain('KB-A 舊明細');
+
+    // 切換 B 抽屜內電腦清單篩選:第二次先回、第一次晚回
+    const epStateSelect = drawer.findAll('select')[1]!;
+    await epStateSelect.setValue('installed');
+    resolveEpB({
+      ...sampleEndpointsResponse(),
+      kb: 'KB5222222',
+      items: [{ ...sampleEndpointsResponse().items[0]!, computerName: 'NEW-EP-B' }],
+    });
+    await flushPromises();
+    expect(drawer.text()).toContain('NEW-EP-B');
+    resolveEpA({
+      ...sampleEndpointsResponse(),
+      kb: 'KB5222222',
+      items: [{ ...sampleEndpointsResponse().items[0]!, computerName: 'STALE-EP-A' }],
+    });
+    await flushPromises();
+    expect(drawer.text()).toContain('NEW-EP-B');
+    expect(drawer.text()).not.toContain('STALE-EP-A');
+
+    // 3. 歷程 seq + openDetail 作廢舊歷程 + saveStatus detailSeq 防護
+    const c = useKbCatalog();
+    let resolveHist1!: (v: { kb: string; items: KbStatusHistoryRecord[] }) => void;
+    let resolveHist2!: (v: { kb: string; items: KbStatusHistoryRecord[] }) => void;
+    kbMocks.history
+      .mockImplementationOnce(() => new Promise((r) => (resolveHist1 = r)))
+      .mockImplementationOnce(() => new Promise((r) => (resolveHist2 = r)));
+
+    const h1 = c.loadHistory('KB5111111');
+    const h2 = c.loadHistory('KB5222222');
+    resolveHist2({
+      kb: 'KB5222222',
+      items: [{ ...sampleDetailResponse().history[0]!, kb: 'KB5222222', reason: '新歷程' }],
+    });
+    await h2;
+    resolveHist1({
+      kb: 'KB5111111',
+      items: [{ ...sampleDetailResponse().history[0]!, kb: 'KB5111111', reason: '舊歷程' }],
+    });
+    await h1;
+    expect(c.historyItems.value[0]?.reason).toBe('新歷程');
+
+    // saveStatus 期間切換抽屜至 KB-B:saveStatus 的後續 get 不得覆蓋 KB-B
+    let resolveSave!: (v: unknown) => void;
+    kbMocks.get.mockResolvedValueOnce({ ...sampleDetailResponse(), ...kbA });
+    kbMocks.endpoints.mockResolvedValueOnce(sampleEndpointsResponse());
+    await c.openDetail('KB5111111');
+    kbMocks.setStatus.mockImplementationOnce(() => new Promise((r) => (resolveSave = r)));
+    kbMocks.list.mockResolvedValueOnce(sampleListResponse([kbA, kbB]));
+    const savePromise = c.saveStatus('KB5111111', { status: 'approved', version: '0000000000000001' });
+
+    // 儲存尚未回來前切換抽屜至 KB-B
+    kbMocks.get.mockResolvedValueOnce({ ...sampleDetailResponse(), ...kbB });
+    kbMocks.endpoints.mockResolvedValueOnce(sampleEndpointsResponse());
+    await c.openDetail('KB5222222');
+    expect(c.detail.value?.kb).toBe('KB5222222');
+
+    // 舊的 saveStatus 完成,不應蓋掉目前開啟的 KB5222222
+    resolveSave({
+      kb: 'KB5111111',
+      companyStatus: { ...kbA.companyStatus, status: 'approved', version: '0000000000000002' },
+      createdIncidentId: null,
+    });
+    await savePromise;
+    expect(c.detail.value?.kb).toBe('KB5222222');
   });
 });

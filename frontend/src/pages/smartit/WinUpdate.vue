@@ -5,7 +5,7 @@
  *   - OS 版本分布(支援期限、各狀態台數、組建分布、較舊組建台數)、近期失敗更新排行
  *   - 電腦清單(篩選、分頁、匯出 CSV)+ 明細抽屜 + 標記
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { can, describeError } from '@/api/gateway';
 import { API } from '@/api/perms';
@@ -236,13 +236,23 @@ function titleKnownIssues(title: string) {
   return hits;
 }
 
+// 審查 !317:改用 watch(route.query) 響應式切換分頁與帶入 KB,同頁跳轉 ?tab=catalog&kb=... 亦能生效
+watch(
+  () => route.query,
+  (query) => {
+    const tab = typeof query?.tab === 'string' ? query.tab.trim() : '';
+    const kbParam = typeof query?.kb === 'string' ? query.kb.trim() : '';
+    if ((tab === 'catalog' || kbParam) && can(API.kbCatalogRead)) {
+      activeTab.value = 'catalog';
+      if (kbParam) initialCatalogKb.value = kbParam;
+    } else if (tab === 'overview') {
+      activeTab.value = 'overview';
+    }
+  },
+  { immediate: true, deep: true },
+);
+
 onMounted(() => {
-  const tab = typeof route.query?.tab === 'string' ? route.query.tab.trim() : '';
-  const kbParam = typeof route.query?.kb === 'string' ? route.query.kb.trim() : '';
-  if ((tab === 'catalog' || kbParam) && can(API.kbCatalogRead)) {
-    activeTab.value = 'catalog';
-    if (kbParam) initialCatalogKb.value = kbParam;
-  }
   const q = typeof route.query?.q === 'string' ? route.query.q.trim() : '';
   if (q) ep.filters.q = q;
   void ep.load();

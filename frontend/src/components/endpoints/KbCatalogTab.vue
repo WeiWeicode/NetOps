@@ -5,7 +5,7 @@
  *   - 畫面明確註明「依 SmartIT 安裝紀錄推算」與「核准 / 暫緩 / 撤回目前只記錄，派送功能上線後才會作用」
  *   - Windows 7 電腦列在「停止支援」區(Q9)
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { describeError } from '@/api/gateway';
 import { fmtTime, safeMsUrl } from '@/api/endpoints';
 import {
@@ -104,6 +104,15 @@ onMounted(() => {
     void kb.openDetail(props.initialKb.trim().toUpperCase());
   }
 });
+
+watch(
+  () => props.initialKb,
+  (val) => {
+    if (val && /^KB\d{6,8}$/i.test(val.trim())) {
+      void kb.openDetail(val.trim().toUpperCase());
+    }
+  },
+);
 </script>
 
 <template>

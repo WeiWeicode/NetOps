@@ -221,14 +221,9 @@ export interface UpdateKbStatusResponse {
 }
 
 export interface RefreshKbCatalogResponse {
-  fetchedAt: string | null;
-  releasesOk: number;
-  releasesTotal: number;
-  releaseIds: string[];
-  kbCount: number;
-  upserted: number;
-  autoObservingCount: number;
-  lastError: string | null;
+  accepted: boolean;
+  startedAt: string;
+  retryAfter: number;
 }
 
 export const KB_STATUS_META: Record<KbCompanyStatus, { label: string; tone: string }> = {

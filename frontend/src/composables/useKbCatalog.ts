@@ -1,7 +1,7 @@
 /**
  * Windows 更新 KB 目錄邏輯層(KB-1c;docs/WINUPDATE-KB-PLAN.md §6.1、§6.2):
  *   - 非同步載入(清單 / 明細 / 電腦分布 / 歷程)各自有獨立 seq 序號防護,避免舊請求覆寫新結果
- *   - 權限檢查:canMark 看 UI.winUpdateKbMark / API.kbCatalogWrite;canCreateIncident 看 UI.incidentWrite / API.incidentWrite
+ *   - 權限檢查:canMark 僅看 UI.winUpdateKbMark;canCreateIncident 看 UI.incidentWrite / API.incidentWrite
  */
 import { computed, reactive, ref } from 'vue';
 import { can } from '@/api/gateway';
@@ -23,7 +23,7 @@ import { toast } from '@/ui/feedback';
 
 export function useKbCatalog() {
   const canRead = computed(() => can(API.kbCatalogRead));
-  const canMark = computed(() => can(UI.winUpdateKbMark) || can(API.kbCatalogWrite));
+  const canMark = computed(() => can(UI.winUpdateKbMark));
   const canCreateIncident = computed(() => can(UI.incidentWrite) || can(API.incidentWrite));
 
   const filters = reactive<KbCatalogQuery>({
@@ -164,6 +164,9 @@ export function useKbCatalog() {
 
   async function openDetail(kb: string, initialEpFilter?: Partial<KbEndpointsQuery>) {
     const seq = ++detailSeq;
+    // 審查 !317:切換明細開頭即遞增 endpointsSeq / historySeq,作廢前一個 KB 尚未返回的請求
+    ++endpointsSeq;
+    ++historySeq;
     detailOpen.value = true;
     detail.value = null;
     detailError.value = null;
@@ -175,7 +178,11 @@ export function useKbCatalog() {
     epFilters.page = 1;
     epItems.value = [];
     epTotal.value = 0;
+    epLoading.value = false;
+    epError.value = null;
     historyItems.value = [];
+    historyLoading.value = false;
+    historyError.value = null;
 
     try {
       const r = await kbCatalogApi.get(kb);
@@ -202,6 +209,8 @@ export function useKbCatalog() {
   }
 
   async function saveStatus(kb: string, body: UpdateKbStatusPayload): Promise<boolean> {
+    // 審查 !317:記住儲存前 detailSeq,避免儲存期間切換抽屜被舊 KB 的 get(kb) 覆蓋
+    const seqBefore = detailSeq;
     saving.value = true;
     try {
       const res = await kbCatalogApi.setStatus(kb, body);
@@ -211,10 +220,13 @@ export function useKbCatalog() {
           : `已更新 ${kb} 公司狀態`,
       );
       await loadList();
-      if (detailOpen.value && detail.value?.kb === kb) {
+      if (seqBefore === detailSeq && detailOpen.value && detail.value?.kb === kb) {
+        const refreshSeq = ++detailSeq;
         const refreshed = await kbCatalogApi.get(kb);
-        detail.value = refreshed;
-        historyItems.value = refreshed.history;
+        if (refreshSeq === detailSeq && detailOpen.value) {
+          detail.value = refreshed;
+          historyItems.value = refreshed.history;
+        }
       }
       return true;
     } catch (e) {
@@ -228,9 +240,9 @@ export function useKbCatalog() {
   async function refreshCatalog() {
     refreshing.value = true;
     try {
-      const r = await kbCatalogApi.refresh();
-      toast.success(`已更新 MSRC 目錄（${r.kbCount} 筆 KB，成功 ${r.releasesOk}/${r.releasesTotal} 個月）`);
-      await loadList();
+      // 審查 !316 M2:後端改為非同步背景更新並立即回 202,前端提示後不等待抓取完成
+      await kbCatalogApi.refresh();
+      toast.info('已送出，約 1–2 分鐘後重新整理查看資料日期');
     } catch (e) {
       toast.fromError(e, '更新 MSRC 目錄失敗');
     } finally {

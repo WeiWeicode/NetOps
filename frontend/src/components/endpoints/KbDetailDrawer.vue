@@ -88,7 +88,9 @@ watch(
     if (!d) return;
     formStatus.value = d.companyStatus.status;
     formReason.value = d.companyStatus.reason ?? '';
-    formUntil.value = d.companyStatus.until ?? '';
+    // 審查 !317:已過期的 until 預填時留空,避免修改其他欄位時被 min=today 擋下
+    const rawUntil = d.companyStatus.until ?? '';
+    formUntil.value = rawUntil && !d.companyStatus.expired && rawUntil >= minUntilDate.value ? rawUntil : '';
     formCreateIncident.value = false;
     formError.value = '';
   },

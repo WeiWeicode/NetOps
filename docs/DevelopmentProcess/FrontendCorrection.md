@@ -2,6 +2,16 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-14 KB-1c MR !317 Claude 審查修正與 !316 M2 非同步更新提示
+- 工作項目:KB-1c MR !317(`feature/kb-1c-catalog-page`;Claude 2026-12-14 審查 note 2033 / 2036、配合 !316 M2)
+- 內容:
+  - **配合 !316 M2(`api/kbCatalog.ts`、`composables/useKbCatalog.ts`)**:`RefreshKbCatalogResponse` 改為 `{ accepted, startedAt, retryAfter }`;按下「更新 MSRC 目錄」改顯示 `已送出，約 1–2 分鐘後重新整理查看資料日期`,不等待抓取完成。
+  - **競態與表單細節(`composables/useKbCatalog.ts`、`components/endpoints/KbDetailDrawer.vue`)**:`saveStatus` 補上 `detailSeq` 防護避免切換抽屜時被舊回應覆寫;`openDetail` 開頭遞增 `endpointsSeq` 與 `historySeq` 作廢前一支 KB 的在途請求;`canMark` 僅檢查 `UI.winUpdateKbMark`;過期的 `until` 於表單預填時留空。
+  - **響應式分頁切換(`pages/smartit/WinUpdate.vue`、`components/endpoints/KbCatalogTab.vue`)**:改用 `watch(() => route.query)` 與 `watch(() => props.initialKb)` 切換分頁並開啟指定 KB 抽屜。
+  - **測試(`test/kbCatalog.mount.test.ts`)**:補齊清單 / 明細 / 電腦清單 / 歷程 / `saveStatus` 的 `seq` 競態測試、過期 `until` 預填留空、`canMark` 權限與 `route.query` 響應式切換測試。
+- 檔案:`frontend/src/{api/kbCatalog.ts,composables/useKbCatalog.ts,components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue,pages/smartit/WinUpdate.vue}`、`frontend/test/kbCatalog.mount.test.ts`、`docs/test-reports/2026-12-14-kb-1.md`
+- 驗證:見 `docs/test-reports/2026-12-14-kb-1.md` §6
+
 ## 2026-12-14 KB-1c Windows 更新合規「KB 目錄」分頁與明細抽屜(不含 WSUS / 派送)
 - 工作項目:KB-1c(`feature/kb-1c-catalog-page`;`docs/WINUPDATE-KB-PLAN.md` §6.1、§6.2、§11 Q9;Gemini 實作、Claude 審查)
 - 內容:

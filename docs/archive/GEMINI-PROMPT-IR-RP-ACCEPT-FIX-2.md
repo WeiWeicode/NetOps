@@ -11,7 +11,7 @@
 ### 先讀
 
 - `AGENT.md`(「AI 分工」「Git 分支與推送」、§7、§8)
-- 驗收紀錄 `docs/test-reports/2026-12-07-ir-rp-test-acceptance.md` §5、§6
+- 驗收紀錄 `docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md` §5、§6
 - 規格 `docs/INCIDENT-REPORT-PLAN.md` §3.9(時間線)、§4.3 R7、§4.8
 
 ### 分支
@@ -63,6 +63,6 @@
 ### 完成標準
 
 - `frontend/`:`npm run typecheck`、`npm test`、`npm run build` 都通過;有動到後端的話,`backend/` 也要跑。
-- 測試報告寫在 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-4.md`。
+- 測試報告寫在 `docs/archive/test-reports/2026-12-07-ir-rp-acceptance-fix-4.md`。
 - commit 訊息格式 `fix(report): …` / `fix(incident): …`。推到 `origin` 和 `github`,開 MR → `develop`,只開不合併。
 - 回報內容:MR 編號、測試數字、兩項各怎麼修、合併後要重驗的項目。

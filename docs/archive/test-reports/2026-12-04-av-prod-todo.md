@@ -1,6 +1,6 @@
 # NetOps AD / AV 正式區上架:2026-12-04 待辦(接手用)
 
-上架紀錄:`docs/test-reports/2026-12-03-av-prod-release.md`;清單:`docs/PROD-RELEASE-AV.md`。
+上架紀錄:`docs/archive/test-reports/2026-12-03-av-prod-release.md`;清單:`docs/archive/PROD-RELEASE-AV.md`。
 現況(2026-12-03 14:05):第 1–15 步完成;`main` = `6138ba09`;主機 3 AD 接收開啟、GSMC-DC1 送正式區、`NETOPS_AD_SOURCE=clickhouse`、PA Syslog 正常。
 
 ## A. 明天早上驗(08:10 之後)

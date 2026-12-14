@@ -11,7 +11,7 @@
 ### 先讀
 
 - `AGENT.md`:全文,特別是「AI 分工」「Git 分支與推送」、§2(D51 資料庫例外)、§7、§8。
-- 正式區驗證報告 `docs/test-reports/2026-12-07-ir-rp-prod-verify.md`:§3、§4、§6。這個檔案目前未追蹤,請一起 commit,內容不要改。
+- 正式區驗證報告 `docs/archive/test-reports/2026-12-07-ir-rp-prod-verify.md`:§3、§4、§6。這個檔案目前未追蹤,請一起 commit,內容不要改。
 - 規格 `docs/INCIDENT-REPORT-PLAN.md`:§4.2(期間)、§4.3(R5)、§4.4(每日統計)、§4.8(前端)。
 
 ### 分支
@@ -78,6 +78,6 @@
 
 - `backend/` 的 `npm run typecheck`、`npm run db:check-2012`、`npm test`、`npm run build` 都通過。
 - `frontend/` 的 `npm run typecheck`、`npm test`、`npm run build` 都通過。
-- 寫測試報告 `docs/test-reports/2026-12-07-ir-rp-prod-polish.md`(AGENT.md 測試報告格式)。
+- 寫測試報告 `docs/archive/test-reports/2026-12-07-ir-rp-prod-polish.md`(AGENT.md 測試報告格式)。
 - commit 訊息格式 `fix(report): …`。推到 `origin` 和 `github`,開 MR → `develop`,只開不合併。
 - 回報內容:MR 編號、測試數字、P1–P4 各怎麼修、P5 調查結果、有沒有動到 deploy 檔、要寫進文件的變更、合併後在測試區要重驗的項目。

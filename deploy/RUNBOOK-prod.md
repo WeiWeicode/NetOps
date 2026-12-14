@@ -400,4 +400,4 @@ netops-api 以唯讀帳號 `netops_reader` 連 `10.10.130.190:1433`(SQL Server;�
 5. 正式區不可設 `SMARTIT_DB_PASSWORD`(明文)或 `SMARTIT_DB_ENCRYPT=0`。
 6. 驗證:IP 對照表頁「立即比對」,`GET /api/netops/ip-name-smartit-status` 的 `lastError` 為 null。
 
-第一次上架的完整順序見 `docs/PROD-RELEASE-AV.md`。
+第一次上架的完整順序見 `docs/archive/PROD-RELEASE-AV.md`。

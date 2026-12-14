@@ -2,7 +2,7 @@
 
 ## 1. 環境
 
-- 分支:`feature/db-0-netops-schema`(自 `origin/develop` `f00e084` 開出;含 MR !222 審查修正 M1、S1、建議 1–5,見 `docs/reviews/2026-12-04-db-0-netops-schema.md`)
+- 分支:`feature/db-0-netops-schema`(自 `origin/develop` `f00e084` 開出;含 MR !222 審查修正 M1、S1、建議 1–5,見 `docs/archive/reviews/2026-12-04-db-0-netops-schema.md`)
 - 部署區:本機開發機(Windows);**未連線至 `10.10.130.220` 執行 `sa` 腳本**(依 `AGENT.md` §7.5 與企劃 §6 DB-0,由需求方本人實機執行)
 - 執行指令:
   1. SQL Server 2012 靜態語法檢查(以 `../giga-file-service/file-api/dist/src/db/sql2012-guard.js` 的 `findSql2012Violations` 檢查修正後的 `deploy/db/01-netops-schema.sql`)
@@ -29,6 +29,6 @@
 
 ## 5. 建議的處理項目
 
-1. **請 Claude 複審 MR !222**:確認 M1、S1 與建議 1–5 皆已正確修正(審查紀錄 `docs/reviews/2026-12-04-db-0-netops-schema.md`)。
+1. **請 Claude 複審 MR !222**:確認 M1、S1 與建議 1–5 皆已正確修正(審查紀錄 `docs/archive/reviews/2026-12-04-db-0-netops-schema.md`)。
 2. **需求方實機執行與驗證**:MR 合併後,由需求方依 `deploy/db/README.md` 在 `10.10.130.220` 分別執行 A-1(測試兩庫)與 A-2(正式庫),完成 §4 全部負向權限驗證與重跑冪等驗證,並以 §1 SQL 確認 `giganexus_gw` / `giganexus_gw_test` 每日備份。
 3. **DB-1 接續事項**(依審查紀錄提醒):於 DB-1 初始 migration 先確認 `DATABASE_PRINCIPAL_ID(N'netops_app_role')` 存在再補下兩張表的 `DENY UPDATE, DELETE`;`test:int` 驗證 `netops_app` `UPDATE` `incident_entry` 被拒;確認 Drizzle MSSQL migrator 不會執行 `CREATE SCHEMA`;補齊主機 2 / 主機 3 機密腳本(`netops_prod_migrate` 不放任何主機)。

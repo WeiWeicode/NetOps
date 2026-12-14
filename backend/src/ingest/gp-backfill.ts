@@ -1,5 +1,5 @@
 /**
- * GlobalProtect FTP 補漏(VP-1;docs/VPN-REPORT-PLAN.md §4、VP-0 報告 docs/test-reports/2026-12-09-vpn-vp0.md §2.1)。
+ * GlobalProtect FTP 補漏(VP-1;docs/VPN-REPORT-PLAN.md §4、VP-0 報告 docs/archive/test-reports/2026-12-09-vpn-vp0.md §2.1)。
  * 即時轉送偶爾會漏(VP-0:12/07 少約 0.1%),PA 每天約 06:00 把前一天的 GlobalProtect log 匯出到 FTP /globalprotect(只留 10 天)。
  * netops-ingest 每 intervalMs(預設 1 小時)自動執行,不需要手動送工作(和 TRAFFIC / AD 的補漏不同:檔案小、範圍固定):
  *   1. 列 FTP 目錄(只讀,AGENT.md §7.4);已處理過、大小與修改時間沒變的檔略過;FTP 已經沒有的檔的紀錄清掉

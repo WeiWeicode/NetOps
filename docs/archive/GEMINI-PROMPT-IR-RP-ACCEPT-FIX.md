@@ -11,7 +11,7 @@
 ### 先讀
 
 - `AGENT.md`(全文,特別是「AI 分工」「Git 分支與推送」§7、§8)
-- 驗收紀錄:`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md` 第三階段與第 7 節(N2–N4 的現象)
+- 驗收紀錄:`docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md` 第三階段與第 7 節(N2–N4 的現象)
 - 規格:`docs/INCIDENT-REPORT-PLAN.md` §3.2(標記入口)、§4.3(報告內容)、§7(驗收重點)
 
 ### 分支
@@ -47,13 +47,13 @@
 - 不推 `develop` / `main`,不 force push,不寫入測試區(建單、回補、報告都不要做)。
 - 不改 `HANDOFF.md`、`API.md`、`PROJECT-MAP.md`、`INCIDENT-REPORT-PLAN.md`;要寫進文件的變更列在 MR 描述裡,由 Claude 主串統一寫。
 - 修完後在 `docs/DevelopmentProcess/` 對應的修正紀錄(Backend / Frontend)最上方各加一筆。
-- 一併把驗收報告 `docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`(目前未追蹤)加進這個分支 commit,不要改它的內容。
+- 一併把驗收報告 `docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md`(目前未追蹤)加進這個分支 commit,不要改它的內容。
 - 測試失敗時修程式,不准刪除或放寬測試。
 
 ### 完成標準
 
 - `backend/`:`npm run typecheck`、`npm test`、`npm run build` 都通過。
 - `frontend/`:`npm run typecheck`、`npm test`、`npm run build` 都通過。
-- 寫測試報告 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`(AGENT.md 測試報告格式)。
+- 寫測試報告 `docs/archive/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`(AGENT.md 測試報告格式)。
 - commit 訊息格式:`fix(report): …`、`fix(incident): …`。推到 `origin` 和 `github`,開 MR → `develop`,只開不合併。
 - 回報內容:分支、commit、MR 編號、測試數字、N2–N5 各怎麼修、要寫進文件的變更、合併後要重驗的項目。

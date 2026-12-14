@@ -2,7 +2,7 @@
 
 ## 1. 環境
 
-- 分支:`feature/db-1-netops-db`(自 `origin/develop` `a947a15` 開出;含 MR !224 審查修正 M1、S1、S2 與建議 1–3,見 `docs/reviews/2026-12-04-db-1-drizzle-layer.md`)
+- 分支:`feature/db-1-netops-db`(自 `origin/develop` `a947a15` 開出;含 MR !224 審查修正 M1、S1、S2 與建議 1–3,見 `docs/archive/reviews/2026-12-04-db-1-drizzle-layer.md`)
 - 部署區:本機開發機(Windows,Node v24);本機無 `backend/.env` 故未直連 `10.10.130.220` 執行 `test:db-int` 與 `db:migrate`
 - 執行指令(皆於 `backend/` 目錄):
   1. `npm run typecheck`
@@ -35,7 +35,7 @@
 
 ## 5. 建議的處理項目
 
-1. **請 Claude 複審本 MR(!224)**:確認 M1、S1、S2 與建議 1–3 皆已妥善修正(審查紀錄 `docs/reviews/2026-12-04-db-1-drizzle-layer.md`)。
+1. **請 Claude 複審本 MR(!224)**:確認 M1、S1、S2 與建議 1–3 皆已妥善修正(審查紀錄 `docs/archive/reviews/2026-12-04-db-1-drizzle-layer.md`)。
 2. **合併上測試區後必驗(阻擋上正式區條件,M1)**:合併進 `develop` 並部署測試區後,於「IP 對照表」頁按**「立即比對」**,確認 `GET /api/netops/ip-name-smartit-status` 的 `lastError` 為 `null`。**此項驗證通過前,不可把 `develop` 合併到 `main`**。
 3. **需求方開發機實跑**:MR 合併後,依 `docs/DATABASE.md` §0.3 於開發機執行:
    - `npm run test:db-int`(對白名單庫 `giganexus_gw_poc_test` 驗證清空重建、baseline 冪等、SQL 2012 守門與 `DENY UPDATE, DELETE`,同時涵蓋 DB-0 README §4 驗證 7)

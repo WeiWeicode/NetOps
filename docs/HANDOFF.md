@@ -4,12 +4,30 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-14 收尾:KB-1 Windows 更新 KB 目錄已上正式區
+
+> 接手從這一段開始;下面「2026-12-14 收尾:AO」段的「下一步 KB-1」已完成。已完成工作的測試報告、審查紀錄、Gemini 提示詞與 AV / IR-RP 上架清單已搬到 `docs/archive/`(本次 docs MR)。
+
+- **開發與審查**:Gemini 做 KB-1a / 1b / 1c(!315 / !316 / !317,migration `20261214025856_kb1-winupdate-catalog`、`gateway-rbac.yaml` 新增 `netops.kb-catalog.read/write` 與按鈕 `netops.winupdate-kb.mark`,只給 `netops-admin`);Claude 審查兩輪通過(!315 note 2029/2034/2045、!316 note 2030/2035/2046、!317 note 2033/2036/2047)。
+- **需求方決定(照做)**:首次同步 4 個月內 Windows LCU 全進「觀察中」;保留 3 個新錯誤代碼(`NETOPS_KB_CATALOG_COOLDOWN` 429、`NETOPS_KB_STATUS_VERSION_CONFLICT` 409、`NETOPS_KB_CATALOG_AUTHOR_UNKNOWN` 403);**公司沒用 Hotpatch,Hotpatch KB 排除**(不算需要未裝、不自動進觀察中,清單仍顯示並標示)。
+- **測試區**:驗收(!318)發現 B1–B8(舊月份 KB 被標成較新月份、10 月 MSRC 月檔 32.9 MB 超過上限等);Gemini 修 !319,Claude 審查兩輪(note 2055 / 2057,第 1 輪 M1:upsert 改為保留較早發布月份);複驗通過 7、未驗 4、失敗 0(!320,`docs/archive/test-reports/2026-12-14-kb-1-uat.md` §7)。
+  - 教訓:**KB-1 曾在測試區 migration 套用前就合併**,部署後首次同步寫入失敗(`Invalid object name 'netops.kb_item'`),補套後正常。有 migration 的 MR 合併前要再提醒一次。
+- **正式區**:需求方先以 `netops_prod_migrate` 對 `giganexus_gw` 套 migration(Claude 唯讀確認三張表、四個索引、`kb_status_history` DENY UPDATE / DELETE)→ 合併 !321(`main` `1acf010`,pipeline 1743:build / deploy / rbac-prod 成功)。首次同步 MSRC 4/4 月、212 KB,目錄 1,793 筆,自動觀察中 61。唯讀驗收通過 6、未驗 2(!322,`docs/test-reports/2026-12-14-kb-1-prod-acceptance.md`)。
+- **資源**:`netops-api` 平時約 410–460 MiB,MSRC 同步時峰值約 782–860 MiB(測試區量測);主機 3 WSL 7.9 GB、可用約 2.9 GB,目前容得下,新增服務前要再評估。
+- **未驗 / 待辦**:
+  - viewer 帳號看不到 KB 目錄(沒有測試帳號);正式區冷卻倒數(第一次按「更新 MSRC 目錄」時順便看)。
+  - 測試區另 7 個 Hotpatch KB 仍是「觀察中」(修正前自動標的),需求方決定改「不適用」,尚未改(只影響測試區)。
+  - 測試區測試資料:KB5143578 停在「暫緩」、KB5143580「觀察中」;INC-2026-0012、0013 已結案,INC-2026-0010、0011 仍未結案。
+  - PA User-ID 的 FTP 已 3 天沒有新檔(正式區日誌 2026-12-14),GlobalProtect / User-ID 11/29 超過 FTP 保留期限無法補;**需求方 12-14 決定先不查**。
+  - 「2026-12-14 收尾:AO」段的待辦(網通確認 Certone_FileServer、mail release、存取日誌遮罩 `q`)仍在。
+  - KB-2 ~ KB-5(派送)與 KB-0(WSUS 納管)維持暫停。
+
 ## 2026-12-14 收尾:AO-2 ~ AO-7 已上正式區;下一步 KB-1
 
-> 接手從這一段開始;下面 2026-12-11 段的「下週依序」第 1–3 項已完成。
+> 下面 2026-12-11 段的「下週依序」第 1–3 項已完成;第 4 項 KB-1 見上一段。
 
-- **測試區複驗**:MR !307 修正 9 項全部通過(!308,`docs/test-reports/2026-12-14-ao-uat-recheck.md`)。
-- **正式區第一次上架**:!310(`main` `f2f92cc`,pipeline 1719:build / deploy / rbac-prod 成功);網通重新 Commit PA-560 Syslog、GigaItApp 發佈路由後唯讀驗收通過(!312,`docs/test-reports/2026-12-14-ao-prod-acceptance.md`):VPN 群組 25/26 對到 PA 規則、V6 24 組、V7 無啟用規則 1 組。
+- **測試區複驗**:MR !307 修正 9 項全部通過(!308,`docs/archive/test-reports/2026-12-14-ao-uat-recheck.md`)。
+- **正式區第一次上架**:!310(`main` `f2f92cc`,pipeline 1719:build / deploy / rbac-prod 成功);網通重新 Commit PA-560 Syslog、GigaItApp 發佈路由後唯讀驗收通過(!312,`docs/archive/test-reports/2026-12-14-ao-prod-acceptance.md`):VPN 群組 25/26 對到 PA 規則、V6 24 組、V7 無啟用規則 1 組。
 - **正式區第二次上架**:!313(`main` `f2cab6f`,pipeline 1724:build / deploy 成功;rbac-prod 不需執行),OU 樹邊框修正(!311);需求方已在畫面確認通過。部署後 10:45 Syslog 仍在接收、dropped / rejected 為 0,沒有重新 Commit。
 - **同批上架**:VPN 熱力圖(G5)星期列加月/日(!309)。
 - **待辦**:
@@ -18,23 +36,23 @@
   - 事件單會保存 NaNa 姓名部門,`netops-viewer` 可看(12-11 決定維持現狀)。
   - 存取日誌遮罩查詢參數 `q`(!307 審查 L1,另開項目)。
   - 2026-12-11 段的其他待確認項(`10.10.130.190`、Q6、Agent 簽章、AO §12 M1–M3)本次未處理。
-- **下一步**:KB-1(`docs/GEMINI-PROMPT-KB1.md`,照 2026-12-11 段第 4 項)。
+- **下一步**:KB-1(`docs/archive/GEMINI-PROMPT-KB1.md`,照 2026-12-11 段第 4 項)。
 
 ## 2026-12-11 本週收工:AO-2 ~ AO-7 已在測試區,驗收發現 P1 待修;下週做 AO 修正與 KB-1
 
-> 下週接手從這一段開始。順序:先把 `docs/GEMINI-PROMPT-AO-UAT-FIX.md` 交 Gemini,做完再交 `docs/GEMINI-PROMPT-KB1.md`(同一個 repo,不要同時改)。
+> 下週接手從這一段開始。順序:先把 `docs/archive/GEMINI-PROMPT-AO-UAT-FIX.md` 交 Gemini,做完再交 `docs/archive/GEMINI-PROMPT-KB1.md`(同一個 repo,不要同時改)。
 
 - **本週已完成**:
   - **AO-2 已上正式區**(!299,main pipeline 1694;正式區 `giganexus_gw` 已套 ao2a);D52 正式區 → 測試區轉送已開;`GSMC-DC1` 升級 Agent 0.2.0(**未簽章** CI 產物,tag `netops-ad-v0.2.0`、pipeline 1695)並開 `[directory]`,第一次完整快照 1,595 物件兩區都 `ok`。
   - **AO-3 + AO-4**(!300)、**AO-6 + AO-7 + N6–N13**(!301)、AO-2 文件收尾(!302)都已合併 develop 並部署測試區(pipeline 1704 全部成功)。!301 重建了測試區 `netops-pa`,網通已重新 Commit PA-560 Syslog(中斷約 3 分鐘)。
   - Claude 審查紀錄:!300 note 1979、!301 note 1985 / 1994、!302 note 1995(敏感變更 `gateway-rbac.yaml`、compose、env 範本、`pa-collector` 都有審查紀錄)。
-  - **測試區驗收**(報告 MR **!303**,`docs/test-reports/2026-12-11-ao-3-7-uat.md`,只開未合併):通過 16、失敗 3、略過 5(netops-viewer 權限依需求方指示未實測)。
+  - **測試區驗收**(報告 MR **!303**,`docs/archive/test-reports/2026-12-11-ao-3-7-uat.md`,只開未合併):通過 16、失敗 3、略過 5(netops-viewer 權限依需求方指示未實測)。
 - **驗收發現的問題(修好前不上正式區)**:
   - **P1(高)**:PA 規則的 `sourceUsers` 是完整 DN(`cn=…,ou=vpn group,dc=gsmc,…`),`parsePolicySourceUser` 解析不了 → 26 個 VPN 群組都對不到規則;V6 檢查 0 個群組卻顯示「全部有使用」;V7 誤報 23 筆。
   - P2 內建群組說明含「Password」被誤遮罩;P3「立即同步」冷卻秒數不倒數;P4 事件單時間範圍偏 8 小時。
 - **需求方 2026-12-11 決定(照做)**:
-  - AO 驗收問題全部交 Gemini 修;**AD 部門 / 職稱空白(534 人全空)時用 NaNa 補**,畫面標來源;權限盤點 ④ 加開事件單按鈕;⑥ 的手機另列「行動裝置」。提示詞:`docs/GEMINI-PROMPT-AO-UAT-FIX.md`。
-  - **KB(Windows 更新)先做 KB-1 + 標記與事件,不含派送**;**WSUS 暫不納管(KB-0 不做)**,資料只用 SmartIT、MSRC、release health;KB-2 ~ KB-5 派送維持暫停;Gemini 做、Claude 審查。提示詞:`docs/GEMINI-PROMPT-KB1.md`(企劃 §9 的 `netops.kb.read/write` 與知識庫撞名,改用 `netops.kb-catalog.read/write`)。
+  - AO 驗收問題全部交 Gemini 修;**AD 部門 / 職稱空白(534 人全空)時用 NaNa 補**,畫面標來源;權限盤點 ④ 加開事件單按鈕;⑥ 的手機另列「行動裝置」。提示詞:`docs/archive/GEMINI-PROMPT-AO-UAT-FIX.md`。
+  - **KB(Windows 更新)先做 KB-1 + 標記與事件,不含派送**;**WSUS 暫不納管(KB-0 不做)**,資料只用 SmartIT、MSRC、release health;KB-2 ~ KB-5 派送維持暫停;Gemini 做、Claude 審查。提示詞:`docs/archive/GEMINI-PROMPT-KB1.md`(企劃 §9 的 `netops.kb.read/write` 與知識庫撞名,改用 `netops.kb-catalog.read/write`)。
   - 新增讀取 PA Group Mapping(唯讀)已同意;事件單 `ad-object` 證據維持現狀(viewer 可見姓名部門,比照 SmartIT)。
 - **下週依序**:
   1. 需求方合併 !303(驗收報告)與本文件 MR。
@@ -75,7 +93,7 @@
     - V4:事件單新增 `ad-object` 來源(`account`/`group`/`vpn-review`/`health-check`,白名單清理不存 `description` / `message`)與 `group` key 類型,物件明細抽屜、健康檢查與 VPN 權限盤點皆可一鍵開事件單。
     - V5:`GET /v1/vpn/timeline` 支援 `?group=` 依群組選人(超過 20 人依期間時數截取並標示 `truncated`),前端 `VpnTimelineTab.vue` 新增群組選單與截取提示。
   - **敏感變更(需 Claude 重點審查)**:`deploy/gateway-rbac.yaml` 新增選單 `netops.ad-object-page.read` 與按鈕 `netops.ad-object.resync`、`netops.ad-vpn-group.write`(皆只給 `netops-admin`);`netops.vpn-page.personal` 納入 `netops.ad-object.read`,**不改動 `netops.vpn-page.read`**,確保 `netops-viewer` 零 AD 物件權限。
-  - **文件與報告**:同步更新 `docs/API.md`(§6.7、§15、§18)、`docs/PROJECT-MAP.md`、`docs/DevelopmentProcess/{NewFeatures,BackendCorrection,FrontendCorrection}.md` 與測試報告 `docs/test-reports/2026-12-11-ao-3-4-objects-vpn.md`。
+  - **文件與報告**:同步更新 `docs/API.md`(§6.7、§15、§18)、`docs/PROJECT-MAP.md`、`docs/DevelopmentProcess/{NewFeatures,BackendCorrection,FrontendCorrection}.md` 與測試報告 `docs/archive/test-reports/2026-12-11-ao-3-4-objects-vpn.md`。
 - **下一步**:
   1. 請 **Claude** 審查 `feature/ao-3-4-objects-vpn`(重點:敏感變更 `deploy/gateway-rbac.yaml`、Q17 密碼遮罩與搜尋防側通道、VPN 群組 / 權限盤點邏輯與前後端測試)。
   2. 合併後確認測試區 `rbac-test` 與 GigaItApp 新路由草稿發佈(12 支 AO-3 / AO-4 端點),再進行測試區畫面驗收。
@@ -210,7 +228,7 @@
 - **已完成**:
   - NetOps !234–!241:驗收修正 B1–B11、N2–N6(!234–!237)、驗收收尾文件(!238)、IR/RP 上正式區(!239)、上線後改善 P1–P5(!240)、改善上正式區(!241)。
   - Gateway !41(放寬 `gw-super-admin` 防提權檢查)與 !42(`develop` → `main`),已部署正式區。
-  - 上線紀錄在 `docs/PROD-RELEASE-IR-RP.md` §3.1(main #1533、#1538);唯讀驗證結果 `docs/test-reports/2026-12-07-ir-rp-prod-verify.md`。
+  - 上線紀錄在 `docs/archive/PROD-RELEASE-IR-RP.md` §3.1(main #1533、#1538);唯讀驗證結果 `docs/archive/test-reports/2026-12-07-ir-rp-prod-verify.md`。
 - **正式區待需求方操作**:
   1. 強制回補近 89 天:`POST /api/netops/reports/rollups/backfill` body `{"days":89,"force":true}`(帶 `X-CSRF-Token`);做完確認 AD 11-07 ~ 11-23 變成 `nodata`。
   2. 重新產生 W49 草稿,確認 R5 沒有私有網段(IP 範圍)。
@@ -228,11 +246,11 @@
 ## 2026-12-07(紀錄):IR/RP 測試區驗收完成,當時準備上正式區(已上線,留作紀錄)
 
 - **已完成**:
-  - 測試區四輪瀏覽器驗收(含需求方 2026-12-07 自行驗收),紀錄 `docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`;修正報告 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix{,-2,-3,-4}.md`。
+  - 測試區四輪瀏覽器驗收(含需求方 2026-12-07 自行驗收),紀錄 `docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md`;修正報告 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix{,-2,-3,-4}.md`。
   - NetOps !234(B1–B5)、!235(B6、B7、B8、B10)、!236(N2–N5)、!237(B11、N6)已合併 `develop`。
   - Gateway !41(放寬 `gw-super-admin` 的防提權檢查)已合併 Gateway `develop`;解決 `netops.report-page.manage` 無法補綁 `netops.report.write` 的死結(B5)。
-  - 正式區上架清單 `docs/PROD-RELEASE-IR-RP.md` 已改成 Gateway 先上的順序;`INCIDENT-REPORT-PLAN.md`、`API.md` §16、`PROJECT-MAP.md`、DevelopmentProcess 紀錄已補。
-- **下一步**:照 `docs/PROD-RELEASE-IR-RP.md` §3(由需求方 / Maintainer 執行):Gateway !42(`develop` → `main`)合併並手動 `deploy-prod` → 開發機 baseline migration → 檢查主機 3 `netops.env` → NetOps `develop` → `main` + `build-prod` / `deploy-prod` → 發佈路由草稿 + `rbac-prod` → `gw-super-admin` 補綁 `netops.report.write` → 回補近 89 天 → 上線後驗證。
+  - 正式區上架清單 `docs/archive/PROD-RELEASE-IR-RP.md` 已改成 Gateway 先上的順序;`INCIDENT-REPORT-PLAN.md`、`API.md` §16、`PROJECT-MAP.md`、DevelopmentProcess 紀錄已補。
+- **下一步**:照 `docs/archive/PROD-RELEASE-IR-RP.md` §3(由需求方 / Maintainer 執行):Gateway !42(`develop` → `main`)合併並手動 `deploy-prod` → 開發機 baseline migration → 檢查主機 3 `netops.env` → NetOps `develop` → `main` + `build-prod` / `deploy-prod` → 發佈路由草稿 + `rbac-prod` → `gw-super-admin` 補綁 `netops.report.write` → 回補近 89 天 → 上線後驗證。
 - **測試區留下的資料**:事件單 INC-2026-0007;週報 W49、月報 2026-11、季報 2026-Q3 草稿(W49 的 R8 為 AI 擬稿文字,尚未儲存);每日統計 AD 11-23 ~ 12-06 的 `failed` 紀錄。
 - **未決事項**:
   - 測試區 AD 沒有資料(`ad/insight` 12-03、12-06 皆 0 筆),原因待查;正式區上線後要確認 AD 每日統計是 `ok`(`PROD-RELEASE-IR-RP.md` §0 第 7 項)。
@@ -241,7 +259,7 @@
 
 ## 2026-12-04(紀錄):IR / RP 全系列(DB-0 ~ RP-4)實作完成,當時待 Claude 統一審查(已審查完成,留作紀錄)
 
-- **已完成(RP-4)**：撰寫正式區上架清單 `docs/PROD-RELEASE-IR-RP.md`（依 `PROD-RELEASE-AV.md` 慣例，含開發機 `netops_prod_migrate` baseline migration、主機 3 `netops_prod_app` 核對、Gateway 路由發佈與 `rbac-prod`、近 89 天每日統計回補、驗證與回滾步驟）。
+- **已完成(RP-4)**：撰寫正式區上架清單 `docs/archive/PROD-RELEASE-IR-RP.md`（依 `PROD-RELEASE-AV.md` 慣例，含開發機 `netops_prod_migrate` baseline migration、主機 3 `netops_prod_app` 核對、Gateway 路由發佈與 `rbac-prod`、近 89 天每日統計回補、驗證與回滾步驟）。
 - **待審查堆疊 MR 清單（依序審查合併至 `develop`）**：
   1. `!227` `feature/ir-3-timeline-calendar` → `develop`（IR-3 時間線 / 日曆 + 後端 `retentionDays`）
   2. `!228` `feature/ir-4-mark-entry` → `feature/ir-3-timeline-calendar`（IR-4 各頁標記入口）
@@ -301,7 +319,7 @@
 
 ## 2026-12-04:IR / RP IR-2(事件處理頁)待審查;IR-1 實機驗收 4/4 通過並合併
 
-- **IR-1 驗收與合併(2026-12-04)**:MR !225 複審(#1544)通過;需求方開發機執行 `npm run test:db-int` 對 `giganexus_gw_poc_test` **4/4 通過**,已合併至 `develop`(`0f95361`),結果已補記於 `docs/test-reports/2026-12-04-ir-1-incident-api.md`。
+- **IR-1 驗收與合併(2026-12-04)**:MR !225 複審(#1544)通過;需求方開發機執行 `npm run test:db-int` 對 `giganexus_gw_poc_test` **4/4 通過**,已合併至 `develop`(`0f95361`),結果已補記於 `docs/archive/test-reports/2026-12-04-ir-1-incident-api.md`。
 - **已完成(IR-2)**:
   - 權限與路由:`frontend/src/api/perms.ts`、`router.ts` 新增群組 `netops.group.ops`(事件與報告)與頁面 `/ops/incidents`(`netops.incident-page.read` / `netops.incident-page.write`)。
   - API 與狀態:`frontend/src/api/incident.ts`、`composables/useIncidents.ts`、`mock/incident.ts`(支援 `MOCK=admin|viewer`)。
@@ -342,7 +360,7 @@
 ## 2026-12-04:IR / RP DB-0(SQL Server schema 與帳號腳本)待審查與執行
 
 - **企劃與架構**:`docs/INCIDENT-REPORT-PLAN.md`(§3.6、§6 DB-0)、`docs/ARCHITECTURE.md` D51。Gemini 實作、Claude 審查。
-- **已完成(DB-0)**:新增 `deploy/db/01-netops-schema.sql`(SQL Server 2012 RTM 語法、冪等、sqlcmd 變數不寫密碼、測試庫 `netops_app` / `netops_migrate` 與正式庫 `netops_prod_app` / `netops_prod_migrate` 強制以 SID 隔離、既有 USER SID 核對、最小權限與對 `incident_entry` / `incident_evidence` 的條件式 `DENY UPDATE, DELETE`)與 `deploy/db/README.md`(需求方分區執行、備份查詢與負向驗證說明);已依 Claude 審查(`docs/reviews/2026-12-04-db-0-netops-schema.md`)完成 M1、S1 與建議 1–5 修正。
+- **已完成(DB-0)**:新增 `deploy/db/01-netops-schema.sql`(SQL Server 2012 RTM 語法、冪等、sqlcmd 變數不寫密碼、測試庫 `netops_app` / `netops_migrate` 與正式庫 `netops_prod_app` / `netops_prod_migrate` 強制以 SID 隔離、既有 USER SID 核對、最小權限與對 `incident_entry` / `incident_evidence` 的條件式 `DENY UPDATE, DELETE`)與 `deploy/db/README.md`(需求方分區執行、備份查詢與負向驗證說明);已依 Claude 審查(`docs/archive/reviews/2026-12-04-db-0-netops-schema.md`)完成 M1、S1 與建議 1–5 修正。
 - **下一步**:
   1. 請 Claude 審查 DB-0 MR(敏感變更:資料庫與部署)。
   2. MR 合併後,由需求方本人依 `deploy/db/README.md` 以 `sa` 在 `10.10.130.220` 對 `giganexus_gw_test`、`giganexus_gw_poc_test`、`giganexus_gw` 執行腳本,確認每日備份並回報完成。
@@ -350,7 +368,7 @@
 
 ## 2026-12-03:AV 測試區驗收完成、準備上正式區
 
-**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-12-03」接手」。上架清單 `docs/PROD-RELEASE-AV.md`;複驗紀錄 `docs/reviews/2026-12-03-av-reacceptance.md`。下面的舊段落是歷史紀錄,其中「下一步」已被本段取代。
+**接手方式**:新討論串說「從 `NetOps/docs/HANDOFF.md`「2026-12-03」接手」。上架清單 `docs/archive/PROD-RELEASE-AV.md`;複驗紀錄 `docs/reviews/2026-12-03-av-reacceptance.md`。下面的舊段落是歷史紀錄,其中「下一步」已被本段取代。
 
 ### 已完成
 

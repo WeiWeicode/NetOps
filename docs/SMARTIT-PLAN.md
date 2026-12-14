@@ -146,7 +146,7 @@ P1–P11 新增:`GET /endpoint-known-issues`、`GET` / `POST /endpoint-advice`(P
 
 ## 9. P1–P11 功能(已完成,測試區驗收 2026-12-08)
 
-資料可用性以 2026-12-08 抽樣為準。總提示詞與審查過程已封存在 `docs/archive/`(`GEMINI-PROMPT-SMARTIT-*.md`、`test-reports/2026-12-08-smartit-p1-p11-acceptance.md`、`reviews/2026-12-08-smartit-rbac.md`)。
+資料可用性以 2026-12-08 抽樣為準。總提示詞與審查過程已封存在 `docs/archive/`(`GEMINI-PROMPT-SMARTIT-*.md`、`archive/test-reports/2026-12-08-smartit-p1-p11-acceptance.md`、`archive/reviews/2026-12-08-smartit-rbac.md`)。
 
 | # | 功能 | 資料 | 狀態 |
 | --- | --- | --- | --- |

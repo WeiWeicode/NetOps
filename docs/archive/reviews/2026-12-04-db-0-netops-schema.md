@@ -45,4 +45,4 @@
 
 ## 測試報告
 
-`docs/test-reports/2026-12-04-db-0-netops-schema.md` 格式符合;實機執行標為略過是正確的。M1 修正後請補一次 sql2012-guard 結果。
+`docs/archive/test-reports/2026-12-04-db-0-netops-schema.md` 格式符合;實機執行標為略過是正確的。M1 修正後請補一次 sql2012-guard 結果。

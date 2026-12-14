@@ -24,6 +24,7 @@ import type { IncidentService } from '../incident/service.js';
 import {
   buildKbCatalogCsv,
   buildLegacyUnsupportedBlock,
+  buildSupersededClosure,
   computeKbCatalogItem,
   evaluateEndpointKbState,
   filterAndSortKbCatalog,
@@ -125,14 +126,9 @@ export interface UpdateKbStatusResult {
 }
 
 export interface RefreshKbCatalogResult {
-  fetchedAt: string | null;
-  releasesOk: number;
-  releasesTotal: number;
-  releaseIds: string[];
-  kbCount: number;
-  upserted: number;
-  autoObservingCount: number;
-  lastError: string | null;
+  accepted: true;
+  startedAt: string;
+  retryAfter: number;
 }
 
 export interface KbCatalogService {
@@ -180,6 +176,40 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
   let lastManualRefreshMs = 0;
   let knownIssueSeeded = false;
   const seenKbIssues = new Set<string>();
+  let statusEpoch = 0;
+
+  interface CachedDataset {
+    key: string;
+    views: KbCatalogItemView[];
+    byKb: Map<string, KbCatalogItemView>;
+    supersededClosure: Map<string, Set<string>>;
+    legacyUnsupported: LegacyUnsupportedBlock;
+    inv: SmartItKbInventorySnapshot;
+    sources: KbCatalogSourcesMeta;
+    today: string;
+  }
+  let cachedDataset: CachedDataset | null = null;
+
+  function buildCacheKey(
+    today: string,
+    inv: SmartItKbInventorySnapshot,
+    msrcSnap: MsrcCatalogSnapshot,
+    kiMeta: KbCatalogSourcesMeta['knownIssues'],
+  ): string {
+    return [
+      today,
+      inv.available ? '1' : '0',
+      inv.generatedAt ?? '',
+      String(inv.endpoints.length),
+      msrcSnap.state,
+      msrcSnap.fetchedAt ?? '',
+      msrcSnap.lastErrorAt ?? '',
+      String(msrcSnap.items.length),
+      kiMeta.state,
+      kiMeta.fetchedAt ?? '',
+      String(statusEpoch),
+    ].join('|');
+  }
 
   function buildKnownIssuesByKb(): {
     meta: KbCatalogSourcesMeta['knownIssues'];
@@ -277,7 +307,11 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
   async function appendIncidentKnownIssues(
     byKb: Map<string, KbKnownIssueRef[]>,
     statusMap: Map<string, KbStatusRecord>,
+    kiState: KbCatalogSourcesMeta['knownIssues']['state'],
   ): Promise<number> {
+    // 審查 !316 S8:只在 Release Health snapshot state === 'ready' 時建立基準與偵測新增,避免未就緒時把空集合當基準
+    if (kiState !== 'ready') return 0;
+
     // 首次同步只建立基準集合,避免服務重啟就把既有歷史問題重複寫進事件單時間軸
     if (!knownIssueSeeded) {
       for (const [kb, issues] of byKb) {
@@ -330,11 +364,12 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
   async function syncCatalog(): Promise<{ upserted: number; autoObservingCount: number; knownIssueNotes: number }> {
     const msrcSnap = safeMsrcSnapshot();
     const inv = await endpoints.kbInventory();
-    const { byKb } = buildKnownIssuesByKb();
+    const { meta: kiMeta, byKb } = buildKnownIssuesByKb();
     const nowDate = new Date(now());
 
     if (!kbStore) {
-      const knownIssueNotes = await appendIncidentKnownIssues(byKb, new Map());
+      const knownIssueNotes = await appendIncidentKnownIssues(byKb, new Map(), kiMeta.state);
+      statusEpoch++;
       return { upserted: 0, autoObservingCount: 0, knownIssueNotes };
     }
 
@@ -366,23 +401,24 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
       if (auto.created && targetStatus === 'observing') autoObservingCount++;
     }
 
-    const knownIssueNotes = await appendIncidentKnownIssues(byKb, statusMap);
+    statusEpoch++;
+    const knownIssueNotes = await appendIncidentKnownIssues(byKb, statusMap, kiMeta.state);
     log?.info({ upserted, autoObservingCount, knownIssueNotes }, 'KB 目錄同步完成');
     return { upserted, autoObservingCount, knownIssueNotes };
   }
 
-  async function loadMergedDataset(): Promise<{
-    views: KbCatalogItemView[];
-    byKb: Map<string, KbCatalogItemView>;
-    inv: SmartItKbInventorySnapshot;
-    sources: KbCatalogSourcesMeta;
-    today: string;
-  }> {
+  async function loadMergedDataset(): Promise<CachedDataset> {
     const today = taipeiDay(now());
     const nowIso = new Date(now()).toISOString();
     const msrcSnap = safeMsrcSnapshot();
     const inv = await endpoints.kbInventory();
     const { meta: kiMeta, byKb: kiByKb } = buildKnownIssuesByKb();
+    const key = buildCacheKey(today, inv, msrcSnap, kiMeta);
+
+    // 審查 !316 S9:依 SmartIT generatedAt、MSRC fetchedAt、Release Health fetchedAt 與狀態版本快取 views
+    if (cachedDataset && cachedDataset.key === key) {
+      return cachedDataset;
+    }
 
     let items: KbItemRecord[];
     let statusMap: Map<string, KbStatusRecord>;
@@ -435,19 +471,129 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
       }));
     }
 
+    // 審查 !316 M1:整批先算一次取代關係傳遞閉包,供清單、明細與電腦分布共用
+    const supersededClosure = buildSupersededClosure(items);
     const views = items.map((item) => {
       const status = statusMap.get(item.kb) ?? null;
-      return computeKbCatalogItem(item, status, inv.endpoints, inv.available, kiByKb.get(item.kb) ?? [], today);
+      return computeKbCatalogItem(
+        item,
+        status,
+        inv.endpoints,
+        inv.available,
+        kiByKb.get(item.kb) ?? [],
+        today,
+        supersededClosure.get(item.kb),
+      );
     });
     const byKb = new Map(views.map((v) => [v.kb, v]));
+    const legacyUnsupported = buildLegacyUnsupportedBlock(inv.endpoints);
     const sources = buildSourcesMeta(msrcSnap, inv, kiMeta);
-    return { views, byKb, inv, sources, today };
+    cachedDataset = { key, views, byKb, supersededClosure, legacyUnsupported, inv, sources, today };
+    return cachedDataset;
+  }
+
+  /** 審查 !316 S9:單一 KB 的傳遞取代閉包查詢(不重建整個資料集) */
+  async function resolveSingleKbSupersededClosure(
+    item: Pick<KbItemRecord, 'kb' | 'supersededBy'>,
+    msrcSnap: MsrcCatalogSnapshot,
+  ): Promise<Set<string>> {
+    const msrcByKb = new Map(msrcSnap.items.map((x) => [x.kb, x]));
+    const acc = new Set<string>();
+    const visited = new Set<string>([item.kb]);
+    let frontier = [...item.supersededBy];
+    let depth = 0;
+    while (frontier.length > 0 && depth < 24) {
+      const next: string[] = [];
+      for (const newer of frontier) {
+        if (visited.has(newer)) continue;
+        visited.add(newer);
+        acc.add(newer);
+        const fromMsrc = msrcByKb.get(newer)?.supersededBy ?? [];
+        const fromDb = kbStore ? ((await kbStore.getItem(newer))?.supersededBy ?? []) : [];
+        for (const up of [...fromMsrc, ...fromDb]) {
+          if (!visited.has(up)) next.push(up);
+        }
+      }
+      frontier = next;
+      depth++;
+    }
+    return acc;
+  }
+
+  /** 審查 !316 S9:單一 KB 明細建構(快取未命中時只計算這支 KB,不掃描重建全部 views) */
+  async function loadSingleKbView(kb: string): Promise<{
+    view: KbCatalogItemView;
+    sources: KbCatalogSourcesMeta;
+    today: string;
+    dbItem: KbItemRecord | null;
+  } | null> {
+    const today = taipeiDay(now());
+    const nowDate = new Date(now());
+    const msrcSnap = safeMsrcSnapshot();
+    const inv = await endpoints.kbInventory();
+    const { meta: kiMeta, byKb: kiByKb } = buildKnownIssuesByKb();
+    const key = buildCacheKey(today, inv, msrcSnap, kiMeta);
+
+    if (cachedDataset && cachedDataset.key === key) {
+      const cached = cachedDataset.byKb.get(kb);
+      if (!cached) return null;
+      const dbItem = kbStore ? await kbStore.getItem(kb) : null;
+      return { view: cached, sources: cachedDataset.sources, today, dbItem };
+    }
+
+    const dbItem = kbStore ? await kbStore.getItem(kb) : null;
+    const msrcItem = msrcSnap.items.find((x) => x.kb === kb) ?? null;
+    const obsItem = inv.observedKbs.find((x) => x.kb === kb) ?? null;
+    if (!dbItem && !msrcItem && !obsItem) return null;
+
+    const mergedInputs = mergeCatalogSources(
+      msrcItem ? [msrcItem] : [],
+      obsItem ? [obsItem] : [],
+      dbItem ? [dbItem] : [],
+      nowDate,
+    );
+    const merged = mergedInputs[0];
+    const item: KbItemRecord = merged
+      ? {
+          kb: merged.kb,
+          title: merged.title,
+          category: merged.category,
+          isLcu: merged.isLcu,
+          publishedAt: merged.publishedAt,
+          products: merged.products,
+          supersedes: merged.supersedes,
+          supersededBy: merged.supersededBy,
+          cveCount: merged.cveCount,
+          cves: merged.cves,
+          maxSeverity: merged.maxSeverity,
+          infoUrl: merged.infoUrl,
+          source: merged.source,
+          releaseId: merged.releaseId,
+          updatedAt: merged.updatedAt.toISOString(),
+        }
+      : dbItem!;
+
+    const [status, closure] = await Promise.all([
+      kbStore ? kbStore.getStatus(kb) : Promise.resolve(null),
+      resolveSingleKbSupersededClosure(item, msrcSnap),
+    ]);
+    const view = computeKbCatalogItem(item, status, inv.endpoints, inv.available, kiByKb.get(kb) ?? [], today, closure);
+    const sources = buildSourcesMeta(msrcSnap, inv, kiMeta);
+    return { view, sources, today, dbItem };
+  }
+
+  /** 審查 !316 S9:輕量檢查 KB 是否存在(供 history 使用,不建立整個資料集) */
+  async function kbExistsLight(kb: string): Promise<boolean> {
+    if (cachedDataset?.byKb.has(kb)) return true;
+    if (kbStore && (await kbStore.getItem(kb))) return true;
+    if (safeMsrcSnapshot().items.some((x) => x.kb === kb)) return true;
+    const inv = await endpoints.kbInventory();
+    return inv.observedKbs.some((x) => x.kb === kb);
   }
 
   return {
     async list(q) {
-      const { views, inv, sources, today } = await loadMergedDataset();
-      const legacyUnsupported = buildLegacyUnsupportedBlock(inv.endpoints);
+      const { views, legacyUnsupported, sources, today } = await loadMergedDataset();
       const thisMonth = today.slice(0, 7);
 
       const summary: KbCatalogSummary = {
@@ -490,24 +636,24 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
 
     async detail(rawKb) {
       const kb = normalizeKbCode(rawKb);
-      const { byKb, sources } = await loadMergedDataset();
-      const item = byKb.get(kb);
-      if (!item) throw new AppError(404, 'NETOPS_KB_NOT_FOUND', `找不到指定的 KB：${kb}`);
+      const found = await loadSingleKbView(kb);
+      if (!found) throw new AppError(404, 'NETOPS_KB_NOT_FOUND', `找不到指定的 KB：${kb}`);
       const history = kbStore ? await kbStore.listHistory(kb, 50) : [];
-      return { ...item, history, sources };
+      return { ...found.view, history, sources: found.sources };
     },
 
     async endpoints(rawKb, q) {
       const kb = normalizeKbCode(rawKb);
-      const { byKb, inv } = await loadMergedDataset();
+      const { byKb, supersededClosure, inv } = await loadMergedDataset();
       const item = byKb.get(kb);
       if (!item) throw new AppError(404, 'NETOPS_KB_NOT_FOUND', `找不到指定的 KB：${kb}`);
+      const closure = supersededClosure.get(kb);
 
       const kw = String(q.q ?? '').trim().toLowerCase();
       const list: KbEndpointListItem[] = [];
       if (inv.available) {
         for (const ep of inv.endpoints) {
-          const st = evaluateEndpointKbState(ep, item);
+          const st = evaluateEndpointKbState(ep, item, closure);
           if (st === 'none') continue;
           if (q.state && st !== q.state) continue;
           if (q.product && ep.os.product !== q.product) continue;
@@ -564,8 +710,7 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
 
     async history(rawKb, limit = 200) {
       const kb = normalizeKbCode(rawKb);
-      const { byKb } = await loadMergedDataset();
-      if (!byKb.has(kb)) throw new AppError(404, 'NETOPS_KB_NOT_FOUND', `找不到指定的 KB：${kb}`);
+      if (!(await kbExistsLight(kb))) throw new AppError(404, 'NETOPS_KB_NOT_FOUND', `找不到指定的 KB：${kb}`);
       const items = kbStore ? await kbStore.listHistory(kb, limit) : [];
       return { kb, items };
     },
@@ -584,24 +729,26 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
       }
       const today = taipeiDay(now());
       const until = body.until ? String(body.until).trim() : null;
-      if (until !== null) {
-        if (toDay(until) !== until) {
-          throw new AppError(400, 'VALIDATION_FAILED', '有效日期格式須為 YYYY-MM-DD（且為有效日期）');
+      if (until !== null && toDay(until) !== until) {
+        throw new AppError(400, 'VALIDATION_FAILED', '有效日期格式須為 YYYY-MM-DD（且為有效日期）');
+      }
+      if (body.createIncident) {
+        if (body.status !== 'observing') {
+          throw new AppError(400, 'VALIDATION_FAILED', '僅在切換為「觀察中」時可勾選自動建立事件單');
         }
-        if (until < today) {
-          throw new AppError(400, 'VALIDATION_FAILED', '有效日期不能早於今天');
+        if (!incidents) {
+          throw new AppError(424, 'NETOPS_DB_UNAVAILABLE', '事件單服務未啟用，無法自動建立事件單');
         }
       }
 
-      const { byKb } = await loadMergedDataset();
-      const view = byKb.get(kb);
-      if (!view) {
+      const found = await loadSingleKbView(kb);
+      if (!found) {
         throw new AppError(404, 'NETOPS_KB_NOT_FOUND', `找不到指定的 KB：${kb}`);
       }
+      const { view, dbItem } = found;
 
       // 若該 KB 只在 SmartIT / MSRC 記憶體尚未落地 kb_item,先寫入 kb_item 再改狀態
-      const existingItem = await kbStore.getItem(kb);
-      if (!existingItem) {
+      if (!dbItem) {
         await kbStore.upsertItems([
           {
             kb: view.kb,
@@ -624,8 +771,13 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
       }
 
       const currentDbStatus = await kbStore.getStatus(kb);
+      // 審查 !316 S11:僅在 until 有變動時才檢查「不能早於今天」,避免既有過期 until 的資料修改其他欄位被擋
+      if (until !== null && until !== (currentDbStatus?.until ?? null) && until < today) {
+        throw new AppError(400, 'VALIDATION_FAILED', '有效日期不能早於今天');
+      }
+
       const expectedVersion = body.version?.trim() ? body.version.trim() : null;
-      // 提早檢查版本衝突,避免在樂觀鎖失敗前誤建事件單
+      // 提早檢查版本衝突
       if (currentDbStatus) {
         if (!expectedVersion || expectedVersion.toLowerCase() !== currentDbStatus.version.toLowerCase()) {
           throw new AppError(409, 'NETOPS_KB_STATUS_VERSION_CONFLICT', 'KB 狀態已被其他人更新，請重新整理後再試');
@@ -634,20 +786,51 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
         throw new AppError(409, 'NETOPS_KB_STATUS_VERSION_CONFLICT', 'KB 狀態版本不符，請重新整理後再試');
       }
 
-      let incidentId: string | null =
-        body.incidentId === undefined ? (currentDbStatus?.incidentId ?? null) : body.incidentId ? body.incidentId.trim().toUpperCase() : null;
+      const explicitIncidentId = typeof body.incidentId === 'string' && body.incidentId.trim() ? body.incidentId.trim().toUpperCase() : null;
+      const incidentId: string | null =
+        body.incidentId === undefined ? (currentDbStatus?.incidentId ?? null) : explicitIncidentId;
       if (incidentId !== null && !INCIDENT_ID_RE.test(incidentId)) {
         throw new AppError(400, 'VALIDATION_FAILED', '事件單編號格式不正確（例 INC-2026-0001）');
       }
+      // 審查 !316 S4:使用者傳入 incidentId 時,驗證該事件單存在且 key 包含此 KB
+      if (explicitIncidentId !== null) {
+        if (!incidents) {
+          throw new AppError(400, 'VALIDATION_FAILED', '事件單服務未啟用，無法驗證關聯事件單');
+        }
+        let inc;
+        try {
+          inc = await incidents.get(explicitIncidentId);
+        } catch (err) {
+          if (err instanceof AppError && err.status === 404) {
+            throw new AppError(400, 'VALIDATION_FAILED', `找不到指定的事件單：${explicitIncidentId}`);
+          }
+          throw err;
+        }
+        const hasKbKey = inc.keys.some((k) => k.type === 'kb' && k.value.toUpperCase() === kb);
+        if (!hasKbKey) {
+          throw new AppError(400, 'VALIDATION_FAILED', `事件單 ${explicitIncidentId} 未關聯此 KB（${kb}），無法綁定`);
+        }
+      }
+
+      // 審查 !316 S5:先執行 setStatus 樂觀鎖更新成功,再視需求自動建立事件單並回寫 incidentId(避免 409 留下孤兒事件單)
+      const at = new Date(now());
+      const firstWrite = await kbStore.setStatus({
+        kb,
+        expectedVersion,
+        status: body.status,
+        reason: reason || null,
+        until,
+        incidentId,
+        actor,
+        at,
+        meta: null,
+      });
+      let saved = firstWrite.status;
+      const previousStatus = firstWrite.previousStatus;
+      statusEpoch++;
 
       let createdIncidentId: string | null = null;
-      if (body.createIncident) {
-        if (body.status !== 'observing') {
-          throw new AppError(400, 'VALIDATION_FAILED', '僅在切換為「觀察中」時可勾選自動建立事件單');
-        }
-        if (!incidents) {
-          throw new AppError(424, 'NETOPS_DB_UNAVAILABLE', '事件單服務未啟用，無法自動建立事件單');
-        }
+      if (body.createIncident && incidents) {
         const created = await incidents.create(actor, {
           title: `[Windows 更新觀察] ${kb} ${view.title}`.slice(0, 100),
           severity: severityToIncidentSeverity(view.maxSeverity),
@@ -678,22 +861,33 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
           ],
           note: reason || `由 KB 目錄將 ${kb} 設為「觀察中」時自動建立事件單`,
         });
-        incidentId = created.id;
         createdIncidentId = created.id;
+        try {
+          const linked = await kbStore.setStatus({
+            kb,
+            expectedVersion: saved.version,
+            status: saved.status,
+            reason: saved.reason,
+            until: saved.until,
+            incidentId: created.id,
+            actor,
+            at: new Date(now()),
+            meta: { createdIncidentId: created.id },
+          });
+          saved = linked.status;
+          statusEpoch++;
+        } catch (err) {
+          log?.warn({ kb, incidentId: created.id, err: (err as Error).name }, '自動建立事件單後回寫 KB 關聯單號發生衝突');
+          try {
+            await incidents.addEntry(actor, created.id, {
+              type: 'note',
+              text: `[KB 狀態同步提醒] 已建立事件單，但回寫 ${kb} 關聯單號時遭遇併發異動，請確認 KB 狀態並手動關聯。`,
+            });
+          } catch {
+            // 忽略時間軸補寫失敗
+          }
+        }
       }
-
-      const at = new Date(now());
-      const { status: saved, previousStatus } = await kbStore.setStatus({
-        kb,
-        expectedVersion,
-        status: body.status,
-        reason: reason || null,
-        until,
-        incidentId,
-        actor,
-        at,
-        meta: createdIncidentId ? { createdIncidentId } : null,
-      });
 
       // 之後狀態變更自動寫入關聯事件單時間軸(剛新建的單已經帶有建立紀錄,不重複寫)
       if (incidents && !createdIncidentId) {
@@ -737,7 +931,8 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
     },
 
     async refresh(actor) {
-      if (!msrc) {
+      // 審查 !316 M2 / S1:MSRC 停用時回 424;否則於背景執行 msrc.refresh()(由 onSynced 單一處觸發 syncCatalog)並立即回 202
+      if (!msrc || safeMsrcSnapshot().state === 'disabled') {
         throw new AppError(424, 'NETOPS_KB_CATALOG_UNAVAILABLE', 'MSRC KB 目錄同步未啟用');
       }
       const curNow = now();
@@ -749,26 +944,19 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
         });
       }
 
-      const snap = await msrc.refresh();
-      if (snap.state === 'disabled') {
-        throw new AppError(424, 'NETOPS_KB_CATALOG_UNAVAILABLE', 'MSRC KB 目錄同步已停用');
-      }
-      if (snap.releasesOk === 0 && snap.lastError) {
-        throw new AppError(424, 'NETOPS_KB_CATALOG_UNAVAILABLE', snap.lastError);
-      }
+      // 冷卻在觸發前起算,失敗亦照樣計時
+      lastManualRefreshMs = curNow;
+      const startedAt = new Date(curNow).toISOString();
+      const retryAfter = Math.ceil(cooldownMs / 1000);
+      log?.info({ byEmp: actor.emp, startedAt }, '已受理手動更新 MSRC KB 目錄（背景執行）');
+      void msrc.refresh().catch((err) => {
+        log?.warn({ err: (err as Error)?.name ?? 'Error' }, '背景更新 MSRC KB 目錄發生例外');
+      });
 
-      lastManualRefreshMs = now();
-      const synced = await syncCatalog();
-      log?.info({ byEmp: actor.emp, releasesOk: snap.releasesOk, upserted: synced.upserted }, '手動更新 KB 目錄完成');
       return {
-        fetchedAt: snap.fetchedAt,
-        releasesOk: snap.releasesOk,
-        releasesTotal: snap.releasesTotal,
-        releaseIds: snap.releaseIds,
-        kbCount: snap.items.length,
-        upserted: synced.upserted,
-        autoObservingCount: synced.autoObservingCount,
-        lastError: snap.lastError,
+        accepted: true,
+        startedAt,
+        retryAfter,
       };
     },
 

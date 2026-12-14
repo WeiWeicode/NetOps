@@ -1561,7 +1561,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | GET | `/api/netops/kbs/{kb}/endpoints` | `netops.kb-catalog.read` | `meta` | 單一 KB 的電腦清單(依 SmartIT 推算:`state`=`installed`/`needed`/`failed`、`product`、`version`、`q`、分頁上限 100;日誌不印電腦使用者姓名) |
 | GET | `/api/netops/kbs/{kb}/history` | `netops.kb-catalog.read` | `meta` | 不可變狀態異動歷程(新到舊,預設 200 筆、上限 500 筆) |
 | PUT | `/api/netops/kbs/{kb}/status` | `netops.kb-catalog.write` | `meta` | 更新公司狀態(`new`/`observing`/`approved`/`paused`/`recalled`/`not-applicable`/`superseded`),帶 `version` 樂觀鎖(不符回 409 `NETOPS_KB_STATUS_VERSION_CONFLICT`);`paused` 必填 `reason`、選填 `until`;切為 `observing` 可勾選 `createIncident: true` 自動建立 `winupdate` 事件單(key `kb`);後續狀態變更與微軟已知問題新增自動寫入關聯事件單時間軸 |
-| POST | `/api/netops/kb-catalog-refreshes` | `netops.kb-catalog.write` | `meta` | 手動重抓 MSRC 目錄並同步 DB(含 Q11 新 LCU 自動進 `observing`);冷卻 10 分鐘(429 `NETOPS_KB_CATALOG_COOLDOWN`,附 `details.retryAfter`);MSRC 無法連線回 424 `NETOPS_KB_CATALOG_UNAVAILABLE` |
+| POST | `/api/netops/kb-catalog-refreshes` | `netops.kb-catalog.write` | `meta` | 非同步觸發背景重抓 MSRC 目錄並透過 `onSynced` 同步 DB(含 Q11 新 LCU 自動進 `observing`),立即回 **202** `{ accepted: true, startedAt, retryAfter }`,抓取結果改看 `GET /api/netops/kbs` 的 `sources.msrc`;冷卻 10 分鐘自觸發前起算(429 `NETOPS_KB_CATALOG_COOLDOWN`,附 `details.retryAfter`);MSRC 停用時回 424 `NETOPS_KB_CATALOG_UNAVAILABLE` |
 
 ### 17.6 錯誤代碼與權限
 
@@ -1573,7 +1573,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | `NETOPS_ENDPOINT_TOO_SOON` | 429 | 重新整理(端點 / 授權快照)冷卻中,帶 `details.retryAfter` 秒 |
 | `NETOPS_ENDPOINT_AUTHOR_UNKNOWN` | 403 | 登入者沒有工號,無法標記 |
 | `NETOPS_KB_NOT_FOUND` | 404 | 找不到指定的 KB |
-| `NETOPS_KB_CATALOG_UNAVAILABLE` | 424 | 手動重抓 MSRC 安全更新目錄失敗或未啟用(不回 5xx) |
+| `NETOPS_KB_CATALOG_UNAVAILABLE` | 424 | MSRC 安全更新目錄同步未啟用或停用(不回 5xx) |
 | `NETOPS_KB_CATALOG_COOLDOWN` | 429 | 手動更新 MSRC 目錄仍在 10 分鐘冷卻中,帶 `details.retryAfter` 秒 |
 | `NETOPS_KB_STATUS_VERSION_CONFLICT` | 409 | KB 公司狀態版本衝突(樂觀鎖) |
 | `NETOPS_KB_CATALOG_AUTHOR_UNKNOWN` | 403 | 登入者沒有工號,無法變更 KB 狀態 |

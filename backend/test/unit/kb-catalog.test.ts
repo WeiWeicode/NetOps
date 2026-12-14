@@ -32,7 +32,9 @@ import type { SmartItComputerRow, SmartItEndpointSource } from '../../src/infra/
 import {
   buildKbCatalogCsv,
   buildLegacyUnsupportedBlock,
+  buildSupersededClosure,
   computeKbCatalogItem,
+  evaluateEndpointKbState,
   matchesMsrcProducts,
   MAX_KB_EXPORT_ROWS,
 } from '../../src/modules/endpoints/kb-catalog.js';
@@ -408,6 +410,54 @@ describe('KB-1b 純函式:OS 適用比對、分布推算、Win7 停止支援區�
     assert.equal(block.count, 1);
     assert.equal(block.items[0]?.computerName, 'OLD-PC01');
   });
+
+  it('buildSupersededClosure 支援 4 個月 LCU 鏈傳遞取代與循環保護(!316 M1)', () => {
+    const products = ['Windows 11 Version 24H2 for x64-based Systems'];
+    const chain = [
+      { kb: 'KB5100001', products, supersededBy: ['KB5100002'] },
+      { kb: 'KB5100002', products, supersededBy: ['KB5100003'] },
+      { kb: 'KB5100003', products, supersededBy: ['KB5100004'] },
+      { kb: 'KB5100004', products, supersededBy: [] },
+      // 循環保護:X ↔ Y
+      { kb: 'KB5900001', products, supersededBy: ['KB5900002'] },
+      { kb: 'KB5900002', products, supersededBy: ['KB5900001'] },
+    ];
+    const closure = buildSupersededClosure(chain);
+    assert.deepEqual([...(closure.get('KB5100001') ?? [])].sort(), ['KB5100002', 'KB5100003', 'KB5100004']);
+    assert.deepEqual([...(closure.get('KB5100002') ?? [])].sort(), ['KB5100003', 'KB5100004']);
+    assert.deepEqual([...(closure.get('KB5100003') ?? [])].sort(), ['KB5100004']);
+    assert.deepEqual([...(closure.get('KB5100004') ?? [])], []);
+    assert.deepEqual([...(closure.get('KB5900001') ?? [])], ['KB5900002']);
+
+    const makeEp = (installed: string[]) => ({
+      id: 'ep-1',
+      computerName: 'PC-LCU',
+      ip: '10.10.1.1',
+      os: { family: 'win11' as const, product: 'Windows 11 Pro', version: '24H2', build: 26100, revision: null, supportEnd: null, estimated: false, esuEnd: null, buildText: '26100' },
+      user: { account: null, employeeId: null, name: null, deptCode: null, department: null },
+      agent: { online: true, lastCheckAt: null, stale: false },
+      installedKbs: new Set(installed),
+      failedKbs: new Set<string>(),
+    });
+
+    // 只裝 D(KB5100004):A、B、C 全部回 none,D 回 installed
+    const epD = makeEp(['KB5100004']);
+    assert.equal(evaluateEndpointKbState(epD, chain[0]!, closure.get('KB5100001')), 'none');
+    assert.equal(evaluateEndpointKbState(epD, chain[1]!, closure.get('KB5100002')), 'none');
+    assert.equal(evaluateEndpointKbState(epD, chain[2]!, closure.get('KB5100003')), 'none');
+    assert.equal(evaluateEndpointKbState(epD, chain[3]!, closure.get('KB5100004')), 'installed');
+
+    // 只裝 B(KB5100002):A 回 none,B 回 installed,C 與 D 回 needed
+    const epB = makeEp(['KB5100002']);
+    assert.equal(evaluateEndpointKbState(epB, chain[0]!, closure.get('KB5100001')), 'none');
+    assert.equal(evaluateEndpointKbState(epB, chain[1]!, closure.get('KB5100002')), 'installed');
+    assert.equal(evaluateEndpointKbState(epB, chain[2]!, closure.get('KB5100003')), 'needed');
+    assert.equal(evaluateEndpointKbState(epB, chain[3]!, closure.get('KB5100004')), 'needed');
+
+    // 循環時不會無限迴圈
+    const epNone = makeEp([]);
+    assert.equal(evaluateEndpointKbState(epNone, chain[4]!, closure.get('KB5900001')), 'needed');
+  });
 });
 
 describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動、冷卻、無個資日誌)', () => {
@@ -418,6 +468,8 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
     const logLines: string[] = [];
 
     let msrcFail = false;
+    let msrcSyncCount = 0;
+    let pendingRefresh: Promise<unknown> = Promise.resolve();
     let msrcSnap: MsrcCatalogSnapshot = {
       state: 'ready',
       fetchedAt: '2026-12-14T01:00:00.000Z',
@@ -429,40 +481,46 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       skipped: 0,
       items: SAMPLE_MSRC_ITEMS,
     };
-    const msrcProvider: MsrcCatalogProvider = {
+    const msrcFactory = (onSynced: () => Promise<void>): MsrcCatalogProvider => ({
       getSnapshot: () => msrcSnap,
       async refresh() {
-        if (msrcFail) {
+        const task = (async () => {
+          if (msrcFail) {
+            msrcSnap = {
+              ...msrcSnap,
+              state: 'error',
+              releasesOk: 0,
+              lastError: '無法取得 MSRC 更新清單（連線逾時）',
+              lastErrorAt: new Date(nowMs).toISOString(),
+            };
+            return msrcSnap;
+          }
           msrcSnap = {
             ...msrcSnap,
-            state: 'error',
-            releasesOk: 0,
-            lastError: '無法取得 MSRC 更新清單（連線逾時）',
-            lastErrorAt: new Date(nowMs).toISOString(),
+            state: 'ready',
+            fetchedAt: new Date(nowMs).toISOString(),
+            releasesOk: 2,
+            lastError: null,
+            lastErrorAt: null,
           };
+          msrcSyncCount++;
+          await onSynced();
           return msrcSnap;
-        }
-        msrcSnap = {
-          ...msrcSnap,
-          state: 'ready',
-          fetchedAt: new Date(nowMs).toISOString(),
-          releasesOk: 2,
-          lastError: null,
-          lastErrorAt: null,
-        };
-        return msrcSnap;
+        })();
+        pendingRefresh = task;
+        return task;
       },
       start() {},
       stop() {},
-    };
+    });
 
     let kiSnap: KnownIssuesSnapshot = {
-      state: 'ready',
-      fetchedAt: '2026-12-14T01:00:00.000Z',
+      state: 'empty',
+      fetchedAt: null,
       lastError: null,
       lastErrorAt: null,
       sourcesTotal: 1,
-      sourcesOk: 1,
+      sourcesOk: 0,
       skippedRows: 0,
       issues: [],
     };
@@ -510,16 +568,20 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
     const t = await createTestApp({
       endpoints: { source: smartitSource, knownIssues: knownIssuesProvider, warm: false, now: () => nowMs },
       incidentStore: incStore,
-      kbCatalog: { store: kbStore, msrc: msrcProvider, schedule: false, cooldownSec: 600, now: () => nowMs },
+      kbCatalog: { store: kbStore, msrcFactory, schedule: false, cooldownSec: 600, now: () => nowMs },
       logStream: { write: (m) => logLines.push(m) },
       env: { LOG_LEVEL: 'info' },
     });
 
     try {
-      // 1. 手動重抓:觸發同步 + Q11 新 LCU 自動進觀察中
+      // 1. 手動重抓(!316 M2/S1):立即回 202,背景透過 onSynced 同步一次(不重複跑兩次)
       const ref1 = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
-      assert.equal(ref1.statusCode, 200);
-      assert.equal(ref1.json().autoObservingCount, 2);
+      assert.equal(ref1.statusCode, 202);
+      assert.equal(ref1.json().accepted, true);
+      assert.equal(ref1.json().retryAfter, 600);
+      assert.ok(ref1.json().startedAt);
+      await pendingRefresh;
+      assert.equal(msrcSyncCount, 1);
 
       // 2. 10 分鐘冷卻內再呼叫回 429 NETOPS_KB_CATALOG_COOLDOWN
       const refCool = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
@@ -548,11 +610,12 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       assert.equal(kbNov.installedCount, 1);
       assert.equal(kbNov.neededCount, 0, 'pc-1 已裝取代版 KB5135566,不重算需要');
 
-      // SmartIT-only KB5000001:沒有 MSRC 產品資訊,neededCount 應為 null
+      // SmartIT-only KB5000001:沒有 MSRC 產品資訊,neededCount 與 publishedAt 均為 null(!316 S10)
       const kbSm = listBody.items.find((x: { kb: string }) => x.kb === 'KB5000001');
       assert.ok(kbSm);
       assert.equal(kbSm.installedCount, 1);
       assert.equal(kbSm.neededCount, null);
+      assert.equal(kbSm.publishedAt, null, '只在 SmartIT 出現的 KB publishedAt 應為 null');
 
       // 4. GET /v1/kbs/:kb/endpoints 篩選 needed
       const epRes = await t.call({ url: '/v1/kbs/KB5135566/endpoints?state=needed' });
@@ -560,13 +623,45 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       assert.equal(epRes.json().total, 1);
       assert.equal(epRes.json().items[0].computerName, 'IT-02');
 
-      // 5. PUT /v1/kbs/:kb/status:暫緩未填原因回 400
+      // 5. PUT /v1/kbs/:kb/status:暫緩未填原因回 400;不存在的 incidentId 或不同 KB 的事件單回 400(!316 S4)
       const badPause = await t.call({
         method: 'PUT',
         url: '/v1/kbs/KB5135566/status',
         payload: { status: 'paused', version: kbDec.companyStatus.version },
       });
       assert.equal(badPause.statusCode, 400);
+
+      const badIncMissing = await t.call({
+        method: 'PUT',
+        url: '/v1/kbs/KB5135566/status',
+        payload: { status: 'observing', version: kbDec.companyStatus.version, incidentId: 'INC-2026-9999' },
+      });
+      assert.equal(badIncMissing.statusCode, 400);
+      assert.equal(badIncMissing.json().code, 'VALIDATION_FAILED');
+
+      // 建立一張關聯其他 KB 的事件單,確認綁定到 KB5135566 會被拒絕(400)
+      const otherInc = await incStore.create({
+        year: 2026,
+        title: '其他 KB 觀察',
+        severity: 'medium',
+        category: 'other',
+        sources: ['winupdate'],
+        keys: [{ type: 'kb', value: 'KB5132061' }],
+        occurredFrom: null,
+        occurredTo: null,
+        assignee: null,
+        openedAt: new Date(nowMs),
+        openedBy: { emp: 'S112009', name: '測試人員' },
+        evidence: [],
+        entries: [],
+      });
+      const badIncWrongKb = await t.call({
+        method: 'PUT',
+        url: '/v1/kbs/KB5135566/status',
+        payload: { status: 'observing', version: kbDec.companyStatus.version, incidentId: otherInc.id },
+      });
+      assert.equal(badIncWrongKb.statusCode, 400);
+      assert.equal(badIncWrongKb.json().code, 'VALIDATION_FAILED');
 
       // 6. 樂觀鎖版本錯誤回 409
       const badVer = await t.call({
@@ -577,7 +672,7 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       assert.equal(badVer.statusCode, 409);
       assert.equal(badVer.json().code, 'NETOPS_KB_STATUS_VERSION_CONFLICT');
 
-      // 7. 開始觀察並勾選建立事件單
+      // 7. 開始觀察並勾選建立事件單(!316 S5:先 setStatus 成功再建事件單並回寫 incidentId)
       const obsWithInc = await t.call({
         method: 'PUT',
         url: '/v1/kbs/KB5135566/status',
@@ -586,6 +681,7 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       assert.equal(obsWithInc.statusCode, 200);
       const incId = obsWithInc.json().createdIncidentId as string;
       assert.match(incId, /^INC-2026-\d{4}$/);
+      assert.equal(obsWithInc.json().companyStatus.incidentId, incId);
       const verAfterObs = obsWithInc.json().companyStatus.version as string;
 
       // 8. 後續狀態變更為暫緩:自動寫入事件單時間軸與歷程
@@ -599,11 +695,47 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       const incEntries = incStore.entriesOf(incId);
       assert.ok(incEntries.some((e) => (e.text ?? '').includes('KB 狀態變更') && (e.text ?? '').includes('暫緩')));
 
-      // 9. 微軟新增已知問題後重抓:自動寫入事件單時間軸
+      // 9. !316 S8:首次 Release Health state='empty' 不建基準;轉 ready 時先收既有問題為基準(不補寫),後續再新增才寫入時間軸
+      nowMs += 601_000;
+      kiSnap = {
+        state: 'ready',
+        fetchedAt: new Date(nowMs).toISOString(),
+        lastError: null,
+        lastErrorAt: null,
+        sourcesTotal: 1,
+        sourcesOk: 1,
+        skippedRows: 0,
+        issues: [
+          {
+            id: 'ms-baseline',
+            title: 'Existing known issue before seed',
+            summary: 'Baseline',
+            status: 'investigating',
+            rawStatus: 'Investigating',
+            affectedVersions: ['Windows 11 24H2'],
+            kbs: ['KB5135566'],
+            resolvedByKbs: [],
+            originatingBuilds: [],
+            lastUpdated: '2026-12-10',
+            sourceUrl: 'https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2',
+          },
+        ],
+      };
+      const refSeed = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
+      assert.equal(refSeed.statusCode, 202);
+      await pendingRefresh;
+      assert.equal(
+        incStore.entriesOf(incId).some((e) => (e.text ?? '').includes('Existing known issue')),
+        false,
+        'ready 首次同步只建立基準,不把既有問題重複寫入時間軸',
+      );
+
       nowMs += 601_000;
       kiSnap = {
         ...kiSnap,
+        fetchedAt: new Date(nowMs).toISOString(),
         issues: [
+          ...kiSnap.issues,
           {
             id: 'ms-9999',
             title: 'USB printer may stop responding after KB5135566',
@@ -620,32 +752,39 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
         ],
       };
       const ref2 = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
-      assert.equal(ref2.statusCode, 200);
+      assert.equal(ref2.statusCode, 202);
+      await pendingRefresh;
       const incEntriesAfterKi = incStore.entriesOf(incId);
       assert.ok(incEntriesAfterKi.some((e) => e.by.emp === 'system' && (e.text ?? '').includes('USB printer')));
 
-      // 10. 歷程、明細與匯出 CSV、404
+      // 10. 歷程、明細與匯出 CSV、404、OpenAPI x-timeout-ms(!316 S3)
       const histRes = await t.call({ url: '/v1/kbs/KB5135566/history' });
       assert.equal(histRes.statusCode, 200);
-      assert.equal(histRes.json().items.length, 3);
+      assert.equal(histRes.json().items.length, 4);
       const detailRes = await t.call({ url: '/v1/kbs/KB5135566' });
       assert.equal(detailRes.statusCode, 200);
-      assert.equal(detailRes.json().knownIssueCount, 1);
+      assert.equal(detailRes.json().knownIssueCount, 2);
       const notFound = await t.call({ url: '/v1/kbs/KB9999999' });
       assert.equal(notFound.statusCode, 404);
       assert.equal(notFound.json().code, 'NETOPS_KB_NOT_FOUND');
+
+      const openapiRes = await t.call({ url: '/openapi.json' });
+      const statusPutOp = openapiRes.json().paths['/v1/kbs/{kb}/status']?.put;
+      assert.equal(statusPutOp?.['x-timeout-ms'], 60000);
 
       const csvRes = await t.call({ url: '/v1/kbs/export' });
       assert.equal(csvRes.statusCode, 200);
       assert.match(String(csvRes.headers['content-type']), /text\/csv/);
       assert.ok(csvRes.body.includes('KB5135566'));
 
-      // 11. MSRC 連不到時:手動重抓回 424,但 GET /v1/kbs 仍回 200 並沿用舊資料 + 標示 lastError
+      // 11. !316 M2:MSRC 連不到時:手動重抓仍立即回 202 並啟動冷卻(失敗亦照樣計時),GET /v1/kbs 沿用舊資料 + 標示 lastError
       nowMs += 601_000;
       msrcFail = true;
       const refFail = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
-      assert.equal(refFail.statusCode, 424);
-      assert.equal(refFail.json().code, 'NETOPS_KB_CATALOG_UNAVAILABLE');
+      assert.equal(refFail.statusCode, 202);
+      await pendingRefresh;
+      const refFailCool = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
+      assert.equal(refFailCool.statusCode, 429, '背景抓取失敗後冷卻仍須生效');
       const listAfterFail = await t.call({ url: '/v1/kbs' });
       assert.equal(listAfterFail.statusCode, 200);
       assert.ok(listAfterFail.json().items.length >= 2);
@@ -661,10 +800,149 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
     }
   });
 
-  it('deploy/gateway-rbac.yaml 正確綁定 netops.kb-catalog.{read,write} 且僅授予 netops-admin', () => {
+  it('!316 S5 / S9 / S11:409 競態不建孤兒單、views 快取與單筆 detail/history 不掃全表、既有過期 until 未變動放行', async () => {
+    let nowMs = Date.parse('2026-12-14T02:00:00Z');
+    const baseStore = createMemoryKbStore();
+    let listItemsCalls = 0;
+    let forceNextSetStatusConflict = false;
+    const kbStore: KbCatalogStore = {
+      ...baseStore,
+      async listItems() {
+        listItemsCalls++;
+        return baseStore.listItems();
+      },
+      async setStatus(input) {
+        if (forceNextSetStatusConflict) {
+          forceNextSetStatusConflict = false;
+          throw new AppError(409, 'NETOPS_KB_STATUS_VERSION_CONFLICT', '併發樂觀鎖衝突');
+        }
+        return baseStore.setStatus(input);
+      },
+    };
+    await baseStore.upsertItems([
+      {
+        kb: 'KB5135566',
+        title: '2026-Dec 累積更新 KB5135566',
+        category: 'os-quality',
+        isLcu: true,
+        publishedAt: '2026-12-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 1,
+        cves: [],
+        maxSeverity: 'important',
+        infoUrl: null,
+        source: 'msrc',
+        releaseId: '2026-Dec',
+        updatedAt: new Date(nowMs),
+      },
+    ]);
+    // 預先建立一筆已過期 until = 2026-12-01 的狀態
+    const initial = await baseStore.setStatus({
+      kb: 'KB5135566',
+      expectedVersion: null,
+      status: 'paused',
+      reason: '先前暫緩',
+      until: '2026-12-01',
+      incidentId: null,
+      actor: { emp: 'S112009', name: '測試' },
+      at: new Date(nowMs),
+    });
+
+    const incStore = createMemoryIncidentStore();
+    const t = await createTestApp({
+      endpoints: {
+        source: {
+          async snapshot() {
+            return { computers: [], lastHotfix: new Map(), installedHotfixes: new Map(), logs: [], people: [] };
+          },
+          async detail() {
+            return { disks: [], hotfixes: [], logs: [] };
+          },
+        },
+        warm: false,
+        now: () => nowMs,
+      },
+      incidentStore: incStore,
+      kbCatalog: { store: kbStore, msrc: null, schedule: false, now: () => nowMs },
+    });
+
+    try {
+      // MSRC 未啟用時手動重抓回 424
+      const disabledRef = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
+      assert.equal(disabledRef.statusCode, 424);
+      assert.equal(disabledRef.json().code, 'NETOPS_KB_CATALOG_UNAVAILABLE');
+
+      // S9:冷快取時呼叫 history / detail 不得呼叫 listItems() 建整個資料集
+      const h = await t.call({ url: '/v1/kbs/KB5135566/history' });
+      assert.equal(h.statusCode, 200);
+      const d = await t.call({ url: '/v1/kbs/KB5135566' });
+      assert.equal(d.statusCode, 200);
+      assert.equal(listItemsCalls, 0, 'detail 與 history 不應掃描整個 kb_item 資料集');
+
+      // S9:list 連呼兩次命中快取,listItems 只呼叫 1 次
+      const l1 = await t.call({ url: '/v1/kbs' });
+      const l2 = await t.call({ url: '/v1/kbs' });
+      assert.equal(l1.statusCode, 200);
+      assert.equal(l2.statusCode, 200);
+      assert.equal(listItemsCalls, 1, '相同快照版本時 list 應命中快取');
+
+      // S5:setStatus 發生併發 409 時不得建立孤兒事件單
+      forceNextSetStatusConflict = true;
+      const conflictRes = await t.call({
+        method: 'PUT',
+        url: '/v1/kbs/KB5135566/status',
+        payload: {
+          status: 'observing',
+          version: initial.status.version,
+          reason: '嘗試觀察',
+          until: '2026-12-01',
+          createIncident: true,
+        },
+      });
+      assert.equal(conflictRes.statusCode, 409);
+      assert.equal((await incStore.list({ page: 1, pageSize: 50 })).total, 0, '409 時不得留下孤兒事件單');
+
+      // S11:既有過期 until (2026-12-01) 未變動時修改 reason 應放行(200);改成另一個過去日期應回 400
+      const keepExpired = await t.call({
+        method: 'PUT',
+        url: '/v1/kbs/KB5135566/status',
+        payload: {
+          status: 'paused',
+          version: initial.status.version,
+          reason: '補充說明但沿用原 until',
+          until: '2026-12-01',
+        },
+      });
+      assert.equal(keepExpired.statusCode, 200);
+
+      const newPastUntil = await t.call({
+        method: 'PUT',
+        url: '/v1/kbs/KB5135566/status',
+        payload: {
+          status: 'paused',
+          version: keepExpired.json().companyStatus.version,
+          reason: '改新過去日期應拒絕',
+          until: '2026-12-10',
+        },
+      });
+      assert.equal(newPastUntil.statusCode, 400);
+      assert.equal(newPastUntil.json().code, 'VALIDATION_FAILED');
+    } finally {
+      await t.close();
+    }
+  });
+
+  it('deploy/gateway-rbac.yaml 正確登記與綁定 netops.kb-catalog.{read,write} 且僅授予 netops-admin(!316 S6/S7)', () => {
     const yaml = fs.readFileSync(path.resolve('../deploy/gateway-rbac.yaml'), 'utf8');
+    assert.match(yaml, /-\s*\{\s*code:\s*netops\.kb-catalog\.read,\s*name:/);
+    assert.match(yaml, /-\s*\{\s*code:\s*netops\.kb-catalog\.write,\s*name:/);
     assert.match(yaml, /code:\s*netops\.winupdate-page\.read[^\n]*includes:\s*\[netops\.endpoint\.read,\s*netops\.kb-catalog\.read\]/);
-    assert.match(yaml, /code:\s*netops\.winupdate-kb\.mark[^\n]*includes:\s*\[netops\.kb-catalog\.write,\s*netops\.kb-catalog\.read\]/);
+    assert.match(
+      yaml,
+      /code:\s*netops\.winupdate-kb\.mark[^\n]*includes:\s*\[netops\.kb-catalog\.write,\s*netops\.kb-catalog\.read,\s*netops\.endpoint\.read\]/,
+    );
     const viewerSection = yaml.split('- code: netops-viewer')[1] ?? '';
     assert.equal(viewerSection.includes('winupdate-kb'), false, 'netops-viewer 不得擁有 KB 標記權限');
     assert.equal(viewerSection.includes('kb-catalog'), false, 'netops-viewer 不得擁有 KB 目錄權限');

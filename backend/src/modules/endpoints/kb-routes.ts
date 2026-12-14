@@ -224,6 +224,7 @@ const kbCatalogRoutes: FastifyPluginAsync<{ svc: KbCatalogService }> = async (ap
           '設定指定 KB 的公司狀態（new / observing / approved / paused / recalled / not-applicable / superseded）。帶 version 進行樂觀鎖比對（不符回 409 NETOPS_KB_STATUS_VERSION_CONFLICT）；設為 paused 時 reason 必填，until 可選。切換為 observing 時可勾選 createIncident 自動建立 winupdate 事件單；既有或關聯事件單將於狀態變更時自動寫入時間軸。目前僅作記錄，派送功能上線後才會作用。',
         tags: TAG,
         'x-permission': 'netops.kb-catalog.write',
+        'x-timeout-ms': 60000,
         'x-audit-level': 'meta',
         'x-gherkin': [
           '場景: 暫緩 KB 並寫入歷程',
@@ -262,30 +263,32 @@ const kbCatalogRoutes: FastifyPluginAsync<{ svc: KbCatalogService }> = async (ap
     {
       schema: {
         operationId: 'netops.kb-catalog-refresh.create',
-        summary: '手動重抓微軟 MSRC 更新目錄',
+        summary: '手動觸發背景重抓微軟 MSRC 更新目錄',
         description:
-          '立即重抓微軟 MSRC CVRF v3.0 當月與前 3 個月安全更新並同步至 KB 目錄（含 Q11 新 LCU 自動進觀察中）。兩次手動觸發冷卻 10 分鐘（429 NETOPS_KB_CATALOG_COOLDOWN，附 details.retryAfter）；MSRC 無法連線時回 424 NETOPS_KB_CATALOG_UNAVAILABLE（不回 5xx）。',
+          '非同步觸發背景重抓微軟 MSRC CVRF v3.0 當月與前 3 個月安全更新（完成後自動透過 onSynced 同步 DB 與 Q11 新 LCU 觀察中），立即回 202 { accepted, startedAt, retryAfter }；抓取結果請改看 GET /v1/kbs 的 sources.msrc。冷卻 10 分鐘自觸發前起算（429 NETOPS_KB_CATALOG_COOLDOWN，附 details.retryAfter）；MSRC 停用時回 424 NETOPS_KB_CATALOG_UNAVAILABLE。',
         tags: TAG,
         'x-permission': 'netops.kb-catalog.write',
-        'x-timeout-ms': 60000,
         'x-audit-level': 'meta',
         'x-gherkin': [
-          '場景: 手動更新 MSRC 目錄',
+          '場景: 手動觸發更新 MSRC 目錄',
           '  假如 使用者擁有 netops.kb-catalog.write 且未在冷卻中',
           '  當 呼叫 POST /api/netops/kb-catalog-refreshes',
-          '  那麼 回應 200 且含 fetchedAt、releasesOk、kbCount',
+          '  那麼 回應 202 且含 accepted、startedAt、retryAfter',
           '',
           '場景: 10 分鐘冷卻內重複觸發',
-          '  假如 10 分鐘內已手動更新過',
+          '  假如 10 分鐘內已手動觸發更新',
           '  當 呼叫 POST /api/netops/kb-catalog-refreshes',
           '  那麼 回應 429 NETOPS_KB_CATALOG_COOLDOWN',
         ].join('\n'),
         response: {
-          200: looseObject('{ fetchedAt, releasesOk, releasesTotal, releaseIds, kbCount, upserted, autoObservingCount, lastError }'),
+          202: looseObject('{ accepted, startedAt, retryAfter }'),
         },
       },
     },
-    async (req) => svc.refresh(actorOf(req.identity)),
+    async (req, reply) => {
+      const result = await svc.refresh(actorOf(req.identity));
+      return reply.code(202).send(result);
+    },
   );
 };
 

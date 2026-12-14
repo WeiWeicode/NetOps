@@ -2,6 +2,15 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-14 KB-1c Windows 更新合規「KB 目錄」分頁與明細抽屜(不含 WSUS / 派送)
+- 工作項目:KB-1c(`feature/kb-1c-catalog-page`;`docs/WINUPDATE-KB-PLAN.md` §6.1、§6.2、§11 Q9;Gemini 實作、Claude 審查)
+- 內容:
+  - `frontend/src/api/{kbCatalog,perms,incident}.ts`:新增 KB 目錄 7 支 API 呼叫與顯示常數、權限代碼 `UI.winUpdateKbMark` / `API.kbCatalogRead` / `API.kbCatalogWrite`、事件單 `winupdate` 來源標籤與 `kb` key 型別。
+  - `frontend/src/composables/useKbCatalog.ts`:清單 / 明細 / 端點分布 / 歷程各自獨立 `seq` 序號防護,支援篩選、排序、分頁、手動更新 MSRC、CSV 匯出與樂觀鎖狀態儲存。
+  - `frontend/src/pages/smartit/WinUpdate.vue`、`components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue`:於「Windows 更新合規」頂部新增「合規總覽 / KB 目錄」分頁(支援 `?tab=catalog&kb=...`);不含任何 WSUS 指標與欄位,明確註明「依 SmartIT 安裝紀錄推算」與「核准 / 暫緩 / 撤回目前只記錄，派送功能上線後才會作用」;提供 Windows 7 停止支援專區(Q9)、抽屜 OS 分布點數字檢視電腦清單與跳轉 SmartIT 端點頁、暫緩必填原因、觀察中可勾選自動建立事件單、不可變狀態歷程;沿用全域 CSS 變數支援明暗主題。
+- 檔案:`frontend/src/{api/{kbCatalog,perms,incident}.ts,composables/useKbCatalog.ts,components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue},pages/smartit/WinUpdate.vue}`、`frontend/test/kbCatalog.mount.test.ts`、`docs/{PROJECT-MAP.md,test-reports/2026-12-14-kb-1.md}`
+- 驗證:見 `docs/test-reports/2026-12-14-kb-1.md`
+
 ## 2026-12-14 VPN 熱力圖(G5)星期列加月/日
 - 內容:需求方 2026-12-14 要求。查詢期間內某星期只有一天時,軸上標「週六 12/12」;同一星期有多天(期間超過 7 天)時維持「週六」,提示框列出平均的天數與最近 4 個日期。
 - 檔案:`frontend/src/components/vpn/vpnCharts.ts`、`frontend/test/vpn.test.ts`

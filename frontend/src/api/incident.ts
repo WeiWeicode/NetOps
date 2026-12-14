@@ -9,7 +9,7 @@ export type IncidentCategory = 'threat' | 'scan' | 'bruteforce' | 'lockout' | 'p
 export type IncidentStatus = 'open' | 'investigating' | 'resolved' | 'false-positive';
 export type IncidentRootCause = 'external-attack' | 'internal-device' | 'user-action' | 'misconfiguration' | 'false-positive' | 'other';
 export type IncidentEntryType = 'note' | 'action' | 'status' | 'assign' | 'evidence' | 'reopen';
-export type IncidentKeyType = 'ip' | 'account' | 'threat' | 'host' | 'serial' | 'group';
+export type IncidentKeyType = 'ip' | 'account' | 'threat' | 'host' | 'serial' | 'group' | 'kb';
 
 export interface IncidentActor {
   emp: string;
@@ -160,7 +160,7 @@ export interface CreateIncidentPayload {
 
 /** 各頁共用「標記為事件單」按鈕與對話框的證據草稿(IR-4 / MR !246 L3) */
 export interface MarkEvidenceDraft {
-  source: 'pa' | 'ad' | 'endpoint' | 'ad-object';
+  source: 'pa' | 'ad' | 'endpoint' | 'ad-object' | 'winupdate';
   kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat' | 'endpoint' | 'winupdate' | 'group' | 'vpn-review' | 'health-check';
   summary: string;
   data: Record<string, unknown>;
@@ -235,6 +235,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   ad: 'AD 網域',
   endpoint: 'SmartIT 端點電腦',
   'ad-object': 'AD 網域物件 / VPN 權限',
+  winupdate: 'Windows 更新',
 };
 
 const TAIPEI_FMT = new Intl.DateTimeFormat('zh-TW', {
@@ -280,8 +281,8 @@ export function isEvidenceLinkExpired(
   nowMs = Date.now(),
   retention?: IncidentRetentionDays,
 ): boolean {
-  // SmartIT 端點電腦與 AD 網域物件非 ClickHouse 原始 log,沒有 30/90 天保留期限
-  if (ev.source === 'endpoint' || ev.source === 'ad-object') return false;
+  // SmartIT 端點電腦、AD 網域物件與 Windows 更新非 ClickHouse 原始 log,沒有 30/90 天保留期限
+  if (ev.source === 'endpoint' || ev.source === 'ad-object' || ev.source === 'winupdate') return false;
   const refIso = ev.eventTo ?? ev.eventFrom ?? ev.capturedAt;
   const refMs = Date.parse(refIso);
   if (!Number.isFinite(refMs)) return false;
@@ -362,6 +363,23 @@ export function evidenceDigest(
       ['lastLogonAt', '最後 AD 登入'],
     ];
     conditions = adObjFields
+      .filter(([k]) => data[k] !== null && data[k] !== undefined && data[k] !== '')
+      .map(([k, label]) => ({ key: label, value: digestValue(data[k]) }));
+  } else if (!conditions.length && ev.source === 'winupdate') {
+    const wuFields: [string, string][] = [
+      ['kb', 'KB'],
+      ['title', '標題'],
+      ['category', '分類'],
+      ['publishedAt', '發布日'],
+      ['maxSeverity', '最高嚴重度'],
+      ['cveCount', 'CVE 數'],
+      ['status', '公司狀態'],
+      ['reason', '原因'],
+      ['installedCount', '已裝台數'],
+      ['neededCount', '推算需要台數'],
+      ['knownIssueCount', '已知問題數'],
+    ];
+    conditions = wuFields
       .filter(([k]) => data[k] !== null && data[k] !== undefined && data[k] !== '')
       .map(([k, label]) => ({ key: label, value: digestValue(data[k]) }));
   }

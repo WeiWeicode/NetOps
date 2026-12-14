@@ -32,11 +32,19 @@ import {
 import AiMarkdown from '@/components/AiMarkdown.vue';
 import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
 import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
+import KbCatalogTab from '@/components/endpoints/KbCatalogTab.vue';
 import MarkButton from '@/components/incident/MarkButton.vue';
 import { useEndpoints } from '@/composables/useEndpoints';
 import { toast } from '@/ui/feedback';
+import type { TabItem } from '@/ui/components/GTabs.vue';
 
 const route = useRoute();
+const activeTab = ref<'overview' | 'catalog'>('overview');
+const initialCatalogKb = ref('');
+const pageTabs: TabItem[] = [
+  { value: 'overview', label: '合規總覽', icon: 'shield' },
+  { value: 'catalog', label: 'KB 目錄', icon: 'layers', permission: API.kbCatalogRead },
+];
 const ep = useEndpoints({ withSummary: true });
 const s = computed(() => ep.summary.value);
 
@@ -229,6 +237,12 @@ function titleKnownIssues(title: string) {
 }
 
 onMounted(() => {
+  const tab = typeof route.query?.tab === 'string' ? route.query.tab.trim() : '';
+  const kbParam = typeof route.query?.kb === 'string' ? route.query.kb.trim() : '';
+  if ((tab === 'catalog' || kbParam) && can(API.kbCatalogRead)) {
+    activeTab.value = 'catalog';
+    if (kbParam) initialCatalogKb.value = kbParam;
+  }
   const q = typeof route.query?.q === 'string' ? route.query.q.trim() : '';
   if (q) ep.filters.q = q;
   void ep.load();
@@ -238,6 +252,13 @@ onMounted(() => {
 
 <template>
   <div class="wu stack">
+    <div class="tab-bar">
+      <GTabs v-model="activeTab" :items="pageTabs" />
+    </div>
+
+    <KbCatalogTab v-if="activeTab === 'catalog'" :initial-kb="initialCatalogKb" />
+
+    <template v-else>
     <div class="toolbar">
       <span class="faint">{{ `資料來源 SmartIT · 讀取時間 ${fmtTime(s?.generatedAt ?? ep.generatedAt.value)}` }}</span>
       <span class="actions">
@@ -534,6 +555,7 @@ onMounted(() => {
       @save="onSave"
       @clear="onClear"
     />
+    </template>
   </div>
 </template>
 

@@ -81,8 +81,9 @@ export const UI = {
   incidentWrite: 'netops.incident-page.write',
   // RP-3:編輯摘要 / AI 擬稿 / 發布 / 重新產生 / 回補(只給 netops-admin)
   reportManage: 'netops.report-page.manage',
-  // SI-4:標記 / 取消標記電腦(只給 netops-admin)
+  // SI-4 / KB-1b:標記電腦、標記 KB 狀態與更新目錄(只給 netops-admin)
   winUpdateMark: 'netops.winupdate-page.mark',
+  winUpdateKbMark: 'netops.winupdate-kb.mark',
   // VP-4:VPN 個人連線紀錄與時間軸、Excel 匯出、AI 判斷撞密碼(AI 畫面留給 VP-6)
   vpnPersonal: 'netops.vpn-page.personal',
   vpnExport: 'netops.vpn-page.export',
@@ -120,6 +121,8 @@ export const API = {
   reportWrite: 'netops.report.write',
   endpointRead: 'netops.endpoint.read',
   endpointMarkWrite: 'netops.endpoint-mark.write',
+  kbCatalogRead: 'netops.kb-catalog.read',
+  kbCatalogWrite: 'netops.kb-catalog.write',
   endpointAuditRead: 'netops.endpoint-audit.read',
   vpnRead: 'netops.vpn.read',
   vpnSessionRead: 'netops.vpn-session.read',

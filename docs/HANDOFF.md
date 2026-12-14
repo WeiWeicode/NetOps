@@ -12,7 +12,7 @@
 - **需求方決定(照做)**:首次同步 4 個月內 Windows LCU 全進「觀察中」;保留 3 個新錯誤代碼(`NETOPS_KB_CATALOG_COOLDOWN` 429、`NETOPS_KB_STATUS_VERSION_CONFLICT` 409、`NETOPS_KB_CATALOG_AUTHOR_UNKNOWN` 403);**公司沒用 Hotpatch,Hotpatch KB 排除**(不算需要未裝、不自動進觀察中,清單仍顯示並標示)。
 - **測試區**:驗收(!318)發現 B1–B8(舊月份 KB 被標成較新月份、10 月 MSRC 月檔 32.9 MB 超過上限等);Gemini 修 !319,Claude 審查兩輪(note 2055 / 2057,第 1 輪 M1:upsert 改為保留較早發布月份);複驗通過 7、未驗 4、失敗 0(!320,`docs/archive/test-reports/2026-12-14-kb-1-uat.md` §7)。
   - 教訓:**KB-1 曾在測試區 migration 套用前就合併**,部署後首次同步寫入失敗(`Invalid object name 'netops.kb_item'`),補套後正常。有 migration 的 MR 合併前要再提醒一次。
-- **正式區**:需求方先以 `netops_prod_migrate` 對 `giganexus_gw` 套 migration(Claude 唯讀確認三張表、四個索引、`kb_status_history` DENY UPDATE / DELETE)→ 合併 !321(`main` `1acf010`,pipeline 1743:build / deploy / rbac-prod 成功)。首次同步 MSRC 4/4 月、212 KB,目錄 1,793 筆,自動觀察中 61。唯讀驗收通過 6、未驗 2(!322,`docs/test-reports/2026-12-14-kb-1-prod-acceptance.md`)。
+- **正式區**:需求方先以 `netops_prod_migrate` 對 `giganexus_gw` 套 migration(Claude 唯讀確認三張表、四個索引、`kb_status_history` DENY UPDATE / DELETE)→ 合併 !321(`main` `1acf010`,pipeline 1743:build / deploy / rbac-prod 成功)。首次同步 MSRC 4/4 月、212 KB,目錄 1,793 筆,自動觀察中 61。唯讀驗收通過 6、未驗 2(!322,`docs/archive/test-reports/2026-12-14-kb-1-prod-acceptance.md`)。
 - **資源**:`netops-api` 平時約 410–460 MiB,MSRC 同步時峰值約 782–860 MiB(測試區量測);主機 3 WSL 7.9 GB、可用約 2.9 GB,目前容得下,新增服務前要再評估。
 - **未驗 / 待辦**:
   - viewer 帳號看不到 KB 目錄(沒有測試帳號);正式區冷卻倒數(第一次按「更新 MSRC 目錄」時順便看)。

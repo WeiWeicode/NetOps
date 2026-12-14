@@ -4,6 +4,22 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-14 收尾:AO-2 ~ AO-7 已上正式區;下一步 KB-1
+
+> 接手從這一段開始;下面 2026-12-11 段的「下週依序」第 1–3 項已完成。
+
+- **測試區複驗**:MR !307 修正 9 項全部通過(!308,`docs/test-reports/2026-12-14-ao-uat-recheck.md`)。
+- **正式區第一次上架**:!310(`main` `f2f92cc`,pipeline 1719:build / deploy / rbac-prod 成功);網通重新 Commit PA-560 Syslog、GigaItApp 發佈路由後唯讀驗收通過(!312,`docs/test-reports/2026-12-14-ao-prod-acceptance.md`):VPN 群組 25/26 對到 PA 規則、V6 24 組、V7 無啟用規則 1 組。
+- **正式區第二次上架**:!313(`main` `f2cab6f`,pipeline 1724:build / deploy 成功;rbac-prod 不需執行),OU 樹邊框修正(!311);需求方已在畫面確認通過。部署後 10:45 Syslog 仍在接收、dropped / rejected 為 0,沒有重新 Commit。
+- **同批上架**:VPN 熱力圖(G5)星期列加月/日(!309)。
+- **待辦**:
+  - 網通確認 `VPN-GSMC-Certone_FileServer`(2 人)沒有 PA 規則、Group Mapping 的 `vpn-gsmc-mail release` 在 AD 找不到。
+  - 測試事件單 `INC-2026-0010`、`INC-2026-0011`(測試區)結案。
+  - 事件單會保存 NaNa 姓名部門,`netops-viewer` 可看(12-11 決定維持現狀)。
+  - 存取日誌遮罩查詢參數 `q`(!307 審查 L1,另開項目)。
+  - 2026-12-11 段的其他待確認項(`10.10.130.190`、Q6、Agent 簽章、AO §12 M1–M3)本次未處理。
+- **下一步**:KB-1(`docs/GEMINI-PROMPT-KB1.md`,照 2026-12-11 段第 4 項)。
+
 ## 2026-12-11 本週收工:AO-2 ~ AO-7 已在測試區,驗收發現 P1 待修;下週做 AO 修正與 KB-1
 
 > 下週接手從這一段開始。順序:先把 `docs/GEMINI-PROMPT-AO-UAT-FIX.md` 交 Gemini,做完再交 `docs/GEMINI-PROMPT-KB1.md`(同一個 repo,不要同時改)。

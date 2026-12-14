@@ -2,6 +2,11 @@
 
 > Bug 修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-14 網域物件頁 OU 樹超出卡片邊框
+- 內容:需求方正式區回報。`.ou-pane` 讓卡片本身捲動,玻璃邊框(`.glass-edge::before`)跟著內容移動,邊框停在清單中段。改由卡片內層 `.body` 捲動。
+- 檔案:`frontend/src/pages/ad/Objects.vue`
+- 驗證:`npm run typecheck`、`npm test`、`npm run build` 通過(528 測試);正式區頁面暫時注入相同樣式確認邊框不再移動。
+
 ## 2026-12-08 端點稽核 USB / 軟體異動 / 外傳統計全部回 424(驗收 F1)
 - 工作項目:P7、P8(MR !254)
 - 內容:測試區驗收時三支稽核 API 都回 424 `NETOPS_SMARTIT_UNAVAILABLE`。根因:`system_change`、`software_change`、`im_trans_log`、`web_upload_backup_log` 及各 `_history` 的電腦名稱欄位叫 `computer_name`,只有主表 `smartit` 是 `computername`,SQL 寫錯造成 Invalid column name;唯讀帳號對這些表有 SELECT 權限,不是權限問題。單元測試用假資料,兩輪審查也沒抓到。同時查詢失敗的 log 補上 SQL 錯誤編號與訊息(單引號內的資料值遮成 `'…'`,避免個資進 log)。

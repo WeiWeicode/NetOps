@@ -586,6 +586,10 @@ onMounted(async () => {
 .ou-pane {
   padding: 10px;
   max-height: 75vh;
+}
+/* 捲動放在內層:卡片本身捲動時,玻璃邊框(.glass-edge::before)會跟著內容移動,看起來像內容超出卡片 */
+.ou-pane :deep(.body) {
+  min-height: 0;
   overflow-y: auto;
 }
 .ou-pane-head {

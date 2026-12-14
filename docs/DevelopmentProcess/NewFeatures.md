@@ -2,17 +2,35 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-11 AO-6「VPN 實際使用與設定一致性」、AO-7「SmartIT 串接(S1–S3)」與審查建議修正(N6–N13)
+- 工作項目:AO-6(V6 / V7 + PA Group Mapping)、AO-7(S1–S3)、審查建議 N6 / N7 / N9 / N11 / N12 / N13(`feature/ao-6-7-n-fixes`;`docs/AD-OBJECT-VPN-PLAN.md` §6 V6/V7、§7.1 S1–S3、§11 Q12–Q15;Gemini 開發、待 Claude 審查)
+- 內容:
+  - **AO-6(V6 / V7 + PA Group Mapping)**:擴充 `pa-collector/netops_pa/policies.py` 以唯讀白名單 op 指令收集 PA Group Mapping（需部署後請網通重新 Commit PA-560）；後端新增 `GET /v1/vpn/usage-audit`（只查 ClickHouse 原始 TRAFFIC `from_zone='sslvpn'`，最長 30 天，多群組規則歸屬到使用者所屬 AD VPN 群組，產出有授權未使用、從未命中規則、遭 Deny 阻擋使用者）與 `GET /v1/vpn/consistency`（AD 說明 vs PA 目的、停用規則仍有成員、有成員無規則、PA Group Mapping vs AD 差異）；前端 VPN 頁新增「使用與一致性」專屬分頁（每筆異常均支援 V4 `MarkButton`）。
+  - **AO-7(SmartIT S1–S3)**:`EndpointService` 新增重用 15 分鐘快取且不拋錯的 `crossReference()`；S1 於 `/v1/vpn/sessions` 附 `smartItManaged` / `smartItSerial`、於 `/v1/vpn/permission-review` 新增 ⑥ 非 SmartIT 納管電腦；S2 於 `/v1/ad/health-checks` 新增 AD 工作站 / Server 未納管 SmartIT（分開呈現並排除 DC）；S3 新增 SmartIT 端點對應 AD 停用 / 到期 / 離職 OU 帳號（附最後回報時間與跳轉 SmartIT 端點頁連結）。SmartIT 無法連線時僅標示 `smartItAvailable: false`，完全不影響其餘項目與頁面。
+  - **審查建議 N6 / N7 / N9 / N11 / N12 / N13**:`AdDirectoryWriter` 套用失敗達上限寫 `status='failed'` 並 XACK（N6）、日誌只記 `errName`/`errCode`/`sqlNumber` 絕不記 `err.message`（N7）；`POST /v1/ad/directory-resyncs` 拒絕未知網域回 400（N9）；`netops-ad-receiver` `/healthz` 附 mirror 數字統計（N11）、`acceptEvents` 回實際接受子集且正式區只轉送非重複事件（N12）、自身防迴圈黑名單改由 `NETOPS_AD_MIRROR_SELF_HOSTS` 設定（N13）。
+- 檔案:見 `BackendCorrection.md` 與 `FrontendCorrection.md` 同日紀錄
+- 驗證:`pa-collector` 132/132 通過、後端 985/985 通過、前端 66 檔 / 521 測試通過、OpenAPI 產生通過,報告 `docs/test-reports/2026-12-11-ao-6-7-n-fixes.md`
+
+## 2026-12-11 AO-3「AD 網域 › 網域物件」頁與 AO-4「VPN 使用紀錄與 AD 群組連動」V1–V5
+- 工作項目:AO-3、AO-4 V1–V5(`feature/ao-3-4-objects-vpn`;`docs/AD-OBJECT-VPN-PLAN.md` §5.3、§6 V1–V5、§7、§8、§10、§11 Q1–Q18;Gemini 開發、待 Claude 審查)
+- 內容:
+  - **AO-3 AD 網域 › 網域物件**:完成後端 API（刪除警告人工確認、OU 樹、物件分頁與篩選、UTF-8 BOM CSV 匯出、單筆明細與異動歷史、9 項 AD 健康檢查、VPN 群組對應 PA 規則與手動修正）與前端完整頁面（KPI 卡、424 未同步引導、20% 刪除防護確認橫幅、立即同步、左側 OU 樹、物件清單與明細抽屜、9 項健康檢查）。說明欄疑似含密碼(Q17)全面遮罩且關鍵字搜尋不比對已遮罩明文。
+  - **AO-4 VPN 使用紀錄與 AD 群組連動(V1–V5)**:V1 連線紀錄與在線/Top 10 補 AD 姓名/部門與 VPN 群組徽章並支援群組篩選；V2「VPN 群組」分頁（種類、PA 目標、活躍度、90 天未使用與歷史不足門檻提示、成員抽屜與異動歷史）；V3「權限盤點」分頁（五大異常，④ 區分未納管網域與 AD 查無此帳號）；V4 事件單新增 `ad-object` 來源與 `group` key 類型（不存 `description` / `message`）；V5 人員時間軸「依群組選人」（超過 20 人依期間時數截取並提示）。
+  - **RBAC 敏感變更**(`deploy/gateway-rbac.yaml`,待 Claude 審查):新增 `netops.ad-object-page.read`、`netops.ad-object.resync`、`netops.ad-vpn-group.write`(皆僅授 `netops-admin`),僅於 `netops.vpn-page.personal` 納入 `netops.ad-object.read`,維持 `netops-viewer` 零 AD 物件權限。
+- 檔案:見 `BackendCorrection.md` 與 `FrontendCorrection.md` 同日紀錄
+- 驗證:後端 967/967 通過、前端 64 檔 / 514 測試通過、OpenAPI 產生通過,報告 `docs/test-reports/2026-12-11-ao-3-4-objects-vpn.md`
+
 ## 2026-12-10 AD receiver 正式區非同步轉送一份到測試區(D52)
 - 工作項目:AD receiver 正式區轉送測試區(`feature/ad-receiver-mirror`;需求方 2026-12-10 決定,`docs/ARCHITECTURE.md` D52)
 - 內容:GSMC-DC1 的 Agent 僅送正式區,不改 DC 與 Agent;由正式區 `netops-ad-receiver` 在寫入 Redis 成功後於背景非同步轉送一份已驗證與白名單過濾的 `/ad/v1/logs`、`/ad/v1/heartbeat`、`/ad/v1/directory`(再 gzip)到測試區 `netops-ad-receiver`。僅 `GW_ENV=prod` 可開啟轉送並防循環,僅 `GW_ENV=test` 可憑專用轉送 Token(`*_FILE`,接收端存 SHA-256)與允許 DC 名單接受轉送(身分以測試區 Token 對應表為準);測試區回應(含 `directoryResync` 立即同步)不回傳給 Agent;去重沿用既有機制。
 - 檔案:見 `BackendCorrection.md` 同日紀錄
-- 驗證:見 `docs/test-reports/2026-12-10-ad-receiver-mirror.md`
+- 驗證:見 `docs/archive/test-reports/2026-12-10-ad-receiver-mirror.md`
 
 ## 2026-12-10 AO-2 AD 目錄快照接收、SQL Server 5 張表與背景寫入工作(AO-2a / 2b / 2c)
 - 工作項目:AO-2(`docs/AD-OBJECT-VPN-PLAN.md` §4.2、§4.3、§5.1、§5.2、§8、§11 Q16–Q18;MR !294、!295、AO-2c)
 - 內容:完成 AO-2 完整後端管線(Gemini 實作、Claude 審查):(1)AO-2a(!294)於 SQL Server 2012 `netops` schema 新增 `ad_object`、`ad_group_member`、`ad_object_change`(`DENY UPDATE, DELETE`)、`ad_vpn_group`、`ad_sync_run` 與 `infra/db/ad-directory.ts` 具名函式(含 M1 成員存在檢查);(2)AO-2b(!295)於 `netops-ad-receiver` 新增 `POST /ad/v1/directory`(gzip 防壓縮炸彈 ≤ 8 MB、屬性白名單再過濾、網域核對、`runId+segment` 冪等寫入 Redis Stream `netops:ad:dir` TTL 2 天)與心跳 `directory` / `directoryResync`;(3)AO-2c 於 `netops-api` 新增單一容器背景寫入工作(`dir-writer` consumer group、分段收齊單一交易套用、30 分鐘逾時丟棄 `discarded`、重啟 pending 接續、20% 刪除門檻防護、N1 刪除補 `member_remove`、N4 略過未對應成員寫 `ad_sync_run.message`),開放 `GET /api/netops/ad/directory-status` 與 `POST /api/netops/ad/directory-resyncs`(5 分鐘冷卻 429 帶 `details.retryAfter`),於 `deploy/gateway-rbac.yaml` 登記 `netops.ad-object.{read,write}`(只給 `netops-admin`),並補齊 `deploy/RUNBOOK-ad.md` §10、`docs/API.md` §6.5 / §6.7、`docs/DATABASE.md` §5、`docs/HANDOFF.md`。
 - 檔案:`backend/src/{infra/db/ad-directory.ts,infra/db/schema.ts,infra/redis/ad-receiver.ts,infra/redis/ad-directory.ts,ad-receiver/*,modules/ad-directory/*,app.ts,config.ts,openapi.ts}`、`backend/db/migrations/20261210071320_ao2a-ad-directory/*`、`backend/.env.example`、`deploy/{gateway-rbac.yaml,RUNBOOK-ad.md}`、`docs/{API.md,DATABASE.md,PROJECT-MAP.md,HANDOFF.md}`
-- 驗證:詳見各批測試報告 `docs/test-reports/2026-12-10-ao-2{a-directory-schema,b-directory-receiver,c-directory-writer}.md`。
+- 驗證:詳見各批測試報告 `docs/archive/test-reports/2026-12-10-ao-2{a-directory-schema,b-directory-receiver,c-directory-writer}.md`。
 
 ## 2026-12-10 VP-6 VPN 登入失敗 AI 撞密碼研判(`kind: "vpn"`)
 - 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/VPN-REPORT-PLAN.md` §5.4、§7、`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)

@@ -11,6 +11,7 @@
  *     NETOPS_AD_MIRROR_QUEUE_MAX_ITEMS  佇列筆數上限(預設 200)
  *     NETOPS_AD_MIRROR_QUEUE_MAX_BYTES  佇列總位元組上限(預設 16777216 = 16 MiB)
  *     NETOPS_AD_MIRROR_TIMEOUT_MS       單次轉送逾時毫秒(預設 5000)
+ *     NETOPS_AD_MIRROR_SELF_HOSTS       正式區自身主機 IP/主機名黑名單(逗號分隔,防轉送迴圈;與正式區預設 10.10.130.122 合併追加)
  *   測試區接收端(僅 GW_ENV=test 可接受轉送 Token):
  *     NETOPS_AD_MIRROR_ACCEPT_TOKEN_FILE 轉送 Token 雜湊檔(sha256:<64-hex>,只接受 *_FILE)
  *     NETOPS_AD_MIRROR_ALLOWED_COMPUTERS 允許轉送代表的 DC 清單(逗號分隔,例 GSMC-DC1)
@@ -32,8 +33,18 @@ export const AD_RECEIVER_PORT = 51295;
 export const DEFAULT_MIRROR_QUEUE_MAX_ITEMS = 200;
 export const DEFAULT_MIRROR_QUEUE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_MIRROR_TIMEOUT_MS = 5000;
-/** 主機 3(正式區)本身的內網 IP:容器內 networkInterfaces() 只有 Docker 內部網卡,在此一併阻擋防止迴圈 */
-const PROD_SELF_HOSTS = new Set(['10.10.130.122']);
+/** N13 / S1: 正式區自身主機預設黑名單(容器內 networkInterfaces() 只有 Docker 內部網卡;NETOPS_AD_MIRROR_SELF_HOSTS 採合併追加,不會覆寫移除預設值) */
+export const DEFAULT_PROD_SELF_HOSTS = ['10.10.130.122'] as const;
+
+function parseSelfHosts(raw: string, gwEnv: 'dev' | 'test' | 'prod'): Set<string> {
+  const out = new Set<string>(gwEnv === 'prod' ? DEFAULT_PROD_SELF_HOSTS : []);
+  if (!raw) return out;
+  for (const part of raw.split(',')) {
+    const h = part.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (h) out.add(h);
+  }
+  return out;
+}
 
 export interface MirrorSenderConfig {
   url: string;
@@ -110,7 +121,7 @@ export function isSelfMirrorUrl(parsed: URL, extraSelfHosts: ReadonlySet<string>
   return false;
 }
 
-function parseMirrorUrl(raw: string, gwEnv: 'dev' | 'test' | 'prod'): string {
+function parseMirrorUrl(raw: string, extraSelfHosts: ReadonlySet<string>): string {
   if (!raw) throw new AdReceiverConfigError('啟用轉送時必須設定 NETOPS_AD_MIRROR_URL');
   let parsed: URL;
   try {
@@ -127,8 +138,7 @@ function parseMirrorUrl(raw: string, gwEnv: 'dev' | 'test' | 'prod'): string {
   if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
     throw new AdReceiverConfigError('NETOPS_AD_MIRROR_URL 不可包含路徑、查詢參數或片段');
   }
-  const extraSelf = gwEnv === 'prod' ? PROD_SELF_HOSTS : new Set<string>();
-  if (isSelfMirrorUrl(parsed, extraSelf)) {
+  if (isSelfMirrorUrl(parsed, extraSelfHosts)) {
     throw new AdReceiverConfigError('NETOPS_AD_MIRROR_URL 不可指向本機或正式區自身(防止轉送循環)');
   }
   return parsed.origin;
@@ -147,7 +157,8 @@ function loadMirrorSenderConfig(env: NodeJS.ProcessEnv, gwEnv: 'dev' | 'test' | 
   if (gwEnv !== 'prod') {
     throw new AdReceiverConfigError(`只有 GW_ENV=prod 才能啟用 NETOPS_AD_MIRROR_ENABLED=1(目前為 ${gwEnv})`);
   }
-  const url = parseMirrorUrl(str(env, 'NETOPS_AD_MIRROR_URL'), gwEnv);
+  const selfHosts = parseSelfHosts(str(env, 'NETOPS_AD_MIRROR_SELF_HOSTS'), gwEnv);
+  const url = parseMirrorUrl(str(env, 'NETOPS_AD_MIRROR_URL'), selfHosts);
   const tokenFile = str(env, 'NETOPS_AD_MIRROR_TOKEN_FILE');
   if (!tokenFile) throw new AdReceiverConfigError('啟用轉送時必須設定 NETOPS_AD_MIRROR_TOKEN_FILE');
   let token: string;

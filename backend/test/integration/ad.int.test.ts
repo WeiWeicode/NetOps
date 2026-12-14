@@ -418,7 +418,7 @@ describe('AD 正式區轉送測試區(真 Redis 去重)', () => {
       const dirBefore = await r1.xlen(AD_KEYS.directory);
       const batch = JSON.stringify({ computer: mirrorDc, domain: 'it.local', events: [ev(501), ev(502)] });
 
-      // 送兩次同樣事件:正式區第 2 次重送也會轉送,測試區真 Redis Lua 必須去重
+      // 送兩次同樣事件:N12 正式區第 2 次全重複不再轉送;再送一次直連測試區的重複事件驗證測試區真 Redis Lua 亦會去重
       assert.equal(
         (await prodApp.inject({ method: 'POST', url: '/ad/v1/logs', headers: { 'content-type': 'application/json', 'x-netops-ad-token': dcTok }, payload: batch })).statusCode,
         200,
@@ -427,6 +427,19 @@ describe('AD 正式區轉送測試區(真 Redis 去重)', () => {
         (await prodApp.inject({ method: 'POST', url: '/ad/v1/logs', headers: { 'content-type': 'application/json', 'x-netops-ad-token': dcTok }, payload: batch })).statusCode,
         200,
       );
+      await mirror.drain();
+      const dupDirect = await testApp.inject({
+        method: 'POST',
+        url: '/ad/v1/logs',
+        headers: {
+          'content-type': 'application/json',
+          'x-netops-ad-mirror-token': mirrorTok,
+          'x-netops-ad-mirror-computer': mirrorDc,
+        },
+        payload: batch,
+      });
+      assert.equal(dupDirect.statusCode, 200);
+      assert.equal(dupDirect.json().duplicates, 2);
 
       // 目錄分段轉送兩次:測試區真 Redis Lua runId+segment 必須去重
       const runId = `${mirrorDc}-20261210T030000Z-M1`;
@@ -471,7 +484,7 @@ describe('AD 正式區轉送測試區(真 Redis 去重)', () => {
       }
 
       await mirror.drain();
-      assert.equal(mirror.stats().sent, 4);
+      assert.equal(mirror.stats().sent, 3, 'N12: 1 次新事件轉送(第 2 次全重複不轉送) + 2 次目錄轉送');
       assert.equal((await r1.xlen(AD_KEYS.log)) - logBefore, 2, '真 Redis 水位去重後只寫入 2 筆事件');
       assert.equal((await r1.xlen(AD_KEYS.directory)) - dirBefore, 1, '真 Redis runId+segment 去重後只寫入 1 筆目錄分段');
       assert.equal(await r1.hget(AD_KEYS.hwm(mirrorDc), 'Security:0'), '502');
@@ -480,6 +493,49 @@ describe('AD 正式區轉送測試區(真 Redis 去重)', () => {
       await prodApp.close();
       await testApp.close();
       await r1.del(AD_KEYS.hwm(mirrorDc), AD_KEYS.heartbeat(mirrorDc));
+    }
+  });
+
+  it('S6: ACCEPT_LUA 回傳精確 acceptedEvents 索引(含單批次內重複 recordId 與跨批次重複)', async () => {
+    const dcS6 = `ITS6-${randomBytes(4).toString('hex').toUpperCase()}`;
+    const mk = (recordId: number) => ({
+      channel: 'Security',
+      logEpoch: 0,
+      recordId,
+      json: JSON.stringify({ computer: dcS6, channel: 'Security', logEpoch: 0, recordId }),
+    });
+    try {
+      await r1.del(AD_KEYS.hwm(dcS6), AD_KEYS.heartbeat(dcS6));
+      const before = await r1.xlen(AD_KEYS.log);
+
+      // 1. 單批次含重複 recordId([10, 10, 11, 11, 12])→ 僅接受 [10, 11, 12]
+      const rBatch1 = await recv.acceptEvents(dcS6, [mk(10), mk(10), mk(11), mk(11), mk(12)]);
+      assert.equal(rBatch1.accepted, 3);
+      assert.equal(rBatch1.duplicates, 2);
+      assert.deepEqual(
+        rBatch1.acceptedEvents.map((e) => e.recordId),
+        [10, 11, 12],
+      );
+
+      // 2. 跨批次混合(既有重複 11, 12 + 新事件 13 + 批次內重複 13)→ 僅接受 [13]
+      const rBatch2 = await recv.acceptEvents(dcS6, [mk(11), mk(12), mk(13), mk(13)]);
+      assert.equal(rBatch2.accepted, 1);
+      assert.equal(rBatch2.duplicates, 3);
+      assert.deepEqual(
+        rBatch2.acceptedEvents.map((e) => e.recordId),
+        [13],
+      );
+
+      // 3. 全重複批次 → accepted=0, acceptedEvents=[]
+      const rBatch3 = await recv.acceptEvents(dcS6, [mk(12), mk(13)]);
+      assert.equal(rBatch3.accepted, 0);
+      assert.equal(rBatch3.duplicates, 2);
+      assert.deepEqual(rBatch3.acceptedEvents, []);
+
+      assert.equal((await r1.xlen(AD_KEYS.log)) - before, 4);
+      assert.equal(await r1.hget(AD_KEYS.hwm(dcS6), 'Security:0'), '13');
+    } finally {
+      await r1.del(AD_KEYS.hwm(dcS6), AD_KEYS.heartbeat(dcS6));
     }
   });
 });

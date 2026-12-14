@@ -51,6 +51,8 @@ export interface AdStreamEvent {
 export interface AcceptResult {
   accepted: number;
   duplicates: number;
+  /** N12: 實際通過水位去重、真正寫入 Stream 的事件子集(供正式區轉送端只轉送新事件) */
+  acceptedEvents: AdStreamEvent[];
 }
 
 export interface DirectoryAcceptResult {
@@ -79,7 +81,10 @@ export interface AdReceiverRedis {
  */
 const ACCEPT_LUA = `
 local accepted, dup = 0, 0
+local acceptedIdx = {}
+local idx = 0
 for i = 4, #ARGV, 3 do
+  idx = idx + 1
   local f = ARGV[i]
   local rid = tonumber(ARGV[i + 1])
   local cur = tonumber(redis.call('HGET', KEYS[2], f) or '0')
@@ -87,6 +92,7 @@ for i = 4, #ARGV, 3 do
     redis.call('XADD', KEYS[1], 'MINID', '~', ARGV[1], '*', 'd', ARGV[i + 2])
     redis.call('HSET', KEYS[2], f, ARGV[i + 1])
     accepted = accepted + 1
+    acceptedIdx[accepted] = idx
   else
     dup = dup + 1
   end
@@ -96,7 +102,7 @@ if accepted > 0 then
   redis.call('HINCRBY', KEYS[3], 'received', accepted)
   redis.call('SADD', KEYS[4], ARGV[3])
 end
-return {accepted, dup}
+return {accepted, dup, acceptedIdx}
 `;
 
 /**
@@ -126,7 +132,7 @@ return 0
 `;
 
 type Client = Redis & {
-  adAccept(numKeys: number, ...args: (string | number)[]): Promise<[number, number]>;
+  adAccept(numKeys: number, ...args: (string | number)[]): Promise<[number, number, number[]?]>;
   adDirAccept(numKeys: number, ...args: (string | number)[]): Promise<number>;
   adDirConsumeResync(numKeys: number, key: string): Promise<number>;
 };
@@ -138,11 +144,25 @@ export function createAdReceiverRedis(redis: Redis): AdReceiverRedis {
   if (typeof r.adDirConsumeResync !== 'function') r.defineCommand('adDirConsumeResync', { lua: CONSUME_RESYNC_LUA });
   return {
     async acceptEvents(computer, events, now = Date.now()) {
-      if (!events.length) return { accepted: 0, duplicates: 0 };
+      if (!events.length) return { accepted: 0, duplicates: 0, acceptedEvents: [] };
       const args: (string | number)[] = [String(now - AD_STREAM_RETENTION_MS), AD_HWM_TTL_SECONDS, computer];
       for (const e of events) args.push(`${e.channel}:${e.logEpoch}`, String(e.recordId), e.json);
-      const [accepted, duplicates] = await r.adAccept(4, AD_KEYS.log, AD_KEYS.hwm(computer), AD_KEYS.heartbeat(computer), AD_KEYS.computers, ...args);
-      return { accepted: Number(accepted), duplicates: Number(duplicates) };
+      const [accepted, duplicates, acceptedIdx] = await r.adAccept(
+        4,
+        AD_KEYS.log,
+        AD_KEYS.hwm(computer),
+        AD_KEYS.heartbeat(computer),
+        AD_KEYS.computers,
+        ...args,
+      );
+      const acceptedEvents: AdStreamEvent[] = [];
+      if (Array.isArray(acceptedIdx)) {
+        for (const rawIdx of acceptedIdx) {
+          const ev = events[Number(rawIdx) - 1];
+          if (ev) acceptedEvents.push(ev);
+        }
+      }
+      return { accepted: Number(accepted), duplicates: Number(duplicates), acceptedEvents };
     },
 
     async acceptDirectorySegment(computer, runId, segment, json, now = Date.now()) {

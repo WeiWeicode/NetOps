@@ -4,7 +4,68 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-12-11:AO-2c 已合併上測試區,receiver 轉送(!298)解完衝突待審查
+## 2026-12-11 本週收工:AO-2 ~ AO-7 已在測試區,驗收發現 P1 待修;下週做 AO 修正與 KB-1
+
+> 下週接手從這一段開始。順序:先把 `docs/GEMINI-PROMPT-AO-UAT-FIX.md` 交 Gemini,做完再交 `docs/GEMINI-PROMPT-KB1.md`(同一個 repo,不要同時改)。
+
+- **本週已完成**:
+  - **AO-2 已上正式區**(!299,main pipeline 1694;正式區 `giganexus_gw` 已套 ao2a);D52 正式區 → 測試區轉送已開;`GSMC-DC1` 升級 Agent 0.2.0(**未簽章** CI 產物,tag `netops-ad-v0.2.0`、pipeline 1695)並開 `[directory]`,第一次完整快照 1,595 物件兩區都 `ok`。
+  - **AO-3 + AO-4**(!300)、**AO-6 + AO-7 + N6–N13**(!301)、AO-2 文件收尾(!302)都已合併 develop 並部署測試區(pipeline 1704 全部成功)。!301 重建了測試區 `netops-pa`,網通已重新 Commit PA-560 Syslog(中斷約 3 分鐘)。
+  - Claude 審查紀錄:!300 note 1979、!301 note 1985 / 1994、!302 note 1995(敏感變更 `gateway-rbac.yaml`、compose、env 範本、`pa-collector` 都有審查紀錄)。
+  - **測試區驗收**(報告 MR **!303**,`docs/test-reports/2026-12-11-ao-3-7-uat.md`,只開未合併):通過 16、失敗 3、略過 5(netops-viewer 權限依需求方指示未實測)。
+- **驗收發現的問題(修好前不上正式區)**:
+  - **P1(高)**:PA 規則的 `sourceUsers` 是完整 DN(`cn=…,ou=vpn group,dc=gsmc,…`),`parsePolicySourceUser` 解析不了 → 26 個 VPN 群組都對不到規則;V6 檢查 0 個群組卻顯示「全部有使用」;V7 誤報 23 筆。
+  - P2 內建群組說明含「Password」被誤遮罩;P3「立即同步」冷卻秒數不倒數;P4 事件單時間範圍偏 8 小時。
+- **需求方 2026-12-11 決定(照做)**:
+  - AO 驗收問題全部交 Gemini 修;**AD 部門 / 職稱空白(534 人全空)時用 NaNa 補**,畫面標來源;權限盤點 ④ 加開事件單按鈕;⑥ 的手機另列「行動裝置」。提示詞:`docs/GEMINI-PROMPT-AO-UAT-FIX.md`。
+  - **KB(Windows 更新)先做 KB-1 + 標記與事件,不含派送**;**WSUS 暫不納管(KB-0 不做)**,資料只用 SmartIT、MSRC、release health;KB-2 ~ KB-5 派送維持暫停;Gemini 做、Claude 審查。提示詞:`docs/GEMINI-PROMPT-KB1.md`(企劃 §9 的 `netops.kb.read/write` 與知識庫撞名,改用 `netops.kb-catalog.read/write`)。
+  - 新增讀取 PA Group Mapping(唯讀)已同意;事件單 `ad-object` 證據維持現狀(viewer 可見姓名部門,比照 SmartIT)。
+- **下週依序**:
+  1. 需求方合併 !303(驗收報告)與本文件 MR。
+  2. Gemini 修 AO 驗收問題 → Claude 審查 → 子串帶需求方複驗(重點 P1:VPN 群組要對到 PA 規則、V6 / V7 數字合理)。
+  3. AO 系列上正式區:develop → main;正式區 GigaItApp 發佈 AO-3 / AO-4 / AO-6 新路由並按 `rbac-prod`;**`netops-pa` 會重建,先約網通,部署後重新 Commit PA-560 Syslog**,確認 `syslogOkAt` 與流量恢復。
+  4. Gemini 做 KB-1(三個堆疊 MR,1a 有 migration:合併前需求方先套 `giganexus_gw_test`,Claude 唯讀確認後才合併)→ Claude 審查 → 驗收。
+- **待確認 / 待辦**:`10.10.130.190` 是否屬 VPN 基本權限目的(`NETOPS_AD_VPN_BASE_DESTINATIONS`);Q6 高權限 VPN 群組清單(網管);Agent 0.2.0 補 S1 簽章或確認 DC 可接受未簽章版本;AO §12 會議提案 M1–M3;graphify 文件部分 `/graphify --update`(本機,合併後做)。
+- **需求方清理**:驗收建的事件單 `INC-2026-0010` 可結案;已完成的子串可封存。
+
+## 2026-12-11(紀錄):AO-2 正式區上線與 GSMC-DC1 首次快照完成、!300 已合併、AO-6/AO-7/N6–N13 開發完成待審
+
+- **已完成**:
+  - **AO-2 正式區上架(!299,main pipeline 1694)**:正式區 SQL Server `giganexus_gw` 已套用 migration `20261210071320_ao2a-ad-directory`(5 張表 + `ad_object_change` DENY),`deploy-prod` 成功。
+  - **D52 正式區 → 測試區轉送已開啟**:主機 2 / 主機 3 轉送設定與防火牆上線,兩區收到的 AD 事件筆數一致。
+  - **`GSMC-DC1` 升級 Agent 0.2.0 並啟用目錄同步**:以受保護 tag `netops-ad-v0.2.0`(pipeline 1695)由 CI 產出的**未簽章版本**(`netops-ad-agent.exe` SHA-256 `FD458EC022E690A416BDDCF40667322166C14F6AEC3008A88C705093E907807C`,未走 S1 簽章)完成 `GSMC-DC1` 升級並開啟 `[directory] enabled = true` + `Restart-Service NetOpsAdAgent`,第一次完整快照 **1,595 物件**在正式區與測試區皆成功寫入(`status = 'ok'`)。
+  - **!300(AO-3「網域物件」頁 + AO-4「VPN 群組連動」V1–V5)已合併進 `develop`(`8cd0c60`)**。
+  - **AO-2 上線收尾文件(`docs/ao2-prod-runbook`)**:修正 `deploy/RUNBOOK-ad.md`(§7.0 `-ExecutionPolicy Bypass` 首次安裝與升級範例、§10.3/§10.4 改 `Restart-Service NetOpsAdAgent`、§10.5 註明增量 `failed` 由下次完整快照補齊、§11 主機 2/3 機密腳本實際位置與 `netops.env.bak-mirror` 警示),並封存 `GEMINI-PROMPT-AO2.md` 與 4 份 12-10 AO-2 / mirror 測試報告至 `docs/archive/`(保留 `2026-12-11-ao-3-4-objects-vpn.md` 待驗收後再封存)。
+  - **AO-6(V6/V7 + PA Group Mapping)、AO-7(SmartIT S1–S3)、審查建議 N6–N13** 已由 Gemini 完成並開 MR **!301**(`feature/ao-6-7-n-fixes` → `develop`),待 Claude 審查。
+- **下一步與待辦**:
+  1. **Claude 審查 !301**(`feature/ao-6-7-n-fixes`:AO-6、AO-7、N6–N13,含敏感變更 `deploy/docker-compose.yml`、env 範本與 `pa-collector/netops_pa/policies.py`)與本文件 MR **!302**(`docs/ao2-prod-runbook`)。
+  2. **部署注意事項(!301 重建 `netops-pa`)**:!301 改了 `pa-collector/`,**測試區與正式區部署後都要請網通重新 Commit PA-560 Syslog**;隨後進行 AO-3 / AO-4 / AO-6 / AO-7 測試區畫面與實機驗收(含 30 天 ClickHouse 原始流量查詢效能與 PA Group Mapping 實機 XML 驗證)。
+  3. **Agent 0.2.0 補簽章**:Agent 0.2.0 補簽章(S1 流程)後於 `GSMC-DC1` 重新安裝,或確認 DC 是否接受未簽章版本。
+  4. **待需求方 / 網管確認**:`10.10.130.190`(SmartIT)是否屬於 VPN 基本權限目的清單(`NETOPS_AD_VPN_BASE_DESTINATIONS`);以及高權限 VPN 群組清單(Q6)。
+  5. **KB 派送暫停**:先專心完成 AO 系列驗收與上線,WSUS / KB 派送項目暫緩。
+  6. **AO §12 下週會議提案**:M1(GlobalProtect Allow List 收緊)、M2(AD 說明欄規範)、M3(長期未使用規則清理)。
+
+## 2026-12-11(紀錄,Gemini 寫):AO-3「AD 網域 › 網域物件」頁與 AO-4「VPN 使用紀錄與 AD 群組連動」V1–V5 開發完成(已合併 !300)
+
+- **已完成**(分支 `feature/ao-3-4-objects-vpn`,基於 `origin/develop` `d6c6147`,不含 DB migration;已依 Claude 2026-12-11 審查修正 M1–M5、S1–S5、S7 並推送開 MR):
+  - **AO-3 後端 + 前端**:
+    - 新增 `POST /v1/ad/directory-runs/:runId/deletion-confirmations`(20% 刪除防護人工確認入口,單一交易 `UPDLOCK, HOLDLOCK` 綁定 `runId`,寫入 `confirm-{runId}`、`computer='manual'`、`status='ok'` 新基準,`message` 只記工號、`x-audit-level: body`)、`GET /v1/ad/ou-tree`、`GET /v1/ad/objects`(分頁與篩選,Q17 NFKC 遮罩且關鍵字搜尋排除已遮罩密碼說明防側通道)、`GET /v1/ad/objects/export`(UTF-8 BOM CSV,上限 10,000 筆回 422,Q17 遮罩)、`GET /v1/ad/objects/:guid`、`GET /v1/ad/objects/:guid/changes`、`GET /v1/ad/health-checks`(9 大盤點,Q17 不回明文)、`GET /v1/ad/vpn-groups`(依 DC/SmartIT 目的與協定判 `base`/`access`,排除 `database` 與 `ms-ds-smb`)、`PUT /v1/ad/vpn-groups/:guid`(樂觀鎖 409),並加 60 秒以 `finished_at` 失效的記憶體快取(S3)。
+    - 順修 HANDOFF **N8**:`backend/src/print-openapi.ts` 傳入 `adDirectory: { worker: false }`,避免產生 OpenAPI 時啟動背景寫入工作。
+    - 前端新增 `pages/ad/Objects.vue`(KPI 卡點選篩選、424 未同步引導、刪除警告確認橫幅與彈窗、立即同步與同步紀錄彈窗、左側 OU 樹 + 右側清單 + 匯出 + 明細抽屜 + 健康檢查分頁)與 `components/ad-objects/*`、`api/adObjects.ts`、`composables/useAdObjects.ts`。
+  - **AO-4 V1–V5 後端 + 前端**:
+    - V1:`GET /v1/vpn/sessions` 支援 `?group=` 篩選並補齊 AD 姓名 / 部門 / `vpnGroups`;`GET /v1/vpn/people` 補齊 AD 姓名 / 部門;`infra/db/vpn-sessions.ts` 提高 `accounts` IN 條件上限至 500 並正確處理 0 成員空陣列(`1 = 0`)。
+    - V2:`GET /v1/vpn/groups`、`GET /v1/vpn/groups/:guid/members`(含群組成員異動紀錄與 VPN 歷史天數不足門檻提示)與前端 `VpnGroupsTab.vue`。
+    - V3:`GET /v1/vpn/permission-review`(五大權限盤點異常,④ 明確區分 `unmanaged-domain` 與 `not-found`)與前端 `VpnPermissionReviewTab.vue`。
+    - V4:事件單新增 `ad-object` 來源(`account`/`group`/`vpn-review`/`health-check`,白名單清理不存 `description` / `message`)與 `group` key 類型,物件明細抽屜、健康檢查與 VPN 權限盤點皆可一鍵開事件單。
+    - V5:`GET /v1/vpn/timeline` 支援 `?group=` 依群組選人(超過 20 人依期間時數截取並標示 `truncated`),前端 `VpnTimelineTab.vue` 新增群組選單與截取提示。
+  - **敏感變更(需 Claude 重點審查)**:`deploy/gateway-rbac.yaml` 新增選單 `netops.ad-object-page.read` 與按鈕 `netops.ad-object.resync`、`netops.ad-vpn-group.write`(皆只給 `netops-admin`);`netops.vpn-page.personal` 納入 `netops.ad-object.read`,**不改動 `netops.vpn-page.read`**,確保 `netops-viewer` 零 AD 物件權限。
+  - **文件與報告**:同步更新 `docs/API.md`(§6.7、§15、§18)、`docs/PROJECT-MAP.md`、`docs/DevelopmentProcess/{NewFeatures,BackendCorrection,FrontendCorrection}.md` 與測試報告 `docs/test-reports/2026-12-11-ao-3-4-objects-vpn.md`。
+- **下一步**:
+  1. 請 **Claude** 審查 `feature/ao-3-4-objects-vpn`(重點:敏感變更 `deploy/gateway-rbac.yaml`、Q17 密碼遮罩與搜尋防側通道、VPN 群組 / 權限盤點邏輯與前後端測試)。
+  2. 合併後確認測試區 `rbac-test` 與 GigaItApp 新路由草稿發佈(12 支 AO-3 / AO-4 端點),再進行測試區畫面驗收。
+  3. 依企劃後續推進 AO-6(V6–V7 PA 流量交叉)與 AO-7(SmartIT S1–S3,含 V3-⑥)。
+
+## 2026-12-11(紀錄):AO-2c 已合併上測試區,receiver 轉送(!298)解完衝突待審查
 
 - **已完成**:
   - **AO-2c !296 已合併**(`55606e9`),develop pipeline 1690 全部成功(含 `deploy-api-test`、`rbac-test`)。Claude 審查 M1:刪除防護的基準原本會取到觸發防護的 `warning` 批次,導致防護只擋一次;Gemini 改成只取 `status = 'ok'` 的完整快照(`getLastOkFullRunTotal`,`4d5861b`),複審通過(MR 留言 note 1947、1953)。
@@ -30,7 +91,7 @@
   - **AO-1** Rust Agent 目錄同步(Agent 0.2.0,Claude)!292 已合併:LDAP 讀 user / group / computer / OU,屬性白名單(企劃 §4.3),鎖定改送 `lockoutTime`(Q16);目錄同步預設關閉。**還沒打 tag、沒簽章、GSMC-DC1 沒升級**。
   - **AO-2a** 5 張表 migration `20261210071320_ao2a-ad-directory` + `infra/db/ad-directory.ts`(Gemini)!294 已合併;Claude 審查 M1(群組成員外鍵會讓整次同步失敗 → 寫入前檢查並回傳 `skippedMembers`)已修。`test:db-int` 6 / 6(`giganexus_gw_poc_test`),**migration 已套 `giganexus_gw_test`**(Claude 唯讀確認表 / 索引 / 外鍵 / `ad_object_change` DENY),develop pipeline 1683 部署成功。**正式區 `giganexus_gw` 尚未套**。
   - **AO-2b** receiver `POST /ad/v1/directory`、心跳 `directory` 欄位與 `directoryResync`(Gemini)!295 已合併;Claude 逐欄核對 Agent `payload.rs` 與白名單一致。
-  - 企劃決策 Q12–Q18 記在 `docs/AD-OBJECT-VPN-PLAN.md` §11(!291、!293);AO-2 提示詞 `docs/GEMINI-PROMPT-AO2.md`。分工:Claude 只做 Rust Agent,AO-2 起由 Gemini 做、Claude 審查;AO-3 / AO-4 Claude 額度不夠就交 Gemini。
+  - 企劃決策 Q12–Q18 記在 `docs/AD-OBJECT-VPN-PLAN.md` §11(!291、!293);AO-2 提示詞 `docs/archive/GEMINI-PROMPT-AO2.md`。分工:Claude 只做 Rust Agent,AO-2 起由 Gemini 做、Claude 審查;AO-3 / AO-4 Claude 額度不夠就交 Gemini。
   - **需求方決定(2026-12-10)**:GSMC-DC1 Agent 只送正式區;改由**正式區 `netops-ad-receiver` 在背景轉送一份到測試區**(事件、心跳、目錄全部),主機 3 環境變數 `NETOPS_AD_MIRROR_ENABLED` 開關,測試區用轉送專用 Token + 允許 DC 名單,主機 2 防火牆 51295 要加放行 `10.10.130.122`。轉送模式下測試區的「立即同步」無效。Gemini 開發中(本機分支 `feature/ad-receiver-mirror`)。
 - **下一步**(依序):
   1. **Claude 審查 AO-2c !296**(`feature/ao-2c-directory-writer`):寫入工作(consumer group、收齊分段才套用、逾時丟棄、刪除門檻 20%)、`GET /ad/directory-status`、`POST /ad/directory-resyncs`、`gateway-rbac.yaml`(敏感)、文件,並核對 !294 / !295 審查留下的 N1–N5。

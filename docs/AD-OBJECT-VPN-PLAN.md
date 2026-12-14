@@ -187,7 +187,7 @@ API(後端 `/v1/*`,對外 `/api/netops/*`,`x-audit-level: meta`):
 | --- | --- | --- |
 | AO-0 | 物件數、VPN 群組、PA 規則、Group Mapping、Allow List(Q11)、wholesun(Q10)**已於 2026-12-10 確認**(§2、§11);剩 `SYSTEM` 可讀屬性抽樣,併入 AO-1 在 GSMC-DC1 升級前做 | 需求方 |
 | AO-1 | Agent 目錄同步(`ad-agent/src/directory.rs`、設定、心跳欄位、單元測試)— **程式完成,MR !292(Agent 0.2.0,Claude)**;tag、S1 簽章、GSMC-DC1 升級由需求方在 AO-2 上線後執行 | AO-0 |
-| AO-2 | receiver `/ad/v1/directory`、SQL migration、`netops-api` 寫入工作與差異比對、同步狀態 API — **Gemini 做、Claude 審查**(Q18;提示詞 `docs/GEMINI-PROMPT-AO2.md`) | AO-1(可用 fixture 先做) |
+| AO-2 | receiver `/ad/v1/directory`、SQL migration、`netops-api` 寫入工作與差異比對、同步狀態 API — **Gemini 做、Claude 審查**(Q18;提示詞 `docs/archive/GEMINI-PROMPT-AO2.md`) | AO-1(可用 fixture 先做) |
 | AO-3 | 網域物件頁(API + 前端)、健康檢查 | AO-2 |
 | AO-4 | VPN 連動 V1–V5 | AO-2 |
 | AO-5 | 驗收(測試區)、文件(API.md、DATABASE.md、ARCHITECTURE 新決策、RUNBOOK-ad、手冊)、正式區上架 | AO-3、AO-4 |

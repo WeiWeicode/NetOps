@@ -61,10 +61,10 @@ permissions:
   - { code: netops.pa-files.read, name: FTP Log 檔案, kind: menu, parent: netops.group.firewall, sort: 40, includes: [netops.ftp.read] }
   # 同步 / 分析 / 刪除分析結果(FTP 唯讀,只刪本系統資料;AGENT.md §7.4)
   - { code: netops.pa-files.manage, name: 同步 / 分析 / 刪除分析結果, kind: button, parent: netops.pa-files.read, sort: 10, includes: [netops.ftp.write] }
-  # VP-4 VPN 使用紀錄(docs/VPN-REPORT-PLAN.md §7;人資不登入系統,不開人資角色):
-  #   選單只綁統計權限(netops.vpn.read),個人明細 / 匯出按鈕只給 netops-admin;AI 按鈕先登記(VP-6 才顯示)
+  # VP-4 / AO-4 VPN 使用紀錄(docs/VPN-REPORT-PLAN.md §7、docs/AD-OBJECT-VPN-PLAN.md §8;人資不登入系統,不開人資角色):
+  #   選單只綁統計權限(netops.vpn.read),個人明細 / 匯出 / VPN 群組與權限盤點按鈕只給 netops-admin(絕不給 netops-viewer)
   - { code: netops.vpn-page.read, name: VPN 使用紀錄, kind: menu, parent: netops.group.firewall, sort: 60, includes: [netops.vpn.read] }
-  - { code: netops.vpn-page.personal, name: 查看個人連線紀錄與時間軸, kind: button, parent: netops.vpn-page.read, sort: 10, includes: [netops.vpn-session.read, netops.vpn.read] }
+  - { code: netops.vpn-page.personal, name: 查看個人連線紀錄、時間軸、VPN 群組與權限盤點, kind: button, parent: netops.vpn-page.read, sort: 10, includes: [netops.vpn-session.read, netops.vpn.read, netops.ad-object.read] }
   - { code: netops.vpn-page.export, name: 匯出 VPN Excel 統計資料, kind: button, parent: netops.vpn-page.read, sort: 20, includes: [netops.vpn-session.read] }
   - { code: netops.vpn-page.ai, name: AI 判斷撞密碼, kind: button, parent: netops.vpn-page.read, sort: 30, includes: [netops.ai.use, netops.vpn.read] }
 
@@ -82,9 +82,12 @@ permissions:
   - { code: netops.ad-search.read, name: Log 明細查詢, kind: menu, parent: netops.group.ad, sort: 20, includes: [netops.ad-log.read] }
   - { code: netops.ad-files.read, name: FTP Log 檔案, kind: menu, parent: netops.group.ad, sort: 30, includes: [netops.ftp.read] }
   - { code: netops.ad-files.manage, name: 同步 / 匯入 / 刪除匯入結果, kind: button, parent: netops.ad-files.read, sort: 10, includes: [netops.ftp.write] }
-  # AO-2c:AD 目錄同步狀態與立即同步 API 權限(網域物件選單與按鈕節點留到 AO-3;只給 netops-admin,netops-viewer 不列;先宣告 api 權限避免 rbac 先於 OpenAPI 匯入時找不到代碼)
+  # AO-2c / AO-3:AD 網域物件與目錄同步(docs/AD-OBJECT-VPN-PLAN.md §8;含姓名、部門、群組成員個資,只給 netops-admin,netops-viewer 不列)
   - { code: netops.ad-object.read, name: AD 網域物件與同步狀態查詢 }
   - { code: netops.ad-object.write, name: AD 網域物件立即同步與設定 }
+  - { code: netops.ad-object-page.read, name: 網域物件, kind: menu, parent: netops.group.ad, sort: 15, includes: [netops.ad-object.read] }
+  - { code: netops.ad-object.resync, name: AD 目錄立即同步與確認刪除基準, kind: button, parent: netops.ad-object-page.read, sort: 10, includes: [netops.ad-object.write] }
+  - { code: netops.ad-vpn-group.write, name: 修正 VPN 群組設定, kind: button, parent: netops.ad-object-page.read, sort: 20, includes: [netops.ad-object.write] }
   # SmartIT 端點資訊(SI-4):端點電腦、Windows 更新合規、端點稽核(docs/SMARTIT-PLAN.md §7):資料來自 SmartIT,含使用者帳號、姓名、部門(個資),只給 netops-admin,netops-viewer 不列;
   #   標記按鈕 includes netops.endpoint-mark.write(只給 netops-admin)
   - { code: netops.winupdate-page.read, name: Windows 更新合規, kind: menu, parent: netops.group.smartit, sort: 10, includes: [netops.endpoint.read] }
@@ -203,9 +206,10 @@ roles:
       - netops.vpn-page.personal
       - netops.vpn-page.export
       - netops.vpn-page.ai
-      # AO-2c:AD 目錄同步狀態與立即同步(只給網管,netops-viewer 不列;選單與按鈕節點留到 AO-3)
-      - netops.ad-object.read
-      - netops.ad-object.write
+      # AO-3:AD 網域物件頁、立即同步與 VPN 群組設定(只給網管,netops-viewer 不列)
+      - netops.ad-object-page.read
+      - netops.ad-object.resync
+      - netops.ad-vpn-group.write
   - code: netops-viewer
     name: 資訊網通管理系統檢視者
     description: 資訊網通管理系統全部畫面唯讀(不含 FTP 同步 / 分析與知識庫編輯;含 AI 分析與問答)

@@ -35,7 +35,7 @@ export type IncidentRootCause = (typeof INCIDENT_ROOT_CAUSES)[number];
 export const INCIDENT_ENTRY_TYPES = ['note', 'action', 'status', 'assign', 'evidence', 'reopen'] as const;
 export type IncidentEntryType = (typeof INCIDENT_ENTRY_TYPES)[number];
 
-export const INCIDENT_KEY_TYPES = ['ip', 'account', 'threat', 'host', 'serial'] as const;
+export const INCIDENT_KEY_TYPES = ['ip', 'account', 'threat', 'host', 'serial', 'group'] as const;
 export type IncidentKeyType = (typeof INCIDENT_KEY_TYPES)[number];
 
 export const MAX_LOG_SNAPSHOT_ROWS = 200;
@@ -119,10 +119,26 @@ function pickTopAllowed(src: Record<string, unknown>, allowed: ReadonlySet<strin
   return out;
 }
 
-function parseIso(v: unknown): number | null {
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** 有日期與時間但沒有時區(例 "2026-12-05 10:00:00"、"2026-12-05T10:00") */
+const NAIVE_DATETIME_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/;
+
+/**
+ * P4(2026-12-11 驗收):查詢日期一律以台灣時間(+08:00)解讀
+ *   - "YYYY-MM-DD":起點為當天 00:00:00.000 +08:00,終點為當天 23:59:59.999 +08:00(結束日含整天)
+ *   - 沒有時區的日期時間視為 +08:00;有 Z / ±hh:mm 的照原樣
+ * 原本 Date.parse('2026-12-05') 會當成 UTC 午夜,事件單顯示成 12/05 08:00 ~ 12/11 08:00。
+ */
+export function parseTaipeiTimeRange(v: unknown): { start: number; end: number } | null {
   if (typeof v !== 'string' || !v.trim()) return null;
-  const ms = Date.parse(v);
-  return Number.isFinite(ms) ? ms : null;
+  const t = v.trim();
+  if (DATE_ONLY_RE.test(t)) {
+    const start = Date.parse(`${t}T00:00:00.000+08:00`);
+    if (!Number.isFinite(start)) return null;
+    return { start, end: start + 86_400_000 - 1 };
+  }
+  const ms = NAIVE_DATETIME_RE.test(t) ? Date.parse(`${t.replace(' ', 'T')}+08:00`) : Date.parse(t);
+  return Number.isFinite(ms) ? { start: ms, end: ms } : null;
 }
 
 function collectRangeFromObjects(objs: Record<string, unknown>[], timeKeys: readonly string[]): { from?: string; to?: string } {
@@ -130,10 +146,10 @@ function collectRangeFromObjects(objs: Record<string, unknown>[], timeKeys: read
   let max = -Infinity;
   for (const o of objs) {
     for (const k of timeKeys) {
-      const ms = parseIso(o[k]);
-      if (ms !== null) {
-        if (ms < min) min = ms;
-        if (ms > max) max = ms;
+      const r = parseTaipeiTimeRange(o[k]);
+      if (r !== null) {
+        if (r.start < min) min = r.start;
+        if (r.end > max) max = r.end;
       }
     }
   }
@@ -409,10 +425,134 @@ const endpointSource: IncidentSource = {
   },
 };
 
+// ===== AD 網域物件 / VPN 權限盤點白名單(AO-4 V4;docs/AD-OBJECT-VPN-PLAN.md §6 V4、§11 Q17:絕不存 description 明文或 message)=====
+const AD_OBJECT_FIELDS = new Set([
+  'objectGuid',
+  'domain',
+  'objectClass',
+  'sam',
+  'account',
+  'accountRaw',
+  'displayName',
+  'name',
+  'department',
+  'ouPath',
+  'group',
+  'groupGuid',
+  'groupName',
+  'groupKind',
+  'rule',
+  'action',
+  'mappingName',
+  'memberCount',
+  'checkType',
+  'reason',
+  'classification',
+  'detectedDomain',
+  'status',
+  'region',
+  'publicIp',
+  'machine',
+  'computerName',
+  'serial',
+  'lastLogonAt',
+  'lastVpnLoginAt',
+  'lastBlockedAt',
+  'agentLastCheckAt',
+  'inactiveDays',
+  'sessionsCount',
+  'disabled',
+  'expired',
+  'resignedOu',
+  'from',
+  'to',
+]);
+
+/** S5:ad-object 來源的 query / stats 子鍵白名單(嚴格排除 description、q、message 等任意自由文字) */
+const AD_OBJECT_QUERY_KEYS = new Set([
+  'domain',
+  'objectClass',
+  'ouPath',
+  'flag',
+  'staleDays',
+  'inactiveDays',
+  'from',
+  'to',
+  'group',
+  'groupGuid',
+]);
+
+const AD_OBJECT_STATS_KEYS = new Set([
+  'total',
+  'count',
+  'memberCount',
+  'activeMemberCount',
+  'inactive90dCount',
+  'sessionsCount',
+  'totalHours',
+  'inactiveDays',
+  'staleDays',
+]);
+
+const adObjectSource: IncidentSource = {
+  code: 'ad-object',
+  label: 'AD 網域物件 / VPN 權限',
+  kinds: ['account', 'group', 'vpn-review', 'health-check'],
+  sanitize(_kind, data) {
+    const raw = asObj(data);
+    const out = pickAllowedPrimitives(raw, AD_OBJECT_FIELDS);
+    if (Array.isArray(raw.groups)) {
+      out.groups = raw.groups
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .slice(0, 50);
+    }
+    if (raw.query && typeof raw.query === 'object' && !Array.isArray(raw.query)) {
+      const cleanedQuery = pickAllowedPrimitives(asObj(raw.query), AD_OBJECT_QUERY_KEYS);
+      if (Object.keys(cleanedQuery).length > 0) out.query = cleanedQuery;
+    }
+    if (raw.stats && typeof raw.stats === 'object' && !Array.isArray(raw.stats)) {
+      const cleanedStats = pickAllowedPrimitives(asObj(raw.stats), AD_OBJECT_STATS_KEYS);
+      if (Object.keys(cleanedStats).length > 0) out.stats = cleanedStats;
+    }
+    return out;
+  },
+  keysOf(_kind, data) {
+    const o = asObj(data);
+    const keys: IncidentKeyItem[] = [];
+    for (const f of ['account', 'sam'] as const) {
+      const v = strVal(o[f]);
+      if (v) keys.push({ type: 'account', value: v.toUpperCase() });
+    }
+    for (const f of ['group', 'groupName'] as const) {
+      const v = strVal(o[f]);
+      if (v) keys.push({ type: 'group', value: v });
+    }
+    if (Array.isArray(o.groups)) {
+      for (const g of o.groups.slice(0, 20)) {
+        const v = strVal(g);
+        if (v) keys.push({ type: 'group', value: v });
+      }
+    }
+    for (const f of ['machine', 'computerName'] as const) {
+      const host = strVal(o[f]);
+      if (host) keys.push({ type: 'host', value: host });
+    }
+    const serial = strVal(o.serial);
+    if (serial) keys.push({ type: 'serial', value: serial });
+    const ip = strVal(o.publicIp);
+    if (ip && !isPrivateIpv4(ip)) keys.push({ type: 'ip', value: ip });
+    return dedupeKeys(keys);
+  },
+  eventRange(_kind, data) {
+    return collectRangeFromObjects([asObj(data)], ['from', 'to', 'lastVpnLoginAt', 'lastLogonAt']);
+  },
+};
+
 const SOURCES = new Map<string, IncidentSource>([
   [paSource.code, paSource],
   [adSource.code, adSource],
   [endpointSource.code, endpointSource],
+  [adObjectSource.code, adObjectSource],
 ]);
 
 export function getIncidentSource(code: string): IncidentSource {

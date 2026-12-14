@@ -9,6 +9,7 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { describeError } from '@/api/gateway';
+import { taipeiEventRange } from '@/composables/dates';
 import {
   CATEGORY_LABELS,
   incidentApi,
@@ -69,12 +70,13 @@ const modeOptions = computed(() => [
   { value: 'new', label: '另開新事件單' },
 ]);
 
-/** 防禦性移除 AD 證據中的 message 欄位(不送全文) */
+/** 防禦性移除 AD 證據中的 message 欄位,以及 AD 物件證據中的 description 欄位(防外洩) */
 function cleanDraftData(source: string, data: Record<string, unknown>): Record<string, unknown> {
-  if (source !== 'ad') return data;
+  if (source !== 'ad' && source !== 'ad-object') return data;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) {
-    if (k.toLowerCase() === 'message') continue;
+    const kl = k.toLowerCase();
+    if (kl === 'message' || (source === 'ad-object' && kl === 'description')) continue;
     out[k] = v;
   }
   return out;
@@ -108,7 +110,15 @@ watch(
     doneId.value = null;
     form.title = (d.defaultTitle ?? d.summary).slice(0, 100);
     form.severity = d.defaultSeverity ?? 'medium';
-    form.category = d.defaultCategory ?? (d.source === 'ad' ? 'bruteforce' : d.source === 'endpoint' ? 'other' : 'threat');
+    form.category =
+      d.defaultCategory ??
+      (d.source === 'ad'
+        ? 'bruteforce'
+        : d.source === 'ad-object'
+          ? 'privilege'
+          : d.source === 'endpoint'
+            ? 'other'
+            : 'threat');
     form.note = '';
     void loadExisting(d);
   },
@@ -123,8 +133,7 @@ async function submit() {
     kind: d.kind,
     summary: d.summary.slice(0, 500),
     data: cleanDraftData(d.source, d.data),
-    eventFrom: d.eventFrom ?? null,
-    eventTo: d.eventTo ?? null,
+    ...taipeiEventRange(d.eventFrom, d.eventTo),
     link: d.link ?? null,
   };
 

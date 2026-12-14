@@ -25,6 +25,7 @@ import {
   INCIDENT_SEVERITIES,
   INCIDENT_STATUSES,
   listIncidentSources,
+  parseTaipeiTimeRange,
   prepareEvidencePayload,
   type IncidentCategory,
   type IncidentEntryType,
@@ -92,11 +93,14 @@ function assertIn<T extends string>(val: unknown, list: readonly T[], field: str
   return val as T;
 }
 
-function parseDateOpt(v: string | null | undefined, field: string): Date | null {
+/**
+ * P4:日期一律以台灣時間解讀(parseTaipeiTimeRange);"YYYY-MM-DD" 起點取當天 00:00、終點(edge = 'end')取當天 23:59:59.999
+ */
+function parseDateOpt(v: string | null | undefined, field: string, edge: 'start' | 'end' = 'start'): Date | null {
   if (v === undefined || v === null || v === '') return null;
-  const ms = Date.parse(v);
-  if (!Number.isFinite(ms)) throw new AppError(400, 'VALIDATION_FAILED', `${field} 時間格式錯誤(需為 ISO 8601)`);
-  return new Date(ms);
+  const r = parseTaipeiTimeRange(v);
+  if (!r) throw new AppError(400, 'VALIDATION_FAILED', `${field} 時間格式錯誤(需為 ISO 8601)`);
+  return new Date(edge === 'end' ? r.end : r.start);
 }
 
 function taipeiYear(d: Date): number {
@@ -255,7 +259,7 @@ export function createIncidentService(deps: {
     }
     const link = validateEvidenceLink(raw.link);
     const parsedFrom = parseDateOpt(raw.eventFrom, 'evidence.eventFrom');
-    const parsedTo = parseDateOpt(raw.eventTo, 'evidence.eventTo');
+    const parsedTo = parseDateOpt(raw.eventTo, 'evidence.eventTo', 'end');
     if (parsedFrom && parsedTo && parsedTo.getTime() < parsedFrom.getTime()) {
       throw new AppError(400, 'VALIDATION_FAILED', 'evidence.eventTo 不可早於 evidence.eventFrom');
     }
@@ -295,7 +299,7 @@ export function createIncidentService(deps: {
         assignee: q.assignee?.trim() || undefined,
         q: q.q?.trim() || undefined,
         from: parseDateOpt(q.from, 'from') ?? undefined,
-        to: parseDateOpt(q.to, 'to') ?? undefined,
+        to: parseDateOpt(q.to, 'to', 'end') ?? undefined,
         page,
         pageSize,
       };
@@ -315,7 +319,7 @@ export function createIncidentService(deps: {
     async timeline(q) {
       const store = requireStore();
       const from = parseDateOpt(q.from, 'from');
-      const to = parseDateOpt(q.to, 'to');
+      const to = parseDateOpt(q.to, 'to', 'end');
       if (!from || !to || to.getTime() < from.getTime()) {
         throw new AppError(400, 'VALIDATION_FAILED', 'from 與 to 為必填且 to 必須晚於或等於 from');
       }
@@ -345,7 +349,7 @@ export function createIncidentService(deps: {
     async stats(fromStr, toStr) {
       const store = requireStore();
       const from = parseDateOpt(fromStr, 'from');
-      const to = parseDateOpt(toStr, 'to');
+      const to = parseDateOpt(toStr, 'to', 'end');
       if (!from || !to || to.getTime() < from.getTime()) {
         throw new AppError(400, 'VALIDATION_FAILED', 'from 與 to 為必填且 to 必須晚於或等於 from');
       }
@@ -370,7 +374,7 @@ export function createIncidentService(deps: {
       const now = nowFn();
 
       let occurredFrom = parseDateOpt(body.occurredFrom, 'occurredFrom');
-      let occurredTo = parseDateOpt(body.occurredTo, 'occurredTo');
+      let occurredTo = parseDateOpt(body.occurredTo, 'occurredTo', 'end');
 
       const allKeys: IncidentKeyItem[] = [];
       for (const k of body.keys ?? []) {
@@ -450,7 +454,7 @@ export function createIncidentService(deps: {
       if (body.severity !== undefined) patch.severity = assertIn(body.severity, INCIDENT_SEVERITIES, 'severity');
       if (body.category !== undefined) patch.category = assertIn(body.category, INCIDENT_CATEGORIES, 'category');
       if (body.occurredFrom !== undefined) patch.occurredFrom = parseDateOpt(body.occurredFrom, 'occurredFrom');
-      if (body.occurredTo !== undefined) patch.occurredTo = parseDateOpt(body.occurredTo, 'occurredTo');
+      if (body.occurredTo !== undefined) patch.occurredTo = parseDateOpt(body.occurredTo, 'occurredTo', 'end');
 
       const effFrom = patch.occurredFrom !== undefined ? patch.occurredFrom : current.occurredFrom ? new Date(current.occurredFrom) : null;
       const effTo = patch.occurredTo !== undefined ? patch.occurredTo : current.occurredTo ? new Date(current.occurredTo) : null;

@@ -20,6 +20,8 @@ export const NETOPS = {
   // AV-4:AD 分析儀表板(儀表板 + 熱力圖;含姓名、部門個資只給網管,時段明細要 netops.ad-log.read,節點已 includes)
   adInsight: 'netops.ad-insight.read',
   adEvents: 'netops.ad-events.read',
+  // AO-3:AD 網域物件(OU 樹、物件清單、健康檢查;含姓名、部門、群組成員個資只給網管)
+  adObjectPage: 'netops.ad-object-page.read',
   adSearch: 'netops.ad-search.read',
   adFiles: 'netops.ad-files.read',
   // SI-4:端點電腦、Windows 更新合規(SmartIT;含姓名、部門個資只給網管)
@@ -85,6 +87,9 @@ export const UI = {
   vpnPersonal: 'netops.vpn-page.personal',
   vpnExport: 'netops.vpn-page.export',
   vpnAi: 'netops.vpn-page.ai',
+  // AO-3:AD 目錄立即同步 / 刪除基準確認、修正 VPN 群組設定(只給 netops-admin)
+  adObjectResync: 'netops.ad-object.resync',
+  adVpnGroupWrite: 'netops.ad-vpn-group.write',
 } as const;
 
 export const API = {
@@ -118,4 +123,6 @@ export const API = {
   endpointAuditRead: 'netops.endpoint-audit.read',
   vpnRead: 'netops.vpn.read',
   vpnSessionRead: 'netops.vpn-session.read',
+  adObjectRead: 'netops.ad-object.read',
+  adObjectWrite: 'netops.ad-object.write',
 } as const;

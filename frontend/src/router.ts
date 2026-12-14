@@ -279,6 +279,20 @@ const PAGES: PageDef[] = [
     view: page(() => import('./pages/ad/Events.vue')),
   },
   {
+    // AO-3:AD 網域物件(OU 樹、物件清單、明細抽屜、健康檢查;只給網管,docs/AD-OBJECT-VPN-PLAN.md §7、§8)
+    path: 'ad/objects',
+    meta: {
+      permission: NETOPS.adObjectPage,
+      requires: [API.adObjectRead],
+      title: '網域物件',
+      subtitle: 'AD Objects',
+      icon: 'users',
+      group: 'ad',
+      description: 'AD 網域使用者、群組、電腦與 OU 目錄快照、VPN 群組設定、異動歷史與健康檢查盤點',
+    },
+    view: page(() => import('./pages/ad/Objects.vue')),
+  },
+  {
     path: 'ad/search',
     meta: {
       permission: NETOPS.adSearch,

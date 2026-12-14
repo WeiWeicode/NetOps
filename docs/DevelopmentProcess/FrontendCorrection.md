@@ -2,6 +2,57 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-14 VPN 熱力圖(G5)星期列加月/日
+- 內容:需求方 2026-12-14 要求。查詢期間內某星期只有一天時,軸上標「週六 12/12」;同一星期有多天(期間超過 7 天)時維持「週六」,提示框列出平均的天數與最近 4 個日期。
+- 檔案:`frontend/src/components/vpn/vpnCharts.ts`、`frontend/test/vpn.test.ts`
+- 驗證:見 `docs/test-reports/2026-12-14-vpn-heatmap-date.md`。
+
+## 2026-12-14 AO 測試區驗收修正(P1 V6 顯示、P3、P4、NaNa 來源標示、權限盤點 ④⑥)
+- 工作項目:驗收報告 `docs/test-reports/2026-12-11-ao-3-7-uat.md` P1、P3、P4 與觀察項(分支 `fix/ao-uat-findings`)
+- 內容:
+  - **P1(`components/vpn/VpnUsageConsistencyTab.vue`)**:`summary.authorizedGroupsChecked = 0` 時 V6 ① 顯示「沒有可檢查的授權群組(群組未對應到 PA 規則)」,卡片標「未檢查」,不顯示綠色 0。
+  - **P3(`pages/ad/Objects.vue`)**:「立即同步」冷卻秒數比照 `pages/firewall/Policies.vue` 每秒倒數、到 0 恢復按鈕;監聽 `domainSummary` 物件(伺服器回相同秒數也重新倒數);卸載清計時器。
+  - **P4(`composables/dates.ts`、`components/incident/MarkDialog.vue`)**:`taipeiEventRange` 把草稿的日期 `eventFrom` / `eventTo` 轉為 `T00:00:00.000+08:00` / `T23:59:59.999+08:00`;沒有範圍時送 null 由後端從證據推算(後端同樣以台灣時間解讀)。
+  - **NaNa 來源標示(`components/ad-objects/PersonSourceTag.vue`,用於 `pages/ad/Objects.vue`、`AdObjectDrawer.vue`、`VpnGroupsTab.vue`、`VpnPermissionReviewTab.vue`、`VpnUsageConsistencyTab.vue`)**:`personSource` 顯示「NaNa」/「AD」小標。
+  - **權限盤點 ④⑥(`components/vpn/VpnPermissionReviewTab.vue`、`api/vpn.ts`)**:④ 網域未納管的列也有「開事件單」(嚴重度 medium);⑥ 下方另列「行動裝置」小節(`mobileVpnMachines`)。
+- 檔案:`frontend/src/{api/{adObjects,vpn}.ts,composables/dates.ts,components/{ad-objects/{AdObjectDrawer,PersonSourceTag}.vue,incident/MarkDialog.vue,vpn/{VpnGroupsTab,VpnPermissionReviewTab,VpnUsageConsistencyTab}.vue},pages/ad/Objects.vue}`、`frontend/test/{adObjects.mount,ao7SmartItLinkage.mount,dates}.test.ts`
+- 驗證:見 `docs/test-reports/2026-12-14-ao-uat-fixes.md`。
+
+## 2026-12-11 AO-6 MR !301 Claude 審查修正(M1、M2、S2、S5)
+- 工作項目:MR !301(`feature/ao-6-7-n-fixes`)Claude 2026-12-11 審查意見 M1、M2、S2、S5
+- 內容:
+  - **M1 / S2(`api/vpn.ts`、`components/vpn/VpnUsageConsistencyTab.vue`)**:Group Mapping 差異型別補 `error` 與 `unmappedDomains`;`groupMappingsError` 時呈現失敗提示,未對應 NetBIOS 名稱以 `v7-gm-unmapped` 警告框提示補設定 `NETOPS_AD_NETBIOS_MAP`。
+  - **M2(`api/vpn.ts`、`components/vpn/VpnUsageConsistencyTab.vue`)**:配合後端將計數欄位正名為 `logCount` / `totalLogCount` / `totalTrafficLogCount` / `deniedLogCount`(畫面標示「Log 筆數」);當 `unusedAuthorizedIncomplete: true`(50,000 列截斷)時卡片顯示「不完整」並以 `v6-unused-truncated` 顯示截斷提醒,不顯示易誤導的 0 或不完整未使用清單。
+  - **S5(`composables/useVpn.ts`、`pages/firewall/Vpn.vue`)**:將單一共用 `adNotSynced` 拆分為 `groupsAdNotSynced`、`reviewAdNotSynced`、`usageAdNotSynced`、`consistencyAdNotSynced` 與 `usageTabAdNotSynced`,且 `ensureGroupOptions` 不再覆寫任何頁籤旗標,消除併發載入互相覆蓋風險。
+- 檔案:`frontend/src/{api/vpn.ts,composables/useVpn.ts,pages/firewall/Vpn.vue,components/vpn/VpnUsageConsistencyTab.vue}`、`frontend/test/vpnUsageConsistency.mount.test.ts`
+- 驗證:`frontend/` `typecheck`、`build`、`npm test`(66 檔 / 521 測試通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-11 AO-6「使用與一致性」分頁與 AO-7 SmartIT 串接(S1–S3)畫面
+- 工作項目:AO-6(V6 / V7)、AO-7(S1–S3)(`feature/ao-6-7-n-fixes`)
+- 內容:
+  - **AO-6(`api/vpn.ts`、`composables/useVpn.ts`、`components/vpn/VpnUsageConsistencyTab.vue`、`pages/firewall/Vpn.vue`)**:於 VPN 使用紀錄頁新增「使用與一致性」分頁（僅 `canAdObjects` 可見，`usageAuditSeq` / `consistencySeq` 獨立防並發競態、V6 ClickHouse 失敗不影響 V7 顯示），涵蓋 V6（近 7/14/30 天切換、有授權未使用、從未命中規則、遭 Deny 阻擋、群組實際使用彙總、保留期限提醒）與 V7（AD 說明與 PA 目的不符、停用規則仍有成員、有成員無規則、PA Group Mapping 與 AD 差異），每筆異常皆支援 V4 `MarkButton`。
+  - **AO-7(`api/{vpn,adObjects}.ts`、`components/vpn/{VpnSessionsTab,VpnPermissionReviewTab}.vue`、`components/ad-objects/AdHealthChecksTab.vue`)**:S1 於 VPN 連線紀錄加「SmartIT 納管」（是可點跳轉 `/smartit/endpoints?q=` / 否 / —），權限盤點新增第 6 卡「⑥ 非 SmartIT 納管電腦」；S2 / S3 於 AD 物件健康檢查新增「SmartIT 未納管電腦（工作站）」「SmartIT 未納管 Server（排除 DC）」「SmartIT 端點對應離職/停用帳號」（附最後回報時間、跳轉 SmartIT 端點按鈕與 `MarkButton`）。SmartIT 無法連線時僅於 SmartIT 卡片區顯示降級提醒，其餘功能完全不受影響。
+- 檔案:`frontend/src/{api/{vpn,adObjects}.ts,composables/useVpn.ts,pages/firewall/Vpn.vue,components/vpn/{VpnSessionsTab,VpnPermissionReviewTab,VpnUsageConsistencyTab}.vue,components/ad-objects/AdHealthChecksTab.vue}`、`frontend/test/{vpnUsageConsistency,ao7SmartItLinkage}.mount.test.ts`
+- 驗證:`frontend/` `typecheck`、`build`、`npm test`(66 檔 / 521 測試通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-11 AO-3 / AO-4 Claude 審查修正(M2 綁定 runId、S4 獨立 seq 防護)
+- 工作項目:AO-3、AO-4(`feature/ao-3-4-objects-vpn`;Claude 2026-12-11 審查意見 M2、S4)
+- 內容:
+  - **M2(`api/adObjects.ts`、`composables/useAdObjects.ts`、`pages/ad/Objects.vue`)**:刪除警告確認按鈕改呼叫 `POST /api/netops/ad/directory-runs/{runId}/deletion-confirmations`,帶入畫面上顯示之 `wd.lastFullRun.runId`,確認對話框明列批次 `runId` 避免期間新進更差批次被誤確認。
+  - **S4(`composables/useAdObjects.ts`、`composables/useVpn.ts`)**:`openDetail`、`loadHealth`、`loadOuTree` 與 `openGroupMembers`、`loadGroups`、`loadPermissionReview`、`ensureGroupOptions` 各自配置獨立 seq 計數器,慢速舊回應不再覆蓋新結果或錯清載入狀態。
+- 檔案:`frontend/src/{api/adObjects.ts,composables/{useAdObjects,useVpn}.ts,pages/ad/Objects.vue}`、`frontend/test/{adObjects,vpnAdLinkage}.mount.test.ts`
+- 驗證:`frontend/` `typecheck`、`build`、`npm test`(64 檔 / 516 測試通過 / 0 失敗 / 0 略過)。
+
+## 2026-12-11 AO-3「AD 網域 › 網域物件」頁與 AO-4 VPN 群組連動前端畫面(V1–V5)
+- 工作項目:AO-3、AO-4 V1–V5(`feature/ao-3-4-objects-vpn`;`docs/AD-OBJECT-VPN-PLAN.md` §6 V1–V5、§7、§8、§10)
+- 內容:
+  - **權限與路由**:`frontend/src/api/perms.ts` 新增 `NETOPS.adObjectPage`、`UI.adObjectResync`、`UI.adVpnGroupWrite`、`API.adObjectRead`、`API.adObjectWrite`;`frontend/src/router.ts` 新增 `/ad/objects`(需 `netops.ad-object-page.read` 與 `netops.ad-object.read`)。
+  - **AO-3 網域物件頁**:新增 `api/adObjects.ts`、`composables/useAdObjects.ts`、`pages/ad/Objects.vue`、`components/ad-objects/{AdOuTree,AdObjectDrawer,AdHealthChecksTab}.vue`,支援 424 未同步引導、KPI 卡片點選篩選、20% 刪除防護警告人工確認橫幅與彈窗、立即同步與近期紀錄彈窗、左側可收合 OU 樹、分頁清單與 CSV 匯出、單筆明細抽屜(三態鎖定、Q17 遮罩提示、隸屬/成員/異動歷史、VPN 群組設定編輯、跨頁跳轉 VPN / AD 明細 / SmartIT 端點)、以及 9 大項健康檢查分頁。
+  - **AO-4 VPN 群組連動(V1–V5)**:擴充 `api/vpn.ts`、`composables/useVpn.ts`(`canAdObjects = canPersonal && can(API.adObjectRead)`)、`pages/firewall/Vpn.vue`(相容無 router 掛載測試的 query 深層連結)、`VpnSessionsTab.vue`(V1 群組篩選、AD 姓名部門與可點 VPN 群組徽章)、新增 `VpnGroupsTab.vue`(V2 群組總覽、歷史天數提示、成員抽屜與異動歷史)與 `VpnPermissionReviewTab.vue`(V3 五大盤點異常與未納管網域區分 + V4 一鍵開事件單)、`VpnTimelineTab.vue`(V5「依群組選人」與 >20 截取提示)。
+  - **V4 事件單標記**:擴充 `api/incident.ts` 與 `components/incident/MarkDialog.vue` 支援 `ad-object` 來源、`group` key 類型、不自動過期連結、預設分類 `privilege` 與防禦性移除 `description`/`message`。
+- 檔案:`frontend/src/{api/{perms,adObjects,vpn,incident}.ts,router.ts,composables/{useAdObjects,useVpn}.ts,pages/{ad/Objects,firewall/Vpn}.vue,components/ad-objects/{AdOuTree,AdObjectDrawer,AdHealthChecksTab}.vue,components/vpn/{VpnSessionsTab,VpnGroupsTab,VpnPermissionReviewTab,VpnTimelineTab}.vue,components/incident/MarkDialog.vue}`、`frontend/test/{adObjects,vpnAdLinkage}.mount.test.ts`
+- 驗證:`frontend/` `npm run typecheck`、`npm run build`、`npm test`(64 檔 / 514 測試通過 / 0 失敗 / 0 略過)全數通過。
+
 ## 2026-12-10 VP-6 VPN 登入失敗分頁新增「AI 判斷撞密碼」面板
 - 工作項目:VP-6(`feature/vpn-ai-kind`;`docs/GEMINI-PROMPT-VP6-SI-FIX.md` 第四批)
 - 內容:

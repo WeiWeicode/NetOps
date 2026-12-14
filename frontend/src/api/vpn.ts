@@ -7,7 +7,7 @@ export type VpnEndReason = 'logout' | 'expired' | 'relogin' | 'unknown' | 'open'
 export type VpnDayStatus = 'final' | 'partial' | 'failed' | 'nodata' | 'live' | 'missing';
 export type VpnFailureReason = 'bad-credential' | 'existing-session' | 'client-error' | 'cert-error' | 'auth-other' | 'other';
 export type VpnPreset = 'today' | '7d' | '30d' | 'thisMonth' | 'lastMonth' | 'thisYear' | 'lastYear' | 'custom';
-export type VpnTab = 'overview' | 'sessions' | 'timeline' | 'failures';
+export type VpnTab = 'overview' | 'sessions' | 'groups' | 'review' | 'usage' | 'timeline' | 'failures';
 export type VpnSessionSort = 'loginAt:desc' | 'loginAt:asc' | 'durationSec:desc' | 'durationSec:asc' | 'account:asc' | 'account:desc';
 
 /** 一般查詢 API 期間上限(92 天,配合後端 V3-M4;年度請看管理報告年報或匯出 Excel) */
@@ -127,6 +127,12 @@ export interface VpnPeopleData {
   meta: VpnDataMeta;
 }
 
+export interface VpnSessionGroupRef {
+  groupGuid: string;
+  name: string;
+  kind: 'base' | 'access';
+}
+
 export interface VpnSessionItem {
   account: string;
   accountRaw: string;
@@ -143,6 +149,10 @@ export interface VpnSessionItem {
   region: string;
   clientVer: string;
   os: string;
+  vpnGroups?: VpnSessionGroupRef[];
+  /** AO-7 S1: 此電腦是否在 SmartIT 納管清單(SmartIT 無法連線或無主機名時為 null) */
+  smartItManaged?: boolean | null;
+  smartItSerial?: string | null;
 }
 
 export interface VpnSessionsPage {
@@ -150,6 +160,8 @@ export interface VpnSessionsPage {
   total: number;
   page: number;
   pageSize: number;
+  adSynced?: boolean;
+  smartItAvailable?: boolean;
   meta: VpnDataMeta;
 }
 
@@ -200,7 +212,382 @@ export interface VpnTimelineData {
   accounts: string[];
   availableAccounts: string[];
   people: VpnTimelinePerson[];
+  group?: { groupGuid: string; name: string; totalMembers: number; truncated: boolean } | null;
   meta: VpnDataMeta;
+}
+
+export interface VpnHistoryInfo {
+  earliestVpnDay: string | null;
+  availableDays: number;
+  inactiveDays: number;
+  historyShorterThanThreshold: boolean;
+}
+
+export interface VpnGroupStatsItem {
+  groupGuid: string;
+  domain: string;
+  name: string;
+  sam: string;
+  dn: string;
+  ouPath: string;
+  description: string | null;
+  descriptionMasked: boolean;
+  kind: 'base' | 'access';
+  isManualKind: boolean;
+  paRules: { name: string; disabled: boolean; destinations: string[]; services: string[]; applications: string[]; schedule: string | null }[];
+  paRuleNames: string[];
+  targetSummary: string;
+  descMatchesPolicy: boolean | null;
+  note: string | null;
+  version: string | null;
+  memberCount: number;
+  activeMemberCount: number;
+  totalSessions: number;
+  totalHours: number;
+  lastUsedAt: string | null;
+  inactive90dCount: number;
+  disabledMemberCount: number;
+}
+
+export interface VpnGroupsResponse {
+  items: VpnGroupStatsItem[];
+  summary: {
+    totalGroups: number;
+    baseGroups: number;
+    accessGroups: number;
+    totalDistinctMembers: number;
+    activeMembers: number;
+    inactive90dMembers: number;
+  };
+  policyAvailable: boolean;
+  historyInfo: VpnHistoryInfo;
+  membershipNote: string;
+  meta: VpnDataMeta;
+}
+
+export interface VpnGroupMemberDetail {
+  objectGuid: string;
+  domain: string;
+  sam: string;
+  displayName: string | null;
+  department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
+  ouPath: string;
+  disabled: boolean;
+  expired: boolean;
+  lockedOut: boolean | null;
+  resignedOu: boolean;
+  minDepth: number;
+  lastAdLogonAt: string | null;
+  lastVpnLoginAt: string | null;
+  periodSessions: number;
+  periodHours: number;
+  inactive90d: boolean;
+}
+
+export interface VpnGroupMembersResponse {
+  group: VpnGroupStatsItem;
+  members: VpnGroupMemberDetail[];
+  recentChanges: {
+    id: number;
+    occurredAt: string;
+    changeType: 'member_add' | 'member_remove';
+    memberGuid: string | null;
+    memberSam: string | null;
+    memberName: string | null;
+    source: string;
+  }[];
+  historyInfo: VpnHistoryInfo;
+  membershipNote: string;
+  meta: VpnDataMeta;
+}
+
+/** ⑥ VPN 連線電腦(非 SmartIT 納管 / 行動裝置) */
+export interface VpnReviewMachine {
+  machine: string;
+  normalizedMachine: string;
+  sessionsCount: number;
+  lastLoginAt: string;
+  accounts: string[];
+  regions: string[];
+  os: string | null;
+}
+
+export interface VpnPermissionReviewResponse {
+  from: string;
+  to: string;
+  inactiveDays: number;
+  managedDomains: string[];
+  highPrivPatterns: string[];
+  historyInfo: VpnHistoryInfo;
+  membershipNote: string;
+  smartItAvailable?: boolean;
+  smartItNotice?: string | null;
+  summary: {
+    disabledOrResignedInGroup: number;
+    inactiveMembers: number;
+    noVpnGroup: number;
+    missingBaseGroup: number;
+    unknownNotFound: number;
+    unknownUnmanagedDomain: number;
+    nonTwHighPrivLogins: number;
+    unmanagedVpnMachines?: number;
+    /** ⑥ 行動裝置(iOS / Android)台數,不算異常 */
+    mobileVpnMachines?: number;
+    totalAnomalies: number;
+  };
+  disabledOrResignedInGroup: {
+    objectGuid: string;
+    domain: string;
+    account: string;
+    displayName: string | null;
+    department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
+    ouPath: string;
+    reasons: ('disabled' | 'expired' | 'resigned-ou')[];
+    groups: VpnSessionGroupRef[];
+    lastVpnLoginAt: string | null;
+    lastAdLogonAt: string | null;
+  }[];
+  inactiveMembers: {
+    objectGuid: string;
+    domain: string;
+    account: string;
+    displayName: string | null;
+    department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
+    ouPath: string;
+    groups: VpnSessionGroupRef[];
+    lastVpnLoginAt: string | null;
+    inactiveDays: number | null;
+    lastAdLogonAt: string | null;
+  }[];
+  loggedInWithoutVpnGroup: {
+    objectGuid: string;
+    domain: string;
+    account: string;
+    displayName: string | null;
+    department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
+    ouPath: string;
+    subType: 'no-vpn-group' | 'missing-base-group';
+    currentVpnGroups: VpnSessionGroupRef[];
+    sessionsCount: number;
+    lastLoginAt: string;
+    regions: string[];
+  }[];
+  unknownAdAccounts: {
+    account: string;
+    accountRaw: string;
+    classification: 'unmanaged-domain' | 'not-found';
+    detectedDomain: string | null;
+    sessionsCount: number;
+    lastLoginAt: string;
+    regions: string[];
+    machines: string[];
+  }[];
+  nonTwHighPrivLogins: {
+    objectGuid: string | null;
+    domain: string | null;
+    account: string;
+    displayName: string | null;
+    department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
+    highPrivGroups: string[];
+    sessionsCount: number;
+    regions: string[];
+    publicIps: string[];
+    lastLoginAt: string;
+  }[];
+  unmanagedVpnMachines?: VpnReviewMachine[];
+  /** ⑥ 行動裝置小節(iOS / Android;不在 SmartIT 為正常) */
+  mobileVpnMachines?: VpnReviewMachine[];
+  meta: VpnDataMeta;
+}
+
+export interface VpnUsageGroupSummary {
+  groupGuid: string;
+  domain: string;
+  name: string;
+  sam: string;
+  kind: 'base' | 'access';
+  paRuleNames: string[];
+  targetSummary: string;
+  memberCount: number;
+  usedMemberCount: number;
+  unusedMemberCount: number | null;
+  totalLogCount: number;
+  totalBytes: number;
+  lastUsedAt: string | null;
+}
+
+export interface VpnUnusedAuthorizedItem {
+  objectGuid: string;
+  domain: string;
+  account: string;
+  displayName: string | null;
+  department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
+  ouPath: string;
+  disabled: boolean;
+  resignedOu: boolean;
+  groupGuid: string;
+  groupName: string;
+  groupKind: 'base' | 'access';
+  paRuleNames: string[];
+  targetSummary: string;
+}
+
+export interface VpnNeverHitRuleItem {
+  ruleName: string;
+  position: number;
+  action: string;
+  fromZones: string[];
+  toZones: string[];
+  destinations: string[];
+  sourceUsers: string[];
+  linkedGroups: { groupGuid: string; name: string; domain: string; memberCount: number }[];
+  schedule: string | null;
+  description: string | null;
+}
+
+export interface VpnDeniedUserItem {
+  objectGuid: string | null;
+  domain: string | null;
+  account: string;
+  accountRaw: string;
+  displayName: string | null;
+  department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
+  ruleName: string;
+  action: string;
+  logCount: number;
+  bytes: number;
+  lastBlockedAt: string;
+  vpnGroups: VpnSessionGroupRef[];
+}
+
+export interface VpnUsageAuditResponse {
+  days: number;
+  from: string;
+  to: string;
+  policyAvailable: boolean;
+  trafficTtlDays: number | null;
+  retentionShorterThanDays: boolean;
+  retentionNotice: string | null;
+  truncated: boolean;
+  unusedAuthorizedIncomplete: boolean;
+  truncatedNotice: string | null;
+  summary: {
+    authorizedGroupsChecked: number;
+    unusedAuthorizedCount: number | null;
+    neverHitRulesCount: number;
+    deniedLogCount: number;
+    deniedUsersCount: number;
+    totalTrafficLogCount: number;
+  };
+  groupUsageSummary: VpnUsageGroupSummary[];
+  unusedAuthorizedGroups: VpnUnusedAuthorizedItem[];
+  neverHitRules: VpnNeverHitRuleItem[];
+  deniedVpnUsers: VpnDeniedUserItem[];
+  topAccountRuleUsage: {
+    objectGuid: string | null;
+    domain: string | null;
+    account: string;
+    displayName: string | null;
+    ruleName: string;
+    attributedGroups: { groupGuid: string; name: string }[];
+    logCount: number;
+    bytes: number;
+    lastUsedAt: string;
+  }[];
+}
+
+export interface VpnConsistencyCheckResponse {
+  checkedAt: string;
+  policyAvailable: boolean;
+  policyFetchedAt: string | null;
+  managedDomains: string[];
+  summary: {
+    descPolicyMismatch: number;
+    disabledRuleWithMembers: number;
+    membersWithoutRules: number;
+    groupMappingPaOnlyNotFound: number;
+    groupMappingPaOnlyUnmanaged: number;
+    groupMappingAdOnly: number;
+    totalAnomalies: number;
+  };
+  descPolicyMismatch: {
+    groupGuid: string;
+    domain: string;
+    name: string;
+    sam: string;
+    description: string | null;
+    descIpHints: string[];
+    paRuleNames: string[];
+    policyDestinations: string[];
+    memberCount: number;
+  }[];
+  disabledRuleWithMembers: {
+    ruleName: string;
+    position: number;
+    action: string;
+    destinations: string[];
+    groupGuid: string;
+    groupName: string;
+    groupSam: string;
+    domain: string;
+    memberCount: number;
+    activeRuleCount: number;
+  }[];
+  membersWithoutRules: {
+    groupGuid: string;
+    domain: string;
+    name: string;
+    sam: string;
+    kind: 'base' | 'access';
+    ouPath: string;
+    memberCount: number;
+    reason: 'no-pa-rule' | 'all-rules-disabled';
+    disabledRuleNames: string[];
+  }[];
+  groupMappingDiff: {
+    available: boolean;
+    error: string | null;
+    notice: string | null;
+    unmappedDomains: string[];
+    mappings: {
+      name: string;
+      disabled: boolean;
+      userDomain: string | null;
+      serverProfile: string | null;
+      includeCount: number;
+      mode: 'include-list' | 'all-groups';
+    }[];
+    paOnly: {
+      mappingName: string;
+      entryRaw: string;
+      extractedName: string;
+      detectedDomain: string | null;
+      classification: 'not-found' | 'unmanaged-domain';
+    }[];
+    adOnly: {
+      groupGuid: string;
+      domain: string;
+      name: string;
+      sam: string;
+      dn: string;
+      memberCount: number;
+      paRuleNames: string[];
+    }[];
+  };
 }
 
 export interface VpnFailureTopIp {
@@ -388,6 +775,7 @@ export const vpnApi = {
     from: string;
     to: string;
     account?: string;
+    group?: string;
     machine?: string;
     region?: string;
     endReason?: string;
@@ -397,8 +785,18 @@ export const vpnApi = {
   }) => http.get<VpnSessionsPage>('/api/netops/vpn/sessions', { query: q }),
   sessionEvents: (q: { account: string; machine?: string; loginAt: string }) =>
     http.get<{ account: string; machine: string; loginAt: string; events: VpnSessionEvent[] }>('/api/netops/vpn/session-events', { query: q }),
-  timeline: (q: { from: string; to: string; accounts?: string }) =>
+  timeline: (q: { from: string; to: string; accounts?: string; group?: string }) =>
     http.get<VpnTimelineData>('/api/netops/vpn/timeline', { query: q }),
+  groups: (q: { from: string; to: string; domain?: string; inactiveDays?: number }) =>
+    http.get<VpnGroupsResponse>('/api/netops/vpn/groups', { query: q }),
+  groupMembers: (guid: string, q: { from: string; to: string; inactiveDays?: number }) =>
+    http.get<VpnGroupMembersResponse>(`/api/netops/vpn/groups/${encodeURIComponent(guid)}/members`, { query: q }),
+  permissionReview: (q: { from: string; to: string; domain?: string; inactiveDays?: number }) =>
+    http.get<VpnPermissionReviewResponse>('/api/netops/vpn/permission-review', { query: q }),
+  usageAudit: (q: { days?: number; domain?: string }) =>
+    http.get<VpnUsageAuditResponse>('/api/netops/vpn/usage-audit', { query: q }),
+  consistency: (q?: { domain?: string }) =>
+    http.get<VpnConsistencyCheckResponse>('/api/netops/vpn/consistency', { query: q }),
   failures: (q: { from: string; to: string; region?: string; ip?: string; nonCompanyOnly?: boolean; page?: number; pageSize?: number }) =>
     http.get<VpnFailuresData>('/api/netops/vpn/failures', { query: q }),
   failureDetails: (q: {

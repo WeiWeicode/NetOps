@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>群暉 NAS(GSMC-NAS)日誌設定手冊 — 給系統工程師</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm; }
+  body { font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif; font-size: 10.5pt; line-height: 1.6; color: #1f2328; }
+  h1 { font-size: 18pt; border-bottom: 3px solid #d97706; padding-bottom: 6px; margin: 0 0 10px; }
+  h2 { font-size: 14pt; margin: 22px 0 8px; padding-left: 8px; border-left: 5px solid #d97706; page-break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 14px 0 6px; page-break-after: avoid; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 10px; page-break-inside: avoid; }
+  th, td { border: 1px solid #c9ced6; padding: 4px 7px; vertical-align: top; text-align: left; }
+  th { background: #f3f4f6; }
+  code { font-family: Consolas, monospace; background: #f3f4f6; padding: 0 3px; border-radius: 3px; }
+  .meta { background: #fff7ed; border: 1px solid #fdba74; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+  .warn { background: #fef2f2; border: 1px solid #fca5a5; border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+  .wait { background: #eff6ff; border: 1px solid #93c5fd; border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+  figure { margin: 8px 0 12px; page-break-inside: avoid; text-align: center; }
+  figure img { max-width: 100%; border: 1px solid #c9ced6; border-radius: 4px; }
+  figcaption { font-size: 9pt; color: #57606a; margin-top: 3px; }
+  ol li, ul li { margin: 2px 0; }
+  .yes { color: #15803d; font-weight: bold; }
+  .no { color: #b91c1c; font-weight: bold; }
+  .fill td:last-child { height: 26px; width: 55%; }
+  .pb { page-break-before: always; }
+</style>
+</head>
+<body>
+
+<h1>群暉 NAS(GSMC-NAS)日誌設定手冊 — 給系統工程師</h1>
+<div class="meta">
+  <b>目的</b>:讓 NetOps(資訊網通管理系統)能監控 NAS 的資安事件(勒索軟體、暴力破解、權限異動等)。<br>
+  <b>NAS</b>:<code>GSMC-NAS</code>(<code>10.10.130.31</code>,RS4021xs+,DSM 7.3.2-86009 Update 1)。截圖取自 2026-12-14 本機畫面。<br>
+  <b>分兩階段</b>:第 1 部分(檔案傳輸日誌加開操作類型)<b>現在就可以排時間做</b>;第 2 部分(傳送日誌到 NetOps)<b>等 NetOps 通知再做</b>。
+</div>
+
+<h2>0. 做之前一定要知道</h2>
+<div class="warn"><b>會中斷服務</b>:第 1 部分按「Save」時 DSM 會提示「Network service will restart」,<b>SMB / AFP / NFS 會重新啟動</b>。使用 <code>GSMC</code> 共用資料夾的同仁會短暫斷線,正在存檔或複製的檔案可能失敗;主機 2 / 主機 3 掛載的 <code>docker-folder</code> 也會斷一下。</div>
+<table>
+  <tr><th style="width:22%">項目</th><th>說明</th></tr>
+  <tr><td>建議時段</td><td>下班後(例如 20:00 以後),<b>避開</b> NetOps AD 冷歸檔(每天 02:30)與各備份排程時間</td></tr>
+  <tr><td>事前通知</td><td>視需要公告同仁:「XX:XX 檔案伺服器會短暫中斷」(實際中斷秒數未實測)</td></tr>
+  <tr><td>登入</td><td>建議用 HTTPS <code>https://10.10.130.31:5001/</code> 登入 DSM(<code>http://…:5000</code> 是明文)</td></tr>
+  <tr><td>回報</td><td>做完請填第 3 節:操作時間、操作人、勾選結果截圖、是否有同仁反映斷線</td></tr>
+</table>
+
+<h2>1. 檔案傳輸日誌:加開操作類型(現在可排時間做)</h2>
+<h3>1.1 現況(2026-12-14 確認)</h3>
+<ul>
+  <li>「Enable Transfer Log」(傳輸日誌)<b>已經啟用</b>。</li>
+  <li>目前只記錄 <b>Delete、Rename</b>;以這兩種,一天約 15,000 筆。</li>
+</ul>
+<figure><img src="img/01-smb-transfer-log.jpg"><figcaption>圖 1 控制台 › 檔案服務 › SMB:Enable Transfer Log 已勾選,旁邊有「Log Settings」按鈕</figcaption></figure>
+<figure><img src="img/02-log-settings-current.jpg"><figcaption>圖 2 Log Settings 現況:只勾 Delete、Rename</figcaption></figure>
+
+<h3>1.2 要勾選的項目</h3>
+<table>
+  <tr><th style="width:20%">項目</th><th style="width:14%">勾選</th><th>用途(NetOps 偵測)</th></tr>
+  <tr><td>Delete</td><td class="yes">✔ 維持</td><td>大量刪除</td></tr>
+  <tr><td>Rename</td><td class="yes">✔ 維持</td><td>大量改名、改副檔名(勒索軟體加密)</td></tr>
+  <tr><td><b>Write</b></td><td class="yes">✔ 新增</td><td>大量寫入(勒索軟體典型行為:寫新檔 + 刪除 / 改名舊檔)</td></tr>
+  <tr><td><b>Create</b></td><td class="yes">✔ 新增</td><td>勒索信檔案同時出現在多個資料夾</td></tr>
+  <tr><td><b>Move</b></td><td class="yes">✔ 新增</td><td>搬移也算大量操作的一部分</td></tr>
+  <tr><td><b>Permission change</b></td><td class="yes">✔ 新增</td><td>共用資料夾 / 檔案權限被改</td></tr>
+  <tr><td>Read</td><td class="no">✘ 不勾</td><td>量非常大,且 DSM 不能只針對敏感資料夾開;日後需要再評估</td></tr>
+</table>
+<p>加開後日誌量會增加(Write 量未知,可能是現在的數倍)。NetOps 會觀察 1 個工作日的量;若 NAS 效能或 Log Center 空間受明顯影響,可只保留 Write、拿掉 Create / Move。</p>
+
+<h3>1.3 步驟</h3>
+<ol>
+  <li>登入 DSM → <b>控制台(Control Panel)› 檔案服務(File Services)› SMB</b> 分頁。</li>
+  <li>確認「<b>Enable Transfer Log</b>」已勾選(圖 1),按旁邊的「<b>Log Settings</b>」。</li>
+  <li>勾選 <b>Create、Write、Move、Delete、Rename、Permission change</b>;<b>Read 不勾</b>。</li>
+  <li>按「<b>Save</b>」。</li>
+  <li>跳出「Network service will restart when these settings are applied. Are you sure you want to continue?」→ 確認在預定的維護時段,按「<b>Yes</b>」(圖 3)。</li>
+  <li>等 1–2 分鐘,再按一次「Log Settings」確認勾選結果已保存,<b>截圖留存</b>。</li>
+</ol>
+<figure><img src="img/03-restart-warning.jpg"><figcaption>圖 3 按 Save 後的重啟提示(按 Yes 才會套用並重啟 SMB / AFP / NFS)</figcaption></figure>
+
+<h3>1.4 做完後檢查</h3>
+<table>
+  <tr><th style="width:22%">檢查</th><th>方式</th><th style="width:30%">預期</th></tr>
+  <tr><td>共用資料夾可用</td><td>自己的電腦開 <code>\\GSMC-NAS\GSMC</code></td><td>可正常開啟</td></tr>
+  <tr><td>新日誌有出現</td><td><b>Log Center › 日誌(Logs)›</b> 類型選 <b>File Transfer</b>(畫面要等載入完成)</td><td>幾分鐘內出現 Write / Create 等事件</td></tr>
+  <tr><td>主機掛載正常</td><td>通知 NetOps(佳緯)檢查主機 2、主機 3 的 <code>/mnt/nas-docker</code></td><td>可讀寫;中斷時失敗的備份補跑一次</td></tr>
+</table>
+
+<h3>1.5 復原(有問題時)</h3>
+<p>回到 1.3 的 Log Settings,取消新增的勾選(只留 Delete、Rename)後儲存(同樣會重啟服務)。</p>
+
+<h2 class="pb">2. 傳送日誌到 NetOps(等 NetOps 通知再做)</h2>
+<div class="wait">NetOps 的接收端與主機防火牆<b>尚未準備好</b>。<b>這一節先不要做</b>,收到 NetOps 通知(會附上正確的 IP、埠號與憑證)再做。</div>
+<h3>2.1 位置</h3>
+<p><b>Log Center › 傳送日誌(Log Sending)› Location</b> 分頁。目前「Send logs to a syslog server」<b>未勾選</b>。</p>
+<figure><img src="img/04-log-sending.jpg"><figcaption>圖 4 Log Sending 畫面(目前未啟用;DSM 只能設定一個伺服器)</figcaption></figure>
+<h3>2.2 預定設定值(以 NetOps 通知為準)</h3>
+<table>
+  <tr><th style="width:30%">欄位</th><th style="width:32%">預定值</th><th>說明</th></tr>
+  <tr><td>Send logs to a syslog server</td><td>勾選</td><td></td></tr>
+  <tr><td>Server</td><td>先填測試區 <code>10.10.130.124</code>;上正式區時改 <code>10.10.130.122</code></td><td>DSM 只能填一個伺服器;正式區上線後由 NetOps 轉送一份到測試區</td></tr>
+  <tr><td>Port</td><td><code>51296</code>(暫定)</td><td>待 Gateway 登記</td></tr>
+  <tr><td>Transfer protocol</td><td><b>TCP</b>(不要用 UDP)</td><td>主機的轉入方式只支援 TCP</td></tr>
+  <tr><td>Log format</td><td><b>IETF (RFC 5424)</b>;沒有時用 BSD (RFC 3164)</td><td>請截圖下拉選單的所有選項給 NetOps</td></tr>
+  <tr><td>Enable secure connection (TLS/SSL)</td><td>勾選,「Import certificate」匯入 NetOps 提供的 CA 憑證</td><td></td></tr>
+  <tr><td>Log Filters 分頁</td><td>依 NetOps 通知</td><td>請截圖此分頁的選項給 NetOps</td></tr>
+</table>
+<h3>2.3 步驟</h3>
+<ol>
+  <li>依 2.2 填好,按「<b>Send test log</b>」,通知 NetOps 確認有收到。</li>
+  <li>確認收到後再按「<b>Apply</b>」。</li>
+  <li>截圖設定畫面與 Log Filters 分頁回報。</li>
+</ol>
+
+<h2>3. 操作回報(請填寫)</h2>
+<table class="fill">
+  <tr><th>項目</th><th>填寫</th></tr>
+  <tr><td>第 1 部分 操作時間 / 操作人</td><td></td></tr>
+  <tr><td>勾選結果截圖(附件)</td><td></td></tr>
+  <tr><td>服務中斷時間(約幾秒)/ 是否有同仁反映</td><td></td></tr>
+  <tr><td>主機 <code>docker-folder</code> 掛載檢查結果</td><td></td></tr>
+  <tr><td>第 2 部分 操作時間 / 操作人(之後)</td><td></td></tr>
+  <tr><td>傳送日誌下拉選單與 Log Filters 截圖(之後)</td><td></td></tr>
+</table>
+
+<h2>附錄:同時發現、建議另外排時間處理的 NAS 設定(非本次必做)</h2>
+<ol>
+  <li>DSM 以內建 <code>admin</code> 帳號、只用密碼登入,未開 2FA → 建議改用個人管理員帳號 + 2FA,停用 <code>admin</code>。</li>
+  <li>DSM 用 HTTP 5000 → 建議只用 HTTPS 5001。</li>
+  <li>SSH、FTP(明文)、SNMP、NFS、Python2 啟用中 → 不需要的關閉。</li>
+  <li>有本機使用者的「描述」欄疑似寫了密碼提示 → 建議清除。</li>
+  <li>有用戶端仍使用 SMB2.1;Volume 1 多次出現空間不足警告。</li>
+</ol>
+<p style="font-size:9pt;color:#57606a;margin-top:18px">來源:NetOps 規劃書 <code>docs/NAS-SYSLOG-PLAN.md</code>(§2、§11 R10)與 <code>docs/manual/nas-syslog/NAS-設定手冊.md</code>;2026-12-14 版。</p>
+</body>
+</html>

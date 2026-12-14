@@ -163,12 +163,15 @@ export function mergeCatalogSources(
     const prev = existingMap.get(m.kb);
     const supersedes = [...new Set([...(prev?.supersedes ?? []), ...m.supersedes])].sort();
     const supersededBy = [...new Set([...(prev?.supersededBy ?? []), ...m.supersededBy])].sort();
+    // M1(MR !319 審查):已存的 publishedAt 嚴格早於本次 MSRC 時保留原月份的 title / publishedAt / releaseId,避免視窗滾動後 B1 復發
+    const keepPrevPublish =
+      Boolean(prev?.publishedAt) && (m.publishedAt === null || prev!.publishedAt! < m.publishedAt);
     out.push({
       kb: m.kb,
-      title: m.title,
+      title: keepPrevPublish ? prev!.title : m.title,
       category: m.category,
       isLcu: m.isLcu,
-      publishedAt: m.publishedAt ?? prev?.publishedAt ?? null,
+      publishedAt: keepPrevPublish ? prev!.publishedAt : (m.publishedAt ?? prev?.publishedAt ?? null),
       products: m.products.length ? m.products : (prev?.products ?? []),
       supersedes,
       supersededBy,
@@ -177,7 +180,7 @@ export function mergeCatalogSources(
       maxSeverity: m.maxSeverity,
       infoUrl: m.infoUrl ?? prev?.infoUrl ?? null,
       source: obs || prev?.source === 'smartit' || prev?.source === 'msrc+smartit' ? 'msrc+smartit' : 'msrc',
-      releaseId: m.releaseId || prev?.releaseId || null,
+      releaseId: keepPrevPublish ? prev!.releaseId : (m.releaseId || prev?.releaseId || null),
       updatedAt: nowDate,
     });
   }

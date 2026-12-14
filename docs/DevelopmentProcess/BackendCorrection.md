@@ -11,6 +11,7 @@
   - **B5(`infra/db/kb-catalog.ts`、`infra/ms-update-catalog.ts`、`modules/endpoints/{kb-catalog,kb-catalog-service}.ts`)**:依需求方 2026-12-14 決定排除 Hotpatch。`KB_CATEGORIES` 新增 `hotpatch`(免改 schema / migration);`classifyMsrcKb` 將 `Security Hotpatch Update` 歸類為 `hotpatch` 且 `isLcu = false`;`evaluateEndpointKbState` / `computeKbCatalogItem` 排除於推算需要未裝(`neededCount: null`);首次同步不自動進入 `observing`。
   - **B6(`modules/endpoints/kb-catalog-service.ts`)**:`GET /v1/kbs` 與 `GET /v1/kbs/:kb` 的 `sources.msrc` 補上即時計算的 `cooldownRemainingSec`,供前端頁面載入即同步倒數狀態。
   - **B8(`infra/db/kb-catalog.ts`、`modules/endpoints/kb-catalog-service.ts`)**:`SetKbStatusInput` 新增 `recordHistory` / `fromStatusOverride`,並新增只做 INSERT 的 `appendHistory`;「儲存 + 建立事件單」保留先鎖樂觀鎖不留孤兒單(!316 S5)且改為僅寫入單筆狀態歷程(含 `fromStatus` 與 `incidentId`)。
+  - **MR !319 第 2 輪審查 M1(`infra/db/kb-catalog.ts`、`modules/endpoints/kb-catalog.ts`)**:`upsertItems` SQL UPDATE 與 `mergeCatalogSources` 改為已存 `published_at` 嚴格較早時保留原本的 `title`、`published_at`、`release_id`,避免 4 個月視窗滾動後 B1 復發;`category`、`is_lcu`、`products`、`cves` 等欄位照舊覆寫。
 - 檔案:`backend/src/{infra/{ms-update-catalog.ts,db/kb-catalog.ts},modules/endpoints/{kb-catalog,kb-catalog-service}.ts}`、`backend/test/unit/{kb-catalog-infra,kb-catalog}.test.ts`、`docs/API.md`
 - 驗證:`backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(1031 通過 / 0 失敗);詳見 `docs/test-reports/2026-12-14-kb-1-uat-fix.md`
 

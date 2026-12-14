@@ -1551,7 +1551,7 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 
 ### 17.5 Windows 更新 KB 目錄與狀態標記(KB-1b,`docs/WINUPDATE-KB-PLAN.md` §6.1、§6.2、§9;不含派送)
 
-> 2026-12-11 需求方決定:WSUS(KB-0)與派送(KB-2 ~ KB-5)暫停,本次資料來源為 SmartIT(唯讀)+ MSRC CVRF v3.0(當月與前 3 個月,跨月合併取最早發布月份、單月上限 64 MB / 逾時 45 秒)+ Windows Release Health;安裝分布與「推算需要未裝」皆依 SmartIT 推算(僅對 MSRC 標示適用產品計算),2026-12-14 需求方決定公司未使用 Hotpatch,故 `hotpatch` 分類排除於 LCU 觀察清單與推算需要未裝之外(`neededCount: null`);Windows 7 列於 `legacyUnsupported` 停止支援區(Q9)。權限改用 `netops.kb-catalog.read` / `netops.kb-catalog.write`(避開既有知識庫 `netops.kb.*`),只給 `netops-admin`。
+> 2026-12-11 需求方決定:WSUS(KB-0)與派送(KB-2 ~ KB-5)暫停,本次資料來源為 SmartIT(唯讀)+ MSRC CVRF v3.0(當月與前 3 個月,跨月合併取最早發布月份、同步時已存的較早發布日不會被較新月份覆寫、單月上限 64 MB / 逾時 45 秒)+ Windows Release Health;安裝分布與「推算需要未裝」皆依 SmartIT 推算(僅對 MSRC 標示適用產品計算),2026-12-14 需求方決定公司未使用 Hotpatch,故 `hotpatch` 分類排除於 LCU 觀察清單與推算需要未裝之外(`neededCount: null`);Windows 7 列於 `legacyUnsupported` 停止支援區(Q9)。權限改用 `netops.kb-catalog.read` / `netops.kb-catalog.write`(避開既有知識庫 `netops.kb.*`),只給 `netops-admin`。
 
 | 方法 | 路徑(對外 `/api/netops/*`) | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- |

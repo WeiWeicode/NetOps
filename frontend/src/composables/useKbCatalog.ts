@@ -309,12 +309,12 @@ export function useKbCatalog() {
     if (refreshing.value || cooldownRemaining.value > 0) return;
     refreshing.value = true;
     try {
-      // 審查 !316 M2 + B6:後端立即回 202 並帶 retryAfter,前端啟動冷卻倒數停用按鈕
+      // 審查 !316 M2 + B6 + S2:後端立即回 202 並帶 retryAfter,前端啟動冷卻倒數停用按鈕
       const res = await kbCatalogApi.refresh();
       if (res?.retryAfter && res.retryAfter > 0) {
         startCooldown(res.retryAfter);
       }
-      toast.info('已送出，約 1–2 分鐘後重新整理查看資料日期');
+      toast.info('已送出，約 1–3 分鐘後重新整理查看資料日期');
     } catch (e) {
       const retryAfter = extractRetryAfter(e);
       if (retryAfter > 0) startCooldown(retryAfter);

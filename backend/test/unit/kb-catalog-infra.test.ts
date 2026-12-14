@@ -583,6 +583,43 @@ describe('KB-1a KbCatalogDbStore 具名函式驗證(mock DB + SQL 2012 檢查)',
             });
             return { recordset: [], rowsAffected: [1] };
           }
+          if (/UPDATE \[netops\]\.\[kb_item\]/i.test(q)) {
+            const kb = String(inputs.kb);
+            const cur = itemsTable.get(kb);
+            if (!cur) return { recordset: [], rowsAffected: [0] };
+            const toDayStr = (v: unknown): string | null => {
+              if (v === null || v === undefined) return null;
+              if (v instanceof Date) return v.toISOString().slice(0, 10);
+              const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(v));
+              return m ? m[1]! : null;
+            };
+            // 驗證 SQL 含有 M1 保護語句(title / published_at / release_id 同條件保留較早月份)
+            assert.match(q, /SET\s+title\s*=\s*CASE\s+WHEN\s+published_at\s+IS\s+NOT\s+NULL\s+AND\s+\(@publishedAt\s+IS\s+NULL\s+OR\s+published_at\s*<\s*@publishedAt\)\s+THEN\s+title\s+ELSE\s+@title\s+END/i);
+            assert.match(q, /published_at\s*=\s*CASE\s+WHEN\s+published_at\s+IS\s+NOT\s+NULL\s+AND\s+\(@publishedAt\s+IS\s+NULL\s+OR\s+published_at\s*<\s*@publishedAt\)\s+THEN\s+published_at\s+ELSE\s+@publishedAt\s+END/i);
+            assert.match(q, /release_id\s*=\s*CASE\s+WHEN\s+published_at\s+IS\s+NOT\s+NULL\s+AND\s+\(@publishedAt\s+IS\s+NULL\s+OR\s+published_at\s*<\s*@publishedAt\)\s+THEN\s+release_id\s+ELSE\s+@releaseId\s+END/i);
+            const curDay = toDayStr(cur.published_at);
+            const nextDay = toDayStr(inputs.publishedAt);
+            // 模擬 SQL Server SET 右側讀取更新前欄位值
+            const keepOld = curDay !== null && (nextDay === null || curDay < nextDay);
+            itemsTable.set(kb, {
+              kb,
+              title: keepOld ? cur.title : inputs.title,
+              category: inputs.category,
+              is_lcu: inputs.isLcu,
+              published_at: keepOld ? cur.published_at : inputs.publishedAt,
+              products: inputs.products,
+              supersedes: inputs.supersedes,
+              superseded_by: inputs.supersededBy,
+              cve_count: inputs.cveCount,
+              cves: inputs.cves,
+              max_severity: inputs.maxSeverity,
+              info_url: inputs.infoUrl,
+              source: inputs.source,
+              release_id: keepOld ? cur.release_id : inputs.releaseId,
+              updated_at: inputs.updatedAt,
+            });
+            return { recordset: [], rowsAffected: [1] };
+          }
           if (/FROM \[netops\]\.\[kb_status\]/i.test(q) && /WHERE kb = @kb/i.test(q)) {
             const row = statusTable.get(String(inputs.kb));
             return { recordset: row ? [row] : [], rowsAffected: [row ? 1 : 0] };
@@ -651,10 +688,15 @@ describe('KB-1a KbCatalogDbStore 具名函式驗證(mock DB + SQL 2012 檢查)',
       };
     };
 
-    // 簡易 Transaction stub(相容 mssql new sql.Request(tx))
+    // 簡易 Transaction stub(相容 pool.transaction() + tx.request())
     const fakePool = {
       request: fakeReq,
-      _acquire: () => undefined,
+      transaction: () => ({
+        async begin() {},
+        async commit() {},
+        async rollback() {},
+        request: fakeReq,
+      }),
     };
 
     // 驗證 config 載入
@@ -713,7 +755,148 @@ describe('KB-1a KbCatalogDbStore 具名函式驗證(mock DB + SQL 2012 檢查)',
     const histAfter = await store.listHistory('KB5135566', 50);
     assert.equal(histAfter.length, 1);
     assert.equal(histAfter[0]?.incidentId, 'INC-2026-0001');
-    assert.ok(executedSql.length >= 4);
+
+    // M1(MR !319 審查):upsertItems 測試四種情境 + SQL Server 2012 檢查
+    // 1) 既有 2026-09-08 / 2026-Sep,再 upsert 2026-12-08 / 2026-Dec → 保留 9 月,其他欄位照舊覆寫
+    await store.upsertItems([
+      {
+        kb: 'KB5122876',
+        title: '2026-Sep 累積安全性更新 KB5122876（Windows 11 24H2）',
+        category: 'os-quality',
+        isLcu: true,
+        publishedAt: '2026-09-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 616,
+        cves: [],
+        maxSeverity: 'important',
+        infoUrl: null,
+        source: 'msrc',
+        releaseId: '2026-Sep',
+        updatedAt: new Date('2026-12-14T00:00:00Z'),
+      },
+    ]);
+    await store.upsertItems([
+      {
+        kb: 'KB5122876',
+        title: '2026-Dec 累積安全性更新 KB5122876（Windows 11 24H2）',
+        category: 'hotpatch',
+        isLcu: false,
+        publishedAt: '2026-12-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems', 'Windows 11 Version 25H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 15,
+        cves: [{ cve: 'CVE-2026-99001', severity: 'critical' }],
+        maxSeverity: 'critical',
+        infoUrl: null,
+        source: 'msrc+smartit',
+        releaseId: '2026-Dec',
+        updatedAt: new Date('2027-01-14T00:00:00Z'),
+      },
+    ]);
+    const keptSep = await store.getItem('KB5122876');
+    assert.ok(keptSep);
+    assert.equal(keptSep.publishedAt, '2026-09-08');
+    assert.equal(keptSep.releaseId, '2026-Sep');
+    assert.match(keptSep.title, /^2026-Sep\b/);
+    assert.equal(keptSep.category, 'hotpatch', 'category 應照舊覆寫(B5)');
+    assert.equal(keptSep.isLcu, false, 'is_lcu 應照舊覆寫(B5)');
+    assert.equal(keptSep.products.length, 2, 'products 應照舊覆寫');
+    assert.equal(keptSep.cves.length, 1, 'cves 應照舊覆寫');
+
+    // 2) 既有 2026-12-08 / 2026-Dec(舊錯誤資料),再 upsert 2026-09-08 / 2026-Sep → 改正為 9 月
+    await store.upsertItems([
+      {
+        kb: 'KB5122871',
+        title: '2026-Dec 累積安全性更新 KB5122871（舊錯誤）',
+        category: 'os-quality',
+        isLcu: true,
+        publishedAt: '2026-12-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 15,
+        cves: [],
+        maxSeverity: 'important',
+        infoUrl: null,
+        source: 'msrc',
+        releaseId: '2026-Dec',
+        updatedAt: new Date('2026-12-13T00:00:00Z'),
+      },
+    ]);
+    await store.upsertItems([
+      {
+        kb: 'KB5122871',
+        title: '2026-Sep 累積安全性更新 KB5122871（Windows 11 24H2）',
+        category: 'os-quality',
+        isLcu: true,
+        publishedAt: '2026-09-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 679,
+        cves: [],
+        maxSeverity: 'critical',
+        infoUrl: null,
+        source: 'msrc',
+        releaseId: '2026-Sep',
+        updatedAt: new Date('2026-12-14T00:00:00Z'),
+      },
+    ]);
+    const fixedSep = await store.getItem('KB5122871');
+    assert.ok(fixedSep);
+    assert.equal(fixedSep.publishedAt, '2026-09-08');
+    assert.equal(fixedSep.releaseId, '2026-Sep');
+    assert.match(fixedSep.title, /^2026-Sep\b/);
+
+    // 3) 既有 published_at 為 NULL(例如先由 SmartIT 寫入),再 upsert 2026-09-08 → 採用新值
+    await store.upsertItems([
+      {
+        kb: 'KB5129999',
+        title: 'KB5129999',
+        category: 'other',
+        isLcu: false,
+        publishedAt: null,
+        products: [],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 0,
+        cves: [],
+        maxSeverity: null,
+        infoUrl: null,
+        source: 'smartit',
+        releaseId: null,
+        updatedAt: new Date('2026-12-13T00:00:00Z'),
+      },
+    ]);
+    await store.upsertItems([
+      {
+        kb: 'KB5129999',
+        title: '2026-Sep 累積安全性更新 KB5129999（Windows 11 24H2）',
+        category: 'os-quality',
+        isLcu: true,
+        publishedAt: '2026-09-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 5,
+        cves: [],
+        maxSeverity: 'important',
+        infoUrl: null,
+        source: 'msrc+smartit',
+        releaseId: '2026-Sep',
+        updatedAt: new Date('2026-12-14T00:00:00Z'),
+      },
+    ]);
+    const filledFromNull = await store.getItem('KB5129999');
+    assert.ok(filledFromNull);
+    assert.equal(filledFromNull.publishedAt, '2026-09-08');
+    assert.equal(filledFromNull.releaseId, '2026-Sep');
+    assert.match(filledFromNull.title, /^2026-Sep\b/);
+
+    assert.ok(executedSql.some((q) => /UPDATE \[netops\]\.\[kb_item\]/i.test(q)));
     assert.ok(AppError);
   });
 });

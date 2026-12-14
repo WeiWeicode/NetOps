@@ -9,6 +9,7 @@
   - **B5(`api/kbCatalog.ts`、`components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue`)**:新增 `hotpatch` 分類與標籤,清單列與篩選下拉顯示「Hotpatch」、不顯示 LCU 且不計入需要未裝;明細抽屜標示「Hotpatch（已排除）」與排除說明。
   - **B6(`api/kbCatalog.ts`、`composables/useKbCatalog.ts`、`components/endpoints/KbCatalogTab.vue`)**:依 202 `retryAfter`、429 `details.retryAfter` 與清單 `sources.msrc.cooldownRemainingSec` 啟動每秒倒數,冷卻期間停用「更新 MSRC 目錄」按鈕並顯示剩餘秒數(scope 卸載自動清除計時器)。
   - **B7(`composables/useKbCatalog.ts`、`components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue`)**:儲存狀態遇 409 `NETOPS_KB_STATUS_VERSION_CONFLICT` 時,自動重讀該 KB 最新明細與歷程、同步表單與清單,並以警告提示與抽屜橫幅通知使用者確認後再儲存。
+  - **MR !319 第 2 輪審查 S1 / S2(`components/endpoints/KbCatalogTab.vue`、`composables/useKbCatalog.ts`)**:`msrcAlertTitle` 改依 `lastError` 開頭區分全部失敗與部分失敗;`refreshCatalog` 提示調整為「約 1–3 分鐘」。
 - 檔案:`frontend/src/{api/kbCatalog.ts,composables/useKbCatalog.ts,components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue}`、`frontend/test/kbCatalog.mount.test.ts`
 - 驗證:`frontend` `npm run typecheck`、`npm test`(536 通過 / 0 失敗)、`npm run build` 通過;詳見 `docs/test-reports/2026-12-14-kb-1-uat-fix.md`
 

@@ -97,7 +97,8 @@ const sortOptions = [
 const msrcAlertTitle = computed(() => {
   const m = kb.sources.value?.msrc;
   if (!m) return 'MSRC 資料更新失敗';
-  if (m.releasesOk > 0 && m.releasesOk < m.releasesTotal) {
+  // S1(MR !319 審查):以 lastError 開頭區分部分失敗與全部失敗,避免全部失敗時誤用舊快取的 releasesOk 顯示「部分失敗」
+  if (m.lastError?.startsWith('部分')) {
     return '部分 MSRC 月份資料抓取失敗';
   }
   return m.fetchedAt ? 'MSRC 資料更新失敗，沿用上一次資料' : 'MSRC 資料更新失敗，目前沒有資料';

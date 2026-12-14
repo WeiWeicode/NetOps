@@ -442,7 +442,7 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
     await refreshBtn!.trigger('click');
     await flushPromises();
     expect(kbMocks.refresh).toHaveBeenCalledTimes(1);
-    expect(toast.info).toHaveBeenCalledWith('已送出，約 1–2 分鐘後重新整理查看資料日期');
+    expect(toast.info).toHaveBeenCalledWith('已送出，約 1–3 分鐘後重新整理查看資料日期');
     expect(kbMocks.list.mock.calls.length).toBe(listCallsBefore);
 
     // 2. 過期的 until 預填留空
@@ -625,6 +625,20 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
     const drawer = w.findComponent({ name: 'KbDetailDrawer' });
     expect(drawer.text()).toContain('Hotpatch（已排除）');
     w.unmount();
+
+    // S1: 全部月份失敗且舊快取原本只有 3/4 成功時,標題應顯示「沿用上一次資料」,不得誤顯示「部分失敗」
+    const allFailResp = sampleListResponse();
+    allFailResp.sources.msrc.state = 'error';
+    allFailResp.sources.msrc.releasesOk = 3;
+    allFailResp.sources.msrc.releasesTotal = 4;
+    allFailResp.sources.msrc.fetchedAt = '2026-12-14T02:00:00.000Z';
+    allFailResp.sources.msrc.lastError = '無法取得 MSRC 安全更新資料（連線逾時）';
+    kbMocks.list.mockResolvedValueOnce(allFailResp);
+    const wAllFail = mount(KbCatalogTab, { global: globalMountOpts });
+    await flushPromises();
+    expect(wAllFail.text()).toContain('MSRC 資料更新失敗，沿用上一次資料');
+    expect(wAllFail.text()).not.toContain('部分 MSRC 月份資料抓取失敗');
+    wAllFail.unmount();
   });
 
   it('B6: 冷卻期間「更新 MSRC 目錄」按鈕停用並倒數(202、429 details.retryAfter 與清單狀態 API)', async () => {

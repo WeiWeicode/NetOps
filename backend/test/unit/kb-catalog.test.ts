@@ -58,12 +58,15 @@ function createMemoryKbStore(): KbCatalogStore {
     },
     async upsertItems(list: readonly UpsertKbItemInput[]) {
       for (const x of list) {
+        const cur = items.get(x.kb);
+        // 同步 SQL Server M1 規則:既有 publishedAt 較早時保留原本的 title / publishedAt / releaseId
+        const keepOld = Boolean(cur?.publishedAt) && (x.publishedAt === null || cur!.publishedAt! < x.publishedAt);
         items.set(x.kb, {
           kb: x.kb,
-          title: x.title,
+          title: keepOld ? cur!.title : x.title,
           category: x.category,
           isLcu: x.isLcu,
-          publishedAt: x.publishedAt,
+          publishedAt: keepOld ? cur!.publishedAt : x.publishedAt,
           products: [...x.products],
           supersedes: [...x.supersedes],
           supersededBy: [...x.supersededBy],
@@ -72,7 +75,7 @@ function createMemoryKbStore(): KbCatalogStore {
           maxSeverity: x.maxSeverity,
           infoUrl: x.infoUrl,
           source: x.source,
-          releaseId: x.releaseId,
+          releaseId: keepOld ? cur!.releaseId : x.releaseId,
           updatedAt: x.updatedAt.toISOString(),
         });
       }
@@ -1015,7 +1018,7 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
     ];
 
     let pendingRefresh: Promise<unknown> = Promise.resolve();
-    const msrcSnap: MsrcCatalogSnapshot = {
+    let msrcSnap: MsrcCatalogSnapshot = {
       state: 'ready',
       fetchedAt: new Date(nowMs).toISOString(),
       lastError: null,
@@ -1125,6 +1128,73 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       assert.equal(histAfter[0]?.toStatus, 'observing');
       assert.equal(histAfter[0]?.incidentId, createdInc);
       assert.equal(histAfter[0]?.reason, '開始觀察並建單');
+
+      // M1(MR !319 審查):模擬 4 個月視窗滾動至 2027-Jan(2026-Sep 掉出視窗,只剩 2026-Dec + 2027-Jan,且 12 月仍提及 KB5122876)
+      nowMs += 601_000;
+      msrcSnap = {
+        state: 'ready',
+        fetchedAt: new Date(nowMs).toISOString(),
+        lastError: null,
+        lastErrorAt: null,
+        releasesTotal: 2,
+        releasesOk: 2,
+        releaseIds: ['2027-Jan', '2026-Dec'],
+        skipped: 0,
+        items: [
+          {
+            kb: 'KB5122876',
+            title: '2026-Dec 累積安全性更新 KB5122876（視窗滾動後僅剩 12 月）',
+            category: 'os-quality',
+            isLcu: true,
+            publishedAt: '2026-12-08',
+            products: ['Windows 11 Version 24H2 for x64-based Systems'],
+            supersedes: [],
+            supersededBy: [],
+            cveCount: 15,
+            cves: [],
+            maxSeverity: 'important',
+            infoUrl: 'https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5122876',
+            releaseId: '2026-Dec',
+          },
+          {
+            kb: 'KB5150001',
+            title: '2027-Jan 累積安全性更新 KB5150001（Windows 11 24H2）',
+            category: 'os-quality',
+            isLcu: true,
+            publishedAt: '2027-01-12',
+            products: ['Windows 11 Version 24H2 for x64-based Systems'],
+            supersedes: [],
+            supersededBy: [],
+            cveCount: 30,
+            cves: [],
+            maxSeverity: 'critical',
+            infoUrl: 'https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5150001',
+            releaseId: '2027-Jan',
+          },
+        ],
+      };
+      const rollRef = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
+      assert.equal(rollRef.statusCode, 202);
+      await pendingRefresh;
+
+      // DB、清單 API 與明細 API 皆須維持 2026-Sep / 2026-09-08(不因 9 月掉出視窗而被覆寫回 12 月)
+      const afterRollDb = await kbStore.getItem('KB5122876');
+      assert.ok(afterRollDb);
+      assert.equal(afterRollDb.publishedAt, '2026-09-08');
+      assert.equal(afterRollDb.releaseId, '2026-Sep');
+      assert.match(afterRollDb.title, /^2026-Sep\b/);
+
+      const afterRollList = await t.call({ url: '/v1/kbs?q=KB5122876' });
+      const rolledItem = afterRollList.json().items.find((x: { kb: string }) => x.kb === 'KB5122876');
+      assert.ok(rolledItem);
+      assert.equal(rolledItem.publishedAt, '2026-09-08');
+      assert.equal(rolledItem.releaseId, '2026-Sep');
+      assert.match(rolledItem.title, /^2026-Sep\b/);
+
+      const afterRollDetail = await t.call({ url: '/v1/kbs/KB5122876' });
+      assert.equal(afterRollDetail.json().publishedAt, '2026-09-08');
+      assert.equal(afterRollDetail.json().releaseId, '2026-Sep');
+      assert.match(afterRollDetail.json().title, /^2026-Sep\b/);
     } finally {
       await t.close();
     }

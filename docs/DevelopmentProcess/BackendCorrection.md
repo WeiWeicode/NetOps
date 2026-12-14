@@ -10,6 +10,7 @@
   - `backend/src/infra/db/kb-catalog.ts`:具名函式 `listItems` / `getItem` / `upsertItems` / `listStatuses` / `getStatus` / `setStatus`(交易 + `row_ver` 樂觀鎖 + 寫歷程)/ `ensureAutoStatus`(Q11 冪等自動狀態)/ `listHistory`,全數參數化與筆數上限、SQL Server 2012 相容。
   - `backend/src/infra/ms-update-catalog.ts` 與 `infra/store/endpoints.ts`:MSRC CVRF v3.0 公開 API(只送 GET、不帶公司資料、微軟 HTTPS 重導防護、逾時與大小上限、分月快取降級與 `msrc-catalog.json` 持久化)。
   - `backend/src/config.ts`:新增非機密環境變數 `NETOPS_KB_CATALOG_{ENABLED,BASE_URL,MONTHS,INTERVAL_MS,TIMEOUT_MS,MAX_BYTES,COOLDOWN_SEC}`。
+  - **MR !315 審查修正(M1、M2、S1–S3)**:新增 `parseSupercedence` 拆分多值 `Supercedence` 並去重排除自身;逐產品先判斷 `.NET`/`Office`/`Defender`(含 `... on Windows 11`),`isLcu` 僅限純 Windows OS;`classifyFetchError` 對外只回固定文字、原始 `cause.code`/`message` 只記日誌;非 2xx 與重導主動呼叫 `res.body?.cancel()`;`DEFAULT_MSRC_MAX_BYTES` 調至 30 MB(上限 64 MB)。不動 migration。
 - 檔案:`backend/src/{config.ts,infra/db/{schema,kb-catalog,index}.ts,infra/ms-update-catalog.ts,infra/store/endpoints.ts}`、`backend/db/migrations/20261214025856_kb1-winupdate-catalog/*`、`backend/test/{fixtures/msrc-cvrf-sample.json,unit/kb-catalog-infra.test.ts}`、`docs/{WINUPDATE-KB-PLAN,DATABASE,PROJECT-MAP}.md`
 - 驗證:`backend` `npm run db:check-2012`、`npm run typecheck`、`npm run build`、`npm test` 全數通過
 

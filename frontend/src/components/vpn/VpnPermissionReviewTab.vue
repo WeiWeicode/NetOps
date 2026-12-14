@@ -6,12 +6,14 @@
  *   ③ 成功登入但不在任何 VPN 群組 / 不在基本權限群組(VPNuse)
  *   ④ VPN 登入帳號在 AD 找不到(明確區分「網域未納管」vs「AD 查無此帳號」)
  *   ⑤ 非台灣地區登入且屬高權限 VPN 群組
+ *   ⑥ 非 SmartIT 納管電腦;iOS / Android 另列「行動裝置」小節(AO 驗收,需求方 2026-12-11)
  *   V4: 每筆異常列提供「開事件單」(source: 'ad-object', kind: 'vpn-review')
  */
 import { computed, ref } from 'vue';
 import type { MarkEvidenceDraft } from '@/api/incident';
 import { formatVpnTime, type VpnPermissionReviewResponse } from '@/api/vpn';
 import MarkButton from '@/components/incident/MarkButton.vue';
+import PersonSourceTag from '@/components/ad-objects/PersonSourceTag.vue';
 
 const props = defineProps<{
   data: VpnPermissionReviewResponse | null;
@@ -114,7 +116,7 @@ function buildDraft(
             <div v-for="it in data.disabledOrResignedInGroup" :key="it.objectGuid" class="rv-row">
               <div class="rv-main">
                 <button type="button" class="acct-link mono" @click="emit('pick-account', it.account)">{{ it.account }}</button>
-                <span>{{ it.displayName || '—' }}</span>
+                <span>{{ it.displayName || '—' }}<PersonSourceTag :source="it.personSource" /></span>
                 <span v-if="it.department" class="muted xs">· {{ it.department }}</span>
                 <GBadge v-for="r in it.reasons" :key="r" tone="danger" variant="soft">{{ REASON_LABEL[r] ?? r }}</GBadge>
                 <GBadge v-for="g in it.groups" :key="g.groupGuid" tone="warning" variant="soft">{{ g.name }}</GBadge>
@@ -144,7 +146,7 @@ function buildDraft(
             <div v-for="it in data.inactiveMembers" :key="it.objectGuid" class="rv-row">
               <div class="rv-main">
                 <button type="button" class="acct-link mono" @click="emit('pick-account', it.account)">{{ it.account }}</button>
-                <span>{{ it.displayName || '—' }}</span>
+                <span>{{ it.displayName || '—' }}<PersonSourceTag :source="it.personSource" /></span>
                 <span v-if="it.department" class="muted xs">· {{ it.department }}</span>
                 <GBadge v-for="g in it.groups" :key="g.groupGuid" tone="info" variant="soft">{{ g.name }}</GBadge>
                 <GBadge tone="warning" variant="soft">
@@ -180,7 +182,7 @@ function buildDraft(
             <div v-for="it in data.loggedInWithoutVpnGroup" :key="it.objectGuid" class="rv-row">
               <div class="rv-main">
                 <button type="button" class="acct-link mono" @click="emit('pick-account', it.account)">{{ it.account }}</button>
-                <span>{{ it.displayName || '—' }}</span>
+                <span>{{ it.displayName || '—' }}<PersonSourceTag :source="it.personSource" /></span>
                 <GBadge :tone="it.subType === 'no-vpn-group' ? 'danger' : 'warning'" variant="soft">
                   {{ it.subType === 'no-vpn-group' ? '不在任何 VPN 群組' : '不在基本權限群組 (VPNuse)' }}
                 </GBadge>
@@ -230,19 +232,19 @@ function buildDraft(
                 <span class="muted xs">本期 {{ it.sessionsCount }} 次 · 地區 {{ it.regions.join(', ') || '—' }} · 最後 {{ formatVpnTime(it.lastLoginAt) }}</span>
               </div>
               <MarkButton
-                v-if="it.classification === 'not-found'"
                 :draft="
                   buildDraft(
                     'unknown-ad-account',
-                    'VPN 登入帳號在 AD 找不到',
+                    it.classification === 'unmanaged-domain' ? 'VPN 登入帳號屬未納管網域' : 'VPN 登入帳號在 AD 找不到',
                     it.account,
                     {
                       accountRaw: it.accountRaw,
                       classification: it.classification,
+                      detectedDomain: it.detectedDomain,
                       sessionsCount: it.sessionsCount,
                       lastVpnLoginAt: it.lastLoginAt,
                     },
-                    'high',
+                    it.classification === 'unmanaged-domain' ? 'medium' : 'high',
                   )
                 "
                 label="開事件單"
@@ -258,7 +260,7 @@ function buildDraft(
             <div v-for="it in data.nonTwHighPrivLogins" :key="it.account" class="rv-row">
               <div class="rv-main">
                 <button type="button" class="acct-link mono" @click="emit('pick-account', it.account)">{{ it.account }}</button>
-                <span>{{ it.displayName || '—' }}</span>
+                <span>{{ it.displayName || '—' }}<PersonSourceTag :source="it.personSource" /></span>
                 <GBadge v-for="reg in it.regions" :key="reg" tone="danger" variant="soft">{{ reg }}</GBadge>
                 <GBadge v-for="g in it.highPrivGroups" :key="g" tone="warning" variant="soft">{{ g }}</GBadge>
                 <span class="muted xs">非台灣登入 {{ it.sessionsCount }} 次 · IP {{ it.publicIps.join(', ') }} · 最後 {{ formatVpnTime(it.lastLoginAt) }}</span>
@@ -297,7 +299,7 @@ function buildDraft(
           >
             {{ data.smartItNotice || 'SmartIT 無法連線，僅非 SmartIT 納管電腦項目暫時無法顯示，其餘 ①–⑤ 項不受影響。' }}
           </GAlert>
-          <GEmpty v-else-if="!(data.unmanagedVpnMachines?.length)" title="本期 VPN 連線電腦皆在 SmartIT 納管清單內" />
+          <GEmpty v-else-if="!(data.unmanagedVpnMachines?.length)" title="本期 VPN 連線電腦皆在 SmartIT 納管清單內（行動裝置另列於下方）" />
           <div v-else class="rv-list" data-testid="rv-unmanaged-machines-list">
             <div v-for="it in data.unmanagedVpnMachines" :key="it.normalizedMachine" class="rv-row">
               <div class="rv-main">
@@ -338,6 +340,26 @@ function buildDraft(
               />
             </div>
           </div>
+          <div v-if="data.smartItAvailable !== false && data.mobileVpnMachines?.length" class="rv-mobile" data-testid="rv-mobile-machines">
+            <h4 class="rv-subtitle">行動裝置（iOS / Android，不納管 SmartIT，不列為異常）· {{ data.mobileVpnMachines.length }} 台</h4>
+            <div class="rv-list">
+              <div v-for="it in data.mobileVpnMachines" :key="it.normalizedMachine" class="rv-row">
+                <div class="rv-main">
+                  <span class="mono">{{ it.machine }}</span>
+                  <GBadge tone="info" variant="soft">行動裝置</GBadge>
+                  <span v-if="it.os" class="muted xs">{{ it.os }}</span>
+                  <span class="muted xs">
+                    帳號：
+                    <template v-for="(acc, idx) in it.accounts.slice(0, 5)" :key="acc">
+                      <template v-if="idx > 0">、</template>
+                      <button type="button" class="acct-link mono" @click="emit('pick-account', acc)">{{ acc }}</button>
+                    </template>
+                  </span>
+                  <span class="muted xs">本期 {{ it.sessionsCount }} 次 · 地區 {{ it.regions.join(', ') || '—' }} · 最後 {{ formatVpnTime(it.lastLoginAt) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
         </template>
       </GCard>
     </template>
@@ -345,6 +367,15 @@ function buildDraft(
 </template>
 
 <style scoped>
+.rv-mobile {
+  margin-top: 14px;
+}
+.rv-subtitle {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
 .vpn-review {
   display: flex;
   flex-direction: column;

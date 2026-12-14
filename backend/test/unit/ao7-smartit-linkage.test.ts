@@ -36,6 +36,7 @@ import type { SmartItEndpointSource } from '../../src/infra/mssql/smartit-endpoi
 import { buildMembershipGraph } from '../../src/modules/ad-directory/core/ou-tree.js';
 import { computeAdHealthChecks } from '../../src/modules/ad-directory/core/health.js';
 import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../../src/modules/endpoints/service.js';
+import { isMobileVpnOs } from '../../src/modules/vpn/core/ad-linkage.js';
 
 const NOW_MS = Date.parse('2026-12-11T08:00:00Z');
 const RECENT_ISO = '2026-12-09T03:00:00.000Z';
@@ -281,7 +282,7 @@ describe('AO-7 HTTP API 整合測試(S1/S2/S3 正常與 SmartIT 無法連線降�
     const adStore = new FakeAdStore();
     for (const o of buildObjects()) adStore.objects.set(o.objectGuid.toLowerCase(), o);
     const vpnStore = new FakeVpnStore();
-    vpnStore.days = [{ day: '2026-12-09', status: 'final', sessionCount: 2, openCount: 0, pairVersion: 1, error: null, computedAt: RECENT_ISO }];
+    vpnStore.days = [{ day: '2026-12-09', status: 'final', sessionCount: 3, openCount: 0, pairVersion: 1, error: null, computedAt: RECENT_ISO }];
     const t = Date.parse('2026-12-09T02:00:00Z');
     vpnStore.sessions = [
       {
@@ -295,6 +296,12 @@ describe('AO-7 HTTP API 整合測試(S1/S2/S3 正常與 SmartIT 無法連線降�
         machine: 'HOME-BYOD-PC', // 不在 SmartIT
         loginAt: t + 1000, logoutAt: t + 1801_000, durationSec: 1800, endReason: 'logout',
         publicIp: '203.0.113.11', privateIp: '172.16.3.11', region: 'TW', clientVer: '6.2', os: 'Windows',
+      },
+      {
+        loginDay: '2026-12-09', account: 'S100001', accountRaw: 'GSMCTW\\S100001',
+        machine: 'Alice-iPhone', // AO 驗收:行動裝置另列,不算非公司電腦
+        loginAt: t + 2000, logoutAt: t + 602_000, durationSec: 600, endReason: 'logout',
+        publicIp: '203.0.113.12', privateIp: '172.16.3.12', region: 'TW', clientVer: '6.2', os: 'Apple iOS 17.1',
       },
     ];
     return { adStore, vpnStore };
@@ -369,6 +376,8 @@ describe('AO-7 HTTP API 整合測試(S1/S2/S3 正常與 SmartIT 無法連線降�
       assert.equal(revBody.smartItAvailable, true);
       assert.equal(revBody.summary.unmanagedVpnMachines, 1);
       assert.equal(revBody.unmanagedVpnMachines[0].machine, 'HOME-BYOD-PC');
+      assert.equal(revBody.summary.mobileVpnMachines, 1);
+      assert.equal(revBody.mobileVpnMachines[0].machine, 'Alice-iPhone');
 
       const rHealth = await app.inject({ method: 'GET', url: '/v1/ad/health-checks', headers });
       assert.equal(rHealth.statusCode, 200);
@@ -423,5 +432,12 @@ describe('AO-7 HTTP API 整合測試(S1/S2/S3 正常與 SmartIT 無法連線降�
     } finally {
       await app.close();
     }
+  });
+});
+
+describe('AO 驗收:⑥ 行動裝置判斷', () => {
+  it('isMobileVpnOs 認得 iOS / iPadOS / Android,Windows / macOS / 空白不算', () => {
+    for (const os of ['iOS', 'Apple iOS 17.1', 'iPadOS 17', 'Android', 'Android 14', 'Google Android']) assert.equal(isMobileVpnOs(os), true, os);
+    for (const os of ['Windows', 'Microsoft Windows 11', 'Mac', 'macOS 14', 'Linux', '', null]) assert.equal(isMobileVpnOs(os), false, String(os));
   });
 });

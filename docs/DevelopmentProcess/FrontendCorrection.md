@@ -2,6 +2,17 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-14 AO 測試區驗收修正(P1 V6 顯示、P3、P4、NaNa 來源標示、權限盤點 ④⑥)
+- 工作項目:驗收報告 `docs/test-reports/2026-12-11-ao-3-7-uat.md` P1、P3、P4 與觀察項(分支 `fix/ao-uat-findings`)
+- 內容:
+  - **P1(`components/vpn/VpnUsageConsistencyTab.vue`)**:`summary.authorizedGroupsChecked = 0` 時 V6 ① 顯示「沒有可檢查的授權群組(群組未對應到 PA 規則)」,卡片標「未檢查」,不顯示綠色 0。
+  - **P3(`pages/ad/Objects.vue`)**:「立即同步」冷卻秒數比照 `pages/firewall/Policies.vue` 每秒倒數、到 0 恢復按鈕;監聽 `domainSummary` 物件(伺服器回相同秒數也重新倒數);卸載清計時器。
+  - **P4(`composables/dates.ts`、`components/incident/MarkDialog.vue`)**:`taipeiEventRange` 把草稿的日期 `eventFrom` / `eventTo` 轉為 `T00:00:00.000+08:00` / `T23:59:59.999+08:00`;沒有範圍時送 null 由後端從證據推算(後端同樣以台灣時間解讀)。
+  - **NaNa 來源標示(`components/ad-objects/PersonSourceTag.vue`,用於 `pages/ad/Objects.vue`、`AdObjectDrawer.vue`、`VpnGroupsTab.vue`、`VpnPermissionReviewTab.vue`、`VpnUsageConsistencyTab.vue`)**:`personSource` 顯示「NaNa」/「AD」小標。
+  - **權限盤點 ④⑥(`components/vpn/VpnPermissionReviewTab.vue`、`api/vpn.ts`)**:④ 網域未納管的列也有「開事件單」(嚴重度 medium);⑥ 下方另列「行動裝置」小節(`mobileVpnMachines`)。
+- 檔案:`frontend/src/{api/{adObjects,vpn}.ts,composables/dates.ts,components/{ad-objects/{AdObjectDrawer,PersonSourceTag}.vue,incident/MarkDialog.vue,vpn/{VpnGroupsTab,VpnPermissionReviewTab,VpnUsageConsistencyTab}.vue},pages/ad/Objects.vue}`、`frontend/test/{adObjects.mount,ao7SmartItLinkage.mount,dates}.test.ts`
+- 驗證:見 `docs/test-reports/2026-12-14-ao-uat-fixes.md`。
+
 ## 2026-12-11 AO-6 MR !301 Claude 審查修正(M1、M2、S2、S5)
 - 工作項目:MR !301(`feature/ao-6-7-n-fixes`)Claude 2026-12-11 審查意見 M1、M2、S2、S5
 - 內容:

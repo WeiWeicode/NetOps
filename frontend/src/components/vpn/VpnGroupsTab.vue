@@ -13,6 +13,7 @@ import {
   type VpnGroupStatsItem,
 } from '@/api/vpn';
 import type { Column } from '@/ui/components/GTable.vue';
+import PersonSourceTag from '@/components/ad-objects/PersonSourceTag.vue';
 
 const props = defineProps<{
   data: VpnGroupsResponse | null;
@@ -219,6 +220,7 @@ const memberColumns: Column[] = [
             <template #cell-displayName="{ row }">
               <span>{{ row.displayName || '—' }}</span>
               <span v-if="row.department" class="muted xs"> · {{ row.department }}</span>
+              <PersonSourceTag :source="row.personSource" />
             </template>
             <template #cell-status="{ row }">
               <div class="badges">

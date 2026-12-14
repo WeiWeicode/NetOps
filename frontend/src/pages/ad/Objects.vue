@@ -6,7 +6,7 @@
  *   - 左側可收合 OU 樹 + 右側物件分頁(使用者 / 群組 / 電腦 / OU)、篩選、匯出 CSV、明細抽屜
  *   - 健康檢查分頁(9 大項盤點,含 Q17 說明欄疑似密碼遮罩)
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import {
   formatAdTime,
@@ -19,6 +19,7 @@ import {
 import AdHealthChecksTab from '@/components/ad-objects/AdHealthChecksTab.vue';
 import AdObjectDrawer from '@/components/ad-objects/AdObjectDrawer.vue';
 import AdOuTree from '@/components/ad-objects/AdOuTree.vue';
+import PersonSourceTag from '@/components/ad-objects/PersonSourceTag.vue';
 import { useAdObjects, type AdObjectsView } from '@/composables/useAdObjects';
 import { confirm, toast } from '@/ui';
 import type { Column } from '@/ui/components/GTable.vue';
@@ -144,6 +145,35 @@ const syncCardHint = computed(() => {
   const warn = ds.stale ? '（逾 1 小時未更新）' : '';
   return `${ds.lastRun.computer} · ${kind}${warn}`;
 });
+
+/* ───── P3:立即同步冷卻倒數(跟隨 domainSummary.resyncCooldownSec,每秒遞減;比照 pages/firewall/Policies.vue) ───── */
+const resyncCooldown = ref(0);
+let resyncCooldownTimer: ReturnType<typeof setInterval> | undefined;
+
+function clearResyncCooldownTimer() {
+  if (resyncCooldownTimer !== undefined) {
+    clearInterval(resyncCooldownTimer);
+    resyncCooldownTimer = undefined;
+  }
+}
+
+// 監聽 domainSummary 物件本身:每次重新載入都換新物件,伺服器回相同冷卻秒數時也會重新倒數(code-reviewer 建議 1)
+watch(
+  () => ad.domainSummary.value,
+  (ds) => {
+    clearResyncCooldownTimer();
+    resyncCooldown.value = Math.max(0, Math.ceil(ds?.resyncCooldownSec ?? 0));
+    if (resyncCooldown.value > 0) {
+      resyncCooldownTimer = setInterval(() => {
+        resyncCooldown.value = Math.max(0, resyncCooldown.value - 1);
+        if (resyncCooldown.value === 0) clearResyncCooldownTimer();
+      }, 1000);
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(clearResyncCooldownTimer);
 
 async function onResync() {
   const res = await ad.triggerResync();
@@ -320,15 +350,11 @@ onMounted(async () => {
               variant="secondary"
               icon="refresh"
               :loading="ad.resyncing.value"
-              :disabled="(ad.domainSummary.value?.resyncCooldownSec ?? 0) > 0"
+              :disabled="resyncCooldown > 0"
               data-testid="ad-resync-btn"
               @click="onResync"
             >
-              {{
-                (ad.domainSummary.value?.resyncCooldownSec ?? 0) > 0
-                  ? `冷卻中 (${ad.domainSummary.value?.resyncCooldownSec}s)`
-                  : '立即同步'
-              }}
+              {{ resyncCooldown > 0 ? `冷卻中 (${resyncCooldown}s)` : '立即同步' }}
             </GButton>
             <GButton size="sm" variant="ghost" icon="refresh-cw" :loading="ad.loading.value" @click="ad.loadAll()">
               重新整理
@@ -432,6 +458,9 @@ onMounted(async () => {
                   <GBadge v-if="row.expired" tone="warning" variant="soft">已到期</GBadge>
                   <GBadge v-if="row.descriptionMasked" tone="danger" variant="soft">密碼疑慮</GBadge>
                 </div>
+              </template>
+              <template #cell-department="{ row }">
+                {{ row.department || '—' }}<PersonSourceTag :source="row.personSource" />
               </template>
               <template #cell-lastLogonAt="{ row }">{{ formatAdTime(row.lastLogonAt, true) }}</template>
               <template #cell-pwdLastSetAt="{ row }">{{ formatAdTime(row.pwdLastSetAt) }}</template>

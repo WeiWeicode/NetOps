@@ -9,6 +9,7 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { describeError } from '@/api/gateway';
+import { taipeiEventRange } from '@/composables/dates';
 import {
   CATEGORY_LABELS,
   incidentApi,
@@ -132,8 +133,7 @@ async function submit() {
     kind: d.kind,
     summary: d.summary.slice(0, 500),
     data: cleanDraftData(d.source, d.data),
-    eventFrom: d.eventFrom ?? null,
-    eventTo: d.eventTo ?? null,
+    ...taipeiEventRange(d.eventFrom, d.eventTo),
     link: d.link ?? null,
   };
 

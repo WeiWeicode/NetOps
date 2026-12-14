@@ -271,6 +271,8 @@ export interface VpnGroupMemberDetail {
   sam: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   expired: boolean;
@@ -301,6 +303,17 @@ export interface VpnGroupMembersResponse {
   meta: VpnDataMeta;
 }
 
+/** ⑥ VPN 連線電腦(非 SmartIT 納管 / 行動裝置) */
+export interface VpnReviewMachine {
+  machine: string;
+  normalizedMachine: string;
+  sessionsCount: number;
+  lastLoginAt: string;
+  accounts: string[];
+  regions: string[];
+  os: string | null;
+}
+
 export interface VpnPermissionReviewResponse {
   from: string;
   to: string;
@@ -320,6 +333,8 @@ export interface VpnPermissionReviewResponse {
     unknownUnmanagedDomain: number;
     nonTwHighPrivLogins: number;
     unmanagedVpnMachines?: number;
+    /** ⑥ 行動裝置(iOS / Android)台數,不算異常 */
+    mobileVpnMachines?: number;
     totalAnomalies: number;
   };
   disabledOrResignedInGroup: {
@@ -328,6 +343,8 @@ export interface VpnPermissionReviewResponse {
     account: string;
     displayName: string | null;
     department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
     ouPath: string;
     reasons: ('disabled' | 'expired' | 'resigned-ou')[];
     groups: VpnSessionGroupRef[];
@@ -340,6 +357,8 @@ export interface VpnPermissionReviewResponse {
     account: string;
     displayName: string | null;
     department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
     ouPath: string;
     groups: VpnSessionGroupRef[];
     lastVpnLoginAt: string | null;
@@ -352,6 +371,8 @@ export interface VpnPermissionReviewResponse {
     account: string;
     displayName: string | null;
     department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
     ouPath: string;
     subType: 'no-vpn-group' | 'missing-base-group';
     currentVpnGroups: VpnSessionGroupRef[];
@@ -375,21 +396,17 @@ export interface VpnPermissionReviewResponse {
     account: string;
     displayName: string | null;
     department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
     highPrivGroups: string[];
     sessionsCount: number;
     regions: string[];
     publicIps: string[];
     lastLoginAt: string;
   }[];
-  unmanagedVpnMachines?: {
-    machine: string;
-    normalizedMachine: string;
-    sessionsCount: number;
-    lastLoginAt: string;
-    accounts: string[];
-    regions: string[];
-    os: string | null;
-  }[];
+  unmanagedVpnMachines?: VpnReviewMachine[];
+  /** ⑥ 行動裝置小節(iOS / Android;不在 SmartIT 為正常) */
+  mobileVpnMachines?: VpnReviewMachine[];
   meta: VpnDataMeta;
 }
 
@@ -415,6 +432,8 @@ export interface VpnUnusedAuthorizedItem {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   resignedOu: boolean;
@@ -445,6 +464,8 @@ export interface VpnDeniedUserItem {
   accountRaw: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
   ruleName: string;
   action: string;
   logCount: number;

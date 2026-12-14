@@ -15,8 +15,13 @@ import type { VpnTrafficUserRuleRow } from '../../../infra/clickhouse/reader.js'
 import { decodeAdFlags, type AdObjectRow } from '../../../infra/db/ad-directory.js';
 import { hasSuspectedPassword, isAccountExpired, isResignedOu } from '../../ad-directory/core/mask.js';
 import {
+  buildAdGroupIndex,
+  extractCnFromDn,
+  extractDomainFromDn,
   extractDescIpHints,
   isVpnPolicyRule,
+  matchParsedSourceUserGroups,
+  normalizeDn,
   parsePolicySourceUser,
   type ResolvedVpnGroup,
 } from '../../ad-directory/core/vpn-groups.js';
@@ -55,6 +60,8 @@ export interface VpnUnusedAuthorizedItem {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   resignedOu: boolean;
@@ -85,6 +92,8 @@ export interface VpnDeniedUserItem {
   accountRaw: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ruleName: string;
   action: string;
   /** ClickHouse pa_traffic_logs 原始 log 筆數 */
@@ -368,6 +377,8 @@ export function computeVpnUsageAudit(input: {
       accountRaw: string;
       displayName: string | null;
       department: string | null;
+      /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+      personSource: 'ad' | 'nana' | null;
       ruleName: string;
       action: string;
       logCount: number;
@@ -415,6 +426,7 @@ export function computeVpnUsageAudit(input: {
           accountRaw: cleanPaText(rawUser),
           displayName: adUser?.displayName ?? adUser?.name ?? null,
           department: adUser?.department ?? null,
+          personSource: adUser?.personSource ?? null,
           ruleName,
           action: cleanPaText(row.action),
           logCount,
@@ -505,6 +517,7 @@ export function computeVpnUsageAudit(input: {
           account: u.sam,
           displayName: u.displayName ?? u.name ?? null,
           department: u.department ?? null,
+          personSource: u.personSource ?? null,
           ouPath: u.ouPath,
           disabled: flags.disabled || isAccountExpired(u.accountExpiresAt, nowMs),
           resignedOu: isResignedOu(u.ouPath, ad.settings.resignedOus),
@@ -576,6 +589,7 @@ export function computeVpnUsageAudit(input: {
       accountRaw: d.accountRaw,
       displayName: d.displayName,
       department: d.department,
+      personSource: d.personSource ?? null,
       ruleName: d.ruleName,
       action: d.action,
       logCount: d.logCount,
@@ -631,24 +645,6 @@ export function computeVpnUsageAudit(input: {
   };
 }
 
-/** 從 DN 字串抽取網域(例 "cn=vpn-erp,ou=vpn,dc=gsmc,dc=com,dc=tw" → "gsmc.com.tw") */
-function extractDomainFromDn(dn: string): string | null {
-  const parts: string[] = [];
-  const re = /(?:^|,)\s*dc=([^,]+)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(dn)) !== null) {
-    const v = m[1]!.trim().toLowerCase();
-    if (v) parts.push(v);
-  }
-  return parts.length ? parts.join('.') : null;
-}
-
-/** 從 DN 字串抽取 CN 名稱(例 "cn=vpn-erp,ou=vpn,dc=gsmc,dc=com,dc=tw" → "vpn-erp") */
-function extractCnFromDn(dn: string): string | null {
-  const m = /(?:^|,)\s*cn=([^,]+)/i.exec(dn);
-  return m ? m[1]!.trim() : null;
-}
-
 /** S2: 將 PA Group Mapping 的 NetBIOS / DNS 網域轉為 DNS 網域;若為無點號且不在 netbiosMap 的 NetBIOS 名,標示 unmappedNetbios 不拿來跟 DNS 網域硬比 */
 function resolveMappingDomain(
   rawDomain: string | null | undefined,
@@ -677,10 +673,9 @@ function matchGroupMappingEntry(
   },
 ): { group: AdObjectRow | null; extractedName: string; detectedDomain: string | null; unmappedNetbios: string | null } {
   const s = rawEntry.trim();
-  const sLower = s.toLowerCase();
 
-  // 1. 完整 DN 比對(PA group-include-list 最常見格式)
-  const dnHit = ctx.byDn.get(sLower);
+  // 1. 完整 DN 比對(PA group-include-list 最常見格式;P1:與 parsePolicySourceUser 共用 normalizeDn)
+  const dnHit = ctx.byDn.get(normalizeDn(s));
   if (dnHit) {
     return { group: dnHit, extractedName: dnHit.name ?? dnHit.sam ?? s, detectedDomain: dnHit.domain, unmappedNetbios: null };
   }
@@ -779,16 +774,7 @@ export function computeVpnConsistencyCheck(input: {
   const disabledRuleWithMembers: ConsistencyDisabledRuleItem[] = [];
   if (policySnap) {
     const groups = ad.objects.filter((o) => o.objectClass === 'group' && o.deletedAt === null);
-    const byDomainSam = new Map<string, AdObjectRow>();
-    const bySam = new Map<string, AdObjectRow[]>();
-    for (const g of groups) {
-      const sam = (g.sam ?? g.name ?? '').toUpperCase();
-      if (!sam) continue;
-      byDomainSam.set(`${g.domain.toLowerCase()}|${sam}`, g);
-      const arr = bySam.get(sam) ?? [];
-      arr.push(g);
-      bySam.set(sam, arr);
-    }
+    const groupIdx = buildAdGroupIndex(groups);
     const vpnGroupByGuid = new Map(ad.vpnGroups.map((vg) => [vg.groupGuid.toLowerCase(), vg]));
 
     for (const r of policySnap.rules) {
@@ -797,12 +783,7 @@ export function computeVpnConsistencyCheck(input: {
       for (const su of r.sourceUsers) {
         const parsed = parsePolicySourceUser(su, ad.settings.netbiosMap);
         if (!parsed) continue;
-        if (parsed.domain) {
-          const hit = byDomainSam.get(`${parsed.domain}|${parsed.sam}`);
-          if (hit) matchedGuids.add(hit.objectGuid.toLowerCase());
-        } else if (!parsed.netbios) {
-          for (const hit of bySam.get(parsed.sam) ?? []) matchedGuids.add(hit.objectGuid.toLowerCase());
-        }
+        for (const hit of matchParsedSourceUserGroups(parsed, groupIdx)) matchedGuids.add(hit.objectGuid.toLowerCase());
       }
       if (!matchedGuids.size) continue;
       const destinations = expandRuleDestList(r.destinations, policySnap);
@@ -888,7 +869,7 @@ export function computeVpnConsistencyCheck(input: {
     const byDomainName = new Map<string, AdObjectRow>();
     const bySamAll = new Map<string, AdObjectRow[]>();
     for (const g of allGroups) {
-      if (g.dn) byDn.set(g.dn.trim().toLowerCase(), g);
+      if (g.dn) byDn.set(normalizeDn(g.dn), g);
       const sam = (g.sam ?? '').toUpperCase();
       const name = (g.name ?? '').toUpperCase();
       if (sam) {

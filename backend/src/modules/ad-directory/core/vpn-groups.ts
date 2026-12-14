@@ -14,7 +14,8 @@ import {
   type PolicyRule,
   type Snapshot as PolicySnapshot,
 } from '../../pa-policy/core.js';
-import { hasSuspectedPassword, isUnderOu, maskDescription } from './mask.js';
+import { extractCnFromDn, extractDomainFromDn, looksLikeDn, normalizeDn } from './dn.js';
+import { hasSuspectedPassword, isUnderOu, maskObjectDescription } from './mask.js';
 
 export interface MatchedPaRuleInfo {
   name: string;
@@ -75,14 +76,36 @@ const BASE_APP_HINTS = new Set([
 /** DNS(53)、Kerberos(88,464)、LDAP/GC(389,636,3268,3269)、KMS(1688)、SmartIT Agent(9001) */
 const BASE_SERVICE_PORTS = new Set(['53', '88', '389', '464', '636', '1688', '3268', '3269', '9001']);
 
-/** 解析 PA 規則 sourceUsers 項目(例 "gsmctw\\vpn-gsmc-bpm" → { domain: 'gsmc.com.tw', sam: 'VPN-GSMC-BPM' }) */
+// P1(2026-12-14):DN 解析集中在 ./dn.ts(mask.ts 也用,避免循環匯入),此處匯出供 usage-consistency 等共用
+export { extractCnFromDn, extractDomainFromDn, looksLikeDn, normalizeDn } from './dn.js';
+
+export interface ParsedPolicySourceUser {
+  domain: string | null;
+  netbios: string | null;
+  sam: string;
+  /** 來源為 DN 時的正規化 DN(normalizeDn) */
+  dn?: string;
+}
+
+/**
+ * 解析 PA 規則 sourceUsers / Group Mapping 項目:
+ *   - "gsmctw\\vpn-gsmc-bpm" → { domain: 'gsmc.com.tw', netbios: 'gsmctw', sam: 'VPN-GSMC-BPM' }
+ *   - "vpn-gsmc-bpm@gsmc.com.tw" → { domain: 'gsmc.com.tw', netbios: null, sam: 'VPN-GSMC-BPM' }
+ *   - "cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw" → { domain: 'gsmc.com.tw', netbios: null, sam: 'VPN-GSMC-BPM', dn: 正規化 DN }
+ *   - 純名稱 → { domain: null, netbios: null, sam: 名稱大寫 }
+ */
 export function parsePolicySourceUser(
   raw: string,
   netbiosMap: Readonly<Record<string, string>>,
-): { domain: string | null; netbios: string | null; sam: string } | null {
+): ParsedPolicySourceUser | null {
   const s = raw.trim();
   if (!s || s.toLowerCase() === 'any' || s.toLowerCase() === 'known-user' || s.toLowerCase() === 'unknown') {
     return null;
+  }
+  if (looksLikeDn(s)) {
+    const cn = extractCnFromDn(s);
+    if (!cn) return null;
+    return { domain: extractDomainFromDn(s), netbios: null, sam: cn.toUpperCase(), dn: normalizeDn(s) };
   }
   const slash = s.indexOf('\\');
   if (slash > 0) {
@@ -99,6 +122,50 @@ export function parsePolicySourceUser(
     return { domain: dom || null, netbios: null, sam };
   }
   return { domain: null, netbios: null, sam: s.toUpperCase() };
+}
+
+/** AD 群組索引(DN、(網域, sam)、(網域, 名稱)、sam),供 PA 規則 sourceUsers 對應 */
+export interface AdGroupIndex {
+  byDn: Map<string, AdObjectRow>;
+  byDomainSam: Map<string, AdObjectRow>;
+  byDomainName: Map<string, AdObjectRow>;
+  bySam: Map<string, AdObjectRow[]>;
+}
+
+export function buildAdGroupIndex(groups: readonly AdObjectRow[]): AdGroupIndex {
+  const idx: AdGroupIndex = { byDn: new Map(), byDomainSam: new Map(), byDomainName: new Map(), bySam: new Map() };
+  for (const g of groups) {
+    if (g.dn) idx.byDn.set(normalizeDn(g.dn), g);
+    const dom = g.domain.toLowerCase();
+    const sam = (g.sam ?? g.name ?? '').toUpperCase();
+    const name = (g.name ?? '').toUpperCase();
+    if (sam) {
+      idx.byDomainSam.set(`${dom}|${sam}`, g);
+      const list = idx.bySam.get(sam) ?? [];
+      list.push(g);
+      idx.bySam.set(sam, list);
+    }
+    if (name) idx.byDomainName.set(`${dom}|${name}`, g);
+  }
+  return idx;
+}
+
+/**
+ * 一筆已解析的 sourceUsers 對應到哪些 AD 群組:
+ *   DN 先對 ad_object.dn;對不到再以 (網域, sam 或名稱) 對;沒有網域且非 NetBIOS 前綴時以 sam 對所有網域
+ */
+export function matchParsedSourceUserGroups(parsed: ParsedPolicySourceUser, idx: AdGroupIndex): AdObjectRow[] {
+  if (parsed.dn) {
+    const hit = idx.byDn.get(parsed.dn);
+    if (hit) return [hit];
+  }
+  if (parsed.domain) {
+    const dom = parsed.domain.toLowerCase();
+    const hit = idx.byDomainSam.get(`${dom}|${parsed.sam}`) ?? idx.byDomainName.get(`${dom}|${parsed.sam}`);
+    return hit ? [hit] : [];
+  }
+  if (!parsed.netbios) return idx.bySam.get(parsed.sam) ?? [];
+  return [];
 }
 
 /** 判斷一條 PA 規則是否為 VPN 規則(fromZones 含 sslvpn 或 tags 含 VPN) */
@@ -224,6 +291,8 @@ export function resolveVpnGroups(input: {
   netbiosMap: Readonly<Record<string, string>>;
   baseDestinations?: readonly string[];
   baseGroups?: readonly string[];
+  /** P2:Windows 內建 / 預設群組名稱(說明不套密碼遮罩) */
+  builtinGroups?: readonly string[];
 }): ResolvedVpnGroup[] {
   const savedByGuid = new Map(input.savedVpnGroups.map((v) => [v.groupGuid.toLowerCase(), v]));
   const groups = input.objects.filter((o) => o.objectClass === 'group' && o.deletedAt === null);
@@ -234,17 +303,8 @@ export function resolveVpnGroups(input: {
     (input.baseGroups ?? DEFAULT_VPN_BASE_GROUPS).map((g) => g.trim().toUpperCase()).filter(Boolean),
   );
 
-  // 建立 (domain, sam) -> group 與 sam -> groups 索引
-  const byDomainSam = new Map<string, AdObjectRow>();
-  const bySam = new Map<string, AdObjectRow[]>();
-  for (const g of groups) {
-    const sam = (g.sam ?? g.name ?? '').toUpperCase();
-    if (!sam) continue;
-    byDomainSam.set(`${g.domain.toLowerCase()}|${sam}`, g);
-    const list = bySam.get(sam) ?? [];
-    list.push(g);
-    bySam.set(sam, list);
-  }
+  // 建立 DN / (domain, sam) / sam 索引(P1:DN 優先)
+  const groupIdx = buildAdGroupIndex(groups);
 
   // 解析 PA VPN 規則並對應到 AD 群組 GUID
   const rulesByGroupGuid = new Map<string, { info: MatchedPaRuleInfo; isBase: boolean }[]>();
@@ -281,13 +341,8 @@ export function resolveVpnGroups(input: {
       for (const su of r.sourceUsers) {
         const parsed = parsePolicySourceUser(su, input.netbiosMap);
         if (!parsed) continue;
-        if (parsed.domain) {
-          const hit = byDomainSam.get(`${parsed.domain}|${parsed.sam}`);
-          if (hit) matchedGuids.add(hit.objectGuid.toLowerCase());
-        } else if (!parsed.netbios) {
-          for (const hit of bySam.get(parsed.sam) ?? []) {
-            matchedGuids.add(hit.objectGuid.toLowerCase());
-          }
+        for (const hit of matchParsedSourceUserGroups(parsed, groupIdx)) {
+          matchedGuids.add(hit.objectGuid.toLowerCase());
         }
       }
 
@@ -320,7 +375,7 @@ export function resolveVpnGroups(input: {
 
     const paRules = matched.map((m) => m.info);
     const paRuleNames = input.policySnap ? paRules.map((r) => r.name) : (saved?.paRules ?? []);
-    const masked = maskDescription(g.description);
+    const masked = maskObjectDescription(g, input.builtinGroups ?? []);
     const descMatchesPolicy = input.policySnap
       ? compareDescWithPolicy(g.description, paRules)
       : (saved?.descMatchesPolicy ?? null);

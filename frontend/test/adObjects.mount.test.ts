@@ -361,3 +361,73 @@ describe('AO-3 網域物件頁元件掛載測試', () => {
     expect(ad.health.value?.staleDays).toBe(60);
   });
 });
+
+describe('P3 立即同步冷卻秒數倒數', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('按下立即同步後每秒倒數,到 0 恢復按鈕;卸載時清除計時器', async () => {
+    vi.useFakeTimers();
+    const cooling: DirectoryStatusResponse = {
+      ...SAMPLE_STATUS,
+      domains: [{ ...SAMPLE_STATUS.domains[0]!, resyncCooldownSec: 3 }],
+    };
+    // 每次回新物件(同實際 fetch 解析 JSON)
+    apiMocks.status.mockResolvedValueOnce(SAMPLE_STATUS).mockImplementation(async () => structuredClone(cooling));
+    const w = mountPage();
+    await flushPromises();
+    const btn = () => w.get('[data-testid="ad-resync-btn"]');
+    expect(btn().text()).toContain('立即同步');
+    expect(btn().attributes('disabled')).toBeUndefined();
+
+    await btn().trigger('click');
+    await flushPromises();
+    expect(btn().text()).toContain('冷卻中 (3s)');
+    expect(btn().attributes('disabled')).toBeDefined();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(btn().text()).toContain('冷卻中 (2s)');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(btn().text()).toContain('立即同步');
+    expect(btn().attributes('disabled')).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 再按一次,伺服器又回同樣的 3 秒:要重新倒數(code-reviewer 建議 1)
+    await btn().trigger('click');
+    await flushPromises();
+    expect(btn().text()).toContain('冷卻中 (3s)');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(btn().text()).toContain('立即同步');
+
+    // 冷卻中卸載:計時器要清掉
+    apiMocks.status.mockImplementation(async () => structuredClone(cooling));
+    const w2 = mountPage();
+    await flushPromises();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    w2.unmount();
+    w.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('AO 驗收:姓名部門來源標示(AD / NaNa)', () => {
+  it('清單部門欄顯示來源標示;沒有 personSource 時不顯示', async () => {
+    apiMocks.list.mockResolvedValue({
+      items: [
+        { ...SAMPLE_USER, objectGuid: 'n1', sam: 'S100004', displayName: '林小明', department: '財會部', personSource: 'nana' },
+        { ...SAMPLE_USER, objectGuid: 'n2', sam: 'S100005', displayName: 'AD 姓名', department: 'AD 部門', personSource: 'ad' },
+        { ...SAMPLE_USER, objectGuid: 'n3', sam: 'svc', displayName: null, department: null, personSource: null },
+      ],
+      total: 3,
+      page: 1,
+      pageSize: 50,
+      domains: ['gsmc.com.tw'],
+    });
+    const w = mountPage();
+    await flushPromises();
+    const tags = w.findAll('[data-testid="person-source"]').map((t) => t.text());
+    expect(tags).toEqual(['NaNa', 'AD']);
+    expect(w.text()).toContain('財會部');
+  });
+});

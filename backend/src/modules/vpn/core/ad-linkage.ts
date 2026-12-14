@@ -38,6 +38,8 @@ export interface VpnGroupMemberDetail {
   sam: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   expired: boolean;
@@ -57,6 +59,8 @@ export interface ReviewDisabledInGroup {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   reasons: ('disabled' | 'expired' | 'resigned-ou')[];
   groups: { groupGuid: string; name: string; kind: 'base' | 'access' }[];
@@ -70,6 +74,8 @@ export interface ReviewInactiveMember {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   groups: { groupGuid: string; name: string; kind: 'base' | 'access' }[];
   lastVpnLoginAt: string | null;
@@ -83,6 +89,8 @@ export interface ReviewNoVpnGroup {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   subType: 'no-vpn-group' | 'missing-base-group';
   currentVpnGroups: { groupGuid: string; name: string; kind: 'base' | 'access' }[];
@@ -108,6 +116,8 @@ export interface ReviewNonTwHighPriv {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   highPrivGroups: string[];
   sessionsCount: number;
   regions: string[];
@@ -124,6 +134,12 @@ export interface ReviewUnmanagedVpnMachine {
   accounts: string[];
   regions: string[];
   os: string | null;
+}
+
+/** ⑥ 行動裝置判斷(AO 驗收觀察;需求方 2026-12-11):iOS / iPadOS / Android 不會納管 SmartIT,另列「行動裝置」,不算疑似非公司電腦 */
+export function isMobileVpnOs(os: string | null | undefined): boolean {
+  if (!os) return false;
+  return /\b(?:ios|ipados|iphone|ipad|android)\b/i.test(os);
 }
 
 export interface VpnPermissionReviewResult {
@@ -145,6 +161,8 @@ export interface VpnPermissionReviewResult {
     unknownUnmanagedDomain: number;
     nonTwHighPrivLogins: number;
     unmanagedVpnMachines: number;
+    /** ⑥ 行動裝置(iOS / Android)連線台數,不算異常 */
+    mobileVpnMachines: number;
     totalAnomalies: number;
   };
   disabledOrResignedInGroup: ReviewDisabledInGroup[];
@@ -153,6 +171,8 @@ export interface VpnPermissionReviewResult {
   unknownAdAccounts: ReviewUnknownAdAccount[];
   nonTwHighPrivLogins: ReviewNonTwHighPriv[];
   unmanagedVpnMachines: ReviewUnmanagedVpnMachine[];
+  /** ⑥ 行動裝置小節(iOS / Android;不在 SmartIT 為正常) */
+  mobileVpnMachines: ReviewUnmanagedVpnMachine[];
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -439,6 +459,7 @@ export function computeVpnGroupMembers(input: {
       sam,
       displayName: obj.displayName,
       department: obj.department,
+      personSource: obj.personSource ?? null,
       ouPath: obj.ouPath,
       disabled: flags.disabled,
       expired: isAccountExpired(obj.accountExpiresAt, input.nowMs),
@@ -507,6 +528,7 @@ export function computeVpnPermissionReview(input: {
         account: sam,
         displayName: u.displayName,
         department: u.department,
+        personSource: u.personSource ?? null,
         ouPath: u.ouPath,
         reasons,
         groups: groupRefs,
@@ -521,6 +543,7 @@ export function computeVpnPermissionReview(input: {
         account: sam,
         displayName: u.displayName,
         department: u.department,
+        personSource: u.personSource ?? null,
         ouPath: u.ouPath,
         groups: groupRefs,
         lastVpnLoginAt: lastMs !== null ? formatTaipeiIso(lastMs) : null,
@@ -618,6 +641,7 @@ export function computeVpnPermissionReview(input: {
         account: agg.account,
         displayName: u.displayName,
         department: u.department,
+        personSource: u.personSource ?? null,
         ouPath: u.ouPath,
         subType: groups.length === 0 ? 'no-vpn-group' : 'missing-base-group',
         currentVpnGroups: groups.map((g) => ({ groupGuid: g.groupGuid, name: g.name, kind: g.kind })),
@@ -639,6 +663,7 @@ export function computeVpnPermissionReview(input: {
           account: agg.account,
           displayName: u.displayName,
           department: u.department,
+          personSource: u.personSource ?? null,
           highPrivGroups: [...new Set(highPriv)].sort(),
           sessionsCount: agg.nonTwSessions,
           regions: [...agg.nonTwRegions].sort(),
@@ -659,6 +684,7 @@ export function computeVpnPermissionReview(input: {
   const smartItAvailable = Boolean(input.smartIt?.available);
   const smartItNotice = smartItAvailable ? null : (input.smartIt?.notice ?? 'SmartIT 無法連線，非 SmartIT 納管電腦檢查暫時無法顯示');
   const unmanagedVpnMachines: ReviewUnmanagedVpnMachine[] = [];
+  const mobileVpnMachines: ReviewUnmanagedVpnMachine[] = [];
   if (smartItAvailable && input.smartIt) {
     const byMachine = new Map<
       string,
@@ -699,7 +725,7 @@ export function computeVpnPermissionReview(input: {
       if (s.region.trim()) agg.regions.add(s.region.trim());
     }
     for (const [norm, agg] of byMachine.entries()) {
-      unmanagedVpnMachines.push({
+      (isMobileVpnOs(agg.os) ? mobileVpnMachines : unmanagedVpnMachines).push({
         machine: agg.machine,
         normalizedMachine: norm,
         sessionsCount: agg.sessionsCount,
@@ -709,7 +735,10 @@ export function computeVpnPermissionReview(input: {
         os: agg.os,
       });
     }
-    unmanagedVpnMachines.sort((a, b) => b.sessionsCount - a.sessionsCount || a.normalizedMachine.localeCompare(b.normalizedMachine));
+    const byUse = (a: ReviewUnmanagedVpnMachine, b: ReviewUnmanagedVpnMachine) =>
+      b.sessionsCount - a.sessionsCount || a.normalizedMachine.localeCompare(b.normalizedMachine);
+    unmanagedVpnMachines.sort(byUse);
+    mobileVpnMachines.sort(byUse);
   }
 
   const noVpnGroup = loggedInWithoutVpnGroup.filter((x) => x.subType === 'no-vpn-group').length;
@@ -736,6 +765,7 @@ export function computeVpnPermissionReview(input: {
       unknownUnmanagedDomain,
       nonTwHighPrivLogins: nonTwHighPrivLogins.length,
       unmanagedVpnMachines: unmanagedVpnMachines.length,
+      mobileVpnMachines: mobileVpnMachines.length,
       totalAnomalies:
         disabledOrResignedInGroup.length +
         inactiveMembers.length +
@@ -750,5 +780,6 @@ export function computeVpnPermissionReview(input: {
     unknownAdAccounts,
     nonTwHighPrivLogins,
     unmanagedVpnMachines,
+    mobileVpnMachines,
   };
 }

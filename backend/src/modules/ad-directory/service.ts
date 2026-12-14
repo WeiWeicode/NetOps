@@ -31,13 +31,15 @@ import { agentState, type AgentState } from '../ad/agents.js';
 import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../endpoints/service.js';
 import type { Snapshot as PolicySnapshot } from '../pa-policy/core.js';
 import { computeAdHealthChecks, type AdHealthChecksResult } from './core/health.js';
+import { enrichWithNana, type NanaPeopleLookup } from './core/nana-enrich.js';
 import {
+  DEFAULT_WINDOWS_BUILTIN_GROUPS,
   hasSuspectedPassword,
   isAccountExpired,
   isResignedOu,
   isUnderOu,
-  maskAttributeDiff,
-  maskDescription,
+  maskObjectAttributeDiff,
+  maskObjectDescription,
 } from './core/mask.js';
 import { buildMembershipGraph, buildOuTree, type MembershipGraph, type OuTreeNode } from './core/ou-tree.js';
 import {
@@ -162,6 +164,8 @@ export interface AdObjectListItem {
   upn: string | null;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   title: string | null;
   mail: string | null;
   description: string | null;
@@ -199,6 +203,8 @@ export interface AdObjectMemberRef {
   name: string | null;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源(同 AdObjectListItem.personSource) */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   minDepth: number;
@@ -298,6 +304,10 @@ export interface AdDirectoryServiceDeps {
   netbiosMap?: Readonly<Record<string, string>>;
   vpnBaseDestinations?: readonly string[];
   vpnBaseGroups?: readonly string[];
+  /** AO 驗收:AD 姓名 / 部門空白時用 NaNa 補(未設定 SmartIT 資料庫時為 null,維持 AD 原值) */
+  nanaPeople?: NanaPeopleLookup | null;
+  /** P2:Windows 內建 / 預設群組名稱(說明不套密碼遮罩);未設定用 DEFAULT_WINDOWS_BUILTIN_GROUPS */
+  builtinGroups?: readonly string[];
   policySnapshot?: () => Promise<PolicySnapshot | null>;
   smartItCrossRef?: () => Promise<SmartItCrossRefSnapshot>;
   now?: () => number;
@@ -430,6 +440,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
   const netbiosMap = deps.netbiosMap ?? { gsmctw: 'gsmc.com.tw', wholesun: 'wholesun.com.tw' };
   const vpnBaseDestinations = deps.vpnBaseDestinations ?? DEFAULT_VPN_BASE_DESTINATIONS;
   const vpnBaseGroups = deps.vpnBaseGroups ?? DEFAULT_VPN_BASE_GROUPS;
+  const builtinGroups = deps.builtinGroups ?? DEFAULT_WINDOWS_BUILTIN_GROUPS;
 
   // S3:60 秒記憶體快取,以最近一次 ad_sync_run.finished_at + runId 當失效 key
   interface CachedDataset {
@@ -471,11 +482,13 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
     if (hit && hit.syncMarker === syncMarker && nowMs < hit.expiresAt) {
       return { objects: hit.objects, members: hit.members, savedVpn: hit.savedVpn };
     }
-    const [objects, members, savedVpn] = await Promise.all([
+    const [rawObjects, members, savedVpn] = await Promise.all([
       store.listAllActiveObjects(domain),
       store.listAllGroupMembers(domain),
       store.listVpnGroups(domain),
     ]);
+    // AO 驗收:AD 姓名部門空白且帳號是工號時用 NaNa 補(讀不到不影響)
+    const objects = await enrichWithNana(rawObjects, deps.nanaPeople);
     datasetCache.set(key, {
       syncMarker,
       expiresAt: nowMs + DIRECTORY_CACHE_TTL_MS,
@@ -541,7 +554,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
   ): AdObjectListItem {
     const flags = decodeAdFlags(o.flags);
     const guid = o.objectGuid.toLowerCase();
-    const masked = maskDescription(o.description);
+    const masked = maskObjectDescription(o, builtinGroups);
     const vpn = vpnMap.get(guid) ?? null;
     return {
       objectGuid: o.objectGuid,
@@ -554,6 +567,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       upn: o.upn,
       displayName: o.displayName,
       department: o.department,
+      personSource: o.personSource ?? null,
       title: o.title,
       mail: o.mail,
       description: masked.text,
@@ -633,6 +647,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       netbiosMap,
       baseDestinations: vpnBaseDestinations,
       baseGroups: vpnBaseGroups,
+      builtinGroups,
     });
     const vpnMap = new Map(vpnResolved.map((v) => [v.groupGuid, v]));
 
@@ -1011,7 +1026,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       }
 
       const nowMs = now();
-      const [memberOfEdges, effectiveMemberEdges, rawChanges, savedVpn, allDomainObjs, policySnap] = await Promise.all([
+      const [memberOfEdges, effectiveMemberEdges, rawChanges, savedVpn, rawDomainObjs, policySnap] = await Promise.all([
         store.listMemberOfGroups(guid),
         obj.objectClass === 'group' ? store.listEffectiveGroupMembers(guid) : Promise.resolve([]),
         store.listObjectChanges(guid, 50),
@@ -1019,6 +1034,8 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         store.listActiveObjectsByDomain(obj.domain),
         readPolicySafe(),
       ]);
+      // AO 驗收:姓名部門以 NaNa 補(明細本身與成員清單)
+      const allDomainObjs = await enrichWithNana(rawDomainObjs, deps.nanaPeople);
 
       const vpnResolved = resolveVpnGroups({
         objects: allDomainObjs,
@@ -1028,6 +1045,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+        builtinGroups,
       });
       const vpnMap = new Map(vpnResolved.map((v) => [v.groupGuid, v]));
 
@@ -1046,7 +1064,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       const refMap = new Map(allDomainObjs.map((o) => [o.objectGuid.toLowerCase(), o]));
       const missingGuids = [...neededGuids].filter((g) => !refMap.has(g.toLowerCase()));
       if (missingGuids.length) {
-        const extra = await store.listObjectsByGuids(missingGuids);
+        const extra = await enrichWithNana(await store.listObjectsByGuids(missingGuids), deps.nanaPeople);
         for (const o of extra) refMap.set(o.objectGuid.toLowerCase(), o);
       }
 
@@ -1054,7 +1072,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       if (obj.objectClass === 'group') {
         memberCountMap.set(guid, effectiveMemberEdges.length);
       }
-      const baseItem = toListItem(obj, nowMs, memberCountMap, vpnMap);
+      const baseItem = toListItem(refMap.get(guid) ?? obj, nowMs, memberCountMap, vpnMap);
 
       const memberOf: AdObjectMemberRef[] = memberOfEdges.map((e) => {
         const gObj = refMap.get(e.groupGuid.toLowerCase());
@@ -1068,6 +1086,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
           name: gObj?.name ?? gObj?.sam ?? e.groupGuid,
           displayName: gObj?.displayName ?? null,
           department: gObj?.department ?? null,
+          personSource: gObj?.personSource ?? null,
           ouPath: gObj?.ouPath ?? '',
           disabled: gObj ? (gObj.flags & AD_FLAG_DISABLED) !== 0 : false,
           minDepth: e.minDepth,
@@ -1088,6 +1107,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
           name: mObj?.name ?? mObj?.sam ?? e.memberGuid,
           displayName: mObj?.displayName ?? null,
           department: mObj?.department ?? null,
+          personSource: mObj?.personSource ?? null,
           ouPath: mObj?.ouPath ?? '',
           disabled: mObj ? (mObj.flags & AD_FLAG_DISABLED) !== 0 : false,
           minDepth: e.minDepth,
@@ -1108,7 +1128,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
           relatedGuid: c.relatedGuid,
           relatedName: rRef?.displayName ?? rRef?.name ?? rRef?.sam ?? null,
           relatedSam: rRef?.sam ?? null,
-          changes: maskAttributeDiff(c.changes),
+          changes: maskObjectAttributeDiff(c.changes, oRef, builtinGroups),
           source: c.source,
           runId: c.runId,
         };
@@ -1155,7 +1175,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
             relatedGuid: c.relatedGuid,
             relatedName: rRef?.displayName ?? rRef?.name ?? rRef?.sam ?? null,
             relatedSam: rRef?.sam ?? null,
-            changes: maskAttributeDiff(c.changes),
+            changes: maskObjectAttributeDiff(c.changes, oRef, builtinGroups),
             source: c.source,
             runId: c.runId,
           };
@@ -1223,6 +1243,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+        builtinGroups,
       });
       const vpnGroupGuids = new Set(vpnGroups.map((v) => v.groupGuid));
 
@@ -1239,6 +1260,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         smartIt,
         knownDcHosts,
         netbiosMap,
+        builtinGroups,
       });
     },
 
@@ -1264,6 +1286,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+        builtinGroups,
       });
 
       const items: AdVpnGroupApiItem[] = resolved.map((g) => {
@@ -1317,6 +1340,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+        builtinGroups,
       });
       const current = resolvedAll.find((v) => v.groupGuid === guid);
 
@@ -1350,7 +1374,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       for (const mGuid of eff.keys()) {
         if (byGuid.get(mGuid)?.objectClass === 'user') userCount++;
       }
-      const masked = maskDescription(obj.description);
+      const masked = maskObjectDescription(obj, builtinGroups);
 
       return {
         groupGuid: guid,
@@ -1450,6 +1474,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+        builtinGroups,
       });
       const vpnGroupsByGuid = new Map(vpnGroups.map((v) => [v.groupGuid, v]));
       const vpnGroupsByUserGuid = new Map<string, ResolvedVpnGroup[]>();

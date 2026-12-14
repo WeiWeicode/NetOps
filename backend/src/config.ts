@@ -20,6 +20,7 @@ import {
   type EndpointZoneConfig,
 } from './modules/endpoints/health.js';
 import { DEFAULT_BULK_UPLOAD_MB_PER_DAY } from './modules/endpoints/audit-utils.js';
+import { DEFAULT_WINDOWS_BUILTIN_GROUPS } from './modules/ad-directory/core/mask.js';
 import {
   DEFAULT_KNOWN_ISSUES_INTERVAL_MS,
   DEFAULT_KNOWN_ISSUES_MAX_BYTES,
@@ -183,6 +184,8 @@ export interface Config {
     dirVpnBaseDestinations: string[];
     /** M5(§5.3):已知 VPN 基本權限群組名稱清單(不分大小寫精確比對) */
     dirVpnBaseGroups: string[];
+    /** P2:Windows 內建 / 預設群組名稱(位於 CN=Builtin、CN=Users 時說明不套密碼遮罩;NETOPS_AD_BUILTIN_GROUPS 覆寫) */
+    dirBuiltinGroups: string[];
   };
   /**
    * VPN 連線紀錄(VP-2;docs/VPN-REPORT-PLAN.md §4):
@@ -638,6 +641,7 @@ export function loadAd(env: NodeJS.ProcessEnv, gwEnv: GwEnv, hasClickHouse: bool
     dirNetbiosMap: parseNetbiosMap(str(env, 'NETOPS_AD_NETBIOS_MAP')),
     dirVpnBaseDestinations: parseCsvList(str(env, 'NETOPS_AD_VPN_BASE_DESTINATIONS'), DEFAULT_AD_VPN_BASE_DESTINATIONS),
     dirVpnBaseGroups: parseCsvList(str(env, 'NETOPS_AD_VPN_BASE_GROUPS'), DEFAULT_AD_VPN_BASE_GROUPS),
+    dirBuiltinGroups: parseCsvList(str(env, 'NETOPS_AD_BUILTIN_GROUPS'), DEFAULT_WINDOWS_BUILTIN_GROUPS),
   };
 }
 

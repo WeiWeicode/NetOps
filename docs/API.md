@@ -1551,16 +1551,16 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 
 ### 17.5 Windows 更新 KB 目錄與狀態標記(KB-1b,`docs/WINUPDATE-KB-PLAN.md` §6.1、§6.2、§9;不含派送)
 
-> 2026-12-11 需求方決定:WSUS(KB-0)與派送(KB-2 ~ KB-5)暫停,本次資料來源為 SmartIT(唯讀)+ MSRC CVRF v3.0(當月與前 3 個月)+ Windows Release Health;安裝分布與「推算需要未裝」皆依 SmartIT 推算(僅對 MSRC 標示適用產品計算),Windows 7 列於 `legacyUnsupported` 停止支援區(Q9)。權限改用 `netops.kb-catalog.read` / `netops.kb-catalog.write`(避開既有知識庫 `netops.kb.*`),只給 `netops-admin`。
+> 2026-12-11 需求方決定:WSUS(KB-0)與派送(KB-2 ~ KB-5)暫停,本次資料來源為 SmartIT(唯讀)+ MSRC CVRF v3.0(當月與前 3 個月,跨月合併取最早發布月份、同步時已存的較早發布日不會被較新月份覆寫、單月上限 64 MB / 逾時 45 秒)+ Windows Release Health;安裝分布與「推算需要未裝」皆依 SmartIT 推算(僅對 MSRC 標示適用產品計算),2026-12-14 需求方決定公司未使用 Hotpatch,故 `hotpatch` 分類排除於 LCU 觀察清單與推算需要未裝之外(`neededCount: null`);Windows 7 列於 `legacyUnsupported` 停止支援區(Q9)。權限改用 `netops.kb-catalog.read` / `netops.kb-catalog.write`(避開既有知識庫 `netops.kb.*`),只給 `netops-admin`。
 
 | 方法 | 路徑(對外 `/api/netops/*`) | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/netops/kbs` | `netops.kb-catalog.read` | `meta` | KB 目錄指標摘要、清單(篩選 `status` / `category` / `severity` / `hasKnownIssue` / `source` / `q`、排序 `publishedAt` / `severity` / `installed` / `needed` / `kb`、分頁上限 100)、`legacyUnsupported`(Win7 Q9)與 `sources`(MSRC / SmartIT / Release Health 資料日期與降級提示)。MSRC 連不到時沿用舊快取,不回 5xx |
+| GET | `/api/netops/kbs` | `netops.kb-catalog.read` | `meta` | KB 目錄指標摘要、清單(篩選 `status` / `category` 含 `hotpatch` / `severity` / `hasKnownIssue` / `source` / `q`、排序 `publishedAt` / `severity` / `installed` / `needed` / `kb`、分頁上限 100)、`legacyUnsupported`(Win7 Q9)與 `sources`(MSRC / SmartIT / Release Health 資料日期、降級提示與 `sources.msrc.cooldownRemainingSec` 剩餘冷卻秒數)。MSRC 連不到時有舊快取者沿用舊快取、無快取月份明確列出無資料,不回 5xx |
 | GET | `/api/netops/kbs/export` | `netops.kb-catalog.read` | `meta` | 同清單條件匯出 UTF-8 含 BOM CSV(公式防護,上限 10,000 筆,超限回 422 `NETOPS_EXPORT_TOO_LARGE`) |
-| GET | `/api/netops/kbs/{kb}` | `netops.kb-catalog.read` | `meta` | 單一 KB 明細(微軟資訊、適用產品、取代關係、CVE、OS 分布、Release Health 已知問題、公司狀態與 `version`、最近 50 筆歷程)。找不到回 404 `NETOPS_KB_NOT_FOUND` |
-| GET | `/api/netops/kbs/{kb}/endpoints` | `netops.kb-catalog.read` | `meta` | 單一 KB 的電腦清單(依 SmartIT 推算:`state`=`installed`/`needed`/`failed`、`product`、`version`、`q`、分頁上限 100;日誌不印電腦使用者姓名) |
+| GET | `/api/netops/kbs/{kb}` | `netops.kb-catalog.read` | `meta` | 單一 KB 明細(微軟資訊、適用產品、取代關係、CVE、OS 分布、Release Health 已知問題、公司狀態與 `version`、最近 50 筆歷程、`sources` 含 `msrc.cooldownRemainingSec`)。找不到回 404 `NETOPS_KB_NOT_FOUND` |
+| GET | `/api/netops/kbs/{kb}/endpoints` | `netops.kb-catalog.read` | `meta` | 單一 KB 的電腦清單(依 SmartIT 推算:`state`=`installed`/`needed`/`failed`、`product`、`version`、`q`、分頁上限 100;`hotpatch` 分類不計算 `needed`;日誌不印電腦使用者姓名) |
 | GET | `/api/netops/kbs/{kb}/history` | `netops.kb-catalog.read` | `meta` | 不可變狀態異動歷程(新到舊,預設 200 筆、上限 500 筆) |
-| PUT | `/api/netops/kbs/{kb}/status` | `netops.kb-catalog.write` | `meta` | 更新公司狀態(`new`/`observing`/`approved`/`paused`/`recalled`/`not-applicable`/`superseded`),帶 `version` 樂觀鎖(不符回 409 `NETOPS_KB_STATUS_VERSION_CONFLICT`);`paused` 必填 `reason`、選填 `until`;切為 `observing` 可勾選 `createIncident: true` 自動建立 `winupdate` 事件單(key `kb`);後續狀態變更與微軟已知問題新增自動寫入關聯事件單時間軸 |
+| PUT | `/api/netops/kbs/{kb}/status` | `netops.kb-catalog.write` | `meta` | 更新公司狀態(`new`/`observing`/`approved`/`paused`/`recalled`/`not-applicable`/`superseded`),帶 `version` 樂觀鎖(不符回 409 `NETOPS_KB_STATUS_VERSION_CONFLICT`);`paused` 必填 `reason`、選填 `until`;切為 `observing` 可勾選 `createIncident: true` 自動建立 `winupdate` 事件單(key `kb`)並將事件單號合併記錄於單筆狀態歷程;後續狀態變更與微軟已知問題新增自動寫入關聯事件單時間軸 |
 | POST | `/api/netops/kb-catalog-refreshes` | `netops.kb-catalog.write` | `meta` | 非同步觸發背景重抓 MSRC 目錄並透過 `onSynced` 同步 DB(含 Q11 新 LCU 自動進 `observing`),立即回 **202** `{ accepted: true, startedAt, retryAfter }`,抓取結果改看 `GET /api/netops/kbs` 的 `sources.msrc`;冷卻 10 分鐘自觸發前起算(429 `NETOPS_KB_CATALOG_COOLDOWN`,附 `details.retryAfter`);MSRC 停用時回 424 `NETOPS_KB_CATALOG_UNAVAILABLE` |
 
 ### 17.6 錯誤代碼與權限

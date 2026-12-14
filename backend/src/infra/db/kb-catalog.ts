@@ -11,7 +11,16 @@ import { AppError } from '../../errors.js';
 import type { NetOpsDbClient } from './client.js';
 import { rowVerFromHex, rowVerToHex } from './schema.js';
 
-export const KB_CATEGORIES = ['os-quality', 'os-feature', 'security', 'dotnet', 'office', 'defender', 'other'] as const;
+export const KB_CATEGORIES = [
+  'os-quality',
+  'os-feature',
+  'security',
+  'dotnet',
+  'office',
+  'defender',
+  'hotpatch',
+  'other',
+] as const;
 export type KbCategory = (typeof KB_CATEGORIES)[number];
 
 export const KB_SEVERITIES = ['critical', 'important', 'moderate', 'low'] as const;
@@ -116,6 +125,22 @@ export interface SetKbStatusInput {
   actor: KbActor;
   at: Date;
   meta?: Record<string, unknown> | null;
+  /** B8: 預設 true;建單兩段式寫入時第一段設 false,待建單成功由第二段帶 incidentId 寫單筆歷程 */
+  recordHistory?: boolean;
+  /** B8: 搭配兩段式寫入覆寫歷程 fromStatus,保留狀態變更前的原始狀態 */
+  fromStatusOverride?: KbCompanyStatus | null;
+}
+
+export interface AppendKbHistoryInput {
+  kb: string;
+  fromStatus: KbCompanyStatus | null;
+  toStatus: KbCompanyStatus;
+  reason: string | null;
+  until: string | null;
+  incidentId: string | null;
+  actor: KbActor;
+  at: Date;
+  meta?: Record<string, unknown> | null;
 }
 
 export interface EnsureAutoStatusInput {
@@ -133,6 +158,7 @@ export interface KbCatalogStore {
   listStatuses(): Promise<KbStatusRecord[]>;
   getStatus(kb: string): Promise<KbStatusRecord | null>;
   setStatus(input: SetKbStatusInput): Promise<{ status: KbStatusRecord; previousStatus: KbCompanyStatus | null }>;
+  appendHistory(input: AppendKbHistoryInput): Promise<void>;
   ensureAutoStatus(input: EnsureAutoStatusInput): Promise<{ created: boolean; status: KbStatusRecord }>;
   listHistory(kb: string, limit?: number): Promise<KbStatusHistoryRecord[]>;
 }
@@ -331,7 +357,7 @@ function parseExpectedRowVer(version: string): Buffer {
 }
 
 async function runInTransaction<T>(pool: sql.ConnectionPool, fn: (tx: sql.Transaction) => Promise<T>): Promise<T> {
-  const tx = new sql.Transaction(pool);
+  const tx = pool.transaction();
   await tx.begin();
   try {
     const res = await fn(tx);
@@ -390,13 +416,13 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
               const infoUrl = item.infoUrl ? item.infoUrl.slice(0, 500) : null;
               const releaseId = item.releaseId ? item.releaseId.slice(0, 20) : null;
 
-              const chk = new sql.Request(tx);
+              const chk = tx.request();
               chk.input('kb', sql.VarChar(16), item.kb);
               const existing = await chk.query<{ kb: string }>(
                 `SELECT kb FROM [netops].[kb_item] WITH (UPDLOCK, HOLDLOCK) WHERE kb = @kb`,
               );
 
-              const r = new sql.Request(tx);
+              const r = tx.request();
               r.input('kb', sql.VarChar(16), item.kb);
               r.input('title', sql.NVarChar(300), title);
               r.input('category', sql.VarChar(32), item.category);
@@ -414,12 +440,14 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
               r.input('updatedAt', sql.DateTime2(3), item.updatedAt);
 
               if (existing.recordset.length > 0) {
+                // M1(MR !319 審查):既有 published_at 較早時保留原月份的 title / release_id / published_at,避免 4 個月視窗滾動後 B1 復發;
+                // 其他欄位(含 category / is_lcu / products / cves)照舊覆寫(B5 Hotpatch 可改正)。SQL Server SET 右側讀更新前欄位值。
                 await r.query(`
                   UPDATE [netops].[kb_item]
-                  SET title = @title,
+                  SET title = CASE WHEN published_at IS NOT NULL AND (@publishedAt IS NULL OR published_at < @publishedAt) THEN title ELSE @title END,
                       category = @category,
                       is_lcu = @isLcu,
-                      published_at = @publishedAt,
+                      published_at = CASE WHEN published_at IS NOT NULL AND (@publishedAt IS NULL OR published_at < @publishedAt) THEN published_at ELSE @publishedAt END,
                       products = @products,
                       supersedes = @supersedes,
                       superseded_by = @supersededBy,
@@ -428,7 +456,7 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
                       max_severity = @maxSeverity,
                       info_url = @infoUrl,
                       source = @source,
-                      release_id = @releaseId,
+                      release_id = CASE WHEN published_at IS NOT NULL AND (@publishedAt IS NULL OR published_at < @publishedAt) THEN release_id ELSE @releaseId END,
                       updated_at = @updatedAt
                   WHERE kb = @kb
                 `);
@@ -479,14 +507,14 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
     async setStatus(input: SetKbStatusInput): Promise<{ status: KbStatusRecord; previousStatus: KbCompanyStatus | null }> {
       return client.withDb(async (_db, pool) => {
         return runInTransaction(pool, async (tx) => {
-          const itemReq = new sql.Request(tx);
+          const itemReq = tx.request();
           itemReq.input('kb', sql.VarChar(16), input.kb);
           const itemRes = await itemReq.query<{ kb: string }>(`SELECT kb FROM [netops].[kb_item] WHERE kb = @kb`);
           if (itemRes.recordset.length === 0) {
             throw new AppError(404, 'NETOPS_KB_NOT_FOUND', `找不到指定的 KB：${input.kb}`);
           }
 
-          const curReq = new sql.Request(tx);
+          const curReq = tx.request();
           curReq.input('kb', sql.VarChar(16), input.kb);
           const curRes = await curReq.query<RawKbStatusRow>(`
             SELECT kb, status, reason, until, incident_id, updated_at, updated_by_emp, updated_by_name, row_ver
@@ -507,7 +535,7 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
               throw new AppError(409, 'NETOPS_KB_STATUS_VERSION_CONFLICT', 'KB 狀態已被其他人更新，請重新整理後再試');
             }
             const expectedBuf = parseExpectedRowVer(input.expectedVersion);
-            const updReq = new sql.Request(tx);
+            const updReq = tx.request();
             updReq.input('kb', sql.VarChar(16), input.kb);
             updReq.input('status', sql.VarChar(24), input.status);
             updReq.input('reason', sql.NVarChar(500), reason);
@@ -535,7 +563,7 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
             if (input.expectedVersion) {
               throw new AppError(409, 'NETOPS_KB_STATUS_VERSION_CONFLICT', 'KB 狀態版本不符，請重新整理後再試');
             }
-            const insReq = new sql.Request(tx);
+            const insReq = tx.request();
             insReq.input('kb', sql.VarChar(16), input.kb);
             insReq.input('status', sql.VarChar(24), input.status);
             insReq.input('reason', sql.NVarChar(500), reason);
@@ -552,25 +580,28 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
             `);
           }
 
-          const histReq = new sql.Request(tx);
-          histReq.input('kb', sql.VarChar(16), input.kb);
-          histReq.input('fromStatus', sql.VarChar(24), previousStatus);
-          histReq.input('toStatus', sql.VarChar(24), input.status);
-          histReq.input('reason', sql.NVarChar(500), reason);
-          histReq.input('until', sql.Date, untilDate);
-          histReq.input('incidentId', sql.VarChar(20), incidentId);
-          histReq.input('emp', sql.NVarChar(20), emp);
-          histReq.input('name', sql.NVarChar(50), name);
-          histReq.input('at', sql.DateTime2(3), input.at);
-          histReq.input('meta', sql.NVarChar(sql.MAX), input.meta ? JSON.stringify(input.meta) : null);
-          await histReq.query(`
-            INSERT INTO [netops].[kb_status_history]
-              (kb, from_status, to_status, reason, until, incident_id, by_emp, by_name, at, meta)
-            VALUES
-              (@kb, @fromStatus, @toStatus, @reason, @until, @incidentId, @emp, @name, @at, @meta)
-          `);
+          if (input.recordHistory !== false) {
+            const histFrom = input.fromStatusOverride !== undefined ? input.fromStatusOverride : previousStatus;
+            const histReq = tx.request();
+            histReq.input('kb', sql.VarChar(16), input.kb);
+            histReq.input('fromStatus', sql.VarChar(24), histFrom);
+            histReq.input('toStatus', sql.VarChar(24), input.status);
+            histReq.input('reason', sql.NVarChar(500), reason);
+            histReq.input('until', sql.Date, untilDate);
+            histReq.input('incidentId', sql.VarChar(20), incidentId);
+            histReq.input('emp', sql.NVarChar(20), emp);
+            histReq.input('name', sql.NVarChar(50), name);
+            histReq.input('at', sql.DateTime2(3), input.at);
+            histReq.input('meta', sql.NVarChar(sql.MAX), input.meta ? JSON.stringify(input.meta) : null);
+            await histReq.query(`
+              INSERT INTO [netops].[kb_status_history]
+                (kb, from_status, to_status, reason, until, incident_id, by_emp, by_name, at, meta)
+              VALUES
+                (@kb, @fromStatus, @toStatus, @reason, @until, @incidentId, @emp, @name, @at, @meta)
+            `);
+          }
 
-          const readReq = new sql.Request(tx);
+          const readReq = tx.request();
           readReq.input('kb', sql.VarChar(16), input.kb);
           const readRes = await readReq.query<RawKbStatusRow>(`
             SELECT kb, status, reason, until, incident_id, updated_at, updated_by_emp, updated_by_name, row_ver
@@ -582,10 +613,38 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
       });
     },
 
+    async appendHistory(input: AppendKbHistoryInput): Promise<void> {
+      return client.withDb(async (_db, pool) => {
+        const reason = input.reason !== null ? input.reason.slice(0, 500) : null;
+        const untilDate = input.until ? new Date(`${input.until}T00:00:00Z`) : null;
+        const incidentId = input.incidentId ? input.incidentId.slice(0, 20) : null;
+        const emp = input.actor.emp.slice(0, 20);
+        const name = input.actor.name.slice(0, 50);
+
+        const histReq = pool.request();
+        histReq.input('kb', sql.VarChar(16), input.kb);
+        histReq.input('fromStatus', sql.VarChar(24), input.fromStatus);
+        histReq.input('toStatus', sql.VarChar(24), input.toStatus);
+        histReq.input('reason', sql.NVarChar(500), reason);
+        histReq.input('until', sql.Date, untilDate);
+        histReq.input('incidentId', sql.VarChar(20), incidentId);
+        histReq.input('emp', sql.NVarChar(20), emp);
+        histReq.input('name', sql.NVarChar(50), name);
+        histReq.input('at', sql.DateTime2(3), input.at);
+        histReq.input('meta', sql.NVarChar(sql.MAX), input.meta ? JSON.stringify(input.meta) : null);
+        await histReq.query(`
+          INSERT INTO [netops].[kb_status_history]
+            (kb, from_status, to_status, reason, until, incident_id, by_emp, by_name, at, meta)
+          VALUES
+            (@kb, @fromStatus, @toStatus, @reason, @until, @incidentId, @emp, @name, @at, @meta)
+        `);
+      });
+    },
+
     async ensureAutoStatus(input: EnsureAutoStatusInput): Promise<{ created: boolean; status: KbStatusRecord }> {
       return client.withDb(async (_db, pool) => {
         return runInTransaction(pool, async (tx) => {
-          const curReq = new sql.Request(tx);
+          const curReq = tx.request();
           curReq.input('kb', sql.VarChar(16), input.kb);
           const curRes = await curReq.query<RawKbStatusRow>(`
             SELECT kb, status, reason, until, incident_id, updated_at, updated_by_emp, updated_by_name, row_ver
@@ -597,7 +656,7 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
           }
 
           const reason = input.reason.slice(0, 500);
-          const insReq = new sql.Request(tx);
+          const insReq = tx.request();
           insReq.input('kb', sql.VarChar(16), input.kb);
           insReq.input('status', sql.VarChar(24), input.status);
           insReq.input('reason', sql.NVarChar(500), reason);
@@ -611,7 +670,7 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
               (@kb, @status, @reason, NULL, NULL, @updatedAt, @emp, @name)
           `);
 
-          const histReq = new sql.Request(tx);
+          const histReq = tx.request();
           histReq.input('kb', sql.VarChar(16), input.kb);
           histReq.input('toStatus', sql.VarChar(24), input.status);
           histReq.input('reason', sql.NVarChar(500), reason);
@@ -626,7 +685,7 @@ export function createKbCatalogDbStore(client: NetOpsDbClient): KbCatalogStore {
               (@kb, NULL, @toStatus, @reason, NULL, NULL, @emp, @name, @at, @meta)
           `);
 
-          const readReq = new sql.Request(tx);
+          const readReq = tx.request();
           readReq.input('kb', sql.VarChar(16), input.kb);
           const readRes = await readReq.query<RawKbStatusRow>(`
             SELECT kb, status, reason, until, incident_id, updated_at, updated_by_emp, updated_by_name, row_ver

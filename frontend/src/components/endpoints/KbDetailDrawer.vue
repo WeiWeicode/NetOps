@@ -33,6 +33,7 @@ const props = defineProps<{
   loading: boolean;
   error: unknown;
   saving: boolean;
+  conflictNotice?: string | null;
   canMark: boolean;
   canCreateIncident: boolean;
   epFilters: KbEndpointsQuery;
@@ -163,6 +164,7 @@ function clearOsFilter() {
             {{ KB_STATUS_META[detail.companyStatus.status].label }}{{ detail.companyStatus.expired ? '（已過期）' : '' }}
           </GBadge>
           <GBadge v-if="detail.isLcu" tone="info">累積更新 LCU</GBadge>
+          <GBadge v-if="detail.category === 'hotpatch'" tone="neutral">Hotpatch（已排除）</GBadge>
           <GBadge v-if="detail.maxSeverity" :tone="KB_SEVERITY_META[detail.maxSeverity].tone">
             {{ KB_SEVERITY_META[detail.maxSeverity].label }}
           </GBadge>
@@ -193,6 +195,9 @@ function clearOsFilter() {
             <span class="faint">適用產品（MSRC）：</span>
             <span v-if="detail.products.length">{{ detail.products.join('、') }}</span>
             <span v-else class="faint">無 MSRC 產品資訊（僅來自 SmartIT 安裝紀錄，無法推算需要未裝台數）</span>
+          </div>
+          <div v-if="detail.category === 'hotpatch'" class="faint">
+            適用範圍：公司未使用 Hotpatch，已排除於 LCU 觀察清單與「推算需要未裝」之外。
           </div>
           <div v-if="detail.supersedes.length">
             <span class="faint">取代舊 KB：</span>
@@ -252,6 +257,8 @@ function clearOsFilter() {
               {{ detail.companyStatus.incidentId }}
             </RouterLink>
           </div>
+
+          <GAlert v-if="conflictNotice" tone="warning">{{ conflictNotice }}</GAlert>
 
           <template v-if="canMark">
             <div class="status-grid">

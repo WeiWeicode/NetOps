@@ -7,7 +7,15 @@
 import { download, http, type Query } from './gateway';
 import type { KnownIssueStatus, OsFamily } from './endpoints';
 
-export type KbCategory = 'os-quality' | 'os-feature' | 'security' | 'dotnet' | 'office' | 'defender' | 'other';
+export type KbCategory =
+  | 'os-quality'
+  | 'os-feature'
+  | 'security'
+  | 'dotnet'
+  | 'office'
+  | 'defender'
+  | 'hotpatch'
+  | 'other';
 export type KbSeverity = 'critical' | 'important' | 'moderate' | 'low';
 export type KbSource = 'msrc' | 'smartit' | 'msrc+smartit';
 export type KbCompanyStatus =
@@ -99,6 +107,8 @@ export interface KbCatalogSourcesMeta {
     releaseIds: string[];
     releasesOk: number;
     releasesTotal: number;
+    /** B6: 手動更新目錄剩餘冷卻秒數(0 表示目前可更新) */
+    cooldownRemainingSec?: number;
   };
   smartit: {
     available: boolean;
@@ -254,6 +264,7 @@ export const KB_CATEGORY_LABEL: Record<KbCategory, string> = {
   dotnet: '.NET 更新',
   office: 'Office 更新',
   defender: 'Defender 更新',
+  hotpatch: 'Hotpatch',
   other: '其他',
 };
 

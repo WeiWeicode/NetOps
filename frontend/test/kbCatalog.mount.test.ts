@@ -10,7 +10,8 @@
  */
 import { flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/gateway';
 import type {
   KbCatalogDetailResponse,
   KbCatalogItemView,
@@ -343,6 +344,10 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
     epMocks.advice.mockResolvedValue({ enabled: false, state: 'idle', runningBy: null, runningStartedAt: null, lastError: null, latest: null, history: [] });
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('WinUpdate 頁可切換至「KB 目錄」分頁,且完全不含 WSUS 指標或欄位並顯示推算與僅記錄註明', async () => {
     const w = mount(WinUpdate, { global: globalMountOpts });
     await flushPromises();
@@ -437,7 +442,7 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
     await refreshBtn!.trigger('click');
     await flushPromises();
     expect(kbMocks.refresh).toHaveBeenCalledTimes(1);
-    expect(toast.info).toHaveBeenCalledWith('已送出，約 1–2 分鐘後重新整理查看資料日期');
+    expect(toast.info).toHaveBeenCalledWith('已送出，約 1–3 分鐘後重新整理查看資料日期');
     expect(kbMocks.list.mock.calls.length).toBe(listCallsBefore);
 
     // 2. 過期的 until 預填留空
@@ -580,5 +585,137 @@ describe('KB-1c KB 目錄分頁與明細抽屜掛載測試', () => {
     });
     await savePromise;
     expect(c.detail.value?.kb).toBe('KB5222222');
+  });
+
+  it('B4 / B5: 部分月份無資料不顯示「沿用舊快取」標題;Hotpatch 標示標籤且不列需要未裝', async () => {
+    const hotpatchKb = sampleKb({
+      kb: 'KB5143587',
+      title: '2026-Dec Hotpatch 安全性更新 KB5143587（Windows 11 24H2）',
+      category: 'hotpatch',
+      isLcu: false,
+      neededCount: null,
+      installedCount: 0,
+      failedCount: 0,
+      companyStatus: {
+        ...sampleKb().companyStatus,
+        status: 'new',
+      },
+    });
+    const resp = sampleListResponse([hotpatchKb]);
+    resp.sources.msrc.state = 'error';
+    resp.sources.msrc.releasesOk = 3;
+    resp.sources.msrc.releasesTotal = 4;
+    resp.sources.msrc.lastError = '部分 MSRC 月份抓取失敗（成功 3/4；以下月份沒有資料：2026-Oct）';
+    kbMocks.list.mockResolvedValueOnce(resp);
+    kbMocks.get.mockResolvedValueOnce({ ...sampleDetailResponse(), ...hotpatchKb });
+
+    const w = mount(KbCatalogTab, { global: globalMountOpts });
+    await flushPromises();
+
+    // B4: 標題為「部分 MSRC 月份資料抓取失敗」,不誤顯示「沿用上一次資料」
+    expect(w.text()).toContain('部分 MSRC 月份資料抓取失敗');
+    expect(w.text()).not.toContain('MSRC 資料更新失敗，沿用上一次資料');
+    expect(w.text()).toContain('以下月份沒有資料：2026-Oct');
+
+    // B5: 清單標示 Hotpatch 且不含 LCU 標籤
+    expect(w.text()).toContain('KB5143587');
+    expect(w.text()).toContain('Hotpatch');
+    await w.find('tbody tr.click').trigger('click');
+    await flushPromises();
+    const drawer = w.findComponent({ name: 'KbDetailDrawer' });
+    expect(drawer.text()).toContain('Hotpatch（已排除）');
+    w.unmount();
+
+    // S1: 全部月份失敗且舊快取原本只有 3/4 成功時,標題應顯示「沿用上一次資料」,不得誤顯示「部分失敗」
+    const allFailResp = sampleListResponse();
+    allFailResp.sources.msrc.state = 'error';
+    allFailResp.sources.msrc.releasesOk = 3;
+    allFailResp.sources.msrc.releasesTotal = 4;
+    allFailResp.sources.msrc.fetchedAt = '2026-12-14T02:00:00.000Z';
+    allFailResp.sources.msrc.lastError = '無法取得 MSRC 安全更新資料（連線逾時）';
+    kbMocks.list.mockResolvedValueOnce(allFailResp);
+    const wAllFail = mount(KbCatalogTab, { global: globalMountOpts });
+    await flushPromises();
+    expect(wAllFail.text()).toContain('MSRC 資料更新失敗，沿用上一次資料');
+    expect(wAllFail.text()).not.toContain('部分 MSRC 月份資料抓取失敗');
+    wAllFail.unmount();
+  });
+
+  it('B6: 冷卻期間「更新 MSRC 目錄」按鈕停用並倒數(202、429 details.retryAfter 與清單狀態 API)', async () => {
+    vi.useFakeTimers();
+
+    // 1. 狀態 API 回報剩餘 5 秒冷卻 → 載入後即停用並倒數至 0 重新啟用
+    const respWithCool = sampleListResponse();
+    respWithCool.sources.msrc.cooldownRemainingSec = 5;
+    kbMocks.list.mockResolvedValueOnce(respWithCool);
+
+    const w = mount(KbCatalogTab, { global: globalMountOpts });
+    await flushPromises();
+
+    const findRefreshBtn = () => w.findAll('button').find((b) => b.text().includes('更新 MSRC 目錄'))!;
+    expect(findRefreshBtn().text()).toContain('5s');
+    expect((findRefreshBtn().element as HTMLButtonElement).disabled).toBe(true);
+
+    vi.advanceTimersByTime(2000);
+    await flushPromises();
+    expect(findRefreshBtn().text()).toContain('3s');
+
+    vi.advanceTimersByTime(3000);
+    await flushPromises();
+    expect(findRefreshBtn().text()).toBe('更新 MSRC 目錄');
+    expect((findRefreshBtn().element as HTMLButtonElement).disabled).toBe(false);
+
+    // 2. 點擊後若遇 429 NETOPS_KB_CATALOG_COOLDOWN(details.retryAfter: 120) → 停用並倒數 120s
+    kbMocks.refresh.mockRejectedValueOnce(
+      new ApiError(429, 'NETOPS_KB_CATALOG_COOLDOWN', '剛更新過 MSRC 目錄，請 120 秒後再試', 'req-429', { retryAfter: 120 }),
+    );
+    await findRefreshBtn().trigger('click');
+    await flushPromises();
+    expect(findRefreshBtn().text()).toContain('120s');
+    expect((findRefreshBtn().element as HTMLButtonElement).disabled).toBe(true);
+
+    // 3. 倒數歸零後按更新成功(202 retryAfter: 600) → 停用並倒數 600s
+    vi.advanceTimersByTime(120_000);
+    await flushPromises();
+    expect((findRefreshBtn().element as HTMLButtonElement).disabled).toBe(false);
+    await findRefreshBtn().trigger('click');
+    await flushPromises();
+    expect(findRefreshBtn().text()).toContain('600s');
+    expect((findRefreshBtn().element as HTMLButtonElement).disabled).toBe(true);
+    w.unmount();
+  });
+
+  it('B7: 409 版本衝突後抽屜自動重讀最新狀態、同步表單版本並顯示提示', async () => {
+    const w = mount(KbCatalogTab, { global: globalMountOpts });
+    await flushPromises();
+    await w.find('tbody tr.click').trigger('click');
+    await flushPromises();
+
+    // 模擬儲存遇到 409 版本衝突,且伺服器最新狀態已被其他人改為 paused (version 0000000000000009)
+    kbMocks.setStatus.mockRejectedValueOnce(
+      new ApiError(409, 'NETOPS_KB_STATUS_VERSION_CONFLICT', 'KB 狀態已被其他人更新，請重新整理後再試', 'req-409'),
+    );
+    kbMocks.get.mockResolvedValueOnce({
+      ...sampleDetailResponse(),
+      companyStatus: {
+        ...sampleDetailResponse().companyStatus,
+        status: 'paused',
+        reason: '其他人剛改的暫緩原因',
+        version: '0000000000000009',
+      },
+    });
+
+    const drawer = w.findComponent({ name: 'KbDetailDrawer' });
+    const saveBtn = drawer.findAll('button').find((b) => b.text().includes('儲存狀態'))!;
+    await saveBtn.trigger('click');
+    await flushPromises();
+
+    // 應自動重讀 get('KB5135566') 並提示使用者
+    expect(kbMocks.get).toHaveBeenCalledTimes(2);
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('已自動重新載入最新狀態'));
+    expect(drawer.text()).toContain('已自動重新載入最新狀態');
+    expect((drawer.find('select').element as HTMLSelectElement).value).toBe('paused');
+    expect((drawer.find('textarea').element as HTMLTextAreaElement).value).toBe('其他人剛改的暫緩原因');
+    w.unmount();
   });
 });

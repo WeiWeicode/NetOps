@@ -61,6 +61,8 @@ export interface KbCatalogSourcesMeta {
     releaseIds: string[];
     releasesOk: number;
     releasesTotal: number;
+    /** B6: 手動更新目錄剩餘冷卻秒數(0 表示目前可更新) */
+    cooldownRemainingSec: number;
   };
   smartit: {
     available: boolean;
@@ -278,6 +280,22 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
     }
   }
 
+  function getCooldownRemainingSec(): number {
+    if (lastManualRefreshMs <= 0) return 0;
+    const wait = cooldownMs - (now() - lastManualRefreshMs);
+    return wait > 0 ? Math.ceil(wait / 1000) : 0;
+  }
+
+  function withFreshCooldown(sources: KbCatalogSourcesMeta): KbCatalogSourcesMeta {
+    return {
+      ...sources,
+      msrc: {
+        ...sources.msrc,
+        cooldownRemainingSec: getCooldownRemainingSec(),
+      },
+    };
+  }
+
   function buildSourcesMeta(
     msrcSnap: MsrcCatalogSnapshot,
     inv: SmartItKbInventorySnapshot,
@@ -293,6 +311,7 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
         releaseIds: msrcSnap.releaseIds,
         releasesOk: msrcSnap.releasesOk,
         releasesTotal: msrcSnap.releasesTotal,
+        cooldownRemainingSec: getCooldownRemainingSec(),
       },
       smartit: {
         available: inv.available,
@@ -384,18 +403,19 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
       upserted = res.upserted;
     }
 
-    // Q11: 新發布累積更新(LCU)自動進「觀察中」;其餘 MSRC 新 KB 自動建立「新發布」
+    // Q11: 新發布累積更新(LCU)自動進「觀察中」;Hotpatch(B5)與非 LCU MSRC 新 KB 自動建立「新發布」
     let autoObservingCount = 0;
     for (const item of msrcSnap.items) {
       if (statusMap.has(item.kb)) continue;
-      const targetStatus: KbCompanyStatus = item.isLcu ? 'observing' : 'new';
-      const reason = item.isLcu ? '新發布累積更新自動進入觀察中（Q11）' : 'MSRC 同步自動建立';
+      const isAutoObserving = item.isLcu && item.category !== 'hotpatch';
+      const targetStatus: KbCompanyStatus = isAutoObserving ? 'observing' : 'new';
+      const reason = isAutoObserving ? '新發布累積更新自動進入觀察中（Q11）' : 'MSRC 同步自動建立';
       const auto = await kbStore.ensureAutoStatus({
         kb: item.kb,
         status: targetStatus,
         reason,
         at: nowDate,
-        meta: { auto: true, isLcu: item.isLcu, releaseId: item.releaseId },
+        meta: { auto: true, isLcu: item.isLcu, category: item.category, releaseId: item.releaseId },
       });
       statusMap.set(item.kb, auto.status);
       if (auto.created && targetStatus === 'observing') autoObservingCount++;
@@ -619,7 +639,7 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
         page,
         pageSize,
         legacyUnsupported,
-        sources,
+        sources: withFreshCooldown(sources),
       };
     },
 
@@ -639,7 +659,7 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
       const found = await loadSingleKbView(kb);
       if (!found) throw new AppError(404, 'NETOPS_KB_NOT_FOUND', `找不到指定的 KB：${kb}`);
       const history = kbStore ? await kbStore.listHistory(kb, 50) : [];
-      return { ...found.view, history, sources: found.sources };
+      return { ...found.view, history, sources: withFreshCooldown(found.sources) };
     },
 
     async endpoints(rawKb, q) {
@@ -812,8 +832,9 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
         }
       }
 
-      // 審查 !316 S5:先執行 setStatus 樂觀鎖更新成功,再視需求自動建立事件單並回寫 incidentId(避免 409 留下孤兒事件單)
+      // 審查 !316 S5 + B8:先執行 setStatus 樂觀鎖更新成功(建單時第一段不寫歷程),建事件單後再回寫 incidentId 並寫入單筆完整歷程
       const at = new Date(now());
+      const willCreateIncident = Boolean(body.createIncident && incidents);
       const firstWrite = await kbStore.setStatus({
         kb,
         expectedVersion,
@@ -824,43 +845,65 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
         actor,
         at,
         meta: null,
+        recordHistory: !willCreateIncident,
       });
       let saved = firstWrite.status;
       const previousStatus = firstWrite.previousStatus;
       statusEpoch++;
 
       let createdIncidentId: string | null = null;
-      if (body.createIncident && incidents) {
-        const created = await incidents.create(actor, {
-          title: `[Windows 更新觀察] ${kb} ${view.title}`.slice(0, 100),
-          severity: severityToIncidentSeverity(view.maxSeverity),
-          category: 'other',
-          keys: [{ type: 'kb', value: kb }],
-          evidence: [
-            {
-              source: 'winupdate',
-              kind: 'kb',
-              summary: `開始觀察 ${kb}（已裝 ${view.installedCount} 台${view.neededCount !== null ? `、推算需要 ${view.neededCount} 台` : ''}）`,
-              data: {
-                kb,
-                title: view.title,
-                category: view.category,
-                isLcu: view.isLcu,
-                publishedAt: view.publishedAt,
-                maxSeverity: view.maxSeverity,
-                cveCount: view.cveCount,
-                status: body.status,
-                reason: reason || null,
-                installedCount: view.installedCount,
-                neededCount: view.neededCount,
-                failedCount: view.failedCount,
-                knownIssueCount: view.knownIssueCount,
+      if (willCreateIncident && incidents) {
+        let created;
+        try {
+          created = await incidents.create(actor, {
+            title: `[Windows 更新觀察] ${kb} ${view.title}`.slice(0, 100),
+            severity: severityToIncidentSeverity(view.maxSeverity),
+            category: 'other',
+            keys: [{ type: 'kb', value: kb }],
+            evidence: [
+              {
+                source: 'winupdate',
+                kind: 'kb',
+                summary: `開始觀察 ${kb}（已裝 ${view.installedCount} 台${view.neededCount !== null ? `、推算需要 ${view.neededCount} 台` : ''}）`,
+                data: {
+                  kb,
+                  title: view.title,
+                  category: view.category,
+                  isLcu: view.isLcu,
+                  publishedAt: view.publishedAt,
+                  maxSeverity: view.maxSeverity,
+                  cveCount: view.cveCount,
+                  status: body.status,
+                  reason: reason || null,
+                  installedCount: view.installedCount,
+                  neededCount: view.neededCount,
+                  failedCount: view.failedCount,
+                  knownIssueCount: view.knownIssueCount,
+                },
+                link: `/smartit/winupdate?tab=catalog&kb=${kb}`,
               },
-              link: `/smartit/winupdate?tab=catalog&kb=${kb}`,
-            },
-          ],
-          note: reason || `由 KB 目錄將 ${kb} 設為「觀察中」時自動建立事件單`,
-        });
+            ],
+            note: reason || `由 KB 目錄將 ${kb} 設為「觀察中」時自動建立事件單`,
+          });
+        } catch (incErr) {
+          // 建事件單失敗時仍補寫一筆狀態異動歷程(不帶事件單號),確保歷程完整
+          try {
+            await kbStore.appendHistory({
+              kb,
+              fromStatus: previousStatus,
+              toStatus: saved.status,
+              reason: saved.reason,
+              until: saved.until,
+              incidentId: saved.incidentId,
+              actor,
+              at,
+              meta: { createIncidentFailed: true },
+            });
+          } catch {
+            // 忽略補寫歷程失敗,以原始錯誤為主
+          }
+          throw incErr;
+        }
         createdIncidentId = created.id;
         try {
           const linked = await kbStore.setStatus({
@@ -871,13 +914,30 @@ export function createKbCatalogService(deps: KbCatalogServiceDeps): KbCatalogSer
             until: saved.until,
             incidentId: created.id,
             actor,
-            at: new Date(now()),
+            at,
             meta: { createdIncidentId: created.id },
+            recordHistory: true,
+            fromStatusOverride: previousStatus,
           });
           saved = linked.status;
           statusEpoch++;
         } catch (err) {
           log?.warn({ kb, incidentId: created.id, err: (err as Error).name }, '自動建立事件單後回寫 KB 關聯單號發生衝突');
+          try {
+            await kbStore.appendHistory({
+              kb,
+              fromStatus: previousStatus,
+              toStatus: saved.status,
+              reason: saved.reason,
+              until: saved.until,
+              incidentId: saved.incidentId,
+              actor,
+              at,
+              meta: { createdIncidentId: created.id, linkConflict: true },
+            });
+          } catch {
+            // 忽略補寫歷程失敗
+          }
           try {
             await incidents.addEntry(actor, created.id, {
               type: 'note',

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AppError } from '../../src/errors.js';
 import type {
+  AppendKbHistoryInput,
   EnsureAutoStatusInput,
   KbCatalogStore,
   KbItemRecord,
@@ -57,12 +58,15 @@ function createMemoryKbStore(): KbCatalogStore {
     },
     async upsertItems(list: readonly UpsertKbItemInput[]) {
       for (const x of list) {
+        const cur = items.get(x.kb);
+        // 同步 SQL Server M1 規則:既有 publishedAt 較早時保留原本的 title / publishedAt / releaseId
+        const keepOld = Boolean(cur?.publishedAt) && (x.publishedAt === null || cur!.publishedAt! < x.publishedAt);
         items.set(x.kb, {
           kb: x.kb,
-          title: x.title,
+          title: keepOld ? cur!.title : x.title,
           category: x.category,
           isLcu: x.isLcu,
-          publishedAt: x.publishedAt,
+          publishedAt: keepOld ? cur!.publishedAt : x.publishedAt,
           products: [...x.products],
           supersedes: [...x.supersedes],
           supersededBy: [...x.supersededBy],
@@ -71,7 +75,7 @@ function createMemoryKbStore(): KbCatalogStore {
           maxSeverity: x.maxSeverity,
           infoUrl: x.infoUrl,
           source: x.source,
-          releaseId: x.releaseId,
+          releaseId: keepOld ? cur!.releaseId : x.releaseId,
           updatedAt: x.updatedAt.toISOString(),
         });
       }
@@ -104,11 +108,29 @@ function createMemoryKbStore(): KbCatalogStore {
         version: nextVer(),
       };
       statuses.set(input.kb, saved);
+      if (input.recordHistory !== false) {
+        const fromStatus = input.fromStatusOverride !== undefined ? input.fromStatusOverride : (cur?.status ?? null);
+        histories.push({
+          id: histories.length + 1,
+          kb: input.kb,
+          fromStatus,
+          toStatus: input.status,
+          reason: input.reason,
+          until: input.until,
+          incidentId: input.incidentId,
+          by: input.actor,
+          at: input.at.toISOString(),
+          meta: input.meta ?? null,
+        });
+      }
+      return { status: saved, previousStatus: cur?.status ?? null };
+    },
+    async appendHistory(input: AppendKbHistoryInput) {
       histories.push({
         id: histories.length + 1,
         kb: input.kb,
-        fromStatus: cur?.status ?? null,
-        toStatus: input.status,
+        fromStatus: input.fromStatus,
+        toStatus: input.toStatus,
         reason: input.reason,
         until: input.until,
         incidentId: input.incidentId,
@@ -116,7 +138,6 @@ function createMemoryKbStore(): KbCatalogStore {
         at: input.at.toISOString(),
         meta: input.meta ?? null,
       });
-      return { status: saved, previousStatus: cur?.status ?? null };
     },
     async ensureAutoStatus(input: EnsureAutoStatusInput) {
       const cur = statuses.get(input.kb);
@@ -757,10 +778,13 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       const incEntriesAfterKi = incStore.entriesOf(incId);
       assert.ok(incEntriesAfterKi.some((e) => e.by.emp === 'system' && (e.text ?? '').includes('USB printer')));
 
-      // 10. 歷程、明細與匯出 CSV、404、OpenAPI x-timeout-ms(!316 S3)
+      // 10. 歷程(B8: 儲存+建單只寫 1 筆,共 auto-observing + obsWithInc + paused = 3 筆)、明細與匯出 CSV、404、OpenAPI x-timeout-ms(!316 S3)
       const histRes = await t.call({ url: '/v1/kbs/KB5135566/history' });
       assert.equal(histRes.statusCode, 200);
-      assert.equal(histRes.json().items.length, 4);
+      const histItems = histRes.json().items as KbStatusHistoryRecord[];
+      assert.equal(histItems.length, 3, 'B8: 一次儲存+建單應只寫一筆歷程');
+      assert.equal(histItems[1]?.incidentId, incId, 'B8: 建單當次歷程應直接帶有事件單號');
+      assert.equal(histItems[1]?.toStatus, 'observing');
       const detailRes = await t.call({ url: '/v1/kbs/KB5135566' });
       assert.equal(detailRes.statusCode, 200);
       assert.equal(detailRes.json().knownIssueCount, 2);
@@ -929,6 +953,248 @@ describe('KB-1b API 整合測試(7 支路由、Q11、樂觀鎖、事件單連動
       });
       assert.equal(newPastUntil.statusCode, 400);
       assert.equal(newPastUntil.json().code, 'VALIDATION_FAILED');
+    } finally {
+      await t.close();
+    }
+  });
+
+  it('B1 / B5 / B6 / B8: 舊 kb_item 同步改正月份、Hotpatch 排除需要未裝與自動觀察中、冷卻秒數回報、暫緩轉觀察+建單僅寫單筆歷程', async () => {
+    let nowMs = Date.parse('2026-12-14T02:00:00Z');
+    const kbStore = createMemoryKbStore();
+    const incStore = createMemoryIncidentStore();
+
+    // B1: 模擬 DB 已有舊版錯誤寫入的 2026-Dec 紀錄
+    await kbStore.upsertItems([
+      {
+        kb: 'KB5122876',
+        title: '2026-Dec 累積安全性更新 KB5122876（錯誤月份）',
+        category: 'os-quality',
+        isLcu: true,
+        publishedAt: '2026-12-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 15,
+        cves: [],
+        maxSeverity: 'important',
+        infoUrl: null,
+        source: 'msrc',
+        releaseId: '2026-Dec',
+        updatedAt: new Date(nowMs - 86_400_000),
+      },
+    ]);
+
+    const msrcItems: MsrcKbItem[] = [
+      {
+        kb: 'KB5122876',
+        title: '2026-Sep 累積安全性更新 KB5122876（Windows 11 24H2）',
+        category: 'os-quality',
+        isLcu: true,
+        publishedAt: '2026-09-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 616,
+        cves: [],
+        maxSeverity: 'critical',
+        infoUrl: 'https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5122876',
+        releaseId: '2026-Sep',
+      },
+      {
+        kb: 'KB5143587',
+        title: '2026-Dec Hotpatch 安全性更新 KB5143587（Windows 11 24H2）',
+        category: 'hotpatch',
+        isLcu: false,
+        publishedAt: '2026-12-08',
+        products: ['Windows 11 Version 24H2 for x64-based Systems'],
+        supersedes: [],
+        supersededBy: [],
+        cveCount: 10,
+        cves: [],
+        maxSeverity: 'important',
+        infoUrl: 'https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5143587',
+        releaseId: '2026-Dec',
+      },
+    ];
+
+    let pendingRefresh: Promise<unknown> = Promise.resolve();
+    let msrcSnap: MsrcCatalogSnapshot = {
+      state: 'ready',
+      fetchedAt: new Date(nowMs).toISOString(),
+      lastError: null,
+      lastErrorAt: null,
+      releasesTotal: 2,
+      releasesOk: 2,
+      releaseIds: ['2026-Dec', '2026-Sep'],
+      skipped: 0,
+      items: msrcItems,
+    };
+    const msrcFactory = (onSynced: () => Promise<void>): MsrcCatalogProvider => ({
+      getSnapshot: () => msrcSnap,
+      async refresh() {
+        const task = (async () => {
+          await onSynced();
+          return msrcSnap;
+        })();
+        pendingRefresh = task;
+        return task;
+      },
+      start() {},
+      stop() {},
+    });
+
+    const smartitSource: SmartItEndpointSource = {
+      async snapshot() {
+        return {
+          computers: [
+            sampleComputer({ serial: 'pc-1', computerName: 'IT-01', os: 'Windows 11 Pro', osDisplayVersion: '24H2', osBuild: '26100.2605' }),
+          ],
+          lastHotfix: new Map(),
+          installedHotfixes: new Map(),
+          logs: [],
+          people: [],
+        };
+      },
+      async detail() {
+        return { disks: [], hotfixes: [], logs: [] };
+      },
+    };
+
+    const t = await createTestApp({
+      endpoints: { source: smartitSource, warm: false, now: () => nowMs },
+      incidentStore: incStore,
+      kbCatalog: { store: kbStore, msrcFactory, schedule: false, cooldownSec: 600, now: () => nowMs },
+    });
+
+    try {
+      // B6: 觸發前冷卻剩餘 0 秒
+      const beforeList = await t.call({ url: '/v1/kbs' });
+      assert.equal(beforeList.json().sources.msrc.cooldownRemainingSec, 0);
+
+      // 觸發同步
+      const refRes = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
+      assert.equal(refRes.statusCode, 202);
+      await pendingRefresh;
+
+      // B6: 觸發後冷卻剩餘 > 0,過 600 秒後歸零
+      nowMs += 30_000;
+      const coolingList = await t.call({ url: '/v1/kbs' });
+      assert.equal(coolingList.json().sources.msrc.cooldownRemainingSec, 570);
+
+      // B1: 舊 kb_item 已被改正為 2026-Sep / 2026-09-08
+      const fixedItem = await kbStore.getItem('KB5122876');
+      assert.ok(fixedItem);
+      assert.equal(fixedItem.publishedAt, '2026-09-08');
+      assert.equal(fixedItem.releaseId, '2026-Sep');
+      assert.match(fixedItem.title, /^2026-Sep\b/);
+
+      // B5: Hotpatch 仍出現在清單、標示 hotpatch、不算任何電腦需要未裝、首次同步不自動進觀察中
+      const items = coolingList.json().items as { kb: string; category: string; isLcu: boolean; neededCount: number | null; companyStatus: { status: string; version: string } }[];
+      const hp = items.find((x) => x.kb === 'KB5143587');
+      assert.ok(hp);
+      assert.equal(hp.category, 'hotpatch');
+      assert.equal(hp.isLcu, false);
+      assert.equal(hp.neededCount, null, 'Hotpatch 不算任何電腦的需要未裝');
+      assert.equal(hp.companyStatus.status, 'new', 'Hotpatch 首次同步不自動進觀察中');
+
+      const hpFilter = await t.call({ url: '/v1/kbs?category=hotpatch' });
+      assert.equal(hpFilter.statusCode, 200);
+      assert.equal(hpFilter.json().total, 1);
+
+      const hpNeeded = await t.call({ url: '/v1/kbs/KB5143587/endpoints?state=needed' });
+      assert.equal(hpNeeded.statusCode, 200);
+      assert.equal(hpNeeded.json().total, 0);
+
+      // B8: 先暫緩,再從「暫緩 → 觀察中 + 建事件單」,應只新增 1 筆歷程(fromStatus=paused, toStatus=observing, 帶 incidentId)
+      const sepKb = items.find((x) => x.kb === 'KB5122876')!;
+      const p1 = await t.call({
+        method: 'PUT',
+        url: '/v1/kbs/KB5122876/status',
+        payload: { status: 'paused', version: sepKb.companyStatus.version, reason: '先暫緩' },
+      });
+      assert.equal(p1.statusCode, 200);
+      const histBefore = (await t.call({ url: '/v1/kbs/KB5122876/history' })).json().items as KbStatusHistoryRecord[];
+      const p2 = await t.call({
+        method: 'PUT',
+        url: '/v1/kbs/KB5122876/status',
+        payload: { status: 'observing', version: p1.json().companyStatus.version, reason: '開始觀察並建單', createIncident: true },
+      });
+      assert.equal(p2.statusCode, 200);
+      const createdInc = p2.json().createdIncidentId as string;
+      assert.ok(createdInc);
+      const histAfter = (await t.call({ url: '/v1/kbs/KB5122876/history' })).json().items as KbStatusHistoryRecord[];
+      assert.equal(histAfter.length, histBefore.length + 1, '一次儲存+建單只能新增 1 筆歷程');
+      assert.equal(histAfter[0]?.fromStatus, 'paused');
+      assert.equal(histAfter[0]?.toStatus, 'observing');
+      assert.equal(histAfter[0]?.incidentId, createdInc);
+      assert.equal(histAfter[0]?.reason, '開始觀察並建單');
+
+      // M1(MR !319 審查):模擬 4 個月視窗滾動至 2027-Jan(2026-Sep 掉出視窗,只剩 2026-Dec + 2027-Jan,且 12 月仍提及 KB5122876)
+      nowMs += 601_000;
+      msrcSnap = {
+        state: 'ready',
+        fetchedAt: new Date(nowMs).toISOString(),
+        lastError: null,
+        lastErrorAt: null,
+        releasesTotal: 2,
+        releasesOk: 2,
+        releaseIds: ['2027-Jan', '2026-Dec'],
+        skipped: 0,
+        items: [
+          {
+            kb: 'KB5122876',
+            title: '2026-Dec 累積安全性更新 KB5122876（視窗滾動後僅剩 12 月）',
+            category: 'os-quality',
+            isLcu: true,
+            publishedAt: '2026-12-08',
+            products: ['Windows 11 Version 24H2 for x64-based Systems'],
+            supersedes: [],
+            supersededBy: [],
+            cveCount: 15,
+            cves: [],
+            maxSeverity: 'important',
+            infoUrl: 'https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5122876',
+            releaseId: '2026-Dec',
+          },
+          {
+            kb: 'KB5150001',
+            title: '2027-Jan 累積安全性更新 KB5150001（Windows 11 24H2）',
+            category: 'os-quality',
+            isLcu: true,
+            publishedAt: '2027-01-12',
+            products: ['Windows 11 Version 24H2 for x64-based Systems'],
+            supersedes: [],
+            supersededBy: [],
+            cveCount: 30,
+            cves: [],
+            maxSeverity: 'critical',
+            infoUrl: 'https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5150001',
+            releaseId: '2027-Jan',
+          },
+        ],
+      };
+      const rollRef = await t.call({ method: 'POST', url: '/v1/kb-catalog-refreshes' });
+      assert.equal(rollRef.statusCode, 202);
+      await pendingRefresh;
+
+      // DB、清單 API 與明細 API 皆須維持 2026-Sep / 2026-09-08(不因 9 月掉出視窗而被覆寫回 12 月)
+      const afterRollDb = await kbStore.getItem('KB5122876');
+      assert.ok(afterRollDb);
+      assert.equal(afterRollDb.publishedAt, '2026-09-08');
+      assert.equal(afterRollDb.releaseId, '2026-Sep');
+      assert.match(afterRollDb.title, /^2026-Sep\b/);
+
+      const afterRollList = await t.call({ url: '/v1/kbs?q=KB5122876' });
+      const rolledItem = afterRollList.json().items.find((x: { kb: string }) => x.kb === 'KB5122876');
+      assert.ok(rolledItem);
+      assert.equal(rolledItem.publishedAt, '2026-09-08');
+      assert.equal(rolledItem.releaseId, '2026-Sep');
+      assert.match(rolledItem.title, /^2026-Sep\b/);
+
+      const afterRollDetail = await t.call({ url: '/v1/kbs/KB5122876' });
+      assert.equal(afterRollDetail.json().publishedAt, '2026-09-08');
+      assert.equal(afterRollDetail.json().releaseId, '2026-Sep');
+      assert.match(afterRollDetail.json().title, /^2026-Sep\b/);
     } finally {
       await t.close();
     }

@@ -2,6 +2,19 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-14 KB-1 測試區驗收修正(B1–B6、B8;無 migration / 無部署變更)
+- 工作項目:KB-1 測試區驗收修正(`docs/test-reports/2026-12-14-kb-1-uat.md` §4 B1–B8;分支 `fix/kb-1-uat-findings`,待 Claude 審查)
+- 內容:
+  - **B1(`infra/ms-update-catalog.ts`)**:`mergeMsrcItems` 跨月合併改取最早出現月份的 `publishedAt`、`releaseId`、`title`,CVE 與產品清單照常合併;下次同步 `upsertItems` 自動覆寫改正舊 `kb_item`。
+  - **B2(`infra/ms-update-catalog.ts`)**:`DEFAULT_MSRC_MAX_BYTES` 調高至 64 MB、`DEFAULT_MSRC_TIMEOUT_MS` 調高至 45 秒(程式預設值調整,不新增必填環境變數;逐月串行抓取與解析)。
+  - **B3 / B4(`infra/ms-update-catalog.ts`)**:部分月份失敗時輸出 `warn` 日誌記錄各失敗月份 `releaseId` 與錯誤類型(不記回應內容);`lastError` 區分有舊快取與無快取月份,明確列出沒有資料的月份。
+  - **B5(`infra/db/kb-catalog.ts`、`infra/ms-update-catalog.ts`、`modules/endpoints/{kb-catalog,kb-catalog-service}.ts`)**:依需求方 2026-12-14 決定排除 Hotpatch。`KB_CATEGORIES` 新增 `hotpatch`(免改 schema / migration);`classifyMsrcKb` 將 `Security Hotpatch Update` 歸類為 `hotpatch` 且 `isLcu = false`;`evaluateEndpointKbState` / `computeKbCatalogItem` 排除於推算需要未裝(`neededCount: null`);首次同步不自動進入 `observing`。
+  - **B6(`modules/endpoints/kb-catalog-service.ts`)**:`GET /v1/kbs` 與 `GET /v1/kbs/:kb` 的 `sources.msrc` 補上即時計算的 `cooldownRemainingSec`,供前端頁面載入即同步倒數狀態。
+  - **B8(`infra/db/kb-catalog.ts`、`modules/endpoints/kb-catalog-service.ts`)**:`SetKbStatusInput` 新增 `recordHistory` / `fromStatusOverride`,並新增只做 INSERT 的 `appendHistory`;「儲存 + 建立事件單」保留先鎖樂觀鎖不留孤兒單(!316 S5)且改為僅寫入單筆狀態歷程(含 `fromStatus` 與 `incidentId`)。
+  - **MR !319 第 2 輪審查 M1(`infra/db/kb-catalog.ts`、`modules/endpoints/kb-catalog.ts`)**:`upsertItems` SQL UPDATE 與 `mergeCatalogSources` 改為已存 `published_at` 嚴格較早時保留原本的 `title`、`published_at`、`release_id`,避免 4 個月視窗滾動後 B1 復發;`category`、`is_lcu`、`products`、`cves` 等欄位照舊覆寫。
+- 檔案:`backend/src/{infra/{ms-update-catalog.ts,db/kb-catalog.ts},modules/endpoints/{kb-catalog,kb-catalog-service}.ts}`、`backend/test/unit/{kb-catalog-infra,kb-catalog}.test.ts`、`docs/API.md`
+- 驗證:`backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(1031 通過 / 0 失敗);詳見 `docs/test-reports/2026-12-14-kb-1-uat-fix.md`
+
 ## 2026-12-14 KB-1b MR !316 Claude 審查修正(M1、M2、S1、S3–S11;敏感變更)
 - 工作項目:KB-1b MR !316(`feature/kb-1b-catalog-api`;Claude 2026-12-14 審查 note 2030 / 2035;含需求方 Q1/Q2 決定確認)
 - 內容:

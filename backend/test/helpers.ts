@@ -68,6 +68,10 @@ export async function createTestApp({
   endpoints?: NonNullable<Parameters<typeof buildApp>[1]>['endpoints'];
   /** VP-3 / VP-6:VPN 連線紀錄與 GlobalProtect 的假資料來源 */
   vpn?: NonNullable<Parameters<typeof buildApp>[1]>['vpn'];
+  /** IR-1:事件單假資料來源 */
+  incidentStore?: NonNullable<Parameters<typeof buildApp>[1]>['incidentStore'];
+  /** KB-1b:Windows 更新 KB 目錄假資料來源 */
+  kbCatalog?: NonNullable<Parameters<typeof buildApp>[1]>['kbCatalog'];
 } = {}): Promise<TestApp> {
   const { publicKey, privateKey } = await generateKeyPair('ES256');
   const jwk = { ...(await exportJWK(publicKey)), kid: 'test', alg: 'ES256', use: 'sig' };

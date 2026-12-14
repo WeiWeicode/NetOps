@@ -2,6 +2,28 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-14 KB-1b MR !316 Claude 審查修正(M1、M2、S1、S3–S11;敏感變更)
+- 工作項目:KB-1b MR !316(`feature/kb-1b-catalog-api`;Claude 2026-12-14 審查 note 2030 / 2035;含需求方 Q1/Q2 決定確認)
+- 內容:
+  - **M1(`modules/endpoints/kb-catalog.ts`、`kb-catalog-service.ts`)**:新增 `buildSupersededClosure()` 沿 `supersededBy` 計算傳遞閉包(深度上限 24、visited 防循環),於 `loadMergedDataset()` 算一次供清單、明細與電腦分布共用;電腦只要裝過閉包任一較新取代 KB 即回 `none`。
+  - **M2 / S1(`modules/endpoints/kb-catalog-service.ts`、`kb-routes.ts`、`docs/API.md`)**:`POST /v1/kb-catalog-refreshes` 改為非同步背景執行並立即回 **202** `{ accepted: true, startedAt, retryAfter }`;冷卻於觸發前起算(失敗亦計時);移除 `refresh()` 重複呼叫 `syncCatalog()`,僅保留 provider `onSynced` 單一處同步。
+  - **S3(`modules/endpoints/kb-routes.ts`)**:`PUT /v1/kbs/:kb/status` 補上 `'x-timeout-ms': 60000`。
+  - **S4 / S5 / S11(`modules/endpoints/kb-catalog-service.ts`)**:使用者傳入 `incidentId` 前以 `IncidentService.get()` 驗證存在且 `keys` 含此 KB(不符回 400 `VALIDATION_FAILED`);`createIncident` 改為先 `setStatus` 樂觀鎖成功後才建立事件單並帶新 `version` 回寫 `incidentId`(409 不留孤兒單);`until < today` 僅於 `until` 有變動時檢查。
+  - **S6 / S7(`deploy/gateway-rbac.yaml`,敏感變更)**:補登 `netops.kb-catalog.read`、`netops.kb-catalog.write` 兩筆權限節點;`netops.winupdate-kb.mark` 的 `includes` 補上 `netops.endpoint.read`。
+  - **S8 / S9 / S10(`modules/endpoints/kb-catalog-service.ts`、`kb-catalog.ts`)**:僅於 Release Health `state === 'ready'` 建立已知問題基準;依 SmartIT `generatedAt`、MSRC `fetchedAt`、Release Health `fetchedAt` 與狀態版本快取 views,`detail` / `history` 不重建整個資料集;僅在 SmartIT 出現的 KB `publishedAt` 維持 `null`。
+- 檔案:`backend/src/{app.ts,modules/endpoints/{kb-catalog,kb-catalog-service,kb-routes}.ts}`、`backend/test/unit/kb-catalog.test.ts`、`deploy/gateway-rbac.yaml`、`docs/API.md`
+- 驗證:`backend` `npm run db:check-2012`、`npm run typecheck`、`npm run build`、`npm run openapi`、單元測試全數通過
+
+## 2026-12-14 KB-1b Windows 更新 KB 目錄 API、每日排程、事件單連動與 RBAC(敏感變更)
+- 工作項目:KB-1b(`feature/kb-1b-catalog-api`;`docs/WINUPDATE-KB-PLAN.md` §6.1、§6.2、§9、§11 Q9/Q11、`docs/API.md` §17.5;審查者:Claude)
+- 內容:
+  - `backend/src/modules/endpoints/{kb-catalog,kb-catalog-service,kb-routes}.ts`:新增 7 支 API(`GET /v1/kbs`、`/v1/kbs/export`、`/v1/kbs/:kb`、`/v1/kbs/:kb/endpoints`、`/v1/kbs/:kb/history`、`PUT /v1/kbs/:kb/status`、`POST /v1/kb-catalog-refreshes`),支援 SmartIT 推算分布(僅對 MSRC 適用產品推算需要未裝、已裝取代版不重複計入)、Windows 7 停止支援區(Q9)、新 LCU 自動進觀察中(Q11)、樂觀鎖 `version` 409、暫緩必填原因、手動更新 10 分鐘冷卻(429)、MSRC 連不到沿用舊資料不回 5xx、CSV 公式防護與 10,000 筆上限。日誌不印電腦使用者姓名。
+  - `backend/src/modules/endpoints/service.ts`:新增 `kbInventory()` 重用既有 15 分鐘 SmartIT 快取,不額外查詢資料庫。
+  - `backend/src/modules/incident/sources.ts`:事件單來源新增 `winupdate`(kinds `kb`/`known-issue`,白名單不含個資)、`INCIDENT_KEY_TYPES` 新增 `kb`;「開始觀察」可勾選自動開單,後續狀態變更與微軟已知問題新增自動寫入事件單時間軸。
+  - `backend/src/openapi.ts`、`backend/src/app.ts`、`backend/src/print-openapi.ts`、`deploy/gateway-rbac.yaml`(敏感變更):新增 `netops.kb-catalog.{read,write}`、`netops.winupdate-page.read` includes 補上 `netops.kb-catalog.read`、新增按鈕 `netops.winupdate-kb.mark` 只授 `netops-admin`(`netops-viewer` 零權限)。
+- 檔案:`backend/src/{app.ts,openapi.ts,print-openapi.ts,modules/endpoints/{service,kb-catalog,kb-catalog-service,kb-routes}.ts,modules/incident/sources.ts}`、`backend/test/{helpers.ts,unit/kb-catalog.test.ts}`、`deploy/gateway-rbac.yaml`、`docs/{API,PROJECT-MAP}.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm run openapi`、`npm test` 全數通過
+
 ## 2026-12-14 KB-1a Windows 更新 KB 目錄 Schema、Migration、DB 存取層與 MSRC 抓取(敏感變更)
 - 工作項目:KB-1a(`feature/kb-1a-schema-msrc`;`docs/WINUPDATE-KB-PLAN.md` §3、§5、`docs/DATABASE.md` §6;審查者:Claude)
 - 內容:

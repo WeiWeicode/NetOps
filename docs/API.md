@@ -84,6 +84,8 @@ PA 匯入在背景佇列執行;同步、分析只是送進佇列,畫面輪詢狀
 | `netops.segment.write` | 網段設定:儲存 | §12 `PUT`(按鈕 `netops.segment-page.write`,只給 `netops-admin`) |
 | `netops.kb.read` | 知識庫:查詢 | §7 讀取、§10.2 讀取(語意搜尋、向量庫與外部 IP 學習狀態) |
 | `netops.kb.write` | 知識庫:編輯 | §7 寫入、§10.2 立即同步 / 學習 |
+| `netops.kb-catalog.read` | Windows 更新 KB 目錄:查詢與匯出 | §17.5(由 `netops.winupdate-page.read` includes,只給 `netops-admin`) |
+| `netops.kb-catalog.write` | Windows 更新 KB 目錄:標記狀態與更新目錄 | §17.5(由按鈕 `netops.winupdate-kb.mark` includes,只給 `netops-admin`) |
 | `netops.ai.use` | AI 分析與問答:使用 | §10.1(分析、問答、狀態)。不是 `.read`:選單不能綁定,由按鈕 `netops.pa-ask.use`、`netops.ad-ask.use`、`netops.pa-dashboard.ai` 綁定(`gateway-rbac.yaml`);給 `netops-admin`、`netops-viewer`(2026-11-05 決定) |
 
 稽核:Log 明細查詢與匯出、時段明細(§4.4)、知識庫下載、即時 log(§3.2 `logs`、`stream`)、AI 分析與問答(§10.1)設 `x-audit-level: meta`;測試區收集器開關(§3.2 `collector-control`)設 `body`(記錄要求的狀態)。
@@ -907,6 +909,7 @@ AI 相關(語意搜尋、向量同步、外部 IP 自動學習)見 §10.2(A1)。
 | 503 / 429 | `NETOPS_SMARTIT_DISABLED` / `NETOPS_SMARTIT_TOO_SOON` | SmartIT 比對未設定 / 剛比對完(§11) |
 | 404 / 409 | `NETOPS_SMARTIT_PENDING_NOT_FOUND` / `NETOPS_SMARTIT_STALE` | 沒有待確認結果 / 比對後對照表被改過(§11) |
 | 424 / 404 / 429 / 403 | `NETOPS_SMARTIT_UNAVAILABLE` / `NETOPS_ENDPOINT_NOT_FOUND` / `NETOPS_ENDPOINT_TOO_SOON` / `NETOPS_ENDPOINT_AUTHOR_UNKNOWN` | SmartIT 連不上 / 找不到這台電腦 / 剛重新讀取過 / 無法識別標記人(§17) |
+| 404 / 424 / 429 / 409 / 403 | `NETOPS_KB_NOT_FOUND` / `NETOPS_KB_CATALOG_UNAVAILABLE` / `NETOPS_KB_CATALOG_COOLDOWN` / `NETOPS_KB_STATUS_VERSION_CONFLICT` / `NETOPS_KB_CATALOG_AUTHOR_UNKNOWN` | Windows 更新 KB 目錄:找不到 KB / MSRC 目錄無法取得 / 手動重抓 10 分鐘冷卻中(`details.retryAfter`) / 狀態樂觀鎖版本衝突 / 無法識別操作者工號(§17.5) |
 | 404 | `NETOPS_JOB_NOT_FOUND` | 工作不存在、不是本人的、已逾期或服務重新啟動後失效 |
 | 404 | `NETOPS_PA_NO_DATA` | 期間內沒有已分析的 PA log 檔 |
 | 404 | `NETOPS_KB_NOTE_NOT_FOUND` | 找不到筆記 |
@@ -1546,7 +1549,21 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | GET | `/endpoint-audit/licenses` | 軟體授權(P9)。參數 `q`、`page`、`pageSize`、`refresh`(60 秒冷卻內回 429 `NETOPS_ENDPOINT_TOO_SOON`,帶 `details.retryAfter` 秒)。回 `{ generatedAt, authorized[{ key, name, authorizeType, installedPcs, assignedLicenses, licenseCount, licenseUnmaintained, overused }], uncategorized{ items[], total, page, pageSize } }`;授權數 0 或空值 = 未維護,不判超用 |
 | GET | `/endpoint-audit/licenses/computers` | 安裝指定軟體的電腦;參數 `kind`(`authorized` / `uncategorized`)、`key` |
 
-### 17.5 錯誤代碼與權限
+### 17.5 Windows 更新 KB 目錄與狀態標記(KB-1b,`docs/WINUPDATE-KB-PLAN.md` §6.1、§6.2、§9;不含派送)
+
+> 2026-12-11 需求方決定:WSUS(KB-0)與派送(KB-2 ~ KB-5)暫停,本次資料來源為 SmartIT(唯讀)+ MSRC CVRF v3.0(當月與前 3 個月)+ Windows Release Health;安裝分布與「推算需要未裝」皆依 SmartIT 推算(僅對 MSRC 標示適用產品計算),Windows 7 列於 `legacyUnsupported` 停止支援區(Q9)。權限改用 `netops.kb-catalog.read` / `netops.kb-catalog.write`(避開既有知識庫 `netops.kb.*`),只給 `netops-admin`。
+
+| 方法 | 路徑(對外 `/api/netops/*`) | 權限 | 稽核 | 說明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/netops/kbs` | `netops.kb-catalog.read` | `meta` | KB 目錄指標摘要、清單(篩選 `status` / `category` / `severity` / `hasKnownIssue` / `source` / `q`、排序 `publishedAt` / `severity` / `installed` / `needed` / `kb`、分頁上限 100)、`legacyUnsupported`(Win7 Q9)與 `sources`(MSRC / SmartIT / Release Health 資料日期與降級提示)。MSRC 連不到時沿用舊快取,不回 5xx |
+| GET | `/api/netops/kbs/export` | `netops.kb-catalog.read` | `meta` | 同清單條件匯出 UTF-8 含 BOM CSV(公式防護,上限 10,000 筆,超限回 422 `NETOPS_EXPORT_TOO_LARGE`) |
+| GET | `/api/netops/kbs/{kb}` | `netops.kb-catalog.read` | `meta` | 單一 KB 明細(微軟資訊、適用產品、取代關係、CVE、OS 分布、Release Health 已知問題、公司狀態與 `version`、最近 50 筆歷程)。找不到回 404 `NETOPS_KB_NOT_FOUND` |
+| GET | `/api/netops/kbs/{kb}/endpoints` | `netops.kb-catalog.read` | `meta` | 單一 KB 的電腦清單(依 SmartIT 推算:`state`=`installed`/`needed`/`failed`、`product`、`version`、`q`、分頁上限 100;日誌不印電腦使用者姓名) |
+| GET | `/api/netops/kbs/{kb}/history` | `netops.kb-catalog.read` | `meta` | 不可變狀態異動歷程(新到舊,預設 200 筆、上限 500 筆) |
+| PUT | `/api/netops/kbs/{kb}/status` | `netops.kb-catalog.write` | `meta` | 更新公司狀態(`new`/`observing`/`approved`/`paused`/`recalled`/`not-applicable`/`superseded`),帶 `version` 樂觀鎖(不符回 409 `NETOPS_KB_STATUS_VERSION_CONFLICT`);`paused` 必填 `reason`、選填 `until`;切為 `observing` 可勾選 `createIncident: true` 自動建立 `winupdate` 事件單(key `kb`);後續狀態變更與微軟已知問題新增自動寫入關聯事件單時間軸 |
+| POST | `/api/netops/kb-catalog-refreshes` | `netops.kb-catalog.write` | `meta` | 非同步觸發背景重抓 MSRC 目錄並透過 `onSynced` 同步 DB(含 Q11 新 LCU 自動進 `observing`),立即回 **202** `{ accepted: true, startedAt, retryAfter }`,抓取結果改看 `GET /api/netops/kbs` 的 `sources.msrc`;冷卻 10 分鐘自觸發前起算(429 `NETOPS_KB_CATALOG_COOLDOWN`,附 `details.retryAfter`);MSRC 停用時回 424 `NETOPS_KB_CATALOG_UNAVAILABLE` |
+
+### 17.6 錯誤代碼與權限
 
 | 代碼 | HTTP | 說明 |
 | --- | --- | --- |
@@ -1555,15 +1572,22 @@ API 權限:`netops.pa-signature.read`、`netops.pa-signature.refresh`(同樣不�
 | `NETOPS_ENDPOINT_NOT_FOUND` | 404 | 找不到這台電腦 |
 | `NETOPS_ENDPOINT_TOO_SOON` | 429 | 重新整理(端點 / 授權快照)冷卻中,帶 `details.retryAfter` 秒 |
 | `NETOPS_ENDPOINT_AUTHOR_UNKNOWN` | 403 | 登入者沒有工號,無法標記 |
+| `NETOPS_KB_NOT_FOUND` | 404 | 找不到指定的 KB |
+| `NETOPS_KB_CATALOG_UNAVAILABLE` | 424 | MSRC 安全更新目錄同步未啟用或停用(不回 5xx) |
+| `NETOPS_KB_CATALOG_COOLDOWN` | 429 | 手動更新 MSRC 目錄仍在 10 分鐘冷卻中,帶 `details.retryAfter` 秒 |
+| `NETOPS_KB_STATUS_VERSION_CONFLICT` | 409 | KB 公司狀態版本衝突(樂觀鎖) |
+| `NETOPS_KB_CATALOG_AUTHOR_UNKNOWN` | 403 | 登入者沒有工號,無法變更 KB 狀態 |
 | `NETOPS_AUDIT_RANGE_TOO_LONG` | 400 | 稽核查詢期間超過 90 天(含起訖) |
-| `NETOPS_EXPORT_TOO_LARGE` | 422 | 稽核匯出超過 10,000 筆,請縮小期間或條件(不靜默截斷;與 AD 匯出統一依 Gateway `BACKEND-GUIDE.md` §5.3 業務規則上限使用 422) |
+| `NETOPS_EXPORT_TOO_LARGE` | 422 | 稽核 / KB 目錄匯出超過 10,000 筆,請縮小期間或條件(不靜默截斷;與 AD 匯出統一依 Gateway `BACKEND-GUIDE.md` §5.3 業務規則上限使用 422) |
 | `NETOPS_AI_DISABLED` | 409 | `POST /endpoint-advice` 時未設定 LLM |
 | `NETOPS_AI_UNAVAILABLE` / `NETOPS_AI_INTERRUPTED` / `NETOPS_ENDPOINT_ADVICE_FAILED` | — | 出現在 `GET /endpoint-advice` 的 `lastError.code`(不是 HTTP 錯誤) |
 
 | 權限 | 用途 |
 | --- | --- |
 | `netops.endpoint.read` | 端點電腦、Windows 更新合規、已知問題、AI 建議讀取 |
-| `netops.endpoint-mark.write` | 標記 / 取消標記 |
+| `netops.endpoint-mark.write` | 標記 / 取消標記電腦 |
+| `netops.kb-catalog.read` | Windows 更新 KB 目錄查詢、明細、端點分布、歷程、CSV 匯出(由 `netops.winupdate-page.read` includes,只給 `netops-admin`) |
+| `netops.kb-catalog.write` | KB 公司狀態變更、手動更新 MSRC 目錄(由按鈕 `netops.winupdate-kb.mark` includes,只給 `netops-admin`) |
 | `netops.endpoint-audit.read` | 端點稽核全部 API(P7–P9,獨立權限,只給 `netops-admin`) |
 | `netops.ai.use` | 觸發 AI 更新建議(既有) |
 

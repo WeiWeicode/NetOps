@@ -2,6 +2,17 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-14 AO 測試區驗收修正(P1–P4 與需求方 12-11 決定三項)
+- 工作項目:驗收報告 `docs/test-reports/2026-12-11-ao-3-7-uat.md` §3–§4 的 P1(高)、P2–P4(低)與觀察項;規格 `docs/GEMINI-PROMPT-AO-UAT-FIX.md`(需求方 2026-12-14 改交 Claude;分支 `fix/ao-uat-findings`)
+- 內容:
+  - **P1(`ad-directory/core/{dn,vpn-groups}.ts`、`vpn/core/usage-consistency.ts`)**:測試區 PA 規則 `sourceUsers` 與 Group Mapping `includeGroups` 都是完整 DN(`cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw`)。DN 解析集中到 `core/dn.ts`(`splitDnRdns` 支援 `\,` 跳脫、`normalizeDn`、`looksLikeDn`、`extractDomainFromDn`、`extractCnFromDn`;原 `usage-consistency.ts` 私有函式移除),`vpn-groups.ts` 再匯出。`parsePolicySourceUser` 遇到 DN 回傳 `{ domain, netbios: null, sam: CN 大寫, dn }`;新增 `buildAdGroupIndex` + `matchParsedSourceUserGroups`(DN 先比 `ad_object.dn`,再比 (網域, sam),sam 找不到才比 (網域, name)),`resolveVpnGroups`、`computeVpnConsistencyCheck`(停用規則)、`matchGroupMappingEntry` 三處共用。V6 `authorizedGroupsChecked = 0` 時前端不再顯示「全部有使用」。
+  - **P2(`ad-directory/core/mask.ts`、`config.ts`、`app.ts`、`ad-directory/{service,core/health,core/vpn-groups}.ts`)**:Windows 內建群組(Builtin 名單只在 `CN=Builtin`、Users 名單只在 `CN=Users`,name 與 sam 都等於預設名稱)的說明只放過微軟預設片語(`密碼編譯`、`密碼複寫`、`password replication` 等),其餘文字照常判斷;清單 `config.ad.dirBuiltinGroups`(選填 `NETOPS_AD_BUILTIN_GROUPS`,只能縮小)。物件清單 / 明細 / CSV / 異動(逐筆)/ VPN 群組 / 健康檢查改用 `maskObjectDescription`、`objectHasSuspectedPassword`、`maskObjectAttributeDiff`。依 security-auditor M1 收緊(不整欄豁免、防冒名)。
+  - **P4(`incident/{sources,service}.ts`)**:新增 `parseTaipeiTimeRange`:`YYYY-MM-DD` 以 +08:00 解讀、終點取當天 23:59:59.999;沒有時區的日期時間視為 +08:00。證據推算範圍、`eventFrom/eventTo`、`occurredFrom/occurredTo`、清單 / timeline / stats 的 `to` 共用。
+  - **NaNa 補姓名部門(`infra/mssql/smartit.ts`、`ad-directory/core/nana-enrich.ts`、`ad-directory/service.ts`、`app.ts`、`infra/db/ad-directory.ts`、`vpn/core/{ad-linkage,usage-consistency}.ts`)**:`createNanaPeopleSource` 重用 `fetchNanaPeople`;AD 部門空白或姓名空白 / 等於帳號、且帳號是工號時補 NaNa 姓名與主要部門(多部門取代號最小),快取 1 小時、失敗冷卻 5 分鐘、並行查詢共用一次連線;只在讀取路徑(`loadDirectoryDataset`、`getObject`)補值,同步與 diff 不經過;`AdObjectRow.personSource`(不寫資料庫)帶到清單、明細、成員、VPN 群組成員、權限盤點、V6 名單。日誌只記錯誤分類與筆數。
+  - **權限盤點 ⑥(`vpn/core/ad-linkage.ts`)**:`isMobileVpnOs`(iOS / iPadOS / Android)另列 `mobileVpnMachines`、`summary.mobileVpnMachines`,不計入 `unmanagedVpnMachines`、`totalAnomalies`。
+- 檔案:`backend/src/{app.ts,config.ts,infra/db/ad-directory.ts,infra/mssql/smartit.ts,modules/ad-directory/{service.ts,core/{dn,mask,health,nana-enrich,vpn-groups}.ts},modules/incident/{service,sources}.ts,modules/vpn/core/{ad-linkage,usage-consistency}.ts}`、`backend/test/unit/{ao6-vpn-usage-consistency,ao7-smartit-linkage,ao-uat-p2-builtin-mask,ao-uat-p4-taipei-range,ao-uat-nana-enrich}.test.ts`、`docs/API.md`
+- 驗證:見 `docs/test-reports/2026-12-14-ao-uat-fixes.md`。
+
 ## 2026-12-11 AO-6 / AO-7 / N6–N13 MR !301 Claude 審查修正(M1、M2、S1–S4、S6)
 - 工作項目:MR !301(`feature/ao-6-7-n-fixes`)Claude 2026-12-11 審查意見 M1、M2、S1–S4、S6
 - 內容:

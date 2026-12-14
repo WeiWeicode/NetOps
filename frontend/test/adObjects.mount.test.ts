@@ -361,3 +361,44 @@ describe('AO-3 網域物件頁元件掛載測試', () => {
     expect(ad.health.value?.staleDays).toBe(60);
   });
 });
+
+describe('P3 立即同步冷卻秒數倒數', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('按下立即同步後每秒倒數,到 0 恢復按鈕;卸載時清除計時器', async () => {
+    vi.useFakeTimers();
+    const cooling: DirectoryStatusResponse = {
+      ...SAMPLE_STATUS,
+      domains: [{ ...SAMPLE_STATUS.domains[0]!, resyncCooldownSec: 3 }],
+    };
+    apiMocks.status.mockResolvedValueOnce(SAMPLE_STATUS).mockResolvedValue(cooling);
+    const w = mountPage();
+    await flushPromises();
+    const btn = () => w.get('[data-testid="ad-resync-btn"]');
+    expect(btn().text()).toContain('立即同步');
+    expect(btn().attributes('disabled')).toBeUndefined();
+
+    await btn().trigger('click');
+    await flushPromises();
+    expect(btn().text()).toContain('冷卻中 (3s)');
+    expect(btn().attributes('disabled')).toBeDefined();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(btn().text()).toContain('冷卻中 (2s)');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(btn().text()).toContain('立即同步');
+    expect(btn().attributes('disabled')).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 冷卻中卸載:計時器要清掉
+    apiMocks.status.mockResolvedValue(cooling);
+    const w2 = mountPage();
+    await flushPromises();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    w2.unmount();
+    w.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

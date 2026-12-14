@@ -6,7 +6,7 @@
  *   - 左側可收合 OU 樹 + 右側物件分頁(使用者 / 群組 / 電腦 / OU)、篩選、匯出 CSV、明細抽屜
  *   - 健康檢查分頁(9 大項盤點,含 Q17 說明欄疑似密碼遮罩)
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import {
   formatAdTime,
@@ -144,6 +144,34 @@ const syncCardHint = computed(() => {
   const warn = ds.stale ? '（逾 1 小時未更新）' : '';
   return `${ds.lastRun.computer} · ${kind}${warn}`;
 });
+
+/* ───── P3:立即同步冷卻倒數(跟隨 domainSummary.resyncCooldownSec,每秒遞減;比照 pages/firewall/Policies.vue) ───── */
+const resyncCooldown = ref(0);
+let resyncCooldownTimer: ReturnType<typeof setInterval> | undefined;
+
+function clearResyncCooldownTimer() {
+  if (resyncCooldownTimer !== undefined) {
+    clearInterval(resyncCooldownTimer);
+    resyncCooldownTimer = undefined;
+  }
+}
+
+watch(
+  () => ad.domainSummary.value?.resyncCooldownSec ?? 0,
+  (sec) => {
+    clearResyncCooldownTimer();
+    resyncCooldown.value = Math.max(0, Math.ceil(sec));
+    if (resyncCooldown.value > 0) {
+      resyncCooldownTimer = setInterval(() => {
+        resyncCooldown.value = Math.max(0, resyncCooldown.value - 1);
+        if (resyncCooldown.value === 0) clearResyncCooldownTimer();
+      }, 1000);
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(clearResyncCooldownTimer);
 
 async function onResync() {
   const res = await ad.triggerResync();
@@ -320,15 +348,11 @@ onMounted(async () => {
               variant="secondary"
               icon="refresh"
               :loading="ad.resyncing.value"
-              :disabled="(ad.domainSummary.value?.resyncCooldownSec ?? 0) > 0"
+              :disabled="resyncCooldown > 0"
               data-testid="ad-resync-btn"
               @click="onResync"
             >
-              {{
-                (ad.domainSummary.value?.resyncCooldownSec ?? 0) > 0
-                  ? `冷卻中 (${ad.domainSummary.value?.resyncCooldownSec}s)`
-                  : '立即同步'
-              }}
+              {{ resyncCooldown > 0 ? `冷卻中 (${resyncCooldown}s)` : '立即同步' }}
             </GButton>
             <GButton size="sm" variant="ghost" icon="refresh-cw" :loading="ad.loading.value" @click="ad.loadAll()">
               重新整理

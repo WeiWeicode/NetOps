@@ -17,7 +17,7 @@ import {
   type AdObjectChangeRow,
   type AdObjectRow,
 } from '../../../infra/db/ad-directory.js';
-import { hasSuspectedPassword, isAccountExpired, isResignedOu } from './mask.js';
+import { isAccountExpired, isResignedOu, objectHasSuspectedPassword } from './mask.js';
 import { buildMembershipGraph, type MembershipGraph } from './ou-tree.js';
 import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../../endpoints/service.js';
 
@@ -212,6 +212,8 @@ export function computeAdHealthChecks(input: {
   smartIt?: SmartItCrossRefSnapshot | null;
   knownDcHosts?: ReadonlySet<string>;
   netbiosMap?: Readonly<Record<string, string>>;
+  /** P2:Windows 內建 / 預設群組名稱(位於 CN=Builtin、CN=Users 時不列「說明欄疑似含密碼」) */
+  builtinGroups?: readonly string[];
 }): AdHealthChecksResult {
   const nowDate = new Date(input.nowMs);
   const active = input.objects.filter((o) => o.deletedAt === null);
@@ -245,7 +247,7 @@ export function computeAdHealthChecks(input: {
     const flags = decodeAdFlags(o.flags);
 
     // 9. 說明欄疑似含密碼(Q17: 只列帳號/物件,絕不回明文)
-    if (hasSuspectedPassword(o.description)) {
+    if (objectHasSuspectedPassword(o, input.builtinGroups ?? [])) {
       descriptionSuspectedPassword.push({
         ...toRef(o),
         maskedNotice: '說明欄疑似包含密碼關鍵字，已遮罩；請至 ADUC 檢視並清除',

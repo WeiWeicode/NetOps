@@ -32,12 +32,13 @@ import { normalizeComputerName, type SmartItCrossRefSnapshot } from '../endpoint
 import type { Snapshot as PolicySnapshot } from '../pa-policy/core.js';
 import { computeAdHealthChecks, type AdHealthChecksResult } from './core/health.js';
 import {
+  DEFAULT_WINDOWS_BUILTIN_GROUPS,
   hasSuspectedPassword,
   isAccountExpired,
   isResignedOu,
   isUnderOu,
-  maskAttributeDiff,
-  maskDescription,
+  maskObjectAttributeDiff,
+  maskObjectDescription,
 } from './core/mask.js';
 import { buildMembershipGraph, buildOuTree, type MembershipGraph, type OuTreeNode } from './core/ou-tree.js';
 import {
@@ -298,6 +299,8 @@ export interface AdDirectoryServiceDeps {
   netbiosMap?: Readonly<Record<string, string>>;
   vpnBaseDestinations?: readonly string[];
   vpnBaseGroups?: readonly string[];
+  /** P2:Windows 內建 / 預設群組名稱(說明不套密碼遮罩);未設定用 DEFAULT_WINDOWS_BUILTIN_GROUPS */
+  builtinGroups?: readonly string[];
   policySnapshot?: () => Promise<PolicySnapshot | null>;
   smartItCrossRef?: () => Promise<SmartItCrossRefSnapshot>;
   now?: () => number;
@@ -430,6 +433,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
   const netbiosMap = deps.netbiosMap ?? { gsmctw: 'gsmc.com.tw', wholesun: 'wholesun.com.tw' };
   const vpnBaseDestinations = deps.vpnBaseDestinations ?? DEFAULT_VPN_BASE_DESTINATIONS;
   const vpnBaseGroups = deps.vpnBaseGroups ?? DEFAULT_VPN_BASE_GROUPS;
+  const builtinGroups = deps.builtinGroups ?? DEFAULT_WINDOWS_BUILTIN_GROUPS;
 
   // S3:60 秒記憶體快取,以最近一次 ad_sync_run.finished_at + runId 當失效 key
   interface CachedDataset {
@@ -541,7 +545,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
   ): AdObjectListItem {
     const flags = decodeAdFlags(o.flags);
     const guid = o.objectGuid.toLowerCase();
-    const masked = maskDescription(o.description);
+    const masked = maskObjectDescription(o, builtinGroups);
     const vpn = vpnMap.get(guid) ?? null;
     return {
       objectGuid: o.objectGuid,
@@ -633,6 +637,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       netbiosMap,
       baseDestinations: vpnBaseDestinations,
       baseGroups: vpnBaseGroups,
+      builtinGroups,
     });
     const vpnMap = new Map(vpnResolved.map((v) => [v.groupGuid, v]));
 
@@ -1028,6 +1033,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+      builtinGroups,
       });
       const vpnMap = new Map(vpnResolved.map((v) => [v.groupGuid, v]));
 
@@ -1108,7 +1114,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
           relatedGuid: c.relatedGuid,
           relatedName: rRef?.displayName ?? rRef?.name ?? rRef?.sam ?? null,
           relatedSam: rRef?.sam ?? null,
-          changes: maskAttributeDiff(c.changes),
+          changes: maskObjectAttributeDiff(c.changes, oRef, builtinGroups),
           source: c.source,
           runId: c.runId,
         };
@@ -1155,7 +1161,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
             relatedGuid: c.relatedGuid,
             relatedName: rRef?.displayName ?? rRef?.name ?? rRef?.sam ?? null,
             relatedSam: rRef?.sam ?? null,
-            changes: maskAttributeDiff(c.changes),
+            changes: maskObjectAttributeDiff(c.changes, oRef, builtinGroups),
             source: c.source,
             runId: c.runId,
           };
@@ -1223,6 +1229,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+      builtinGroups,
       });
       const vpnGroupGuids = new Set(vpnGroups.map((v) => v.groupGuid));
 
@@ -1239,6 +1246,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         smartIt,
         knownDcHosts,
         netbiosMap,
+        builtinGroups,
       });
     },
 
@@ -1264,6 +1272,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+      builtinGroups,
       });
 
       const items: AdVpnGroupApiItem[] = resolved.map((g) => {
@@ -1317,6 +1326,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+      builtinGroups,
       });
       const current = resolvedAll.find((v) => v.groupGuid === guid);
 
@@ -1350,7 +1360,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
       for (const mGuid of eff.keys()) {
         if (byGuid.get(mGuid)?.objectClass === 'user') userCount++;
       }
-      const masked = maskDescription(obj.description);
+      const masked = maskObjectDescription(obj, builtinGroups);
 
       return {
         groupGuid: guid,
@@ -1450,6 +1460,7 @@ export function createAdDirectoryService(deps: AdDirectoryServiceDeps): AdDirect
         netbiosMap,
         baseDestinations: vpnBaseDestinations,
         baseGroups: vpnBaseGroups,
+      builtinGroups,
       });
       const vpnGroupsByGuid = new Map(vpnGroups.map((v) => [v.groupGuid, v]));
       const vpnGroupsByUserGuid = new Map<string, ResolvedVpnGroup[]>();

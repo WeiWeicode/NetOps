@@ -30,6 +30,107 @@ export function maskDescription(text: string | null | undefined): { text: string
   return { text, masked: false };
 }
 
+/**
+ * P2(2026-12-14 驗收):Windows 內建 / 預設群組(位於 CN=Builtin、CN=Users 容器)的說明是微軟預設文字,
+ * 常含 "Password"(例 Allowed / Denied RODC Password Replication Group、Cryptographic Operators),不套密碼遮罩。
+ * 清單由設定 NETOPS_AD_BUILTIN_GROUPS 覆寫(config.ad.dirBuiltinGroups);預設如下。
+ */
+export const DEFAULT_WINDOWS_BUILTIN_GROUPS = [
+  // CN=Builtin
+  'Access Control Assistance Operators',
+  'Account Operators',
+  'Administrators',
+  'Backup Operators',
+  'Certificate Service DCOM Access',
+  'Cryptographic Operators',
+  'Distributed COM Users',
+  'Event Log Readers',
+  'Guests',
+  'Hyper-V Administrators',
+  'IIS_IUSRS',
+  'Incoming Forest Trust Builders',
+  'Network Configuration Operators',
+  'Performance Log Users',
+  'Performance Monitor Users',
+  'Pre-Windows 2000 Compatible Access',
+  'Print Operators',
+  'RDS Endpoint Servers',
+  'RDS Management Servers',
+  'RDS Remote Access Servers',
+  'Remote Desktop Users',
+  'Remote Management Users',
+  'Replicator',
+  'Server Operators',
+  'Storage Replica Administrators',
+  'Terminal Server License Servers',
+  'Users',
+  'Windows Authorization Access Group',
+  // CN=Users
+  'Allowed RODC Password Replication Group',
+  'Cert Publishers',
+  'Cloneable Domain Controllers',
+  'Denied RODC Password Replication Group',
+  'DnsAdmins',
+  'DnsUpdateProxy',
+  'Domain Admins',
+  'Domain Computers',
+  'Domain Controllers',
+  'Domain Guests',
+  'Domain Users',
+  'Enterprise Admins',
+  'Enterprise Key Admins',
+  'Enterprise Read-only Domain Controllers',
+  'Group Policy Creator Owners',
+  'Key Admins',
+  'Protected Users',
+  'RAS and IAS Servers',
+  'Read-only Domain Controllers',
+  'Schema Admins',
+] as const;
+
+export interface DescribedAdObject {
+  objectClass: string;
+  dn: string | null;
+  name: string | null;
+  sam: string | null;
+  description: string | null;
+}
+
+/** 物件是否為 Windows 內建 / 預設群組:群組、DN 直接位於 CN=Builtin 或 CN=Users 容器之下,且名稱或 sam 在清單內(不分大小寫) */
+export function isWindowsBuiltinGroup(o: Omit<DescribedAdObject, 'description'>, builtinGroupNames: readonly string[]): boolean {
+  if (o.objectClass !== 'group' || !o.dn || builtinGroupNames.length === 0) return false;
+  const rdns = o.dn.split(',').map((r) => r.replace(/\s*=\s*/, '=').trim().toLowerCase());
+  if (rdns.length < 3) return false;
+  if (rdns[1] !== 'cn=builtin' && rdns[1] !== 'cn=users') return false;
+  if (!rdns.slice(2).every((r) => r.startsWith('dc='))) return false;
+  const names = new Set(builtinGroupNames.map((n) => n.trim().toLowerCase()).filter(Boolean));
+  const name = (o.name ?? '').trim().toLowerCase();
+  const sam = (o.sam ?? '').trim().toLowerCase();
+  return (name !== '' && names.has(name)) || (sam !== '' && names.has(sam));
+}
+
+/** 物件說明是否疑似含密碼(Windows 內建群組例外) */
+export function objectHasSuspectedPassword(o: DescribedAdObject, builtinGroupNames: readonly string[]): boolean {
+  if (isWindowsBuiltinGroup(o, builtinGroupNames)) return false;
+  return hasSuspectedPassword(o.description);
+}
+
+/** 依物件遮罩說明(Windows 內建群組例外,其他物件同 maskDescription) */
+export function maskObjectDescription(o: DescribedAdObject, builtinGroupNames: readonly string[]): { text: string | null; masked: boolean } {
+  if (isWindowsBuiltinGroup(o, builtinGroupNames)) return { text: o.description ?? null, masked: false };
+  return maskDescription(o.description);
+}
+
+/** 異動紀錄遮罩:物件為 Windows 內建群組時保留原文,其他同 maskAttributeDiff */
+export function maskObjectAttributeDiff(
+  diff: AdAttributeDiff | null,
+  o: Omit<DescribedAdObject, 'description'> | null | undefined,
+  builtinGroupNames: readonly string[],
+): AdAttributeDiff | null {
+  if (o && isWindowsBuiltinGroup(o, builtinGroupNames)) return diff;
+  return maskAttributeDiff(diff);
+}
+
 /** 遮罩異動紀錄中疑似含密碼的 description 前後值 */
 export function maskAttributeDiff(diff: AdAttributeDiff | null): AdAttributeDiff | null {
   if (!diff) return null;

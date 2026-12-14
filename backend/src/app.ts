@@ -483,6 +483,7 @@ export async function buildApp(
     netbiosMap: config.ad.dirNetbiosMap,
     vpnBaseDestinations: config.ad.dirVpnBaseDestinations,
     vpnBaseGroups: config.ad.dirVpnBaseGroups,
+    builtinGroups: config.ad.dirBuiltinGroups,
     policySnapshot: async () => (readPaPolicySnapshot ? readPaPolicySnapshot() : null),
     smartItCrossRef: async () =>
       readSmartItCrossRef

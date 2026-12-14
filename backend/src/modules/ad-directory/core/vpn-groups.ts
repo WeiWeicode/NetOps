@@ -14,7 +14,7 @@ import {
   type PolicyRule,
   type Snapshot as PolicySnapshot,
 } from '../../pa-policy/core.js';
-import { hasSuspectedPassword, isUnderOu, maskDescription } from './mask.js';
+import { hasSuspectedPassword, isUnderOu, maskObjectDescription } from './mask.js';
 
 export interface MatchedPaRuleInfo {
   name: string;
@@ -355,6 +355,8 @@ export function resolveVpnGroups(input: {
   netbiosMap: Readonly<Record<string, string>>;
   baseDestinations?: readonly string[];
   baseGroups?: readonly string[];
+  /** P2:Windows 內建 / 預設群組名稱(說明不套密碼遮罩) */
+  builtinGroups?: readonly string[];
 }): ResolvedVpnGroup[] {
   const savedByGuid = new Map(input.savedVpnGroups.map((v) => [v.groupGuid.toLowerCase(), v]));
   const groups = input.objects.filter((o) => o.objectClass === 'group' && o.deletedAt === null);
@@ -437,7 +439,7 @@ export function resolveVpnGroups(input: {
 
     const paRules = matched.map((m) => m.info);
     const paRuleNames = input.policySnap ? paRules.map((r) => r.name) : (saved?.paRules ?? []);
-    const masked = maskDescription(g.description);
+    const masked = maskObjectDescription(g, input.builtinGroups ?? []);
     const descMatchesPolicy = input.policySnap
       ? compareDescWithPolicy(g.description, paRules)
       : (saved?.descMatchesPolicy ?? null);

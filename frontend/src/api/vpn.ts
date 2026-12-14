@@ -303,6 +303,17 @@ export interface VpnGroupMembersResponse {
   meta: VpnDataMeta;
 }
 
+/** ⑥ VPN 連線電腦(非 SmartIT 納管 / 行動裝置) */
+export interface VpnReviewMachine {
+  machine: string;
+  normalizedMachine: string;
+  sessionsCount: number;
+  lastLoginAt: string;
+  accounts: string[];
+  regions: string[];
+  os: string | null;
+}
+
 export interface VpnPermissionReviewResponse {
   from: string;
   to: string;
@@ -322,6 +333,8 @@ export interface VpnPermissionReviewResponse {
     unknownUnmanagedDomain: number;
     nonTwHighPrivLogins: number;
     unmanagedVpnMachines?: number;
+    /** ⑥ 行動裝置(iOS / Android)台數,不算異常 */
+    mobileVpnMachines?: number;
     totalAnomalies: number;
   };
   disabledOrResignedInGroup: {
@@ -391,15 +404,9 @@ export interface VpnPermissionReviewResponse {
     publicIps: string[];
     lastLoginAt: string;
   }[];
-  unmanagedVpnMachines?: {
-    machine: string;
-    normalizedMachine: string;
-    sessionsCount: number;
-    lastLoginAt: string;
-    accounts: string[];
-    regions: string[];
-    os: string | null;
-  }[];
+  unmanagedVpnMachines?: VpnReviewMachine[];
+  /** ⑥ 行動裝置小節(iOS / Android;不在 SmartIT 為正常) */
+  mobileVpnMachines?: VpnReviewMachine[];
   meta: VpnDataMeta;
 }
 

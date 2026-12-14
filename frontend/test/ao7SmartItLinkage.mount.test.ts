@@ -190,3 +190,59 @@ describe('AO-7 SmartIT 前端串接(S1–S3)', () => {
     wOff.unmount();
   });
 });
+
+describe('AO 驗收:權限盤點 ④ 事件單按鈕與 ⑥ 行動裝置小節', () => {
+  const review = (): VpnPermissionReviewResponse => ({
+    from: '2026-12-09', to: '2026-12-09', inactiveDays: 90, managedDomains: ['gsmc.com.tw'],
+    highPrivPatterns: ['VPN-*-mgmt'],
+    historyInfo: { earliestVpnDay: '2026-01-01', availableDays: 340, inactiveDays: 90, historyShorterThanThreshold: false },
+    membershipNote: '群組成員以目前最新 AD 目錄快照為準',
+    smartItAvailable: true,
+    smartItNotice: null,
+    summary: {
+      disabledOrResignedInGroup: 0, inactiveMembers: 0, noVpnGroup: 0, missingBaseGroup: 0,
+      unknownNotFound: 1, unknownUnmanagedDomain: 1, nonTwHighPrivLogins: 0, unmanagedVpnMachines: 1, mobileVpnMachines: 1, totalAnomalies: 2,
+    },
+    disabledOrResignedInGroup: [], inactiveMembers: [], loggedInWithoutVpnGroup: [],
+    unknownAdAccounts: [
+      { account: 'GHOST01', accountRaw: 'gsmctw\\ghost01', classification: 'not-found', detectedDomain: 'gsmc.com.tw', sessionsCount: 2, lastLoginAt: '2026-12-09T10:00:00+08:00', regions: ['TW'], machines: [] },
+      { account: 'A001', accountRaw: 'gsc\\a001', classification: 'unmanaged-domain', detectedDomain: 'gsc', sessionsCount: 1, lastLoginAt: '2026-12-09T09:00:00+08:00', regions: ['TW'], machines: [] },
+    ],
+    nonTwHighPrivLogins: [],
+    unmanagedVpnMachines: [
+      { machine: 'HOME-BYOD-PC', normalizedMachine: 'HOME-BYOD-PC', sessionsCount: 3, lastLoginAt: '2026-12-09T10:00:00+08:00', accounts: ['S100001'], regions: ['TW'], os: 'Windows' },
+    ],
+    mobileVpnMachines: [
+      { machine: 'Alice-iPhone', normalizedMachine: 'ALICE-IPHONE', sessionsCount: 2, lastLoginAt: '2026-12-09T11:00:00+08:00', accounts: ['S100001'], regions: ['TW'], os: 'Apple iOS 17.1' },
+    ],
+    meta: EMPTY_META,
+  });
+
+  it('④ 每一列(含網域未納管)都有開事件單按鈕', async () => {
+    const w = mount(VpnPermissionReviewTab, {
+      attachTo: document.body,
+      global: { plugins: [ui] },
+      props: { data: review(), loading: false, adNotSynced: false },
+    });
+    await w.find('[data-testid="rv-card-unknown"]').trigger('click');
+    const rows = w.findAll('.rv-row');
+    expect(rows).toHaveLength(2);
+    for (const r of rows) expect(r.text()).toContain('開事件單');
+    w.unmount();
+  });
+
+  it('⑥ iOS / Android 另列「行動裝置」小節,不混入非 SmartIT 納管清單', async () => {
+    const w = mount(VpnPermissionReviewTab, {
+      attachTo: document.body,
+      global: { plugins: [ui] },
+      props: { data: review(), loading: false, adNotSynced: false },
+    });
+    await w.find('[data-testid="rv-card-unmanagedMachines"]').trigger('click');
+    expect(w.find('[data-testid="rv-unmanaged-machines-list"]').text()).not.toContain('Alice-iPhone');
+    const mobile = w.find('[data-testid="rv-mobile-machines"]');
+    expect(mobile.text()).toContain('行動裝置');
+    expect(mobile.text()).toContain('Alice-iPhone');
+    expect(w.find('[data-testid="rv-card-unmanagedMachines"]').text()).toContain('1');
+    w.unmount();
+  });
+});

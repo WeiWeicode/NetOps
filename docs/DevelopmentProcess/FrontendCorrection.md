@@ -2,6 +2,36 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-14 KB-1 測試區驗收修正(B4–B7)
+- 工作項目:KB-1 測試區驗收修正(`docs/test-reports/2026-12-14-kb-1-uat.md` §4 B4–B7;分支 `fix/kb-1-uat-findings`,待 Claude 審查)
+- 內容:
+  - **B4(`components/endpoints/KbCatalogTab.vue`)**:MSRC 警告標題改為動態判斷(部分月份失敗顯示「部分 MSRC 月份資料抓取失敗」、無任何快取顯示「目前沒有資料」),避免無舊快取時仍誤顯示「沿用上一次資料」。
+  - **B5(`api/kbCatalog.ts`、`components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue`)**:新增 `hotpatch` 分類與標籤,清單列與篩選下拉顯示「Hotpatch」、不顯示 LCU 且不計入需要未裝;明細抽屜標示「Hotpatch（已排除）」與排除說明。
+  - **B6(`api/kbCatalog.ts`、`composables/useKbCatalog.ts`、`components/endpoints/KbCatalogTab.vue`)**:依 202 `retryAfter`、429 `details.retryAfter` 與清單 `sources.msrc.cooldownRemainingSec` 啟動每秒倒數,冷卻期間停用「更新 MSRC 目錄」按鈕並顯示剩餘秒數(scope 卸載自動清除計時器)。
+  - **B7(`composables/useKbCatalog.ts`、`components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue`)**:儲存狀態遇 409 `NETOPS_KB_STATUS_VERSION_CONFLICT` 時,自動重讀該 KB 最新明細與歷程、同步表單與清單,並以警告提示與抽屜橫幅通知使用者確認後再儲存。
+  - **MR !319 第 2 輪審查 S1 / S2(`components/endpoints/KbCatalogTab.vue`、`composables/useKbCatalog.ts`)**:`msrcAlertTitle` 改依 `lastError` 開頭區分全部失敗與部分失敗;`refreshCatalog` 提示調整為「約 1–3 分鐘」。
+- 檔案:`frontend/src/{api/kbCatalog.ts,composables/useKbCatalog.ts,components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue}`、`frontend/test/kbCatalog.mount.test.ts`
+- 驗證:`frontend` `npm run typecheck`、`npm test`(536 通過 / 0 失敗)、`npm run build` 通過;詳見 `docs/test-reports/2026-12-14-kb-1-uat-fix.md`
+
+## 2026-12-14 KB-1c MR !317 Claude 審查修正與 !316 M2 非同步更新提示
+- 工作項目:KB-1c MR !317(`feature/kb-1c-catalog-page`;Claude 2026-12-14 審查 note 2033 / 2036、配合 !316 M2)
+- 內容:
+  - **配合 !316 M2(`api/kbCatalog.ts`、`composables/useKbCatalog.ts`)**:`RefreshKbCatalogResponse` 改為 `{ accepted, startedAt, retryAfter }`;按下「更新 MSRC 目錄」改顯示 `已送出，約 1–2 分鐘後重新整理查看資料日期`,不等待抓取完成。
+  - **競態與表單細節(`composables/useKbCatalog.ts`、`components/endpoints/KbDetailDrawer.vue`)**:`saveStatus` 補上 `detailSeq` 防護避免切換抽屜時被舊回應覆寫;`openDetail` 開頭遞增 `endpointsSeq` 與 `historySeq` 作廢前一支 KB 的在途請求;`canMark` 僅檢查 `UI.winUpdateKbMark`;過期的 `until` 於表單預填時留空。
+  - **響應式分頁切換(`pages/smartit/WinUpdate.vue`、`components/endpoints/KbCatalogTab.vue`)**:改用 `watch(() => route.query)` 與 `watch(() => props.initialKb)` 切換分頁並開啟指定 KB 抽屜。
+  - **測試(`test/kbCatalog.mount.test.ts`)**:補齊清單 / 明細 / 電腦清單 / 歷程 / `saveStatus` 的 `seq` 競態測試、過期 `until` 預填留空、`canMark` 權限與 `route.query` 響應式切換測試。
+- 檔案:`frontend/src/{api/kbCatalog.ts,composables/useKbCatalog.ts,components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue,pages/smartit/WinUpdate.vue}`、`frontend/test/kbCatalog.mount.test.ts`、`docs/test-reports/2026-12-14-kb-1.md`
+- 驗證:見 `docs/test-reports/2026-12-14-kb-1.md` §6
+
+## 2026-12-14 KB-1c Windows 更新合規「KB 目錄」分頁與明細抽屜(不含 WSUS / 派送)
+- 工作項目:KB-1c(`feature/kb-1c-catalog-page`;`docs/WINUPDATE-KB-PLAN.md` §6.1、§6.2、§11 Q9;Gemini 實作、Claude 審查)
+- 內容:
+  - `frontend/src/api/{kbCatalog,perms,incident}.ts`:新增 KB 目錄 7 支 API 呼叫與顯示常數、權限代碼 `UI.winUpdateKbMark` / `API.kbCatalogRead` / `API.kbCatalogWrite`、事件單 `winupdate` 來源標籤與 `kb` key 型別。
+  - `frontend/src/composables/useKbCatalog.ts`:清單 / 明細 / 端點分布 / 歷程各自獨立 `seq` 序號防護,支援篩選、排序、分頁、手動更新 MSRC、CSV 匯出與樂觀鎖狀態儲存。
+  - `frontend/src/pages/smartit/WinUpdate.vue`、`components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue`:於「Windows 更新合規」頂部新增「合規總覽 / KB 目錄」分頁(支援 `?tab=catalog&kb=...`);不含任何 WSUS 指標與欄位,明確註明「依 SmartIT 安裝紀錄推算」與「核准 / 暫緩 / 撤回目前只記錄，派送功能上線後才會作用」;提供 Windows 7 停止支援專區(Q9)、抽屜 OS 分布點數字檢視電腦清單與跳轉 SmartIT 端點頁、暫緩必填原因、觀察中可勾選自動建立事件單、不可變狀態歷程;沿用全域 CSS 變數支援明暗主題。
+- 檔案:`frontend/src/{api/{kbCatalog,perms,incident}.ts,composables/useKbCatalog.ts,components/endpoints/{KbCatalogTab,KbDetailDrawer}.vue},pages/smartit/WinUpdate.vue}`、`frontend/test/kbCatalog.mount.test.ts`、`docs/{PROJECT-MAP.md,test-reports/2026-12-14-kb-1.md}`
+- 驗證:見 `docs/test-reports/2026-12-14-kb-1.md`
+
 ## 2026-12-14 VPN 熱力圖(G5)星期列加月/日
 - 內容:需求方 2026-12-14 要求。查詢期間內某星期只有一天時,軸上標「週六 12/12」;同一星期有多天(期間超過 7 天)時維持「週六」,提示框列出平均的天數與最近 4 個日期。
 - 檔案:`frontend/src/components/vpn/vpnCharts.ts`、`frontend/test/vpn.test.ts`

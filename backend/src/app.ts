@@ -92,7 +92,11 @@ import endpointAuditRoutes from './modules/endpoints/audit-routes.js';
 import { createEndpointAuditService } from './modules/endpoints/audit-service.js';
 import type { EndpointHealthRules, EndpointZoneConfig } from './modules/endpoints/health.js';
 import { createKnownIssuesProvider, type KnownIssuesProvider } from './infra/ms-release-health.js';
+import { createMsrcCatalogProvider, type MsrcCatalogProvider } from './infra/ms-update-catalog.js';
 import { createNetOpsDbClient, type NetOpsDbClient } from './infra/db/client.js';
+import { createKbCatalogDbStore, type KbCatalogStore } from './infra/db/kb-catalog.js';
+import kbCatalogRoutes from './modules/endpoints/kb-routes.js';
+import { createKbCatalogService } from './modules/endpoints/kb-catalog-service.js';
 import { createIncidentDbStore, type IncidentStore } from './infra/db/incidents.js';
 import { createDailyMetricDbStore, type DailyMetricStore } from './infra/db/daily-metrics.js';
 import { createReportDbStore, type ReportStore } from './infra/db/reports.js';
@@ -223,6 +227,15 @@ export async function buildApp(
       paTrafficTimeoutMs?: number;
       /** P2: 注入測試用 LLM */
       adviceLlm?: { chatOnce: ReturnType<typeof createLlm>['chatOnce'] } | null;
+    };
+    /** KB-1b: Windows 更新 KB 目錄與 MSRC 同步(測試注入) */
+    kbCatalog?: {
+      store?: KbCatalogStore | null;
+      msrc?: MsrcCatalogProvider | null;
+      msrcFactory?: (onSynced: () => Promise<void>) => MsrcCatalogProvider;
+      schedule?: boolean;
+      cooldownSec?: number;
+      now?: () => number;
     };
     /** 服務日誌的輸出(測試檢查日誌內容用;預設 stdout) */
     logStream?: { write(msg: string): void };
@@ -725,16 +738,61 @@ export async function buildApp(
   });
   // IR-1:事件處理紀錄 API(SQL Server schema netops;無 DB 設定時回 424 NETOPS_DB_UNAVAILABLE)
   const incidentStore = deps.incidentStore !== undefined ? deps.incidentStore : dbClient ? createIncidentDbStore(dbClient) : null;
-  await app.register(incidentRoutes, {
-    svc: createIncidentService({
-      store: incidentStore,
-      retentionDays: {
-        paTraffic: config.paTtlDays.traffic,
-        paThreat: config.paTtlDays.threat,
-        ad: config.ad.ttlDays,
-      },
-    }),
+  const incidentSvc = createIncidentService({
+    store: incidentStore,
+    retentionDays: {
+      paTraffic: config.paTtlDays.traffic,
+      paThreat: config.paTtlDays.threat,
+      ad: config.ad.ttlDays,
+    },
   });
+  await app.register(incidentRoutes, { svc: incidentSvc });
+  // KB-1b:Windows 更新 KB 目錄(SmartIT 唯讀 + MSRC CVRF v3.0 + Release Health + SQL Server netops.kb_*)
+  const kbCatalogStore = deps.kbCatalog?.store !== undefined ? deps.kbCatalog.store : dbClient ? createKbCatalogDbStore(dbClient) : null;
+  let syncKbCatalogAfterMsrc: (() => Promise<void>) | null = null;
+  const msrcProvider: MsrcCatalogProvider | null =
+    deps.kbCatalog?.msrcFactory !== undefined
+      ? deps.kbCatalog.msrcFactory(async () => {
+          await syncKbCatalogAfterMsrc?.();
+        })
+      : deps.kbCatalog?.msrc !== undefined
+        ? deps.kbCatalog.msrc
+        : config.endpoints.kbCatalog.enabled
+          ? createMsrcCatalogProvider({
+              config: config.endpoints.kbCatalog,
+              store: app.store.endpoints,
+              now: deps.kbCatalog?.now ?? deps.endpoints?.now,
+              onLog: (level, msg, meta) => app.log[level](meta ?? {}, msg),
+              onSynced: async () => {
+                await syncKbCatalogAfterMsrc?.();
+              },
+            })
+          : null;
+  const kbCatalogSvc = createKbCatalogService({
+    kbStore: kbCatalogStore,
+    msrc: msrcProvider,
+    endpoints: endpointSvc,
+    knownIssues: knownIssuesProvider,
+    incidents: incidentStore ? incidentSvc : null,
+    cooldownSec: deps.kbCatalog?.cooldownSec ?? config.endpoints.kbCatalog.cooldownSec,
+    now: deps.kbCatalog?.now ?? deps.endpoints?.now,
+    log: app.log,
+  });
+  syncKbCatalogAfterMsrc = async () => {
+    await kbCatalogSvc.syncCatalog();
+  };
+  await app.register(kbCatalogRoutes, { svc: kbCatalogSvc });
+  // 僅於非測試注入且已啟用 DB 或 SmartIT 時自動啟動每日 MSRC 排程,避免 dev / print-openapi 發外部請求
+  const shouldStartKbCatalog =
+    deps.kbCatalog?.schedule === true ||
+    (deps.kbCatalog?.schedule !== false &&
+      deps.kbCatalog?.msrc === undefined &&
+      Boolean(msrcProvider) &&
+      Boolean(config.db || config.smartit));
+  if (shouldStartKbCatalog) {
+    app.addHook('onReady', async () => kbCatalogSvc.start());
+    app.addHook('onClose', async () => kbCatalogSvc.stop());
+  }
   // RP-1 / RP-2 / VP-5:每日統計與管理報告 API(SQL Server netops.daily_* / netops.report*)
   const dailyMetricStore =
     deps.dailyMetricStore !== undefined ? deps.dailyMetricStore : dbClient ? createDailyMetricDbStore(dbClient) : null;

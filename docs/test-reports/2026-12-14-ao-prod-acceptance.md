@@ -35,3 +35,8 @@
 ## 5. 建議的處理項目
 1. 合併 `fix/ad-ou-tree-overflow`,下次上架帶到正式區。
 2. 網通確認 `VPN-GSMC-Certone_FileServer` 沒有 PA 規則、`vpn-gsmc-mail release` 在 AD 找不到。
+
+## 6. 補記:OU 樹修正上架
+- `main` `f2cab6f`(MR !313),pipeline 1724:build-prod、deploy-prod 成功。
+- 需求方在正式區畫面測試通過;Claude 唯讀確認卡片不捲動、內層捲動,10:45 收集器 `ok`、dropped / rejected / malformed 0。
+- §2 的「網域物件 OU 樹」失敗項目結案。

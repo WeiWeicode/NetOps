@@ -2,6 +2,53 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-14 KB-1 測試區驗收修正(B1–B6、B8;無 migration / 無部署變更)
+- 工作項目:KB-1 測試區驗收修正(`docs/test-reports/2026-12-14-kb-1-uat.md` §4 B1–B8;分支 `fix/kb-1-uat-findings`,待 Claude 審查)
+- 內容:
+  - **B1(`infra/ms-update-catalog.ts`)**:`mergeMsrcItems` 跨月合併改取最早出現月份的 `publishedAt`、`releaseId`、`title`,CVE 與產品清單照常合併;下次同步 `upsertItems` 自動覆寫改正舊 `kb_item`。
+  - **B2(`infra/ms-update-catalog.ts`)**:`DEFAULT_MSRC_MAX_BYTES` 調高至 64 MB、`DEFAULT_MSRC_TIMEOUT_MS` 調高至 45 秒(程式預設值調整,不新增必填環境變數;逐月串行抓取與解析)。
+  - **B3 / B4(`infra/ms-update-catalog.ts`)**:部分月份失敗時輸出 `warn` 日誌記錄各失敗月份 `releaseId` 與錯誤類型(不記回應內容);`lastError` 區分有舊快取與無快取月份,明確列出沒有資料的月份。
+  - **B5(`infra/db/kb-catalog.ts`、`infra/ms-update-catalog.ts`、`modules/endpoints/{kb-catalog,kb-catalog-service}.ts`)**:依需求方 2026-12-14 決定排除 Hotpatch。`KB_CATEGORIES` 新增 `hotpatch`(免改 schema / migration);`classifyMsrcKb` 將 `Security Hotpatch Update` 歸類為 `hotpatch` 且 `isLcu = false`;`evaluateEndpointKbState` / `computeKbCatalogItem` 排除於推算需要未裝(`neededCount: null`);首次同步不自動進入 `observing`。
+  - **B6(`modules/endpoints/kb-catalog-service.ts`)**:`GET /v1/kbs` 與 `GET /v1/kbs/:kb` 的 `sources.msrc` 補上即時計算的 `cooldownRemainingSec`,供前端頁面載入即同步倒數狀態。
+  - **B8(`infra/db/kb-catalog.ts`、`modules/endpoints/kb-catalog-service.ts`)**:`SetKbStatusInput` 新增 `recordHistory` / `fromStatusOverride`,並新增只做 INSERT 的 `appendHistory`;「儲存 + 建立事件單」保留先鎖樂觀鎖不留孤兒單(!316 S5)且改為僅寫入單筆狀態歷程(含 `fromStatus` 與 `incidentId`)。
+  - **MR !319 第 2 輪審查 M1(`infra/db/kb-catalog.ts`、`modules/endpoints/kb-catalog.ts`)**:`upsertItems` SQL UPDATE 與 `mergeCatalogSources` 改為已存 `published_at` 嚴格較早時保留原本的 `title`、`published_at`、`release_id`,避免 4 個月視窗滾動後 B1 復發;`category`、`is_lcu`、`products`、`cves` 等欄位照舊覆寫。
+- 檔案:`backend/src/{infra/{ms-update-catalog.ts,db/kb-catalog.ts},modules/endpoints/{kb-catalog,kb-catalog-service}.ts}`、`backend/test/unit/{kb-catalog-infra,kb-catalog}.test.ts`、`docs/API.md`
+- 驗證:`backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(1031 通過 / 0 失敗);詳見 `docs/test-reports/2026-12-14-kb-1-uat-fix.md`
+
+## 2026-12-14 KB-1b MR !316 Claude 審查修正(M1、M2、S1、S3–S11;敏感變更)
+- 工作項目:KB-1b MR !316(`feature/kb-1b-catalog-api`;Claude 2026-12-14 審查 note 2030 / 2035;含需求方 Q1/Q2 決定確認)
+- 內容:
+  - **M1(`modules/endpoints/kb-catalog.ts`、`kb-catalog-service.ts`)**:新增 `buildSupersededClosure()` 沿 `supersededBy` 計算傳遞閉包(深度上限 24、visited 防循環),於 `loadMergedDataset()` 算一次供清單、明細與電腦分布共用;電腦只要裝過閉包任一較新取代 KB 即回 `none`。
+  - **M2 / S1(`modules/endpoints/kb-catalog-service.ts`、`kb-routes.ts`、`docs/API.md`)**:`POST /v1/kb-catalog-refreshes` 改為非同步背景執行並立即回 **202** `{ accepted: true, startedAt, retryAfter }`;冷卻於觸發前起算(失敗亦計時);移除 `refresh()` 重複呼叫 `syncCatalog()`,僅保留 provider `onSynced` 單一處同步。
+  - **S3(`modules/endpoints/kb-routes.ts`)**:`PUT /v1/kbs/:kb/status` 補上 `'x-timeout-ms': 60000`。
+  - **S4 / S5 / S11(`modules/endpoints/kb-catalog-service.ts`)**:使用者傳入 `incidentId` 前以 `IncidentService.get()` 驗證存在且 `keys` 含此 KB(不符回 400 `VALIDATION_FAILED`);`createIncident` 改為先 `setStatus` 樂觀鎖成功後才建立事件單並帶新 `version` 回寫 `incidentId`(409 不留孤兒單);`until < today` 僅於 `until` 有變動時檢查。
+  - **S6 / S7(`deploy/gateway-rbac.yaml`,敏感變更)**:補登 `netops.kb-catalog.read`、`netops.kb-catalog.write` 兩筆權限節點;`netops.winupdate-kb.mark` 的 `includes` 補上 `netops.endpoint.read`。
+  - **S8 / S9 / S10(`modules/endpoints/kb-catalog-service.ts`、`kb-catalog.ts`)**:僅於 Release Health `state === 'ready'` 建立已知問題基準;依 SmartIT `generatedAt`、MSRC `fetchedAt`、Release Health `fetchedAt` 與狀態版本快取 views,`detail` / `history` 不重建整個資料集;僅在 SmartIT 出現的 KB `publishedAt` 維持 `null`。
+- 檔案:`backend/src/{app.ts,modules/endpoints/{kb-catalog,kb-catalog-service,kb-routes}.ts}`、`backend/test/unit/kb-catalog.test.ts`、`deploy/gateway-rbac.yaml`、`docs/API.md`
+- 驗證:`backend` `npm run db:check-2012`、`npm run typecheck`、`npm run build`、`npm run openapi`、單元測試全數通過
+
+## 2026-12-14 KB-1b Windows 更新 KB 目錄 API、每日排程、事件單連動與 RBAC(敏感變更)
+- 工作項目:KB-1b(`feature/kb-1b-catalog-api`;`docs/WINUPDATE-KB-PLAN.md` §6.1、§6.2、§9、§11 Q9/Q11、`docs/API.md` §17.5;審查者:Claude)
+- 內容:
+  - `backend/src/modules/endpoints/{kb-catalog,kb-catalog-service,kb-routes}.ts`:新增 7 支 API(`GET /v1/kbs`、`/v1/kbs/export`、`/v1/kbs/:kb`、`/v1/kbs/:kb/endpoints`、`/v1/kbs/:kb/history`、`PUT /v1/kbs/:kb/status`、`POST /v1/kb-catalog-refreshes`),支援 SmartIT 推算分布(僅對 MSRC 適用產品推算需要未裝、已裝取代版不重複計入)、Windows 7 停止支援區(Q9)、新 LCU 自動進觀察中(Q11)、樂觀鎖 `version` 409、暫緩必填原因、手動更新 10 分鐘冷卻(429)、MSRC 連不到沿用舊資料不回 5xx、CSV 公式防護與 10,000 筆上限。日誌不印電腦使用者姓名。
+  - `backend/src/modules/endpoints/service.ts`:新增 `kbInventory()` 重用既有 15 分鐘 SmartIT 快取,不額外查詢資料庫。
+  - `backend/src/modules/incident/sources.ts`:事件單來源新增 `winupdate`(kinds `kb`/`known-issue`,白名單不含個資)、`INCIDENT_KEY_TYPES` 新增 `kb`;「開始觀察」可勾選自動開單,後續狀態變更與微軟已知問題新增自動寫入事件單時間軸。
+  - `backend/src/openapi.ts`、`backend/src/app.ts`、`backend/src/print-openapi.ts`、`deploy/gateway-rbac.yaml`(敏感變更):新增 `netops.kb-catalog.{read,write}`、`netops.winupdate-page.read` includes 補上 `netops.kb-catalog.read`、新增按鈕 `netops.winupdate-kb.mark` 只授 `netops-admin`(`netops-viewer` 零權限)。
+- 檔案:`backend/src/{app.ts,openapi.ts,print-openapi.ts,modules/endpoints/{service,kb-catalog,kb-catalog-service,kb-routes}.ts,modules/incident/sources.ts}`、`backend/test/{helpers.ts,unit/kb-catalog.test.ts}`、`deploy/gateway-rbac.yaml`、`docs/{API,PROJECT-MAP}.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm run openapi`、`npm test` 全數通過
+
+## 2026-12-14 KB-1a Windows 更新 KB 目錄 Schema、Migration、DB 存取層與 MSRC 抓取(敏感變更)
+- 工作項目:KB-1a(`feature/kb-1a-schema-msrc`;`docs/WINUPDATE-KB-PLAN.md` §3、§5、`docs/DATABASE.md` §6;審查者:Claude)
+- 內容:
+  - `backend/src/infra/db/schema.ts`:新增 `kb_item`、`kb_status`(`row_ver` 樂觀鎖)、`kb_status_history`(只 INSERT)。不建 WSUS / 派送表(`kb_endpoint_state`、`kb_rollout*`、`ad_agent_job`)。
+  - `backend/db/migrations/20261214025856_kb1-winupdate-catalog/`:以 `npm run db:generate` 產生並人工補齊 `NOT NULL`、冪等保護(`IF OBJECT_ID` / `sys.foreign_keys` / `sys.indexes`)與 `DENY UPDATE, DELETE ON OBJECT::[netops].[kb_status_history] TO [netops_app_role]`(只寫不套,不對任何資料庫執行 `db:migrate`)。
+  - `backend/src/infra/db/kb-catalog.ts`:具名函式 `listItems` / `getItem` / `upsertItems` / `listStatuses` / `getStatus` / `setStatus`(交易 + `row_ver` 樂觀鎖 + 寫歷程)/ `ensureAutoStatus`(Q11 冪等自動狀態)/ `listHistory`,全數參數化與筆數上限、SQL Server 2012 相容。
+  - `backend/src/infra/ms-update-catalog.ts` 與 `infra/store/endpoints.ts`:MSRC CVRF v3.0 公開 API(只送 GET、不帶公司資料、微軟 HTTPS 重導防護、逾時與大小上限、分月快取降級與 `msrc-catalog.json` 持久化)。
+  - `backend/src/config.ts`:新增非機密環境變數 `NETOPS_KB_CATALOG_{ENABLED,BASE_URL,MONTHS,INTERVAL_MS,TIMEOUT_MS,MAX_BYTES,COOLDOWN_SEC}`。
+  - **MR !315 審查修正(M1、M2、S1–S3)**:新增 `parseSupercedence` 拆分多值 `Supercedence` 並去重排除自身;逐產品先判斷 `.NET`/`Office`/`Defender`(含 `... on Windows 11`),`isLcu` 僅限純 Windows OS;`classifyFetchError` 對外只回固定文字、原始 `cause.code`/`message` 只記日誌;非 2xx 與重導主動呼叫 `res.body?.cancel()`;`DEFAULT_MSRC_MAX_BYTES` 調至 30 MB(上限 64 MB)。不動 migration。
+- 檔案:`backend/src/{config.ts,infra/db/{schema,kb-catalog,index}.ts,infra/ms-update-catalog.ts,infra/store/endpoints.ts}`、`backend/db/migrations/20261214025856_kb1-winupdate-catalog/*`、`backend/test/{fixtures/msrc-cvrf-sample.json,unit/kb-catalog-infra.test.ts}`、`docs/{WINUPDATE-KB-PLAN,DATABASE,PROJECT-MAP}.md`
+- 驗證:`backend` `npm run db:check-2012`、`npm run typecheck`、`npm run build`、`npm test` 全數通過
+
 ## 2026-12-14 AO 測試區驗收修正(P1–P4 與需求方 12-11 決定三項)
 - 工作項目:驗收報告 `docs/test-reports/2026-12-11-ao-3-7-uat.md` §3–§4 的 P1(高)、P2–P4(低)與觀察項;規格 `docs/GEMINI-PROMPT-AO-UAT-FIX.md`(需求方 2026-12-14 改交 Claude;分支 `fix/ao-uat-findings`)
 - 內容:

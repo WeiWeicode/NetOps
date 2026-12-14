@@ -316,6 +316,35 @@ export interface SmartItCrossRefSnapshot {
   endpoints: readonly SmartItCrossRefEndpoint[];
 }
 
+export interface SmartItKbEndpointEntry {
+  id: string;
+  computerName: string;
+  ip: string | null;
+  os: Pick<OsInfo, 'family' | 'product' | 'version' | 'build' | 'revision' | 'supportEnd' | 'estimated' | 'esuEnd'> & {
+    buildText: string | null;
+  };
+  user: { account: string | null; employeeId: string | null; name: string | null; deptCode: string | null; department: string | null };
+  agent: { online: boolean | null; lastCheckAt: string | null; stale: boolean };
+  installedKbs: ReadonlySet<string>;
+  failedKbs: ReadonlySet<string>;
+}
+
+export interface SmartItObservedKbMeta {
+  kb: string;
+  title: string;
+  category: UpdateCategory;
+  latestDay: string | null;
+}
+
+export interface SmartItKbInventorySnapshot {
+  available: boolean;
+  reason: 'ok' | 'disabled' | 'unavailable';
+  notice: string | null;
+  generatedAt: string | null;
+  endpoints: readonly SmartItKbEndpointEntry[];
+  observedKbs: readonly SmartItObservedKbMeta[];
+}
+
 export interface EndpointService {
   enabled: boolean;
   summary(): Promise<WinUpdateSummary>;
@@ -330,6 +359,8 @@ export interface EndpointService {
   warm(): Promise<void>;
   /** AO-7: 提供 AD / VPN 交叉比對用的 SmartIT 快照(重用 15 分鐘快取;未啟用或無法連線時降級回 available=false,絕不丟錯) */
   crossReference(): Promise<SmartItCrossRefSnapshot>;
+  /** KB-1b: 提供 KB 目錄計算安裝分布用的 SmartIT 快照(重用 15 分鐘快取;未啟用或無法連線時降級回 available=false,絕不丟錯) */
+  kbInventory(): Promise<SmartItKbInventorySnapshot>;
   setMark(id: string, body: { kind: MarkKind; note?: string; until?: string | null; incidentId?: string | null }, author: string): Promise<EndpointMark>;
   clearMark(id: string, author: string): Promise<void>;
   history(id?: string): MarkHistoryItem[];
@@ -374,6 +405,12 @@ interface Snapshot {
   fails: Map<string, RecentFail[]>;
   /** 每台電腦已安裝 hotfix + 近期安裝紀錄中出現的所有 KB 編號(大寫去重,供 P1 即時比對) */
   kbsBySerial: Map<string, Set<string>>;
+  /** KB-1b: 每台電腦已安裝的 KB(hotfix + hotfixlog Succeeded) */
+  installedKbsBySerial: Map<string, Set<string>>;
+  /** KB-1b: 每台電腦近期失敗且尚未補裝的 KB */
+  failedKbsBySerial: Map<string, Set<string>>;
+  /** KB-1b: SmartIT 端點出現過的 KB 摘要資訊(標題、分類、最新安裝日) */
+  observedKbMeta: Map<string, SmartItObservedKbMeta>;
   /** P11: PA 24 小時流量交叉檢查狀態 */
   paTrafficState: 'ready' | 'error' | 'disabled';
   paTrafficError: string | null;
@@ -470,15 +507,50 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
       if (seen.size) fails.set(serial, [...seen.values()]);
     }
     const kbsBySerial = new Map<string, Set<string>>();
+    const installedKbsBySerial = new Map<string, Set<string>>();
+    const failedKbsBySerial = new Map<string, Set<string>>();
+    const observedKbMeta = new Map<string, SmartItObservedKbMeta>();
+    const recordObserved = (kb: string, title: string, category: UpdateCategory, day: string | null) => {
+      const prev = observedKbMeta.get(kb);
+      if (!prev) {
+        observedKbMeta.set(kb, { kb, title: title || kb, category, latestDay: day });
+        return;
+      }
+      const nextDay = day && (!prev.latestDay || day > prev.latestDay) ? day : prev.latestDay;
+      const betterTitle = prev.title === kb && title && title !== kb ? title : prev.title;
+      const betterCat = prev.category === 'other' && category !== 'other' ? category : prev.category;
+      observedKbMeta.set(kb, { kb, title: betterTitle, category: betterCat, latestDay: nextDay });
+    };
     for (const r of rows) {
       const set = new Set<string>();
+      const installed = new Set<string>();
       for (const h of installedHotfixes.get(r.serial) ?? []) {
-        for (const kb of extractKbs(h)) set.add(kb);
+        for (const kb of extractKbs(h)) {
+          set.add(kb);
+          installed.add(kb);
+          recordObserved(kb, kb, 'os-quality', null);
+        }
       }
       for (const l of logsBySerial.get(r.serial) ?? []) {
-        for (const kb of extractKbs(l.title)) set.add(kb);
+        const resLower = String(l.result ?? '').toLowerCase();
+        const title = String(l.title ?? '').trim();
+        const cat = categorize(l.type, l.title);
+        const day = toDay(l.installDate);
+        for (const kb of extractKbs(l.title)) {
+          set.add(kb);
+          if (resLower === 'succeeded') installed.add(kb);
+          recordObserved(kb, title, cat, day);
+        }
+      }
+      const failed = new Set<string>();
+      for (const f of fails.get(r.serial) ?? []) {
+        for (const kb of extractKbs(f.title)) {
+          if (!installed.has(kb)) failed.add(kb);
+        }
       }
       if (set.size) kbsBySerial.set(r.serial, set);
+      if (installed.size) installedKbsBySerial.set(r.serial, installed);
+      if (failed.size) failedKbsBySerial.set(r.serial, failed);
     }
     const items = rows.map((r): EndpointItem => {
       const ev = evaluate({ os: r.os, displayVersion: r.osDisplayVersion, build: r.osBuild }, { lastHotfixDay: lastHotfix.get(r.serial) ?? null, logs: logsBySerial.get(r.serial) ?? [] }, today, rules);
@@ -561,7 +633,7 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
     for (const item of items) {
       item.paTraffic = paMap.get(item.id) ?? { status: 'none', sessions: 0, bytes: 0, lastSeenAt: null };
     }
-    return { at, items, fails, kbsBySerial, paTrafficState, paTrafficError };
+    return { at, items, fails, kbsBySerial, installedKbsBySerial, failedKbsBySerial, observedKbMeta, paTrafficState, paTrafficError };
   }
 
   /** SmartIT 讀取 / 明細查詢失敗一律轉 424(不回 5xx,不觸發 BFF 斷路器;AGENT.md §7.3) */
@@ -1106,6 +1178,50 @@ export function createEndpointService(deps: EndpointServiceDeps): EndpointServic
           generatedAt: null,
           byName: new Map(),
           endpoints: [],
+        };
+      }
+    },
+
+    async kbInventory(): Promise<SmartItKbInventorySnapshot> {
+      if (!source) {
+        return {
+          available: false,
+          reason: 'disabled',
+          notice: '尚未設定 SmartIT 資料庫連線，無法推算安裝分布',
+          generatedAt: null,
+          endpoints: [],
+          observedKbs: [],
+        };
+      }
+      try {
+        const s = await current();
+        const emptySet: ReadonlySet<string> = new Set();
+        const endpoints: SmartItKbEndpointEntry[] = s.items.map((it) => ({
+          id: it.id,
+          computerName: it.computerName,
+          ip: it.ip,
+          os: it.os,
+          user: it.user,
+          agent: { online: it.agent.online, lastCheckAt: it.agent.lastCheckAt, stale: it.agent.stale },
+          installedKbs: s.installedKbsBySerial.get(it.id) ?? emptySet,
+          failedKbs: s.failedKbsBySerial.get(it.id) ?? emptySet,
+        }));
+        return {
+          available: true,
+          reason: 'ok',
+          notice: null,
+          generatedAt: new Date(s.at).toISOString(),
+          endpoints,
+          observedKbs: [...s.observedKbMeta.values()],
+        };
+      } catch {
+        return {
+          available: false,
+          reason: 'unavailable',
+          notice: 'SmartIT 無法連線，暫時無法推算各 KB 安裝分布',
+          generatedAt: null,
+          endpoints: [],
+          observedKbs: [],
         };
       }
     },

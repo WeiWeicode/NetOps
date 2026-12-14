@@ -35,7 +35,7 @@ export type IncidentRootCause = (typeof INCIDENT_ROOT_CAUSES)[number];
 export const INCIDENT_ENTRY_TYPES = ['note', 'action', 'status', 'assign', 'evidence', 'reopen'] as const;
 export type IncidentEntryType = (typeof INCIDENT_ENTRY_TYPES)[number];
 
-export const INCIDENT_KEY_TYPES = ['ip', 'account', 'threat', 'host', 'serial', 'group'] as const;
+export const INCIDENT_KEY_TYPES = ['ip', 'account', 'threat', 'host', 'serial', 'group', 'kb'] as const;
 export type IncidentKeyType = (typeof INCIDENT_KEY_TYPES)[number];
 
 export const MAX_LOG_SNAPSHOT_ROWS = 200;
@@ -548,11 +548,58 @@ const adObjectSource: IncidentSource = {
   },
 };
 
+// ===== Windows 更新 KB 目錄白名單(KB-1b;docs/WINUPDATE-KB-PLAN.md §6.2:不含使用者姓名與個資)=====
+const WINUPDATE_FIELDS = new Set([
+  'kb',
+  'title',
+  'category',
+  'isLcu',
+  'publishedAt',
+  'maxSeverity',
+  'cveCount',
+  'status',
+  'previousStatus',
+  'reason',
+  'until',
+  'installedCount',
+  'neededCount',
+  'failedCount',
+  'knownIssueCount',
+  'issueId',
+  'issueTitle',
+  'issueStatus',
+  'sourceUrl',
+  'from',
+  'to',
+  'query',
+  'stats',
+]);
+
+const winupdateSource: IncidentSource = {
+  code: 'winupdate',
+  label: 'Windows 更新',
+  kinds: ['kb', 'known-issue'],
+  sanitize(_kind, data) {
+    return pickTopAllowed(asObj(data), WINUPDATE_FIELDS);
+  },
+  keysOf(_kind, data) {
+    const o = asObj(data);
+    const keys: IncidentKeyItem[] = [];
+    const kb = strVal(o.kb);
+    if (kb) keys.push({ type: 'kb', value: kb.toUpperCase() });
+    return dedupeKeys(keys);
+  },
+  eventRange(_kind, data) {
+    return collectRangeFromObjects([asObj(data)], ['from', 'to', 'publishedAt']);
+  },
+};
+
 const SOURCES = new Map<string, IncidentSource>([
   [paSource.code, paSource],
   [adSource.code, adSource],
   [endpointSource.code, endpointSource],
   [adObjectSource.code, adObjectSource],
+  [winupdateSource.code, winupdateSource],
 ]);
 
 export function getIncidentSource(code: string): IncidentSource {

@@ -5,7 +5,7 @@
  *   - OS 版本分布(支援期限、各狀態台數、組建分布、較舊組建台數)、近期失敗更新排行
  *   - 電腦清單(篩選、分頁、匯出 CSV)+ 明細抽屜 + 標記
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { can, describeError } from '@/api/gateway';
 import { API } from '@/api/perms';
@@ -32,11 +32,19 @@ import {
 import AiMarkdown from '@/components/AiMarkdown.vue';
 import EndpointDetailDrawer from '@/components/endpoints/EndpointDetailDrawer.vue';
 import EndpointMarkModal from '@/components/endpoints/EndpointMarkModal.vue';
+import KbCatalogTab from '@/components/endpoints/KbCatalogTab.vue';
 import MarkButton from '@/components/incident/MarkButton.vue';
 import { useEndpoints } from '@/composables/useEndpoints';
 import { toast } from '@/ui/feedback';
+import type { TabItem } from '@/ui/components/GTabs.vue';
 
 const route = useRoute();
+const activeTab = ref<'overview' | 'catalog'>('overview');
+const initialCatalogKb = ref('');
+const pageTabs: TabItem[] = [
+  { value: 'overview', label: '合規總覽', icon: 'shield' },
+  { value: 'catalog', label: 'KB 目錄', icon: 'layers', permission: API.kbCatalogRead },
+];
 const ep = useEndpoints({ withSummary: true });
 const s = computed(() => ep.summary.value);
 
@@ -228,6 +236,22 @@ function titleKnownIssues(title: string) {
   return hits;
 }
 
+// 審查 !317:改用 watch(route.query) 響應式切換分頁與帶入 KB,同頁跳轉 ?tab=catalog&kb=... 亦能生效
+watch(
+  () => route.query,
+  (query) => {
+    const tab = typeof query?.tab === 'string' ? query.tab.trim() : '';
+    const kbParam = typeof query?.kb === 'string' ? query.kb.trim() : '';
+    if ((tab === 'catalog' || kbParam) && can(API.kbCatalogRead)) {
+      activeTab.value = 'catalog';
+      if (kbParam) initialCatalogKb.value = kbParam;
+    } else if (tab === 'overview') {
+      activeTab.value = 'overview';
+    }
+  },
+  { immediate: true, deep: true },
+);
+
 onMounted(() => {
   const q = typeof route.query?.q === 'string' ? route.query.q.trim() : '';
   if (q) ep.filters.q = q;
@@ -238,6 +262,13 @@ onMounted(() => {
 
 <template>
   <div class="wu stack">
+    <div class="tab-bar">
+      <GTabs v-model="activeTab" :items="pageTabs" />
+    </div>
+
+    <KbCatalogTab v-if="activeTab === 'catalog'" :initial-kb="initialCatalogKb" />
+
+    <template v-else>
     <div class="toolbar">
       <span class="faint">{{ `資料來源 SmartIT · 讀取時間 ${fmtTime(s?.generatedAt ?? ep.generatedAt.value)}` }}</span>
       <span class="actions">
@@ -534,6 +565,7 @@ onMounted(() => {
       @save="onSave"
       @clear="onClear"
     />
+    </template>
   </div>
 </template>
 

@@ -119,7 +119,7 @@
 | 2026-12-14 約 16:00–16:12 | Claude(內建瀏覽器;需求方自行以 `admin` 登入 DSM) | 唯讀查閱資訊中心、Log Center(總覽、日誌、傳送日誌) | 無變更;結果見 §2.0、§2.4 |
 | 2026-12-14 約 16:14–16:17 | Claude(需求方指示「你操作即可」) | 控制台 › 檔案服務 › SMB › 傳輸日誌 › Log Settings 勾選 Write 後按 Save;DSM 提示「套用會重啟 SMB / AFP / NFS 網路服務」 | **取消,未套用**:上班時段重啟會中斷 `GSMC` 共用與主機 `docker-folder` 掛載,超出核准範圍;按 No → Cancel → Don't Save,重新打開確認仍只有 Delete、Rename。**NAS 設定未變更** |
 
-**待需求方決定**:是否在離峰時段(例如下班後)加開 Write(勒索軟體大量寫入偵測 NF-3 需要);Create(勒索信偵測 NF-4)、Move、Permission change 是否一起開。套用會短暫中斷 SMB / AFP / NFS 連線。
+**後續(2026-12-14 需求方決定)**:由系統工程師依 [NAS 設定手冊](manual/nas-syslog/NAS-設定手冊.md) 排離峰時段加開 Write、Create、Move、Permission change(Read 不開);原待決說明:是否在離峰時段(例如下班後)加開 Write(勒索軟體大量寫入偵測 NF-3 需要);Create(勒索信偵測 NF-4)、Move、Permission change 是否一起開。套用會短暫中斷 SMB / AFP / NFS 連線。
 
 ---
 

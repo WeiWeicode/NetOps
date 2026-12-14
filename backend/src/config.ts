@@ -745,7 +745,7 @@ export function loadEndpointsConfig(env: NodeJS.ProcessEnv, warnings: string[] =
       months: int(env, 'NETOPS_KB_CATALOG_MONTHS', DEFAULT_MSRC_MONTHS, 1, 12),
       intervalMs: int(env, 'NETOPS_KB_CATALOG_INTERVAL_MS', DEFAULT_MSRC_INTERVAL_MS, 300_000, 7 * 86_400_000),
       timeoutMs: int(env, 'NETOPS_KB_CATALOG_TIMEOUT_MS', DEFAULT_MSRC_TIMEOUT_MS, 1000, 60_000),
-      maxBytes: int(env, 'NETOPS_KB_CATALOG_MAX_BYTES', DEFAULT_MSRC_MAX_BYTES, 65_536, 50 * 1024 * 1024),
+      maxBytes: int(env, 'NETOPS_KB_CATALOG_MAX_BYTES', DEFAULT_MSRC_MAX_BYTES, 65_536, 64 * 1024 * 1024),
       cooldownSec: int(env, 'NETOPS_KB_CATALOG_COOLDOWN_SEC', DEFAULT_MSRC_COOLDOWN_SEC, 10, 3600),
     },
     audit: {

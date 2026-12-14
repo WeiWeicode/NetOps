@@ -32,6 +32,13 @@ import type { PaPolicyRedis } from '../../src/infra/redis/pa-policy.js';
 import { createAdDirectoryService } from '../../src/modules/ad-directory/service.js';
 import { parseSnapshot, type PolicyRule, type Snapshot as PolicySnapshot } from '../../src/modules/pa-policy/core.js';
 import { computeVpnConsistencyCheck, computeVpnUsageAudit } from '../../src/modules/vpn/core/usage-consistency.js';
+import {
+  extractCnFromDn,
+  extractDomainFromDn,
+  normalizeDn,
+  parsePolicySourceUser,
+  resolveVpnGroups,
+} from '../../src/modules/ad-directory/core/vpn-groups.js';
 
 const U_ALICE = '16000000-0000-4000-8000-000000000001';
 const U_BOB = '16000000-0000-4000-8000-000000000002';
@@ -646,5 +653,140 @@ describe('AO-6 HTTP API 整合測試(權限、days 上限 422、ClickHouse 逾�
     } finally {
       await app.close();
     }
+  });
+});
+
+/**
+ * P1(2026-12-11 驗收 docs/test-reports/2026-12-11-ao-3-7-uat.md §4):
+ * 測試區 PA 規則 sourceUsers 是完整 DN(例 "cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw"),
+ * 原本 parsePolicySourceUser 不認 DN → 26 個群組 paRules 全空、V6 檢查 0 個群組、V7 誤報 no-pa-rule。
+ */
+describe('P1 PA 規則以完整 DN 指定群組', () => {
+  const NB = { gsmctw: 'gsmc.com.tw' };
+
+  it('parsePolicySourceUser 解析 DN(含空白 OU、大小寫混合、逗號旁空白),原本三種格式不變', () => {
+    assert.deepEqual(parsePolicySourceUser('cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw', NB), {
+      domain: 'gsmc.com.tw',
+      netbios: null,
+      sam: 'VPN-GSMC-BPM',
+      dn: 'cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw',
+    });
+    assert.deepEqual(parsePolicySourceUser('  CN=VPN-GSMC-BPM, OU=VPN Group , DC=GSMC,DC=com,DC=tw ', NB), {
+      domain: 'gsmc.com.tw',
+      netbios: null,
+      sam: 'VPN-GSMC-BPM',
+      dn: 'cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw',
+    });
+    assert.deepEqual(parsePolicySourceUser('gsmctw\\vpn-gsmc-bpm', NB), { domain: 'gsmc.com.tw', netbios: 'gsmctw', sam: 'VPN-GSMC-BPM' });
+    assert.deepEqual(parsePolicySourceUser('vpn-gsmc-bpm@gsmc.com.tw', NB), { domain: 'gsmc.com.tw', netbios: null, sam: 'VPN-GSMC-BPM' });
+    assert.deepEqual(parsePolicySourceUser('vpn-gsmc-bpm', NB), { domain: null, netbios: null, sam: 'VPN-GSMC-BPM' });
+    assert.equal(parsePolicySourceUser('any', NB), null);
+  });
+
+  it('DN 共用函式:網域、CN(含跳脫逗號)與正規化', () => {
+    assert.equal(extractDomainFromDn('cn=vpn-erp,ou=vpn group,dc=gsmc,dc=com,dc=tw'), 'gsmc.com.tw');
+    assert.equal(extractDomainFromDn('gsmctw\\vpn-erp'), null);
+    assert.equal(extractCnFromDn('CN=Wang\\, Alice,OU=Users,DC=gsmc,DC=com,DC=tw'), 'Wang, Alice');
+    assert.equal(extractCnFromDn('vpn-erp@gsmc.com.tw'), null);
+    assert.equal(normalizeDn('CN=VPN-ERP ,  OU=VPN Group,DC=gsmc'), 'cn=vpn-erp,ou=vpn group,dc=gsmc');
+  });
+
+  it('resolveVpnGroups:DN 先對 ad_object.dn,對不到再用 (網域, CN);對不到的 DN 不配對', () => {
+    const G_BPM = '36000000-0000-4000-8000-000000000001';
+    const G_SAM_DIFF = '36000000-0000-4000-8000-000000000002';
+    const G_OTHER = '36000000-0000-4000-8000-000000000003';
+    const objects = [
+      makeObj({ objectGuid: G_BPM, objectClass: 'group', name: 'VPN-GSMC-BPM', sam: 'VPN-GSMC-BPM', dn: 'CN=VPN-GSMC-BPM,OU=VPN Group,DC=gsmc,DC=com,DC=tw' }),
+      // sam 與 CN 不同:DN 完整比對命中
+      makeObj({ objectGuid: G_SAM_DIFF, objectClass: 'group', name: 'VPN-GSMC-MES', sam: 'VPNMES', dn: 'CN=VPN-GSMC-MES,OU=VPN Group,DC=gsmc,DC=com,DC=tw' }),
+      // DN 的 OU 與 AD 不同(群組被搬 OU):退回 (網域, CN 名稱) 命中
+      makeObj({ objectGuid: G_OTHER, objectClass: 'group', name: 'VPN-GSMC-ERP', sam: 'VPN-GSMC-ERP', dn: 'CN=VPN-GSMC-ERP,OU=Moved,DC=gsmc,DC=com,DC=tw' }),
+    ];
+    const policySnap: PolicySnapshot = {
+      fetchedAt: '2026-12-11T07:30:00Z',
+      hash: 'b'.repeat(64),
+      objects: { addresses: [], addressGroups: [], services: [], serviceGroups: [], applicationGroups: [], tags: [] },
+      rules: [
+        makeRule({ position: 1, name: 'R-BPM', sourceUsers: ['cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw'], destinations: ['10.10.130.147'] }),
+        makeRule({ position: 2, name: 'R-MES', sourceUsers: ['CN=VPN-GSMC-MES, OU=VPN Group, DC=GSMC, DC=COM, DC=TW'], destinations: ['10.10.130.148'] }),
+        makeRule({ position: 3, name: 'R-ERP', sourceUsers: ['cn=vpn-gsmc-erp,ou=vpn group,dc=gsmc,dc=com,dc=tw'], destinations: ['10.10.130.149'] }),
+        makeRule({ position: 4, name: 'R-GHOST', sourceUsers: ['cn=vpn-ghost,ou=vpn group,dc=gsmc,dc=com,dc=tw', 'cn=vpn-gsmc-bpm,ou=vpn group,dc=other,dc=local'], destinations: ['10.10.130.150'] }),
+      ],
+    };
+    const resolved = resolveVpnGroups({ objects, savedVpnGroups: [], policySnap, vpnOu: 'VPN Group', netbiosMap: NB });
+    const byGuid = new Map(resolved.map((g) => [g.groupGuid, g.paRuleNames]));
+    assert.deepEqual(byGuid.get(G_BPM), ['R-BPM']);
+    assert.deepEqual(byGuid.get(G_SAM_DIFF), ['R-MES']);
+    assert.deepEqual(byGuid.get(G_OTHER), ['R-ERP']);
+    assert.ok(!resolved.some((g) => g.paRuleNames.includes('R-GHOST')), '對不到的 DN(含其他網域同名群組)不配對');
+  });
+
+  /** 把 AO-6 fixture 改成測試區實際格式:AD dn 在 "OU=VPN Group",PA sourceUsers 用小寫完整 DN */
+  function buildDnFixture() {
+    const fx = buildFixture();
+    for (const o of fx.store.objects.values()) {
+      if (o.objectClass === 'group' && o.sam) o.dn = `CN=${o.sam},OU=VPN Group,DC=gsmc,DC=com,DC=tw`;
+    }
+    const toDn = (su: string) =>
+      su.startsWith('gsmctw\\') ? `cn=${su.slice('gsmctw\\'.length).toLowerCase()},ou=vpn group,dc=gsmc,dc=com,dc=tw` : su;
+    fx.policySnap.rules = fx.policySnap.rules.map((r) => ({ ...r, sourceUsers: r.sourceUsers.map(toDn) }));
+    fx.policySnap.groupMappings = [
+      {
+        name: 'AD-GSMC',
+        disabled: false,
+        userDomain: 'gsmctw',
+        serverProfile: 'LDAP-GSMC',
+        includeGroups: ['cn=vpn-erp,ou=vpn group,dc=gsmc,dc=com,dc=tw', 'CN=VPN-CRM, OU=VPN Group, DC=gsmc, DC=com, DC=tw'],
+      },
+    ];
+    return fx;
+  }
+
+  async function dnSnapshot() {
+    const { store, policySnap } = buildDnFixture();
+    const adSvc = createAdDirectoryService({
+      store,
+      dirRedis: null,
+      statusRedis: null,
+      heartbeat: { staleSec: 300, offlineSec: 900 },
+      policySnapshot: async () => policySnap,
+      now: () => NOW_MS,
+    });
+    return { adSnap: await adSvc.getVpnDirectorySnapshot(), policySnap };
+  }
+
+  it('V6:DN 規則對應後檢查的授權群組數不再是 0', async () => {
+    const { adSnap, policySnap } = await dnSnapshot();
+    assert.deepEqual(
+      adSnap.vpnGroups.find((g) => g.name === 'VPN-ERP')?.paRuleNames.sort(),
+      ['Rule-Never-Hit', 'Rule-Shared-Apps'],
+    );
+    const res = computeVpnUsageAudit({
+      ad: adSnap,
+      policySnap,
+      trafficRows: [],
+      ruleHits: {},
+      truncated: false,
+      days: 30,
+      from: '2026-11-12',
+      to: '2026-12-11',
+      trafficTtlDays: 30,
+      nowMs: NOW_MS,
+    });
+    assert.ok(res.summary.authorizedGroupsChecked >= 2, `authorizedGroupsChecked=${res.summary.authorizedGroupsChecked}`);
+    assert.ok(res.unusedAuthorizedGroups.length > 0);
+  });
+
+  it('V7:DN 規則下「無 PA 規則」只剩真的沒有規則的群組,停用規則與 Group Mapping 也用同一套 DN 解析', async () => {
+    const { adSnap, policySnap } = await dnSnapshot();
+    const res = computeVpnConsistencyCheck({ ad: adSnap, policySnap, nowMs: NOW_MS });
+    const noRuleMap = new Map(res.membersWithoutRules.map((x) => [x.name, x.reason]));
+    assert.equal(noRuleMap.get('VPN-ORPHAN'), 'no-pa-rule');
+    assert.equal(noRuleMap.get('VPN-OLD'), 'all-rules-disabled');
+    assert.ok(!noRuleMap.has('VPN-ERP'));
+    assert.ok(!noRuleMap.has('VPN-CRM'));
+    assert.deepEqual(res.disabledRuleWithMembers.map((x) => `${x.ruleName}:${x.groupName}`), ['Rule-Disabled-Old:VPN-OLD']);
+    assert.equal(res.groupMappingDiff.paOnly.length, 0, 'includeGroups 的 DN(含逗號旁空白)都對得到');
+    assert.ok(!res.groupMappingDiff.adOnly.some((x) => x.name === 'VPN-CRM'));
   });
 });

@@ -58,7 +58,8 @@ const usageCards = computed(() => {
       key: 'unused' as const,
       label: '① 有授權但未使用',
       count: s?.unusedAuthorizedCount ?? 0,
-      badgeText: incomplete ? '不完整' : String(s?.unusedAuthorizedCount ?? 0),
+      // P1:0 個授權群組可檢查時不可顯示成綠色 0(避免誤以為全部有使用)
+      badgeText: incomplete ? '不完整' : s && s.authorizedGroupsChecked === 0 ? '未檢查' : String(s?.unusedAuthorizedCount ?? 0),
       tone: 'warning',
     },
     { key: 'neverHit' as const, label: '② 規則從未命中', count: s?.neverHitRulesCount ?? 0, badgeText: String(s?.neverHitRulesCount ?? 0), tone: 'info' },
@@ -200,7 +201,7 @@ function buildConsistencyDraft(
             @click="activeUsage = c.key"
           >
             <span class="uc-card-label">{{ c.label }}</span>
-            <GBadge :tone="c.key === 'summary' ? 'neutral' : c.badgeText === '不完整' || c.count > 0 ? c.tone : 'success'" variant="soft">
+            <GBadge :tone="c.key === 'summary' ? 'neutral' : c.badgeText === '不完整' || c.badgeText === '未檢查' || c.count > 0 ? c.tone : 'success'" variant="soft">
               {{ c.badgeText }}
             </GBadge>
           </button>
@@ -221,6 +222,11 @@ function buildConsistencyDraft(
             >
               {{ usage.truncatedNotice || '資料量超過上限，為避免誤報未使用人員，請縮小查詢天數（例如改查近 7 天或 14 天）。' }}
             </GAlert>
+            <GEmpty
+              v-else-if="usage.summary.authorizedGroupsChecked === 0"
+              title="沒有可檢查的授權群組(群組未對應到 PA 規則)"
+              data-testid="v6-unused-no-groups"
+            />
             <GEmpty
               v-else-if="!usage.unusedAuthorizedGroups.length"
               :title="`近 ${usage.days} 天內所有授權群組成員皆有實際流量`"

@@ -75,14 +75,101 @@ const BASE_APP_HINTS = new Set([
 /** DNS(53)、Kerberos(88,464)、LDAP/GC(389,636,3268,3269)、KMS(1688)、SmartIT Agent(9001) */
 const BASE_SERVICE_PORTS = new Set(['53', '88', '389', '464', '636', '1688', '3268', '3269', '9001']);
 
-/** 解析 PA 規則 sourceUsers 項目(例 "gsmctw\\vpn-gsmc-bpm" → { domain: 'gsmc.com.tw', sam: 'VPN-GSMC-BPM' }) */
+/**
+ * P1(2026-12-14):DN 解析集中在此(原 vpn/core/usage-consistency.ts 私有函式搬來共用)。
+ * PA 規則 sourceUsers 與 Group Mapping includeGroups 常用完整 DN(例 "cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw")。
+ */
+
+/** 依未跳脫的逗號切開 DN 的 RDN(支援 "\," 跳脫),每段去掉前後空白 */
+function splitDnRdns(dn: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  for (let i = 0; i < dn.length; i += 1) {
+    const ch = dn[i]!;
+    if (ch === '\\' && i + 1 < dn.length) {
+      cur += ch + dn[i + 1]!;
+      i += 1;
+      continue;
+    }
+    if (ch === ',') {
+      out.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  out.push(cur.trim());
+  return out.filter(Boolean);
+}
+
+function rdnParts(rdn: string): { type: string; value: string } | null {
+  const eq = rdn.indexOf('=');
+  if (eq <= 0) return null;
+  return { type: rdn.slice(0, eq).trim().toLowerCase(), value: rdn.slice(eq + 1).trim() };
+}
+
+/** 判斷字串是否像 DN(含 cn= 與 dc=) */
+export function looksLikeDn(raw: string): boolean {
+  const rdns = splitDnRdns(raw).map(rdnParts);
+  return rdns.some((r) => r?.type === 'cn') && rdns.some((r) => r?.type === 'dc');
+}
+
+/** DN 正規化:不分大小寫、逗號與等號兩側去空白(例 "CN=VPN-ERP, OU=VPN Group,DC=gsmc" → "cn=vpn-erp,ou=vpn group,dc=gsmc") */
+export function normalizeDn(dn: string): string {
+  return splitDnRdns(dn)
+    .map((rdn) => {
+      const p = rdnParts(rdn);
+      return (p ? `${p.type}=${p.value}` : rdn).toLowerCase();
+    })
+    .join(',');
+}
+
+/** 從 DN 字串抽取網域(例 "cn=vpn-erp,ou=vpn,dc=gsmc,dc=com,dc=tw" → "gsmc.com.tw") */
+export function extractDomainFromDn(dn: string): string | null {
+  const parts = splitDnRdns(dn)
+    .map(rdnParts)
+    .filter((p): p is { type: string; value: string } => p !== null && p.type === 'dc')
+    .map((p) => p.value.toLowerCase())
+    .filter(Boolean);
+  return parts.length ? parts.join('.') : null;
+}
+
+/** 從 DN 字串抽取第一個 CN 名稱(例 "cn=vpn-erp,ou=vpn,dc=gsmc,dc=com,dc=tw" → "vpn-erp";"\," 還原為 ",") */
+export function extractCnFromDn(dn: string): string | null {
+  for (const rdn of splitDnRdns(dn)) {
+    const p = rdnParts(rdn);
+    if (p?.type === 'cn' && p.value) return p.value.replace(/\\(.)/g, '$1');
+  }
+  return null;
+}
+
+export interface ParsedPolicySourceUser {
+  domain: string | null;
+  netbios: string | null;
+  sam: string;
+  /** 來源為 DN 時的正規化 DN(normalizeDn) */
+  dn?: string;
+}
+
+/**
+ * 解析 PA 規則 sourceUsers / Group Mapping 項目:
+ *   - "gsmctw\\vpn-gsmc-bpm" → { domain: 'gsmc.com.tw', netbios: 'gsmctw', sam: 'VPN-GSMC-BPM' }
+ *   - "vpn-gsmc-bpm@gsmc.com.tw" → { domain: 'gsmc.com.tw', netbios: null, sam: 'VPN-GSMC-BPM' }
+ *   - "cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw" → { domain: 'gsmc.com.tw', netbios: null, sam: 'VPN-GSMC-BPM', dn: 正規化 DN }
+ *   - 純名稱 → { domain: null, netbios: null, sam: 名稱大寫 }
+ */
 export function parsePolicySourceUser(
   raw: string,
   netbiosMap: Readonly<Record<string, string>>,
-): { domain: string | null; netbios: string | null; sam: string } | null {
+): ParsedPolicySourceUser | null {
   const s = raw.trim();
   if (!s || s.toLowerCase() === 'any' || s.toLowerCase() === 'known-user' || s.toLowerCase() === 'unknown') {
     return null;
+  }
+  if (looksLikeDn(s)) {
+    const cn = extractCnFromDn(s);
+    if (!cn) return null;
+    return { domain: extractDomainFromDn(s), netbios: null, sam: cn.toUpperCase(), dn: normalizeDn(s) };
   }
   const slash = s.indexOf('\\');
   if (slash > 0) {
@@ -99,6 +186,50 @@ export function parsePolicySourceUser(
     return { domain: dom || null, netbios: null, sam };
   }
   return { domain: null, netbios: null, sam: s.toUpperCase() };
+}
+
+/** AD 群組索引(DN、(網域, sam)、(網域, 名稱)、sam),供 PA 規則 sourceUsers 對應 */
+export interface AdGroupIndex {
+  byDn: Map<string, AdObjectRow>;
+  byDomainSam: Map<string, AdObjectRow>;
+  byDomainName: Map<string, AdObjectRow>;
+  bySam: Map<string, AdObjectRow[]>;
+}
+
+export function buildAdGroupIndex(groups: readonly AdObjectRow[]): AdGroupIndex {
+  const idx: AdGroupIndex = { byDn: new Map(), byDomainSam: new Map(), byDomainName: new Map(), bySam: new Map() };
+  for (const g of groups) {
+    if (g.dn) idx.byDn.set(normalizeDn(g.dn), g);
+    const dom = g.domain.toLowerCase();
+    const sam = (g.sam ?? g.name ?? '').toUpperCase();
+    const name = (g.name ?? '').toUpperCase();
+    if (sam) {
+      idx.byDomainSam.set(`${dom}|${sam}`, g);
+      const list = idx.bySam.get(sam) ?? [];
+      list.push(g);
+      idx.bySam.set(sam, list);
+    }
+    if (name) idx.byDomainName.set(`${dom}|${name}`, g);
+  }
+  return idx;
+}
+
+/**
+ * 一筆已解析的 sourceUsers 對應到哪些 AD 群組:
+ *   DN 先對 ad_object.dn;對不到再以 (網域, sam 或名稱) 對;沒有網域且非 NetBIOS 前綴時以 sam 對所有網域
+ */
+export function matchParsedSourceUserGroups(parsed: ParsedPolicySourceUser, idx: AdGroupIndex): AdObjectRow[] {
+  if (parsed.dn) {
+    const hit = idx.byDn.get(parsed.dn);
+    if (hit) return [hit];
+  }
+  if (parsed.domain) {
+    const dom = parsed.domain.toLowerCase();
+    const hit = idx.byDomainSam.get(`${dom}|${parsed.sam}`) ?? idx.byDomainName.get(`${dom}|${parsed.sam}`);
+    return hit ? [hit] : [];
+  }
+  if (!parsed.netbios) return idx.bySam.get(parsed.sam) ?? [];
+  return [];
 }
 
 /** 判斷一條 PA 規則是否為 VPN 規則(fromZones 含 sslvpn 或 tags 含 VPN) */
@@ -234,17 +365,8 @@ export function resolveVpnGroups(input: {
     (input.baseGroups ?? DEFAULT_VPN_BASE_GROUPS).map((g) => g.trim().toUpperCase()).filter(Boolean),
   );
 
-  // 建立 (domain, sam) -> group 與 sam -> groups 索引
-  const byDomainSam = new Map<string, AdObjectRow>();
-  const bySam = new Map<string, AdObjectRow[]>();
-  for (const g of groups) {
-    const sam = (g.sam ?? g.name ?? '').toUpperCase();
-    if (!sam) continue;
-    byDomainSam.set(`${g.domain.toLowerCase()}|${sam}`, g);
-    const list = bySam.get(sam) ?? [];
-    list.push(g);
-    bySam.set(sam, list);
-  }
+  // 建立 DN / (domain, sam) / sam 索引(P1:DN 優先)
+  const groupIdx = buildAdGroupIndex(groups);
 
   // 解析 PA VPN 規則並對應到 AD 群組 GUID
   const rulesByGroupGuid = new Map<string, { info: MatchedPaRuleInfo; isBase: boolean }[]>();
@@ -281,13 +403,8 @@ export function resolveVpnGroups(input: {
       for (const su of r.sourceUsers) {
         const parsed = parsePolicySourceUser(su, input.netbiosMap);
         if (!parsed) continue;
-        if (parsed.domain) {
-          const hit = byDomainSam.get(`${parsed.domain}|${parsed.sam}`);
-          if (hit) matchedGuids.add(hit.objectGuid.toLowerCase());
-        } else if (!parsed.netbios) {
-          for (const hit of bySam.get(parsed.sam) ?? []) {
-            matchedGuids.add(hit.objectGuid.toLowerCase());
-          }
+        for (const hit of matchParsedSourceUserGroups(parsed, groupIdx)) {
+          matchedGuids.add(hit.objectGuid.toLowerCase());
         }
       }
 

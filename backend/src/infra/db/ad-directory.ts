@@ -184,6 +184,8 @@ export interface AdObjectRow {
   changedAt: string | null;
   deletedAt: string | null;
   syncedAt: string;
+  /** 讀取時補值(AO 驗收 NaNa 補姓名部門;不寫資料庫):'nana' 姓名或部門由 NaNa 補、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana';
 }
 
 export interface AdGroupMemberRow {

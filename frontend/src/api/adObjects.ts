@@ -116,6 +116,8 @@ export interface AdObjectListItem {
   upn: string | null;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
   title: string | null;
   mail: string | null;
   description: string | null;
@@ -153,6 +155,8 @@ export interface AdObjectMemberRef {
   name: string | null;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   minDepth: number;

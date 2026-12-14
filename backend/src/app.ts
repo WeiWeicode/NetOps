@@ -80,7 +80,8 @@ import { connectPaSignatureRedis, type PaSignatureRedis } from './infra/redis/pa
 import { createIpNameService, type IpNameService } from './modules/ip-names/service.js';
 import smartItRoutes from './modules/ip-names/smartit-routes.js';
 import { createSmartItSync } from './modules/ip-names/smartit-sync.js';
-import { createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
+import { createNanaPeopleSource, createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
+import { createNanaPeopleLookup, type NanaPeopleLookup } from './modules/ad-directory/core/nana-enrich.js';
 import { createSmartItEndpointSource, type SmartItEndpointSource } from './infra/mssql/smartit-endpoints.js';
 import { createSmartItAuditSource, type SmartItAuditSource } from './infra/mssql/smartit-audit.js';
 import endpointRoutes from './modules/endpoints/routes.js';
@@ -167,6 +168,8 @@ export async function buildApp(
       redis?: AdDirectoryRedis | null;
       worker?: boolean;
       now?: () => number;
+      /** AO 驗收:NaNa 姓名部門補值(測試注入;undefined 時依 SMARTIT_DB_HOST 自動建立,null 關閉) */
+      nanaPeople?: NanaPeopleLookup | null;
     };
     /** 戰情室的「現在」(測試用) */
     warroomNow?: () => number;
@@ -484,6 +487,12 @@ export async function buildApp(
     vpnBaseDestinations: config.ad.dirVpnBaseDestinations,
     vpnBaseGroups: config.ad.dirVpnBaseGroups,
     builtinGroups: config.ad.dirBuiltinGroups,
+    nanaPeople:
+      deps.adDirectory?.nanaPeople !== undefined
+        ? deps.adDirectory.nanaPeople
+        : config.smartit
+          ? createNanaPeopleLookup({ fetchPeople: createNanaPeopleSource(config.smartit.db).fetchPeople, log: app.log })
+          : null,
     policySnapshot: async () => (readPaPolicySnapshot ? readPaPolicySnapshot() : null),
     smartItCrossRef: async () =>
       readSmartItCrossRef

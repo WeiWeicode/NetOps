@@ -21,6 +21,7 @@ import {
   type VpnUsageAuditResponse,
 } from '@/api/vpn';
 import MarkButton from '@/components/incident/MarkButton.vue';
+import PersonSourceTag from '@/components/ad-objects/PersonSourceTag.vue';
 
 const props = defineProps<{
   usage: VpnUsageAuditResponse | null;
@@ -243,6 +244,7 @@ function buildConsistencyDraft(
                   </button>
                   <span>{{ it.displayName || '—' }}</span>
                   <span v-if="it.department" class="muted xs">· {{ it.department }}</span>
+                  <PersonSourceTag :source="it.personSource" />
                   <GBadge tone="warning" variant="soft">{{ it.groupName }}</GBadge>
                   <GBadge v-if="it.disabled" tone="danger" variant="soft">帳號停用/到期</GBadge>
                   <GBadge v-if="it.resignedOu" tone="danger" variant="soft">離職 OU</GBadge>
@@ -328,6 +330,7 @@ function buildConsistencyDraft(
                   </button>
                   <span>{{ d.displayName || '—' }}</span>
                   <span v-if="d.department" class="muted xs">· {{ d.department }}</span>
+                  <PersonSourceTag :source="d.personSource" />
                   <GBadge tone="danger" variant="soft">{{ d.action }}</GBadge>
                   <span class="mono xs">規則：{{ d.ruleName }}</span>
                   <span class="muted xs">{{ d.logCount.toLocaleString() }} 筆 log · 最後：{{ formatVpnTime(d.lastBlockedAt) }}</span>

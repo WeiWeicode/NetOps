@@ -402,3 +402,24 @@ describe('P3 立即同步冷卻秒數倒數', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('AO 驗收:姓名部門來源標示(AD / NaNa)', () => {
+  it('清單部門欄顯示來源標示;沒有 personSource 時不顯示', async () => {
+    apiMocks.list.mockResolvedValue({
+      items: [
+        { ...SAMPLE_USER, objectGuid: 'n1', sam: 'S100004', displayName: '林小明', department: '財會部', personSource: 'nana' },
+        { ...SAMPLE_USER, objectGuid: 'n2', sam: 'S100005', displayName: 'AD 姓名', department: 'AD 部門', personSource: 'ad' },
+        { ...SAMPLE_USER, objectGuid: 'n3', sam: 'svc', displayName: null, department: null, personSource: null },
+      ],
+      total: 3,
+      page: 1,
+      pageSize: 50,
+      domains: ['gsmc.com.tw'],
+    });
+    const w = mountPage();
+    await flushPromises();
+    const tags = w.findAll('[data-testid="person-source"]').map((t) => t.text());
+    expect(tags).toEqual(['NaNa', 'AD']);
+    expect(w.text()).toContain('財會部');
+  });
+});

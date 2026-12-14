@@ -19,6 +19,7 @@ import {
 import AdHealthChecksTab from '@/components/ad-objects/AdHealthChecksTab.vue';
 import AdObjectDrawer from '@/components/ad-objects/AdObjectDrawer.vue';
 import AdOuTree from '@/components/ad-objects/AdOuTree.vue';
+import PersonSourceTag from '@/components/ad-objects/PersonSourceTag.vue';
 import { useAdObjects, type AdObjectsView } from '@/composables/useAdObjects';
 import { confirm, toast } from '@/ui';
 import type { Column } from '@/ui/components/GTable.vue';
@@ -456,6 +457,9 @@ onMounted(async () => {
                   <GBadge v-if="row.expired" tone="warning" variant="soft">已到期</GBadge>
                   <GBadge v-if="row.descriptionMasked" tone="danger" variant="soft">密碼疑慮</GBadge>
                 </div>
+              </template>
+              <template #cell-department="{ row }">
+                {{ row.department || '—' }}<PersonSourceTag :source="row.personSource" />
               </template>
               <template #cell-lastLogonAt="{ row }">{{ formatAdTime(row.lastLogonAt, true) }}</template>
               <template #cell-pwdLastSetAt="{ row }">{{ formatAdTime(row.pwdLastSetAt) }}</template>

@@ -12,6 +12,7 @@ import { computed, ref } from 'vue';
 import type { MarkEvidenceDraft } from '@/api/incident';
 import { formatVpnTime, type VpnPermissionReviewResponse } from '@/api/vpn';
 import MarkButton from '@/components/incident/MarkButton.vue';
+import PersonSourceTag from '@/components/ad-objects/PersonSourceTag.vue';
 
 const props = defineProps<{
   data: VpnPermissionReviewResponse | null;
@@ -114,7 +115,7 @@ function buildDraft(
             <div v-for="it in data.disabledOrResignedInGroup" :key="it.objectGuid" class="rv-row">
               <div class="rv-main">
                 <button type="button" class="acct-link mono" @click="emit('pick-account', it.account)">{{ it.account }}</button>
-                <span>{{ it.displayName || '—' }}</span>
+                <span>{{ it.displayName || '—' }}<PersonSourceTag :source="it.personSource" /></span>
                 <span v-if="it.department" class="muted xs">· {{ it.department }}</span>
                 <GBadge v-for="r in it.reasons" :key="r" tone="danger" variant="soft">{{ REASON_LABEL[r] ?? r }}</GBadge>
                 <GBadge v-for="g in it.groups" :key="g.groupGuid" tone="warning" variant="soft">{{ g.name }}</GBadge>
@@ -144,7 +145,7 @@ function buildDraft(
             <div v-for="it in data.inactiveMembers" :key="it.objectGuid" class="rv-row">
               <div class="rv-main">
                 <button type="button" class="acct-link mono" @click="emit('pick-account', it.account)">{{ it.account }}</button>
-                <span>{{ it.displayName || '—' }}</span>
+                <span>{{ it.displayName || '—' }}<PersonSourceTag :source="it.personSource" /></span>
                 <span v-if="it.department" class="muted xs">· {{ it.department }}</span>
                 <GBadge v-for="g in it.groups" :key="g.groupGuid" tone="info" variant="soft">{{ g.name }}</GBadge>
                 <GBadge tone="warning" variant="soft">
@@ -180,7 +181,7 @@ function buildDraft(
             <div v-for="it in data.loggedInWithoutVpnGroup" :key="it.objectGuid" class="rv-row">
               <div class="rv-main">
                 <button type="button" class="acct-link mono" @click="emit('pick-account', it.account)">{{ it.account }}</button>
-                <span>{{ it.displayName || '—' }}</span>
+                <span>{{ it.displayName || '—' }}<PersonSourceTag :source="it.personSource" /></span>
                 <GBadge :tone="it.subType === 'no-vpn-group' ? 'danger' : 'warning'" variant="soft">
                   {{ it.subType === 'no-vpn-group' ? '不在任何 VPN 群組' : '不在基本權限群組 (VPNuse)' }}
                 </GBadge>
@@ -258,7 +259,7 @@ function buildDraft(
             <div v-for="it in data.nonTwHighPrivLogins" :key="it.account" class="rv-row">
               <div class="rv-main">
                 <button type="button" class="acct-link mono" @click="emit('pick-account', it.account)">{{ it.account }}</button>
-                <span>{{ it.displayName || '—' }}</span>
+                <span>{{ it.displayName || '—' }}<PersonSourceTag :source="it.personSource" /></span>
                 <GBadge v-for="reg in it.regions" :key="reg" tone="danger" variant="soft">{{ reg }}</GBadge>
                 <GBadge v-for="g in it.highPrivGroups" :key="g" tone="warning" variant="soft">{{ g }}</GBadge>
                 <span class="muted xs">非台灣登入 {{ it.sessionsCount }} 次 · IP {{ it.publicIps.join(', ') }} · 最後 {{ formatVpnTime(it.lastLoginAt) }}</span>

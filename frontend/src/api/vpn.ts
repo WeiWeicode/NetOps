@@ -271,6 +271,8 @@ export interface VpnGroupMemberDetail {
   sam: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   expired: boolean;
@@ -328,6 +330,8 @@ export interface VpnPermissionReviewResponse {
     account: string;
     displayName: string | null;
     department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
     ouPath: string;
     reasons: ('disabled' | 'expired' | 'resigned-ou')[];
     groups: VpnSessionGroupRef[];
@@ -340,6 +344,8 @@ export interface VpnPermissionReviewResponse {
     account: string;
     displayName: string | null;
     department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
     ouPath: string;
     groups: VpnSessionGroupRef[];
     lastVpnLoginAt: string | null;
@@ -352,6 +358,8 @@ export interface VpnPermissionReviewResponse {
     account: string;
     displayName: string | null;
     department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
     ouPath: string;
     subType: 'no-vpn-group' | 'missing-base-group';
     currentVpnGroups: VpnSessionGroupRef[];
@@ -375,6 +383,8 @@ export interface VpnPermissionReviewResponse {
     account: string;
     displayName: string | null;
     department: string | null;
+    /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+    personSource?: 'ad' | 'nana' | null;
     highPrivGroups: string[];
     sessionsCount: number;
     regions: string[];
@@ -415,6 +425,8 @@ export interface VpnUnusedAuthorizedItem {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   resignedOu: boolean;
@@ -445,6 +457,8 @@ export interface VpnDeniedUserItem {
   accountRaw: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補(AD 空白且帳號是工號)、'ad' AD 原值 */
+  personSource?: 'ad' | 'nana' | null;
   ruleName: string;
   action: string;
   logCount: number;

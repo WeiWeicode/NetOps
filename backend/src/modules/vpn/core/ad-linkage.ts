@@ -38,6 +38,8 @@ export interface VpnGroupMemberDetail {
   sam: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   expired: boolean;
@@ -57,6 +59,8 @@ export interface ReviewDisabledInGroup {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   reasons: ('disabled' | 'expired' | 'resigned-ou')[];
   groups: { groupGuid: string; name: string; kind: 'base' | 'access' }[];
@@ -70,6 +74,8 @@ export interface ReviewInactiveMember {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   groups: { groupGuid: string; name: string; kind: 'base' | 'access' }[];
   lastVpnLoginAt: string | null;
@@ -83,6 +89,8 @@ export interface ReviewNoVpnGroup {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   subType: 'no-vpn-group' | 'missing-base-group';
   currentVpnGroups: { groupGuid: string; name: string; kind: 'base' | 'access' }[];
@@ -108,6 +116,8 @@ export interface ReviewNonTwHighPriv {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   highPrivGroups: string[];
   sessionsCount: number;
   regions: string[];
@@ -439,6 +449,7 @@ export function computeVpnGroupMembers(input: {
       sam,
       displayName: obj.displayName,
       department: obj.department,
+      personSource: obj.personSource ?? null,
       ouPath: obj.ouPath,
       disabled: flags.disabled,
       expired: isAccountExpired(obj.accountExpiresAt, input.nowMs),
@@ -507,6 +518,7 @@ export function computeVpnPermissionReview(input: {
         account: sam,
         displayName: u.displayName,
         department: u.department,
+        personSource: u.personSource ?? null,
         ouPath: u.ouPath,
         reasons,
         groups: groupRefs,
@@ -521,6 +533,7 @@ export function computeVpnPermissionReview(input: {
         account: sam,
         displayName: u.displayName,
         department: u.department,
+        personSource: u.personSource ?? null,
         ouPath: u.ouPath,
         groups: groupRefs,
         lastVpnLoginAt: lastMs !== null ? formatTaipeiIso(lastMs) : null,
@@ -618,6 +631,7 @@ export function computeVpnPermissionReview(input: {
         account: agg.account,
         displayName: u.displayName,
         department: u.department,
+        personSource: u.personSource ?? null,
         ouPath: u.ouPath,
         subType: groups.length === 0 ? 'no-vpn-group' : 'missing-base-group',
         currentVpnGroups: groups.map((g) => ({ groupGuid: g.groupGuid, name: g.name, kind: g.kind })),
@@ -639,6 +653,7 @@ export function computeVpnPermissionReview(input: {
           account: agg.account,
           displayName: u.displayName,
           department: u.department,
+          personSource: u.personSource ?? null,
           highPrivGroups: [...new Set(highPriv)].sort(),
           sessionsCount: agg.nonTwSessions,
           regions: [...agg.nonTwRegions].sort(),

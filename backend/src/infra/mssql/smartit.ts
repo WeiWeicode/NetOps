@@ -154,3 +154,15 @@ export function createSmartItSource(cfg: SmartItDbConfig): SmartItSource {
     },
   };
 }
+
+/** AD 姓名 / 部門補值(AO 驗收,需求方 2026-12-11):只依工號讀 NaNa 姓名與主要部門,不讀 SmartIT */
+export interface NanaPeopleSource {
+  fetchPeople(employeeIds: readonly string[]): Promise<NanaPerson[]>;
+}
+
+export function createNanaPeopleSource(cfg: SmartItDbConfig): NanaPeopleSource {
+  const query = createSmartItQuery(cfg);
+  return {
+    fetchPeople: (employeeIds) => fetchNanaPeople(query, cfg.nanaDb, [...employeeIds]),
+  };
+}

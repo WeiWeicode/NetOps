@@ -60,6 +60,8 @@ export interface VpnUnusedAuthorizedItem {
   account: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ouPath: string;
   disabled: boolean;
   resignedOu: boolean;
@@ -90,6 +92,8 @@ export interface VpnDeniedUserItem {
   accountRaw: string;
   displayName: string | null;
   department: string | null;
+  /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+  personSource: 'ad' | 'nana' | null;
   ruleName: string;
   action: string;
   /** ClickHouse pa_traffic_logs 原始 log 筆數 */
@@ -373,6 +377,8 @@ export function computeVpnUsageAudit(input: {
       accountRaw: string;
       displayName: string | null;
       department: string | null;
+      /** 姓名 / 部門來源:'nana' 由 NaNa 補、'ad' AD 原值、null 都沒有 */
+      personSource: 'ad' | 'nana' | null;
       ruleName: string;
       action: string;
       logCount: number;
@@ -420,6 +426,7 @@ export function computeVpnUsageAudit(input: {
           accountRaw: cleanPaText(rawUser),
           displayName: adUser?.displayName ?? adUser?.name ?? null,
           department: adUser?.department ?? null,
+          personSource: adUser?.personSource ?? null,
           ruleName,
           action: cleanPaText(row.action),
           logCount,
@@ -510,6 +517,7 @@ export function computeVpnUsageAudit(input: {
           account: u.sam,
           displayName: u.displayName ?? u.name ?? null,
           department: u.department ?? null,
+          personSource: u.personSource ?? null,
           ouPath: u.ouPath,
           disabled: flags.disabled || isAccountExpired(u.accountExpiresAt, nowMs),
           resignedOu: isResignedOu(u.ouPath, ad.settings.resignedOus),
@@ -581,6 +589,7 @@ export function computeVpnUsageAudit(input: {
       accountRaw: d.accountRaw,
       displayName: d.displayName,
       department: d.department,
+      personSource: d.personSource ?? null,
       ruleName: d.ruleName,
       action: d.action,
       logCount: d.logCount,

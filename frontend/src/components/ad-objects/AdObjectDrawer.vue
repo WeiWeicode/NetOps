@@ -17,6 +17,7 @@ import {
 } from '@/api/adObjects';
 import type { MarkEvidenceDraft } from '@/api/incident';
 import MarkButton from '@/components/incident/MarkButton.vue';
+import PersonSourceTag from '@/components/ad-objects/PersonSourceTag.vue';
 import { toast } from '@/ui';
 
 const open = defineModel<boolean>({ default: false });
@@ -232,7 +233,7 @@ function fmtDiffValue(v: unknown): string {
           <dd>{{ obj.name || '—' }}</dd>
           <template v-if="obj.objectClass === 'user'">
             <dt>姓名 / 部門</dt>
-            <dd>{{ obj.displayName || '—' }} <span v-if="obj.department" class="muted">· {{ obj.department }}</span></dd>
+            <dd>{{ obj.displayName || '—' }} <span v-if="obj.department" class="muted">· {{ obj.department }}</span><PersonSourceTag :source="obj.personSource" /></dd>
             <dt>職稱 / 信箱</dt>
             <dd>{{ obj.title || '—' }} <span v-if="obj.mail" class="muted">· {{ obj.mail }}</span></dd>
             <dt>UPN</dt>
@@ -398,7 +399,7 @@ function fmtDiffValue(v: unknown): string {
             <div class="ref-main">
               <span class="mono">{{ m.sam || m.name }}</span>
               <span v-if="m.displayName">{{ m.displayName }}</span>
-              <span v-if="m.department" class="muted xs">· {{ m.department }}</span>
+              <span v-if="m.department" class="muted xs">· {{ m.department }}</span><PersonSourceTag :source="m.personSource" />
               <GBadge v-if="m.disabled" tone="danger" variant="soft">停用</GBadge>
               <GBadge v-if="m.minDepth > 1" tone="info" variant="soft">巢狀（第 {{ m.minDepth }} 層）</GBadge>
             </div>

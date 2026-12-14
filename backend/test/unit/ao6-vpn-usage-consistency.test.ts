@@ -790,3 +790,50 @@ describe('P1 PA 規則以完整 DN 指定群組', () => {
     assert.ok(!res.groupMappingDiff.adOnly.some((x) => x.name === 'VPN-CRM'));
   });
 });
+
+describe('AO 驗收:NaNa 補姓名部門帶到網域物件清單與 V6 名單', () => {
+  it('AD 部門空白的工號帳號在清單與 V6 名單顯示 NaNa 部門並標示來源;NaNa 失敗不影響', async () => {
+    const run = async (fail: boolean) => {
+      const { store, policySnap } = buildFixture();
+      const bob = store.objects.get(U_BOB)!;
+      store.objects.set(U_BOB, { ...bob, displayName: 'S100002', department: null });
+      const adSvc = createAdDirectoryService({
+        store,
+        dirRedis: null,
+        statusRedis: null,
+        heartbeat: { staleSec: 300, offlineSec: 900 },
+        policySnapshot: async () => policySnap,
+        now: () => NOW_MS,
+        nanaPeople: {
+          lookup: async (ids) => {
+            if (fail) throw new Error('down');
+            return new Map(ids.includes('S100002') ? [['S100002', { name: '林小明', deptName: '財會部' }]] : []);
+          },
+        },
+      });
+      const list = await adSvc.listObjects({ objectClass: 'user' });
+      const adSnap = await adSvc.getVpnDirectorySnapshot();
+      const usage = computeVpnUsageAudit({
+        ad: adSnap,
+        policySnap,
+        trafficRows: [],
+        ruleHits: {},
+        truncated: false,
+        days: 30,
+        from: '2026-11-12',
+        to: '2026-12-11',
+        trafficTtlDays: 30,
+        nowMs: NOW_MS,
+      });
+      return { item: list.items.find((i) => i.sam === 'S100002')!, unused: usage.unusedAuthorizedGroups.find((u) => u.account === 'S100002')! };
+    };
+
+    const ok = await run(false);
+    assert.deepEqual([ok.item.displayName, ok.item.department, ok.item.personSource], ['林小明', '財會部', 'nana']);
+    assert.deepEqual([ok.unused.displayName, ok.unused.department, ok.unused.personSource], ['林小明', '財會部', 'nana']);
+
+    const down = await run(true);
+    assert.deepEqual([down.item.displayName, down.item.department], ['S100002', null]);
+    assert.equal(down.unused.department, null);
+  });
+});

@@ -71,7 +71,7 @@
 | 是否為 `10.10.130.31` | **是**:就是 NetOps / 附件服務的 `docker-folder` 備份目的地(連線日誌可見 `docker-backup` 從主機 3 存取)→ NQ10 情況成立 | 2026-12-14 確認 |
 | 時間同步 | NTP `gsmc-dc3.gsmc.com.tw`,時區 GMT+8;運作時間 274 天(2026-12-14) | 2026-12-14 NS-1 畫面查閱 |
 | 已啟用服務(Info Center) | DSM 5000-5001(**HTTP 5000 明文登入**)、SMB、**SSH 22**、**FTP 21(明文)**、NFS、SNMP、iSCSI、rsync、WS-Discovery;套件 Hyper Backup、Snapshot Replication、Active Backup for Business、GoodSync、Hybrid Share、Replication Service、SAN Manager、**Python2**、Log Center(**本機 514 接收**)等 | 2026-12-14 NS-1 畫面查閱 |
-| Log Center 日誌類型 | General(系統)、Connection(連線)、**File Transfer(目前無資料 = 未開啟)**、Drives | 2026-12-14 NS-1 畫面查閱 |
+| Log Center 日誌類型 | General(系統)、Connection(連線)、**File Transfer(SMB 傳輸日誌已開啟,目前只記 Delete、Rename)**、Drives | 2026-12-14 NS-1 畫面查閱 |
 
 ### 2.1 Log Center「傳送日誌」(Log Sending)
 
@@ -88,7 +88,7 @@
 | 需求類別 | DSM 日誌來源(預期) | 要開的選項 | 備註 |
 | --- | --- | --- | --- |
 | 1 身分驗證 | 系統日誌 / 連線日誌(Connection) | DSM 網頁登入、SSH 登入、SMB / AFP / FTP / WebDAV 連線、登入失敗、自動封鎖、帳號保護(Account Protection)鎖定 | 連線日誌是否預設送進 Log Sending **〔待實測〕**;**AD 帳號登入失敗時 NAS 是否記錄失敗原因**〔待實測〕 |
-| 2 檔案操作 | 檔案傳輸日誌(File Transfer;**2026-12-14 確認目前未開啟,要由需求方在 NAS 開啟,NS-6**):SMB(必要)、AFP / FTP / WebDAV / File Station(有用到才開) | 操作類型:**Delete、Rename / Move、Write / Create 必開;Read 只對敏感共用資料夾有意義(NQ4)** | **SMB 傳輸日誌量最大**,先依 §3.4 估算;DSM 能否依共用資料夾分開設定 **〔待實測〕**(不能時由 NetOps 端過濾,§3.4) |
+| 2 檔案操作 | 檔案傳輸日誌(File Transfer;**2026-12-14 確認 SMB 已開啟,只記 Delete、Rename**;可選操作 Create、Write、Move、Delete、Read、Rename、Permission change,**不能依共用資料夾設定**;**變更操作類型會重啟 SMB / AFP / NFS 服務**,要排離峰時段,見 §2.5):SMB(必要)、AFP / FTP / WebDAV / File Station(有用到才開) | 操作類型:**Delete、Rename / Move、Write / Create 必開;Read 只對敏感共用資料夾有意義(NQ4)** | **SMB 傳輸日誌量最大**,先依 §3.4 估算;DSM 能否依共用資料夾分開設定 **〔待實測〕**(不能時由 NetOps 端過濾,§3.4) |
 | 3 組態異動 | 系統日誌(System) | 使用者 / 群組、共用資料夾權限、終端機(SSH / Telnet)、SMB 設定(最小 / 最大協定)、防火牆、自動封鎖設定、工作排程器、Log Center 本身設定 | 設定異動是否寫進系統日誌、寫到多細 **〔待實測〕** |
 | 4 備份與系統 | 系統日誌;Snapshot Replication;Hyper Backup;套件中心 | 快照建立 / 刪除 / 排程停用、Hyper Backup 成功 / 失敗、套件安裝 / 移除 / 更新、開關機 / 重新開機 / 異常斷電 | 套件自己的 log 是否經 Log Center 轉送 **〔待實測〕** |
 
@@ -110,7 +110,16 @@
 | General(組態) | 同上 | `User [user01] was created.`、`Password of the user [user01] was changed.`、`Normal shared folder [SHARE01] was created / deleted.`、`Recycle bin of shared folder [SHARE01] was enabled.`、`Start to empty all recycle bins.`、`Primary e-mail address was changed to [...]` | 有(部分);群組、權限、SSH / SMB 設定、防火牆、排程異動**未見** |
 | General(系統 / 套件) | 同上 | `Package [NAME] has been successfully updated.`、`System successfully started / stopped [NAME].`、`Domain [DOMAIN] is online / offline.`、`Detected low storage space on Volume [1].` | 有 |
 | 快照、Hyper Backup | — | 近期畫面未找到(可能在各套件自己的日誌) | **待實測** |
-| File Transfer | Log、Time、IP address、User、Event、File/Folder、File size、File name | 無資料(未開啟) | **沒有** |
+| File Transfer(SMB) | Log、Time、IP address、User、Event、File/Folder、File size、File name | Event `Delete` / `Rename`;File name 為 `/SHARE01/dir/file`,Rename 顯示 `舊路徑 -> 新路徑`;User `DOMAIN\user01` | **有**(只有 Delete、Rename;Write、Create、Move、Read、Permission change 未開) |
+
+### 2.5 NAS 操作紀錄
+
+| 時間 | 操作者 | 內容 | 結果 |
+| --- | --- | --- | --- |
+| 2026-12-14 約 16:00–16:12 | Claude(內建瀏覽器;需求方自行以 `admin` 登入 DSM) | 唯讀查閱資訊中心、Log Center(總覽、日誌、傳送日誌) | 無變更;結果見 §2.0、§2.4 |
+| 2026-12-14 約 16:14–16:17 | Claude(需求方指示「你操作即可」) | 控制台 › 檔案服務 › SMB › 傳輸日誌 › Log Settings 勾選 Write 後按 Save;DSM 提示「套用會重啟 SMB / AFP / NFS 網路服務」 | **取消,未套用**:上班時段重啟會中斷 `GSMC` 共用與主機 `docker-folder` 掛載,超出核准範圍;按 No → Cancel → Don't Save,重新打開確認仍只有 Delete、Rename。**NAS 設定未變更** |
+
+**待需求方決定**:是否在離峰時段(例如下班後)加開 Write(勒索軟體大量寫入偵測 NF-3 需要);Create(勒索信偵測 NF-4)、Move、Permission change 是否一起開。套用會短暫中斷 SMB / AFP / NFS 連線。
 
 ---
 
@@ -180,7 +189,7 @@ flowchart LR
 
 **目前沒有任何實測數字**,以下是估算方法與情境表,NS-1 / NS-2 取得實際數字後重算。
 
-**實際數字(2026-12-14 畫面查閱)**:Connection 日誌上班時段約 **100 筆 / 小時**(30 分鐘約 50 筆),推估 **1,000–2,000 筆 / 天**;Log Center 目前保留 Connection 9,302 筆、General 7,002 筆(保留期設定未查);**File Transfer 未開啟,無法估算**,開啟後觀察 1 個工作日再填本節(NS-2)。驗證 / 組態 / 系統類量很小,容量問題只在檔案日誌。
+**實際數字(2026-12-14 畫面查閱)**:Connection 日誌上班時段約 **100 筆 / 小時**(30 分鐘約 50 筆),推估 **1,000–2,000 筆 / 天**;Log Center 目前保留 Connection 9,302 筆、General 7,002 筆(保留期設定未查);**File Transfer(只含 Delete + Rename)**:Log Center 保留 83,621 筆,最舊 2026-12-09 01:32 → **約 15,000 筆 / 天**,上班時段約 30 筆 / 分鐘;Office 暫存檔(`*.tmp`)存檔流程會產生大量 Rename + Delete。**Write 未開,量未知**;加開後觀察 1 個工作日再填(NS-2)。以 15,000 筆 / 天計,Delete + Rename 明細 30 天約 30 MB,遠低於 §3.4 情境表下限。驗證 / 組態 / 系統類量很小,容量問題只在檔案日誌。
 
 **估算方法**:
 
@@ -505,7 +514,7 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
    - 類別 2:SMB 的 create、write、rename(改副檔名)、move、delete、read 各一;File Station 下載一筆(若有用)。
    - 類別 3:新增本機使用者、加入 administrators、修改共用資料夾權限、開 / 關 SSH、改 SMB 最小協定、防火牆規則變更、工作排程新增(使用者定義指令碼)、Log Center 設定變更。
    - 類別 4:建立 / 刪除快照、停用快照排程、Hyper Backup 成功 / 失敗、套件安裝 / 更新、正常重新開機、(若有紀錄)異常斷電後開機。
-5. **量**(**部分已取得**:Connection 約 100 筆 / 小時;檔案日誌未開啟):一個一般工作日與一個尖峰日的檔案傳輸日誌筆數(Log Center 可篩選日期查總數);使用者數與共用資料夾數。
+5. **量**(**部分已取得**:Connection 約 100 筆 / 小時;File Transfer Delete + Rename 約 15,000 筆 / 天;Write 未開):一個一般工作日與一個尖峰日的檔案傳輸日誌筆數(Log Center 可篩選日期查總數);使用者數與共用資料夾數。
 6. **清單**:敏感共用資料夾、管理員帳號、會大量讀寫的服務帳號(備份、同步、防毒、索引)、IT 管理用 IP / 網段、允許安裝的套件、預期每天成功的 Hyper Backup 工作名稱。
 7. **網段**:NAS 與一般用戶端是否在同一網段(決定 PA 能不能看到 NAS 流量,§5.5)。
 

@@ -7,7 +7,7 @@
 --   TTL 之後要改由 apply-schema.sh 的 modify 處理(只改中繼資料)。
 -- 去重(需求方 2026-12-09:B.5 沒有 seqno,不請網管加欄位):
 --   鍵 = (event_time, user, machine, event_id, stage, status, public_ip);user 是正規化後的帳號
---   (去網域前綴與 @ 之後的網域、去空白、轉大寫;VP-0 報告 docs/archive/test-reports/2026-12-09-vpn-vp0.md §2.5),原始字串存 user_raw。
+--   (去網域前綴與 @ 之後的網域、去空白、轉大寫;VP-0 報告 docs/test-reports/2026-12-09-vpn-vp0.md §2.5),原始字串存 user_raw。
 --   用 ReplacingMergeTree,排序鍵就是去重鍵:即時轉送與 FTP 補漏是兩條獨立的寫入路徑(ingest 停機時 Stream 裡未寫的列,
 --   可能晚於 FTP 補漏才寫入),寫入前比對擋不住這種先後;合併時同鍵只留一列,查詢加 FINAL 立即生效。
 --   這張表沒有物化檢視(和 ad_events 不同:ad_events 維持 MergeTree 是為了 ad_heat_* 的計數),不會有彙總重複計數的問題。

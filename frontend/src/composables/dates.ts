@@ -23,3 +23,21 @@ export function checkDayRange(from: string, to: string, hasDays: boolean, maxDay
   if (daysBetween(from, to) > maxDays) return { ok: false, error: `期間最長 ${maxDays} 天` };
   return { ok: true, error: '' };
 }
+
+/**
+ * P4(2026-12-11 驗收):草稿帶的查詢日期(YYYY-MM-DD)一律以台灣時間解讀,結束日含整天。
+ * 草稿沒有 eventFrom / eventTo 時送 null,由後端從證據 data.from / data.to 推算(後端同樣以台灣時間解讀,incident/sources.ts)。
+ */
+export function taipeiEventRange(
+  eventFrom: string | null | undefined,
+  eventTo: string | null | undefined,
+): { eventFrom: string | null; eventTo: string | null } {
+  const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+  const pick = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const from = pick(eventFrom);
+  const to = pick(eventTo);
+  return {
+    eventFrom: from && DATE_ONLY.test(from) ? `${from}T00:00:00.000+08:00` : from,
+    eventTo: to && DATE_ONLY.test(to) ? `${to}T23:59:59.999+08:00` : to,
+  };
+}

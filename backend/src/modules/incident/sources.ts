@@ -119,10 +119,26 @@ function pickTopAllowed(src: Record<string, unknown>, allowed: ReadonlySet<strin
   return out;
 }
 
-function parseIso(v: unknown): number | null {
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** 有日期與時間但沒有時區(例 "2026-12-05 10:00:00"、"2026-12-05T10:00") */
+const NAIVE_DATETIME_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/;
+
+/**
+ * P4(2026-12-11 驗收):查詢日期一律以台灣時間(+08:00)解讀
+ *   - "YYYY-MM-DD":起點為當天 00:00:00.000 +08:00,終點為當天 23:59:59.999 +08:00(結束日含整天)
+ *   - 沒有時區的日期時間視為 +08:00;有 Z / ±hh:mm 的照原樣
+ * 原本 Date.parse('2026-12-05') 會當成 UTC 午夜,事件單顯示成 12/05 08:00 ~ 12/11 08:00。
+ */
+export function parseTaipeiTimeRange(v: unknown): { start: number; end: number } | null {
   if (typeof v !== 'string' || !v.trim()) return null;
-  const ms = Date.parse(v);
-  return Number.isFinite(ms) ? ms : null;
+  const t = v.trim();
+  if (DATE_ONLY_RE.test(t)) {
+    const start = Date.parse(`${t}T00:00:00.000+08:00`);
+    if (!Number.isFinite(start)) return null;
+    return { start, end: start + 86_400_000 - 1 };
+  }
+  const ms = NAIVE_DATETIME_RE.test(t) ? Date.parse(`${t.replace(' ', 'T')}+08:00`) : Date.parse(t);
+  return Number.isFinite(ms) ? { start: ms, end: ms } : null;
 }
 
 function collectRangeFromObjects(objs: Record<string, unknown>[], timeKeys: readonly string[]): { from?: string; to?: string } {
@@ -130,10 +146,10 @@ function collectRangeFromObjects(objs: Record<string, unknown>[], timeKeys: read
   let max = -Infinity;
   for (const o of objs) {
     for (const k of timeKeys) {
-      const ms = parseIso(o[k]);
-      if (ms !== null) {
-        if (ms < min) min = ms;
-        if (ms > max) max = ms;
+      const r = parseTaipeiTimeRange(o[k]);
+      if (r !== null) {
+        if (r.start < min) min = r.start;
+        if (r.end > max) max = r.end;
       }
     }
   }

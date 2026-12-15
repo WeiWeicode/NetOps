@@ -4,7 +4,8 @@
  *   - 處理跨封包分段、一包多筆(黏包)
  *   - 超長訊息(超過 maxMessageBytes,預設 8 KB):保留前 maxMessageBytes bytes、其餘直接略過並回傳 truncated=true,
  *     完成後自動對齊下一筆,緩衝區記憶體不會無限成長(docs/NAS-SYSLOG-PLAN.md §7.5)
- *   - 錯誤的長度前綴(0、超過上限、非數字夾雜):觸發 onMalformed,丟棄到下一個換行後重新對齊
+ *   - 審查建議 1:octet-counting 長度前綴錯誤時回報 fatal=true,由 server 關閉連線讓傳送端重連對齊
+ *     (避免純 octet 串流無換行時後續訊息全部被靜默吞掉)
  */
 
 export interface SyslogFrame {
@@ -12,12 +13,17 @@ export interface SyslogFrame {
   truncated: boolean;
 }
 
+export interface SyslogMalformedInfo {
+  /** true 表示 octet 長度前綴損毀、無法保證在串流中重新對齊,呼叫端應關閉連線 */
+  fatal: boolean;
+}
+
 export interface SyslogFramerOptions {
   maxMessageBytes: number;
   /** octet-counting 允許跳過的最大宣告長度(超過視為錯誤長度前綴,預設 1 MiB) */
   maxOctetFrameBytes?: number;
   onFrame: (frame: SyslogFrame) => void;
-  onMalformed: () => void;
+  onMalformed: (info: SyslogMalformedInfo) => void;
 }
 
 type Mode = 'detect' | 'octet-len' | 'octet-body' | 'line' | 'line-discard' | 'discard-line';
@@ -28,7 +34,6 @@ const MAX_LEN_DIGITS = 7;
 /** 將緩衝區安全轉成 UTF-8,若因位元組截斷造成尾端不完整的多位元組序列則修掉該殘片 */
 function decodeUtf8Safe(buf: Buffer, truncated: boolean): string {
   if (!truncated || buf.length === 0) return buf.toString('utf8');
-  // 檢查尾端最多 3 bytes 是否為未結束的 UTF-8 多位元組序列
   let end = buf.length;
   let i = end - 1;
   while (i >= 0 && i >= end - 4 && (buf[i]! & 0xc0) === 0x80) {
@@ -51,7 +56,7 @@ export class SyslogFramer {
   private readonly maxMessageBytes: number;
   private readonly maxOctetFrameBytes: number;
   private readonly onFrame: (frame: SyslogFrame) => void;
-  private readonly onMalformed: () => void;
+  private readonly onMalformed: (info: SyslogMalformedInfo) => void;
 
   private mode: Mode = 'detect';
   private lenDigits = '';
@@ -114,7 +119,6 @@ export class SyslogFramer {
     while (offset < len) {
       if (this.mode === 'detect') {
         const b = chunk[offset]!;
-        // 跳過換行後的空白列
         if (b === 0x0a || b === 0x0d) {
           offset++;
           continue;
@@ -137,12 +141,11 @@ export class SyslogFramer {
           if (this.lenDigits.length > MAX_LEN_DIGITS) {
             this.reset();
             this.mode = 'discard-line';
-            this.onMalformed();
+            this.onMalformed({ fatal: true });
           }
           continue;
         }
         if (b === 0x20) {
-          // 長度不可為 0、不可前導零、不可超過上限
           const declared = Number(this.lenDigits);
           if (
             this.lenDigits.startsWith('0') ||
@@ -152,7 +155,7 @@ export class SyslogFramer {
           ) {
             this.reset();
             this.mode = 'discard-line';
-            this.onMalformed();
+            this.onMalformed({ fatal: true });
             continue;
           }
           this.octetRemaining = declared;
@@ -160,10 +163,10 @@ export class SyslogFramer {
           this.mode = 'octet-body';
           continue;
         }
-        // 非數字也非空白:錯誤長度前綴
+        // 非數字也非空白:錯誤長度前綴(fatal=true,建議 server 直接斷線重對齊)
         this.reset();
         if (b !== 0x0a) this.mode = 'discard-line';
-        this.onMalformed();
+        this.onMalformed({ fatal: true });
         continue;
       }
 
@@ -201,7 +204,6 @@ export class SyslogFramer {
           offset = nlIdx + 1;
           this.emitBody(false);
         } else {
-          // 整塊丟棄,不佔記憶體
           offset = len;
         }
         continue;
@@ -226,7 +228,7 @@ export class SyslogFramer {
       else this.reset();
     } else if (this.mode === 'octet-len' || this.mode === 'octet-body') {
       this.reset();
-      this.onMalformed();
+      this.onMalformed({ fatal: false });
     } else {
       this.reset();
     }

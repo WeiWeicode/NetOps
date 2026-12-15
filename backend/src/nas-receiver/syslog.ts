@@ -19,6 +19,9 @@ const RFC3164_BSD_RE = /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\
 const RFC3164_ISO_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+(\S+)\s+(.*)$/s;
 const TAG_RE = /^([^\s:[\]]+)(?:\[[^\]]*\])?:\s*(.*)$/s;
 
+/** 分流只檢視訊息前 2 KB,避免長訊息造成不必要掃描成本(M3) */
+const CLASSIFY_SCAN_LIMIT = 2048;
+
 /** 跳過 RFC 5424 STRUCTURED-DATA(可能是 "-" 或多個 "[id k=\"v\"]"),回傳 MSG */
 function extractRfc5424Message(sdAndMsg: string): string {
   if (sdAndMsg === '-') return '';
@@ -105,7 +108,8 @@ export function parseSyslogHeader(raw: string): ParsedSyslogHeader | null {
 }
 
 /**
- * 已知可能代表檔案傳輸日誌的 APP-NAME / TAG(不分大小寫)。
+ * DSM 明確屬於檔案傳輸日誌的 APP-NAME(不分大小寫;審查建議 4:移除 smbd/ftpd/afpd/webdav 等會記登入事件的推測 daemon,
+ * 確保認不出來的登入與連線事件保守進 events)。
  * TODO(NS-2): 群暉 DSM 7.3.2-86009 Update 1 的實際 syslog 原文尚未取得〔待實測〕,
  * NS-6 接通並擷取樣本後,在 NS-2 依實測的 APP-NAME 與訊息格式回來校對修正。
  */
@@ -115,19 +119,45 @@ const FILE_TRANSFER_APPS = new Set([
   'filestation',
   'filetransfer',
   'synologd-filetransfer',
-  'smbd',
-  'smb',
-  'ftpd',
-  'afpd',
-  'webdav',
 ]);
 
+/** 單純無回溯的檔案動作比對(不含連續 .* ;M3) */
+const FILE_EVENT_RE = /\bevent:\s*(?:delete|rename|write|create|move|read)\b/;
+
 /**
- * 依規劃書 §2.4 畫面欄位推估的檔案傳輸日誌特徵。
+ * 線性時間比對檔案傳輸日誌特徵(只檢視前 2 KB,使用 indexOf 避免 ReDoS;M3)。
  * TODO(NS-2): 取得 DSM 7.3.2 實測樣本後修正此比對條件。
  */
-const FILE_TRANSFER_MSG_RE =
-  /(?:\bFile\s+Transfer\b|\bEvent:\s*(?:Delete|Rename|Write|Create|Move|Read)\b.*(?:Path|File\s*name|File\/Folder)|\bFile\/Folder\b.*\bFile\s*size\b.*\bFile\s*name\b)/i;
+function hasFileTransferFeature(message: string): boolean {
+  const head = message.slice(0, CLASSIFY_SCAN_LIMIT).toLowerCase();
+
+  // 1. 明確含 "file transfer" 標記
+  if (head.includes('file transfer')) return true;
+
+  // 2. 依規劃書 §2.4 畫面欄位順序: File/Folder → File size → File name
+  const ffIdx = head.indexOf('file/folder');
+  if (ffIdx !== -1) {
+    const fsIdx = head.indexOf('file size', ffIdx + 11);
+    if (fsIdx !== -1 && head.indexOf('file name', fsIdx + 9) !== -1) {
+      return true;
+    }
+  }
+
+  // 3. Event: Delete/Rename/Write/Create/Move/Read 後面出現路徑欄位
+  const evMatch = FILE_EVENT_RE.exec(head);
+  if (evMatch) {
+    const after = evMatch.index + evMatch[0].length;
+    if (
+      head.indexOf('path', after) !== -1 ||
+      head.indexOf('file name', after) !== -1 ||
+      head.indexOf('file/folder', after) !== -1
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /**
  * 分流純函式:決定寫入 netops:nas:log:files(2 小時)還是 netops:nas:log:events(2 天)。
@@ -137,6 +167,6 @@ const FILE_TRANSFER_MSG_RE =
 export function classifyNasStream(parsed: ParsedSyslogHeader): NasStreamKind {
   const app = parsed.appName.trim().toLowerCase();
   if (app && FILE_TRANSFER_APPS.has(app)) return 'files';
-  if (FILE_TRANSFER_MSG_RE.test(parsed.message)) return 'files';
+  if (hasFileTransferFeature(parsed.message)) return 'files';
   return 'events';
 }

@@ -1,11 +1,13 @@
 /**
- * NS-5 netops-nas-receiver 單元測試:
- *   - 兩種格式(RFC 5424 / RFC 3164)、兩種分框(octet-counting / 換行)、分段與黏包、超長截斷與重新對齊、錯誤長度前綴
- *   - 分流純函式(檔案傳輸進 files、其餘與未知一律進 events)
- *   - 非白名單主機丟棄(不以輸入主機名組鍵)、速率上限、同時連線上限
- *   - TLS 伺服器(正確 TLS 接收、明文連線被拒、雙向 TLS)
- *   - 轉送模組(正常 TLS 轉送保留原 HOSTNAME、佇列滿丟棄、逾時與重試 1 次)
- *   - 設定驗證(缺漏啟動失敗、test/prod 禁止明文、非 prod 禁止啟用轉送、禁止指向自己、拒絕明文機密環境變數)
+ * NS-5 netops-nas-receiver 單元測試(含 MR !327 審查 M1–M4 與建議 1–5、10 補強):
+ *   - 兩種格式(RFC 5424 / RFC 3164)、兩種分框(octet-counting / 換行)、分段與黏包、超長截斷與對齊、錯誤長度前綴(fatal 斷線)
+ *   - 分流純函式(檔案傳輸進 files、smbd 登入與未知進 events)與 8 KB 惡意輸入 ReDoS 防護(< 50 ms)
+ *   - 非白名單主機丟棄(不組鍵)、1 萬筆灌入批次寫 Redis(呼叫次數有上限)、異常連線自動斷線
+ *   - 兩層速率上限(單連線 + 全域)、同時連線上限、TLS 握手逾時、閒置無完整訊息逾時(防慢速佔位)
+ *   - TLS 伺服器(正確 TLS、明文被拒、雙向 TLS)、Redis 失敗 / 背壓硬上限丟棄與「成功才轉送」
+ *   - 轉送模組(正常 TLS、CA 不符被拒、真實逾時計時器、佇列滿丟棄、重試 1 次、統計寫入 _mirror)
+ *   - 設定驗證(缺漏啟動失敗、test/prod 禁止明文、M4 預算上限檢查、非 prod 禁止轉送、禁止指向自己)
+ *   - main.ts startNasReceiver 啟動流程(waitReady → ping → 存活檔、失敗清理、stop 冪等)
  *   - 容器日誌絕不含訊息內容或非白名單主機名稱
  */
 import assert from 'node:assert/strict';
@@ -19,6 +21,7 @@ import * as tls from 'node:tls';
 import type {
   NasGlobalDropReason,
   NasHostDropReason,
+  NasMirrorRedisStats,
   NasReceiverRedis,
   NasStreamWriteInput,
 } from '../../src/infra/redis/nas-receiver.js';
@@ -28,7 +31,8 @@ import {
   NasReceiverConfigError,
   type NasReceiverConfig,
 } from '../../src/nas-receiver/config.js';
-import { SyslogFramer, type SyslogFrame } from '../../src/nas-receiver/framer.js';
+import { SyslogFramer, type SyslogFrame, type SyslogMalformedInfo } from '../../src/nas-receiver/framer.js';
+import { startNasReceiver } from '../../src/nas-receiver/main.js';
 import { createNasMirror, encodeOctetFrame, type Log, type NasMirrorSocket } from '../../src/nas-receiver/mirror.js';
 import { createNasReceiverServer } from '../../src/nas-receiver/server.js';
 import { classifyNasStream, parseSyslogHeader } from '../../src/nas-receiver/syslog.js';
@@ -36,24 +40,37 @@ import { classifyNasStream, parseSyslogHeader } from '../../src/nas-receiver/sys
 interface TestPki {
   dir: string;
   caCertPath: string;
+  otherCaCertPath: string;
   serverCertPath: string;
   serverKeyPath: string;
   clientCertPath: string;
   clientKeyPath: string;
   caCert: Buffer;
+  otherCaCert: Buffer;
   serverCert: Buffer;
   serverKey: Buffer;
   clientCert: Buffer;
   clientKey: Buffer;
 }
 
-/** 使用本機 openssl 產生測試專用暫存 CA、伺服器憑證(SAN IP:127.0.0.1)與用戶端憑證 */
+/** 條件等待工具(取代固定 setTimeout,避免偶發失敗) */
+async function waitUntil(cond: () => boolean, timeoutMs = 3000, stepMs = 10): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`waitUntil 逾時(${timeoutMs} ms)`);
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
+/** 使用本機 openssl 產生測試專用暫存 CA、另一把不相關 CA、伺服器憑證(SAN IP:127.0.0.1)與用戶端憑證 */
 function createTempPki(): TestPki {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-nas-pki-'));
   const run = (args: string[]) => execFileSync('openssl', args, { cwd: dir, stdio: 'pipe' });
 
   const caKeyPath = path.join(dir, 'ca.key');
   const caCertPath = path.join(dir, 'ca.crt');
+  const otherCaKeyPath = path.join(dir, 'other-ca.key');
+  const otherCaCertPath = path.join(dir, 'other-ca.crt');
   const serverKeyPath = path.join(dir, 'server.key');
   const serverCsrPath = path.join(dir, 'server.csr');
   const serverCertPath = path.join(dir, 'server.crt');
@@ -64,6 +81,7 @@ function createTempPki(): TestPki {
   const clientExtPath = path.join(dir, 'client.ext');
 
   run(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', caKeyPath, '-out', caCertPath, '-days', '1', '-subj', '/CN=Test-NAS-CA']);
+  run(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', otherCaKeyPath, '-out', otherCaCertPath, '-days', '1', '-subj', '/CN=Other-Untrusted-CA']);
 
   fs.writeFileSync(
     serverExtPath,
@@ -82,11 +100,13 @@ function createTempPki(): TestPki {
   return {
     dir,
     caCertPath,
+    otherCaCertPath,
     serverCertPath,
     serverKeyPath,
     clientCertPath,
     clientKeyPath,
     caCert: fs.readFileSync(caCertPath),
+    otherCaCert: fs.readFileSync(otherCaCertPath),
     serverCert: fs.readFileSync(serverCertPath),
     serverKey: fs.readFileSync(serverKeyPath),
     clientCert: fs.readFileSync(clientCertPath),
@@ -96,37 +116,46 @@ function createTempPki(): TestPki {
 
 function createFakeRedis(overrides: Partial<NasReceiverRedis> = {}) {
   const writes: NasStreamWriteInput[] = [];
-  const hostDrops: { host: string; reason: NasHostDropReason }[] = [];
-  const globalDrops: NasGlobalDropReason[] = [];
-  const hostConns = new Map<string, number>();
-  let globalConns = 0;
+  const hostFlushes: { host: string; deltas: Partial<Record<NasHostDropReason, number>>; connections: number | null }[] = [];
+  const globalFlushes: { deltas: Partial<Record<NasGlobalDropReason, number>>; activeConnections: number }[] = [];
+  const mirrorStatsWrites: NasMirrorRedisStats[] = [];
+  let waitReadyCalls = 0;
+  let pingCalls = 0;
+  let quitCalls = 0;
 
   const redis: NasReceiverRedis = {
+    async waitReady() {
+      waitReadyCalls++;
+    },
     async writeMessage(input) {
       writes.push(input);
     },
-    async recordHostDrop(host, reason) {
-      hostDrops.push({ host, reason });
+    async flushHostStatus(host, deltas, _lastDroppedAt, connections) {
+      hostFlushes.push({ host, deltas: { ...deltas }, connections });
     },
-    async recordGlobalDrop(reason) {
-      globalDrops.push(reason);
+    async flushGlobalStatus(deltas, _lastDroppedAt, activeConnections) {
+      globalFlushes.push({ deltas: { ...deltas }, activeConnections });
     },
-    async adjustHostConnections(host, delta) {
-      hostConns.set(host, Math.max(0, (hostConns.get(host) ?? 0) + delta));
-    },
-    async setGlobalConnections(count) {
-      globalConns = count;
+    async writeMirrorStats(stats) {
+      mirrorStatsWrites.push({ ...stats });
     },
     async ping() {
-      return undefined;
+      pingCalls++;
     },
     async quit() {
-      return undefined;
+      quitCalls++;
     },
     ...overrides,
   };
 
-  return { redis, writes, hostDrops, globalDrops, hostConns, getGlobalConns: () => globalConns };
+  return {
+    redis,
+    writes,
+    hostFlushes,
+    globalFlushes,
+    mirrorStatsWrites,
+    counts: () => ({ waitReadyCalls, pingCalls, quitCalls }),
+  };
 }
 
 function baseConfig(pki: TestPki, overrides: Partial<NasReceiverConfig> = {}): NasReceiverConfig {
@@ -144,10 +173,12 @@ function baseConfig(pki: TestPki, overrides: Partial<NasReceiverConfig> = {}): N
     maxMessageBytes: 8192,
     maxConnections: 16,
     maxMessagesPerSec: 1000,
+    maxMessagesPerConnPerSec: 800,
     tlsHandshakeTimeoutMs: 5000,
     idleTimeoutMs: 60_000,
-    eventsMaxLen: 500_000,
-    filesMaxLen: 200_000,
+    eventsMaxLen: 15_000,
+    filesMaxLen: 15_000,
+    redisBudgetBytes: 256 * 1024 * 1024,
     redisMaxInflight: 64,
     mirror: null,
     ...overrides,
@@ -167,11 +198,11 @@ after(() => {
 describe('SyslogFramer 分框器', () => {
   it('支援 octet-counting 與換行分隔,以及跨封包分段與一包多筆(黏包)', () => {
     const frames: SyslogFrame[] = [];
-    let malformed = 0;
+    const malformed: SyslogMalformedInfo[] = [];
     const framer = new SyslogFramer({
       maxMessageBytes: 1024,
       onFrame: (f) => frames.push(f),
-      onMalformed: () => malformed++,
+      onMalformed: (info) => malformed.push(info),
     });
 
     const m1 = '<134>1 2026-12-15T09:00:00+08:00 GSMC-NAS System - - - msg one';
@@ -184,13 +215,12 @@ describe('SyslogFramer 分框器', () => {
       encodeOctetFrame(m3),
     ]);
 
-    // 刻意切成 5 bytes 一個小片段(跨長度前綴、跨換行、黏包)
     for (let i = 0; i < stream.length; i += 5) {
       framer.push(stream.subarray(i, i + 5));
     }
     framer.flush();
 
-    assert.equal(malformed, 0);
+    assert.equal(malformed.length, 0);
     assert.equal(frames.length, 3);
     assert.deepEqual(frames.map((f) => f.raw), [m1, m2, m3]);
     assert.ok(frames.every((f) => !f.truncated));
@@ -230,26 +260,27 @@ describe('SyslogFramer 分框器', () => {
     assert.equal(frames[3]!.raw, nextAfterLine);
   });
 
-  it('錯誤長度前綴(0、過大、非數字)觸發 malformed 並跳到下一行對齊', () => {
+  it('錯誤長度前綴(0、過大、非數字)回報 fatal=true 讓連線端關閉重對齊(建議 1)', () => {
     const frames: SyslogFrame[] = [];
-    let malformed = 0;
+    const malformed: SyslogMalformedInfo[] = [];
     const framer = new SyslogFramer({
       maxMessageBytes: 512,
       maxOctetFrameBytes: 4096,
       onFrame: (f) => frames.push(f),
-      onMalformed: () => malformed++,
+      onMalformed: (info) => malformed.push(info),
     });
 
     const good = '<134>Dec 15 09:00:05 GSMC-NAS System: recovered';
     framer.push(Buffer.from(`0 bad\n99999999 too-big\n12x malformed\n${good}\n`, 'utf8'));
 
-    assert.equal(malformed, 3);
+    assert.equal(malformed.length, 3);
+    assert.ok(malformed.every((m) => m.fatal === true));
     assert.equal(frames.length, 1);
     assert.equal(frames[0]!.raw, good);
   });
 });
 
-describe('parseSyslogHeader 與 classifyNasStream', () => {
+describe('parseSyslogHeader 與 classifyNasStream(M3 ReDoS + 建議 4)', () => {
   it('解析 RFC 5424 與 RFC 3164(含單日雙空白與 Structured Data)', () => {
     const r5424 = parseSyslogHeader(
       '<134>1 2026-12-15T09:00:00+08:00 GSMC-NAS WinFileService 1234 - [meta key="v 1"] User [GSMCTW\\u01] deleted /SHARE/a.txt',
@@ -271,22 +302,41 @@ describe('parseSyslogHeader 與 classifyNasStream', () => {
     assert.equal(parseSyslogHeader('<134>1 2026-12-15T09:00:00Z - System - - - no host'), null);
   });
 
-  it('分流:檔案傳輸進 files,其餘與認不出來的進 events', () => {
+  it('分流:檔案傳輸進 files,smbd 登入訊息與認不出來的進 events(建議 4)', () => {
     const fileByApp = parseSyslogHeader('<134>1 2026-12-15T09:00:00+08:00 GSMC-NAS WinFileService - - - Event: Delete, Path: /S/a');
     const fileByMsg = parseSyslogHeader('<134>Dec 15 09:00:00 GSMC-NAS synolog: File Transfer Event: Rename Path: /S/a -> /S/b');
+    const fileByColumns = parseSyslogHeader('<134>Dec 15 09:00:00 GSMC-NAS synolog: File/Folder: File, File size: 12 KB, File name: /S/a');
+    const smbdLogin = parseSyslogHeader('<134>Dec 15 09:00:00 GSMC-NAS smbd: User [GSMCTW\\u01] failed to sign in');
     const connEvt = parseSyslogHeader('<134>Dec 15 09:00:00 GSMC-NAS Connection: User [user01] from [10.10.1.1] signed in to [DSM]');
     const unknownEvt = parseSyslogHeader('<134>1 2026-12-15T09:00:00+08:00 GSMC-NAS CustomPkg - - - something unknown');
 
     assert.equal(classifyNasStream(fileByApp!), 'files');
     assert.equal(classifyNasStream(fileByMsg!), 'files');
+    assert.equal(classifyNasStream(fileByColumns!), 'files');
+    assert.equal(classifyNasStream(smbdLogin!), 'events');
     assert.equal(classifyNasStream(connEvt!), 'events');
     assert.equal(classifyNasStream(unknownEvt!), 'events');
   });
+
+  it('M3 ReDoS 防護:8 KB 惡意重複輸入必須在 50 ms 內完成', () => {
+    const evilBody = 'File/Folder File size '.repeat(400); // ~8.8 KB
+    assert.ok(evilBody.length >= 8192);
+    const parsed = parseSyslogHeader(`<134>1 2026-12-15T09:00:00+08:00 GSMC-NAS System - - - ${evilBody}`);
+    assert.ok(parsed);
+
+    const t0 = performance.now();
+    const res = classifyNasStream(parsed);
+    const elapsed = performance.now() - t0;
+
+    assert.equal(res, 'events');
+    assert.ok(elapsed < 50, `classifyNasStream 耗時過長:${elapsed.toFixed(2)} ms(應 < 50 ms)`);
+  });
 });
 
-describe('loadNasReceiverConfig 設定驗證', () => {
-  it('缺必要設定、test/prod 開明文、明文機密環境變數皆啟動失敗', () => {
+describe('loadNasReceiverConfig 設定驗證(含 M4 預算與建議 10)', () => {
+  it('缺必要設定(GW_ENV / REDIS_URL / NAS_ALLOWED_HOSTS / CERT / KEY)、test/prod 開明文、明文機密皆啟動失敗', () => {
     assert.throws(() => loadNasReceiverConfig({}), NasReceiverConfigError);
+    assert.throws(() => loadNasReceiverConfig({ GW_ENV: 'test' }), /REDIS_URL/);
     assert.throws(
       () => loadNasReceiverConfig({ GW_ENV: 'test', REDIS_URL: 'redis://127.0.0.1:6379/0' }),
       /NAS_ALLOWED_HOSTS/,
@@ -297,10 +347,31 @@ describe('loadNasReceiverConfig 設定驗證', () => {
           GW_ENV: 'test',
           REDIS_URL: 'redis://127.0.0.1:6379/0',
           NAS_ALLOWED_HOSTS: 'GSMC-NAS',
-          NAS_ALLOW_PLAINTEXT: '1',
         }),
-      /不允許明文/,
+      /NAS_TLS_CERT_FILE/,
     );
+    assert.throws(
+      () =>
+        loadNasReceiverConfig({
+          GW_ENV: 'test',
+          REDIS_URL: 'redis://127.0.0.1:6379/0',
+          NAS_ALLOWED_HOSTS: 'GSMC-NAS',
+          NAS_TLS_CERT_FILE: pki.serverCertPath,
+        }),
+      /NAS_TLS_KEY_FILE/,
+    );
+    for (const envName of ['test', 'prod'] as const) {
+      assert.throws(
+        () =>
+          loadNasReceiverConfig({
+            GW_ENV: envName,
+            REDIS_URL: 'redis://127.0.0.1:6379/0',
+            NAS_ALLOWED_HOSTS: 'GSMC-NAS',
+            NAS_ALLOW_PLAINTEXT: '1',
+          }),
+        /不允許明文/,
+      );
+    }
     assert.throws(
       () =>
         loadNasReceiverConfig({
@@ -323,6 +394,34 @@ describe('loadNasReceiverConfig 設定驗證', () => {
         }),
       /NAS_TLS_CLIENT_CA_FILE/,
     );
+  });
+
+  it('M4: Stream 最壞情況容量超過 NAS_REDIS_BUDGET_BYTES 時啟動失敗', () => {
+    assert.throws(
+      () =>
+        loadNasReceiverConfig({
+          GW_ENV: 'test',
+          REDIS_URL: 'redis://127.0.0.1:6379/0',
+          NAS_ALLOWED_HOSTS: 'GSMC-NAS',
+          NAS_TLS_CERT_FILE: pki.serverCertPath,
+          NAS_TLS_KEY_FILE: pki.serverKeyPath,
+          NAS_EVENTS_MAXLEN: '50000',
+          NAS_FILES_MAXLEN: '50000',
+          NAS_MAX_MESSAGE_BYTES: '8192',
+        }),
+      /NAS_REDIS_BUDGET_BYTES/,
+    );
+
+    const okCfg = loadNasReceiverConfig({
+      GW_ENV: 'test',
+      REDIS_URL: 'redis://127.0.0.1:6379/0',
+      NAS_ALLOWED_HOSTS: 'GSMC-NAS',
+      NAS_TLS_CERT_FILE: pki.serverCertPath,
+      NAS_TLS_KEY_FILE: pki.serverKeyPath,
+    });
+    assert.equal(okCfg.eventsMaxLen, 15_000);
+    assert.equal(okCfg.filesMaxLen, 15_000);
+    assert.equal(okCfg.redisBudgetBytes, 256 * 1024 * 1024);
   });
 
   it('轉送設定:非 prod 拒絕啟用、禁止指向自己或預設正式區主機', () => {
@@ -375,17 +474,22 @@ describe('loadNasReceiverConfig 設定驗證', () => {
   });
 });
 
-describe('createNasReceiverServer TLS、白名單、速率、連線上限與日誌安全', () => {
+describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾時保護', () => {
   it('TLS 接收、拒絕明文連線、丟棄非白名單主機,且日誌絕不含訊息內容或攻擊者主機名', async () => {
     const fake = createFakeRedis();
     const logs: string[] = [];
     const log: Log = (level, msg, extra) => logs.push(JSON.stringify({ level, msg, ...extra }));
 
-    const srv = createNasReceiverServer({ config: baseConfig(pki), redis: fake.redis, log, logThrottleMs: 0 });
+    const srv = createNasReceiverServer({
+      config: baseConfig(pki),
+      redis: fake.redis,
+      log,
+      logThrottleMs: 0,
+      statusFlushIntervalMs: 60_000,
+    });
     const port = await srv.listen(0, '127.0.0.1');
 
     try {
-      // 1. 明文連線應被 TLS 伺服器拒絕並計入 tlsErrors
       await new Promise<void>((resolve) => {
         const plain = net.connect({ host: '127.0.0.1', port }, () => {
           plain.write('<134>Dec 15 09:00:00 GSMC-NAS System: SECRET_PLAINTEXT_TOKEN\n');
@@ -394,7 +498,6 @@ describe('createNasReceiverServer TLS、白名單、速率、連線上限與日�
         plain.on('close', () => resolve());
       });
 
-      // 2. 正確 TLS 連線送白名單 + 非白名單 + 檔案類訊息
       const secretPayload = 'SENSITIVE_FILE_PATH_SECRET_999';
       const attackerHost = 'EVIL-SPOOFED-HOST-XYZ';
       await new Promise<void>((resolve, reject) => {
@@ -420,17 +523,197 @@ describe('createNasReceiverServer TLS、白名單、速率、連線上限與日�
       assert.equal(c.droppedUnallowedHost, 1);
 
       assert.equal(fake.writes.length, 2);
-      assert.equal(fake.writes[0]!.host, 'GSMC-NAS'); // 大小寫正規化為白名單名稱
+      assert.equal(fake.writes[0]!.host, 'GSMC-NAS');
       assert.equal(fake.writes[0]!.stream, 'events');
       assert.equal(fake.writes[1]!.stream, 'files');
-      assert.ok(fake.globalDrops.includes('unallowedHost'));
-      assert.ok(fake.globalDrops.includes('tlsError'));
-      // 非白名單主機不可出現在任何 hostConns 或日誌
-      assert.equal(fake.hostConns.has(attackerHost), false);
+      assert.ok(fake.globalFlushes.some((g) => (g.deltas.unallowedHost ?? 0) >= 1 && (g.deltas.tlsError ?? 0) >= 1));
+      assert.equal(fake.hostFlushes.some((h) => h.host === attackerHost), false);
       const allLogs = logs.join('\n');
       assert.equal(allLogs.includes(secretPayload), false);
       assert.equal(allLogs.includes('SECRET_PLAINTEXT_TOKEN'), false);
       assert.equal(allLogs.includes(attackerHost), false);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('M2: 灌入 10,000 筆超速訊息,Redis 丟棄批次呼叫次數遠低於筆數且累計正確', async () => {
+    const fake = createFakeRedis();
+    const fixedNow = 1_765_760_400_000;
+    const cfg = baseConfig(pki, { maxMessagesPerSec: 10, maxMessagesPerConnPerSec: 10 });
+    const srv = createNasReceiverServer({
+      config: cfg,
+      redis: fake.redis,
+      log: () => undefined,
+      now: () => fixedNow,
+      statusFlushIntervalMs: 60_000,
+    });
+    const port = await srv.listen(0, '127.0.0.1');
+
+    try {
+      const bulk = Array.from({ length: 10_000 }, (_, i) => `<134>Dec 15 09:00:00 GSMC-NAS System: flood-${i}\n`).join('');
+      await new Promise<void>((resolve, reject) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => {
+          s.end(bulk);
+        });
+        s.on('error', reject);
+        s.on('close', () => resolve());
+      });
+
+      await srv.flushPending();
+      const c = srv.counters();
+      assert.equal(c.received, 10);
+      assert.equal(c.droppedRateLimited, 9990);
+      // M2 核心斷言: 1 萬筆超速丟棄只產生極少次數批次 flush(<= 5 次),而非 9990 次 Redis 呼叫
+      assert.ok(fake.hostFlushes.length >= 1 && fake.hostFlushes.length <= 5, `hostFlushes=${fake.hostFlushes.length}`);
+      const totalFlushedRate = fake.hostFlushes.reduce((acc, f) => acc + (f.deltas.rateLimited ?? 0), 0);
+      assert.equal(totalFlushedRate, 9990);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('M2 + 建議 1: 單一連線大量異常訊息或 octet 長度前綴錯誤時主動斷開連線', async () => {
+    const fake = createFakeRedis();
+    const srv = createNasReceiverServer({
+      config: baseConfig(pki),
+      redis: fake.redis,
+      log: () => undefined,
+      statusFlushIntervalMs: 60_000,
+    });
+    const port = await srv.listen(0, '127.0.0.1');
+
+    try {
+      // 1. 連續送 100 筆非白名單訊息: 達到 20 筆門檻後伺服器應主動斷線,不需收完 100 筆
+      await new Promise<void>((resolve) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => {
+          for (let i = 0; i < 100; i++) {
+            if (!s.writable) break;
+            s.write(`<134>Dec 15 09:00:00 ATTACKER-${i} System: spam\n`);
+          }
+        });
+        s.on('error', () => undefined);
+        s.on('close', () => resolve());
+      });
+
+      // 2. 錯誤 octet 長度前綴(建議 1): 立即斷線
+      await new Promise<void>((resolve) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => {
+          s.write('0 invalid-octet-without-newline');
+        });
+        s.on('error', () => undefined);
+        s.on('close', () => resolve());
+      });
+
+      await srv.flushPending();
+      assert.ok(srv.counters().droppedUnallowedHost >= 20);
+      assert.ok(srv.counters().droppedMalformed >= 1);
+      assert.ok(fake.globalFlushes.length <= 5);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('建議 2: 兩層速率上限(單連線達上限時,另一條連線仍保有剩餘全域額度)與連線上限', async () => {
+    const fake = createFakeRedis();
+    const fixedNow = 1_765_760_400_000;
+    const cfg = baseConfig(pki, { maxMessagesPerSec: 5, maxMessagesPerConnPerSec: 3, maxConnections: 2 });
+    const srv = createNasReceiverServer({
+      config: cfg,
+      redis: fake.redis,
+      log: () => undefined,
+      now: () => fixedNow,
+      statusFlushIntervalMs: 60_000,
+    });
+    const port = await srv.listen(0, '127.0.0.1');
+
+    try {
+      const connect = () =>
+        new Promise<tls.TLSSocket>((resolve, reject) => {
+          const sock = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => resolve(sock));
+          sock.once('error', reject);
+        });
+
+      const s1 = await connect();
+      const s2 = await connect();
+
+      // 第 3 條超過 maxConnections=2 被拒
+      await new Promise<void>((resolve) => {
+        const s3 = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true });
+        s3.on('error', () => undefined);
+        s3.on('close', () => resolve());
+      });
+
+      // s1 送 5 筆: 單連線上限 3,收 3 丟 2
+      for (let i = 0; i < 5; i++) s1.write(`<134>Dec 15 09:00:00 GSMC-NAS System: c1-${i}\n`);
+      await waitUntil(() => srv.counters().received === 3 && srv.counters().droppedRateLimited === 2);
+
+      // s2 送 3 筆: 剩餘全域額度 2,收 2 丟 1
+      for (let i = 0; i < 3; i++) s2.write(`<134>Dec 15 09:00:00 GSMC-NAS System: c2-${i}\n`);
+      await waitUntil(() => srv.counters().received === 5 && srv.counters().droppedRateLimited === 3);
+
+      s1.destroy();
+      s2.destroy();
+      await srv.flushPending();
+
+      const c = srv.counters();
+      assert.equal(c.rejectedConnections, 1);
+      assert.equal(c.received, 5);
+      assert.equal(c.droppedRateLimited, 3);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('建議 3 + 建議 10: TLS 握手逾時與閒置無完整訊息逾時(慢速 1-byte 佔位被斷線)', async () => {
+    const fake = createFakeRedis();
+    const cfg = baseConfig(pki, { tlsHandshakeTimeoutMs: 120, idleTimeoutMs: 150 });
+    const srv = createNasReceiverServer({
+      config: cfg,
+      redis: fake.redis,
+      log: () => undefined,
+      statusFlushIntervalMs: 60_000,
+    });
+    const port = await srv.listen(0, '127.0.0.1');
+
+    try {
+      // 1. TLS 握手逾時: 建 TCP 連線後不送 ClientHello,伺服器應於 handshakeTimeout 後關閉
+      await new Promise<void>((resolve, reject) => {
+        const rawSock = net.connect({ host: '127.0.0.1', port });
+        rawSock.resume();
+        const t = setTimeout(() => {
+          rawSock.destroy();
+          reject(new Error('TLS 握手逾時未關閉連線'));
+        }, 2000);
+        rawSock.on('error', () => undefined);
+        rawSock.on('close', () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+
+      // 2. 慢速 1-byte 佔位: 完成 TLS 握手後每 40ms 送 1 byte 但不送換行,應在 idleTimeoutMs(150ms) 被強制關閉
+      await new Promise<void>((resolve, reject) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => {
+          s.resume();
+          const drip = setInterval(() => {
+            if (!s.destroyed && s.writable) s.write('x');
+          }, 40);
+          s.once('close', () => {
+            clearInterval(drip);
+            clearTimeout(t);
+            resolve();
+          });
+        });
+        const t = setTimeout(() => {
+          s.destroy();
+          reject(new Error('慢速佔位連線未被關閉'));
+        }, 2000);
+        s.on('error', () => undefined);
+      });
+
+      await srv.flushPending();
+      assert.ok(srv.counters().tlsErrors >= 1);
     } finally {
       await srv.close();
     }
@@ -441,11 +724,10 @@ describe('createNasReceiverServer TLS、白名單、速率、連線上限與日�
     const cfg = baseConfig(pki, {
       tls: { cert: pki.serverCert, key: pki.serverKey, clientCa: pki.caCert, requireClientCert: true },
     });
-    const srv = createNasReceiverServer({ config: cfg, redis: fake.redis, log: () => undefined });
+    const srv = createNasReceiverServer({ config: cfg, redis: fake.redis, log: () => undefined, statusFlushIntervalMs: 60_000 });
     const port = await srv.listen(0, '127.0.0.1');
 
     try {
-      // 未帶用戶端憑證 → 握手失敗
       await assert.rejects(
         () =>
           new Promise<void>((resolve, reject) => {
@@ -458,7 +740,6 @@ describe('createNasReceiverServer TLS、白名單、速率、連線上限與日�
           }),
       );
 
-      // 帶合法用戶端憑證 → 成功
       await new Promise<void>((resolve, reject) => {
         const s = tls.connect(
           {
@@ -486,54 +767,85 @@ describe('createNasReceiverServer TLS、白名單、速率、連線上限與日�
     }
   });
 
-  it('速率上限與同時連線數上限生效', async () => {
-    const fake = createFakeRedis();
-    const fixedNow = 1_765_760_400_000;
-    const cfg = baseConfig(pki, { maxMessagesPerSec: 3, maxConnections: 1 });
-    const srv = createNasReceiverServer({ config: cfg, redis: fake.redis, log: () => undefined, now: () => fixedNow });
+  it('建議 10 + M2: Redis 寫入失敗與背壓硬上限丟棄記入 hostFlushes,且失敗不進轉送佇列', async () => {
+    let failWrites = true;
+    const resolvers: (() => void)[] = [];
+    const fake = createFakeRedis({
+      async writeMessage(input) {
+        if (failWrites) throw new Error('ECONNREFUSED');
+        await new Promise<void>((r) => resolvers.push(r));
+        fake.writes.push(input);
+      },
+    });
+    const mirrorEnqueued: string[] = [];
+    const fakeMirror = {
+      enqueue(item: { host: string; raw: string }) {
+        mirrorEnqueued.push(item.raw);
+        return true;
+      },
+      stats: () => ({ queuedItems: 0, queuedBytes: 0, sent: mirrorEnqueued.length, failed: 0, dropped: 0, retried: 0 }),
+      drain: async () => undefined,
+      close: async () => undefined,
+    };
+
+    const cfg = baseConfig(pki, { redisMaxInflight: 2 });
+    const srv = createNasReceiverServer({
+      config: cfg,
+      redis: fake.redis,
+      mirror: fakeMirror,
+      log: () => undefined,
+      statusFlushIntervalMs: 60_000,
+    });
     const port = await srv.listen(0, '127.0.0.1');
 
     try {
-      const s1 = await new Promise<tls.TLSSocket>((resolve, reject) => {
-        const sock = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => resolve(sock));
-        sock.once('error', reject);
+      // 1. Redis 失敗: 計入 droppedRedisError,且絕不轉送給 mirror
+      await new Promise<void>((resolve, reject) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => {
+          s.end('<134>Dec 15 09:00:00 GSMC-NAS System: redis-fail\n');
+        });
+        s.on('error', reject);
+        s.on('close', () => resolve());
       });
-
-      // 第 2 條連線超過 maxConnections=1 應被立即關閉
-      await new Promise<void>((resolve) => {
-        const s2 = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true });
-        s2.on('error', () => undefined);
-        s2.on('close', () => resolve());
-      });
-
-      // 在同一秒內送 5 筆:只收 3 筆,丟棄 2 筆
-      for (let i = 0; i < 5; i++) {
-        s1.write(`<134>Dec 15 09:00:00 GSMC-NAS System: msg-${i}\n`);
-      }
-      await new Promise<void>((resolve) => {
-        s1.end();
-        s1.once('close', () => resolve());
-      });
-
       await srv.flushPending();
-      const c = srv.counters();
-      assert.equal(c.rejectedConnections, 1);
-      assert.equal(c.received, 3);
-      assert.equal(c.droppedRateLimited, 2);
-      assert.equal(fake.hostDrops.filter((d) => d.reason === 'rateLimited').length, 2);
+      assert.equal(srv.counters().droppedRedisError, 1);
+      assert.equal(mirrorEnqueued.length, 0);
+
+      // 2. 背壓硬上限(redisMaxInflight=2 → 硬上限 4): 同一個 chunk 送 8 筆,前 4 筆進寫入,後 4 筆硬上限丟棄
+      failWrites = false;
+      const burst = Array.from({ length: 8 }, (_, i) => `<134>Dec 15 09:00:00 GSMC-NAS System: bp-${i}\n`).join('');
+      const sock = await new Promise<tls.TLSSocket>((resolve, reject) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => resolve(s));
+        s.once('error', reject);
+      });
+      sock.end(burst);
+      await waitUntil(() => resolvers.length === 4 && srv.counters().droppedRedisError === 5);
+
+      // 放行進行中的 4 筆
+      while (resolvers.length > 0) resolvers.shift()!();
+      await srv.flushPending();
+
+      assert.equal(srv.counters().received, 4);
+      assert.equal(mirrorEnqueued.length, 4); // 只有寫入成功的 4 筆進轉送佇列
+      // M2: 背壓硬上限丟棄也有沖洗進 hostFlushes(RUNBOOK §4.1 看得到)
+      const totalRedisErr = fake.hostFlushes.reduce((acc, f) => acc + (f.deltas.redisError ?? 0), 0);
+      assert.equal(totalRedisErr, 5);
+      // 建議 5: 轉送統計也寫入 _mirror
+      assert.ok(fake.mirrorStatsWrites.length >= 1);
     } finally {
       await srv.close();
     }
   });
 });
 
-describe('createNasMirror 正式區轉送測試區', () => {
+describe('createNasMirror 正式區轉送測試區(含建議 10 真實逾時與 CA 驗證)', () => {
   it('正常走 TLS 驗證憑證轉送原始訊息(不改 HOSTNAME)', async () => {
     const targetRedis = createFakeRedis();
     const targetSrv = createNasReceiverServer({
       config: baseConfig(pki),
       redis: targetRedis.redis,
       log: () => undefined,
+      statusFlushIntervalMs: 60_000,
     });
     const targetPort = await targetSrv.listen(0, '127.0.0.1');
 
@@ -552,12 +864,11 @@ describe('createNasMirror 正式區轉送測試區', () => {
       const raw = '<134>1 2026-12-15T09:00:00+08:00 GSMC-NAS System - - - forwarded-raw';
       assert.equal(mirror.enqueue({ host: 'GSMC-NAS', raw }), true);
       await mirror.drain();
-      await new Promise((r) => setTimeout(r, 50));
+      await waitUntil(() => targetRedis.writes.length === 1);
       await targetSrv.flushPending();
 
       assert.equal(mirror.stats().sent, 1);
       assert.equal(mirror.stats().failed, 0);
-      assert.equal(targetRedis.writes.length, 1);
       assert.equal(targetRedis.writes[0]!.raw, raw);
       assert.equal(targetRedis.writes[0]!.host, 'GSMC-NAS');
     } finally {
@@ -566,8 +877,78 @@ describe('createNasMirror 正式區轉送測試區', () => {
     }
   });
 
+  it('建議 10: CA 不符被拒(rejectUnauthorized)與真實計時器逾時路徑', async () => {
+    // 1. CA 不符: 目標使用 pki.caCert,轉送端用不相關的 pki.otherCaCert
+    const targetRedis = createFakeRedis();
+    const targetSrv = createNasReceiverServer({
+      config: baseConfig(pki),
+      redis: targetRedis.redis,
+      log: () => undefined,
+      statusFlushIntervalMs: 60_000,
+    });
+    const targetPort = await targetSrv.listen(0, '127.0.0.1');
+
+    const badCaMirror = createNasMirror({
+      host: '127.0.0.1',
+      port: targetPort,
+      ca: pki.otherCaCert,
+      queueMaxItems: 5,
+      queueMaxBytes: 4096,
+      timeoutMs: 1000,
+      retryDelayMs: 10,
+      log: () => undefined,
+    });
+
+    // 2. 真實逾時: 連到黑洞 TCP server(接受連線但不回應 TLS handshake),觸發 defaultTlsConnect 內真實 setTimeout
+    const blackholeSockets = new Set<net.Socket>();
+    const blackhole = net.createServer((s) => {
+      blackholeSockets.add(s);
+      s.once('close', () => blackholeSockets.delete(s));
+    });
+    const blackholePort = await new Promise<number>((resolve) => {
+      blackhole.listen(0, '127.0.0.1', () => {
+        const addr = blackhole.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+    const timeoutMirror = createNasMirror({
+      host: '127.0.0.1',
+      port: blackholePort,
+      ca: pki.caCert,
+      queueMaxItems: 5,
+      queueMaxBytes: 4096,
+      timeoutMs: 80,
+      retryDelayMs: 10,
+      log: () => undefined,
+    });
+
+    try {
+      badCaMirror.enqueue({ host: 'GSMC-NAS', raw: '<134>Dec 15 09:00:00 GSMC-NAS System: bad-ca' });
+      await badCaMirror.drain();
+      assert.equal(badCaMirror.stats().sent, 0);
+      assert.equal(badCaMirror.stats().failed, 1);
+      assert.equal(targetRedis.writes.length, 0);
+
+      timeoutMirror.enqueue({ host: 'GSMC-NAS', raw: '<134>Dec 15 09:00:00 GSMC-NAS System: slow-target' });
+      await timeoutMirror.drain();
+      assert.equal(timeoutMirror.stats().sent, 0);
+      assert.equal(timeoutMirror.stats().retried, 1);
+      assert.equal(timeoutMirror.stats().failed, 1);
+    } finally {
+      await badCaMirror.close();
+      await timeoutMirror.close();
+      await targetSrv.close();
+      for (const s of blackholeSockets) s.destroy();
+      await new Promise<void>((resolve) => blackhole.close(() => resolve()));
+    }
+  });
+
   it('佇列滿(筆數與位元組上限)丟棄並計數,且失敗時最多重試 1 次', async () => {
     let attempts = 0;
+    let firstEntered!: () => void;
+    const firstAttemptReady = new Promise<void>((r) => {
+      firstEntered = r;
+    });
     let releaseFirst: () => void = () => undefined;
     const mirror = createNasMirror({
       host: '10.10.130.124',
@@ -581,6 +962,7 @@ describe('createNasMirror 正式區轉送測試區', () => {
       connectFn: async () => {
         attempts++;
         if (attempts === 1) {
+          firstEntered();
           await new Promise<void>((r) => {
             releaseFirst = r;
           });
@@ -591,8 +973,7 @@ describe('createNasMirror 正式區轉送測試區', () => {
 
     try {
       assert.equal(mirror.enqueue({ host: 'GSMC-NAS', raw: '<134>Dec 15 09:00:00 GSMC-NAS System: 1' }), true);
-      await new Promise((r) => setTimeout(r, 10));
-      // 第 1 筆正在處理,佇列再放 2 筆就滿,第 4 筆應被丟棄
+      await firstAttemptReady;
       assert.equal(mirror.enqueue({ host: 'GSMC-NAS', raw: '<134>Dec 15 09:00:00 GSMC-NAS System: 2' }), true);
       assert.equal(mirror.enqueue({ host: 'GSMC-NAS', raw: '<134>Dec 15 09:00:00 GSMC-NAS System: 3' }), true);
       assert.equal(mirror.enqueue({ host: 'GSMC-NAS', raw: '<134>Dec 15 09:00:00 GSMC-NAS System: 4' }), false);
@@ -602,7 +983,7 @@ describe('createNasMirror 正式區轉送測試區', () => {
       const s = mirror.stats();
       assert.equal(s.dropped, 1);
       assert.equal(s.failed, 3);
-      assert.equal(s.retried, 3); // 每筆各重試 1 次
+      assert.equal(s.retried, 3);
       assert.equal(attempts, 6);
     } finally {
       await mirror.close();
@@ -651,5 +1032,64 @@ describe('createNasMirror 正式區轉送測試區', () => {
     } finally {
       await mirror.close();
     }
+  });
+});
+
+describe('main.ts startNasReceiver 啟動流程(M1)', () => {
+  it('啟動先等 waitReady 再 ping、產生存活檔,且 stop() 冪等不重入', async () => {
+    const order: string[] = [];
+    const fake = createFakeRedis({
+      async waitReady() {
+        order.push('waitReady');
+      },
+      async ping() {
+        order.push('ping');
+      },
+    });
+    const aliveFile = path.join(pki.dir, 'nas-receiver.alive');
+    const logs: Record<string, unknown>[] = [];
+    const running = await startNasReceiver({
+      config: baseConfig(pki),
+      redis: fake.redis,
+      port: 0,
+      host: '127.0.0.1',
+      aliveFile,
+      aliveIntervalMs: 60_000,
+      statusFlushIntervalMs: 60_000,
+      log: (level, msg, extra) => logs.push({ level, msg, ...extra }),
+    });
+
+    try {
+      assert.deepEqual(order, ['waitReady', 'ping']);
+      assert.ok(running.port > 0);
+      assert.equal(fs.existsSync(aliveFile), true);
+      assert.ok(logs.some((l) => l.msg === 'netops-nas-receiver 啟動' && l.clientCaConfigured === false));
+
+      // 同時呼叫兩次 stop() 應冪等,只印一次已停止
+      await Promise.all([running.stop(), running.stop()]);
+      assert.equal(logs.filter((l) => l.msg === 'netops-nas-receiver 已停止').length, 1);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it('waitReady 逾時失敗時啟動失敗並向上拋錯', async () => {
+    const fake = createFakeRedis({
+      async waitReady() {
+        throw new Error('等待 Redis 就緒逾時');
+      },
+    });
+    await assert.rejects(
+      () =>
+        startNasReceiver({
+          config: baseConfig(pki),
+          redis: fake.redis,
+          port: 0,
+          host: '127.0.0.1',
+          aliveFile: path.join(pki.dir, 'should-not-exist.alive'),
+          log: () => undefined,
+        }),
+      /逾時/,
+    );
   });
 });

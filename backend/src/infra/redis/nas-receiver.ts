@@ -6,6 +6,7 @@
  *   netops:nas:status:{host}      Hash,白名單主機狀態(lastReceivedAt、received、receivedEvents、receivedFiles、truncated、dropped、rateLimited、redisErrors、connections)
  *   netops:nas:hosts              Set,曾送過的白名單 NAS 主機名稱(下線由維運以 redis-cli 清除)
  *   netops:nas:status:_dropped    Hash,固定鍵:不在白名單的主機名稱不可用來組鍵(攻擊者可控),所有非白名單與全域層級的丟棄 / 連線數記在這裡
+ *   netops:nas:status:_mirror     Hash,固定鍵:正式區背景轉送測試區的累計統計(sent、failed、dropped、retried、queuedItems、queuedBytes、updatedAt)
  */
 import { Redis } from 'ioredis';
 
@@ -14,8 +15,16 @@ export const NAS_EVENTS_RETENTION_MS = 2 * 86_400_000;
 /** files Stream 保留 2 小時(NQ4、§4.1、§4.3) */
 export const NAS_FILES_RETENTION_MS = 2 * 3_600_000;
 
-export const DEFAULT_NAS_EVENTS_MAXLEN = 500_000;
-export const DEFAULT_NAS_FILES_MAXLEN = 200_000;
+/**
+ * 預設 MAXLEN(以最壞情況單筆 8 KB + 200 B 計算,兩條合計 30,000 筆 ≈ 251.8 MB ≤ 256 MB 預算,
+ * 避免塞爆共用 2 GB noeviction 的 netops-redis;現況 events 2 天約 4,000 筆、files 2 小時約 1,300 筆)
+ */
+export const DEFAULT_NAS_EVENTS_MAXLEN = 15_000;
+export const DEFAULT_NAS_FILES_MAXLEN = 15_000;
+/** 預估單筆 Stream 條目開銷(host + receivedAt + Stream 結構開銷) */
+export const NAS_STREAM_ENTRY_OVERHEAD_BYTES = 200;
+/** NAS 兩條 Stream 最壞情況的 Redis 記憶體預算上限預設 256 MiB */
+export const DEFAULT_NAS_REDIS_BUDGET_BYTES = 256 * 1024 * 1024;
 
 export const NAS_KEYS = {
   events: 'netops:nas:log:events',
@@ -25,6 +34,8 @@ export const NAS_KEYS = {
   hosts: 'netops:nas:hosts',
   /** 固定鍵:非白名單主機與連線層級丟棄計數 */
   dropped: 'netops:nas:status:_dropped',
+  /** 固定鍵:正式區背景轉送測試區統計 */
+  mirror: 'netops:nas:status:_mirror',
 } as const;
 
 export type NasStreamKind = 'events' | 'files';
@@ -44,12 +55,35 @@ export interface NasStreamWriteInput {
 export type NasHostDropReason = 'rateLimited' | 'redisError';
 export type NasGlobalDropReason = 'unallowedHost' | 'malformed' | 'connLimit' | 'tlsError' | 'rateLimited' | 'redisError';
 
+export interface NasMirrorRedisStats {
+  sent: number;
+  failed: number;
+  dropped: number;
+  retried: number;
+  queuedItems: number;
+  queuedBytes: number;
+  updatedAt: string;
+}
+
 export interface NasReceiverRedis {
+  /** 等待 Redis 連線進入 ready 狀態(避免 enableOfflineQueue: false 時啟動立刻 ping 失敗;M1) */
+  waitReady(timeoutMs?: number): Promise<void>;
   writeMessage(input: NasStreamWriteInput): Promise<void>;
-  recordHostDrop(allowedHost: string, reason: NasHostDropReason, nowIso: string): Promise<void>;
-  recordGlobalDrop(reason: NasGlobalDropReason, nowIso: string): Promise<void>;
-  adjustHostConnections(allowedHost: string, delta: 1 | -1): Promise<void>;
-  setGlobalConnections(count: number): Promise<void>;
+  /** 批次寫入單一白名單主機的累計丟棄數與目前連線數(M2) */
+  flushHostStatus(
+    allowedHost: string,
+    deltas: Partial<Record<NasHostDropReason, number>>,
+    lastDroppedAt: string | null,
+    connections: number | null,
+  ): Promise<void>;
+  /** 批次寫入全域丟棄鍵(_dropped)與目前全域連線數(M2) */
+  flushGlobalStatus(
+    deltas: Partial<Record<NasGlobalDropReason, number>>,
+    lastDroppedAt: string | null,
+    activeConnections: number,
+  ): Promise<void>;
+  /** 寫入正式區轉送統計到固定鍵 netops:nas:status:_mirror(建議 5) */
+  writeMirrorStats(stats: NasMirrorRedisStats): Promise<void>;
   ping(): Promise<void>;
   quit(): Promise<void>;
 }
@@ -84,18 +118,8 @@ redis.call('SADD', KEYS[3], ARGV[3])
 return 1
 `;
 
-/** 調整主機連線數,確保不小於 0。KEYS: 1=status Hash; ARGV: 1=delta */
-const ADJUST_CONN_LUA = `
-local cur = tonumber(redis.call('HGET', KEYS[1], 'connections') or '0')
-local nextVal = cur + tonumber(ARGV[1])
-if nextVal < 0 then nextVal = 0 end
-redis.call('HSET', KEYS[1], 'connections', tostring(nextVal))
-return nextVal
-`;
-
 type Client = Redis & {
   nasWriteMessage(numKeys: number, ...args: (string | number)[]): Promise<number>;
-  nasAdjustConn(numKeys: number, key: string, delta: number): Promise<number>;
 };
 
 export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptions = {}): NasReceiverRedis {
@@ -103,9 +127,41 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
   const filesMaxLen = opts.filesMaxLen ?? DEFAULT_NAS_FILES_MAXLEN;
   const r = redis as Client;
   if (typeof r.nasWriteMessage !== 'function') r.defineCommand('nasWriteMessage', { lua: WRITE_MESSAGE_LUA });
-  if (typeof r.nasAdjustConn !== 'function') r.defineCommand('nasAdjustConn', { lua: ADJUST_CONN_LUA });
 
   return {
+    waitReady(timeoutMs = 10_000) {
+      if (r.status === 'ready') return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          r.off('ready', onReady);
+          r.off('end', onEnd);
+        };
+        const onReady = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        };
+        const onEnd = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Redis 連線在就緒前已關閉'));
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error(`等待 Redis 就緒逾時(${timeoutMs} ms)`));
+        }, timeoutMs);
+
+        r.once('ready', onReady);
+        r.once('end', onEnd);
+      });
+    },
+
     async writeMessage(input) {
       const nowMs = input.nowMs ?? Date.now();
       const retentionMs = input.stream === 'files' ? NAS_FILES_RETENTION_MS : NAS_EVENTS_RETENTION_MS;
@@ -128,37 +184,70 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
       );
     },
 
-    async recordHostDrop(allowedHost, reason, nowIso) {
+    async flushHostStatus(allowedHost, deltas, lastDroppedAt, connections) {
       const key = NAS_KEYS.status(allowedHost);
-      const field = reason === 'rateLimited' ? 'rateLimited' : 'redisErrors';
-      const res = await r
-        .multi()
-        .hincrby(key, 'dropped', 1)
-        .hincrby(key, field, 1)
-        .hset(key, 'lastDroppedAt', nowIso)
-        .exec();
+      const m = r.multi();
+      let hasOp = false;
+      let totalDropped = 0;
+
+      const rateLimited = deltas.rateLimited ?? 0;
+      if (rateLimited > 0) {
+        m.hincrby(key, 'rateLimited', rateLimited);
+        totalDropped += rateLimited;
+        hasOp = true;
+      }
+      const redisError = deltas.redisError ?? 0;
+      if (redisError > 0) {
+        m.hincrby(key, 'redisErrors', redisError);
+        totalDropped += redisError;
+        hasOp = true;
+      }
+      if (totalDropped > 0) {
+        m.hincrby(key, 'dropped', totalDropped);
+        if (lastDroppedAt) m.hset(key, 'lastDroppedAt', lastDroppedAt);
+      }
+      if (connections !== null) {
+        m.hset(key, 'connections', String(Math.max(0, connections)));
+        hasOp = true;
+      }
+      if (!hasOp) return;
+      const res = await m.exec();
       const err = res?.find(([e]) => e)?.[0];
       if (err) throw err;
     },
 
-    async recordGlobalDrop(reason, nowIso) {
+    async flushGlobalStatus(deltas, lastDroppedAt, activeConnections) {
       const key = NAS_KEYS.dropped;
-      const res = await r
-        .multi()
-        .hincrby(key, 'dropped', 1)
-        .hincrby(key, reason, 1)
-        .hset(key, 'lastDroppedAt', nowIso)
-        .exec();
+      const m = r.multi();
+      let totalDropped = 0;
+
+      for (const reason of ['unallowedHost', 'malformed', 'connLimit', 'tlsError', 'rateLimited', 'redisError'] as const) {
+        const n = deltas[reason] ?? 0;
+        if (n > 0) {
+          m.hincrby(key, reason, n);
+          totalDropped += n;
+        }
+      }
+      if (totalDropped > 0) {
+        m.hincrby(key, 'dropped', totalDropped);
+        if (lastDroppedAt) m.hset(key, 'lastDroppedAt', lastDroppedAt);
+      }
+      m.hset(key, 'activeConnections', String(Math.max(0, activeConnections)));
+      const res = await m.exec();
       const err = res?.find(([e]) => e)?.[0];
       if (err) throw err;
     },
 
-    async adjustHostConnections(allowedHost, delta) {
-      await r.nasAdjustConn(1, NAS_KEYS.status(allowedHost), delta);
-    },
-
-    async setGlobalConnections(count) {
-      await r.hset(NAS_KEYS.dropped, 'activeConnections', String(Math.max(0, count)));
+    async writeMirrorStats(stats) {
+      await r.hset(NAS_KEYS.mirror, {
+        sent: String(stats.sent),
+        failed: String(stats.failed),
+        dropped: String(stats.dropped),
+        retried: String(stats.retried),
+        queuedItems: String(stats.queuedItems),
+        queuedBytes: String(stats.queuedBytes),
+        updatedAt: stats.updatedAt,
+      });
     },
 
     async ping() {

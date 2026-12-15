@@ -15,7 +15,7 @@
 | 傳輸 / 驗證 | **TCP + TLS**(強制,`GW_ENV=test` / `prod` 不允許明文;NQ2)。雙向 TLS 預設關閉(`NAS_TLS_REQUIRE_CLIENT_CERT=0`,DSM 7.3.2 畫面無用戶端憑證選項〔待實測〕)。接收端以 `NAS_ALLOWED_HOSTS` 白名單比對 Syslog `HOSTNAME` |
 | 來源限制 | **只靠 Windows 防火牆規則列來源 IP**(portproxy 會遺失來源 IP,容器內不做來源 IP 白名單;§3.3) |
 | 機密與憑證 | 主機 CA 目錄 `/srv/giganexus/netops-nas-ca/`(`root` 700、`ca.key` 400,絕不掛進容器);容器掛載目錄 `/srv/giganexus/netops-nas-tls/`(唯讀掛到 `/run/nas-tls`,含 `server.crt` 644、`server.key` uid 1000 400、`nas-ca.crt` 公開 CA 644) |
-| Redis 鍵 | `netops:nas:log:events`(Stream,2 天)、`netops:nas:log:files`(Stream,2 小時)、`netops:nas:status:{host}`(Hash)、`netops:nas:hosts`(Set)、`netops:nas:status:_dropped`(固定鍵,非白名單主機不組鍵) |
+| Redis 鍵 | `netops:nas:log:events`(Stream,2 天)、`netops:nas:log:files`(Stream,2 小時)、`netops:nas:status:{host}`(Hash)、`netops:nas:hosts`(Set)、`netops:nas:status:_dropped`(固定鍵,非白名單主機不組鍵)、`netops:nas:status:_mirror`(固定鍵,正式區轉送統計) |
 
 > **部署安全**:Compose 以目錄掛載 `/run/nas-tls` 且 `NETOPS_NAS_RECEIVER` 預設 `0`,在主機還沒建憑證之前,合併 MR 不會導致既有服務(`netops-api`、`netops-pa`、`netops-ad-receiver`)部署失敗。
 
@@ -23,16 +23,20 @@
 
 ## 2. 主機 2(測試區 `10.10.130.124`)準備與啟用(NS-6)
 
-### 2.1 先檢查主機 2 WSL 記憶體(風險 R7)
+> **工作目錄**:本節所有 WSL 指令皆在**主機 2 GitLab Runner / NetOps repo 根目錄**(含 `deploy/docker-compose.yml` 與 `deploy/host2-nas-pki.sh`)執行。
+
+### 2.1 先檢查主機 2 WSL 與 Redis 記憶體(風險 R7 / M4)
 
 在主機 2 WSL 執行:
 
 ```bash
 free -h
 docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}"
+C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
+$C exec -T netops-redis redis-cli info memory | grep -E 'used_memory_human|maxmemory_human|mem_fragmentation_ratio'
 ```
 
-- **預期結果**:WSL 記憶體與 swap 有足夠餘裕(至少留出 512 MB 以上給 `netops-nas-receiver` 192 MB 與 Redis Stream 緩衝)。
+- **預期結果**:WSL 記憶體與 swap 有足夠餘裕(至少留出 512 MB 以上給 `netops-nas-receiver` 192 MB 與 Redis Stream 緩衝),且共用 `netops-redis`(上限 2 GB、`noeviction`)目前使用量遠低於上限(NAS 兩條 Stream 預設預算上限 256 MiB)。
 - **失敗時怎麼辦**:若記憶體已近滿載或 swap 使用率高,**停下來**先安排維護時段調整主機 2 `.wslconfig` 記憶體上限再繼續,不要強行開啟。
 
 ### 2.2 記錄部署前既有接收容器的啟動時間(驗收基準)
@@ -73,8 +77,9 @@ sudo sh deploy/host2-nas-pki.sh status
 
 在主機 2 **系統管理員 PowerShell** 執行:
 
-1. **先檢查沒有其他規則已放行 51296**(只讀):
+1. **先檢查沒有其他規則已放行 51296**(只讀;特別確認 `Docker-WSL2-AllServices-TCP` 等來源不限規則不含 51296):
    ```powershell
+   Get-NetFirewallRule -DisplayName "Docker-WSL2-AllServices-TCP" -ErrorAction SilentlyContinue | Get-NetFirewallPortFilter | Select-Object Protocol, LocalPort
    Get-NetFirewallPortFilter -Protocol TCP | Where-Object { $_.LocalPort -contains '51296' -or $_.LocalPort -eq 'Any' } | Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' } | Select-Object DisplayName, Profile
    ```
    - **預期結果**:沒有任何來源不限或非預期規則放行 `51296`(注意:範圍型 `LocalPort` 字串無法被 `-contains` 比到,若有範圍型規則請人工檢視)。
@@ -138,26 +143,32 @@ NAS_TLS_KEY_FILE=/run/nas-tls/server.key
 
 ## 4. 測試區驗證(NS-6 完成標準)
 
-### 4.1 驗證容器狀態、Redis 計數與丟棄數
+> **工作目錄**:本節 WSL 指令在**主機 2 NetOps repo 根目錄**執行。
+
+### 4.1 驗證容器狀態、Redis 計數、記憶體與丟棄數
 
 在主機 2 WSL 執行:
 
 ```bash
 C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
 $C ps netops-nas-receiver
-$C logs --tail 15 netops-nas-receiver
+$C logs --tail 30 netops-nas-receiver
 $C exec -T netops-redis redis-cli smembers netops:nas:hosts
 $C exec -T netops-redis redis-cli hgetall netops:nas:status:GSMC-NAS
 $C exec -T netops-redis redis-cli hgetall netops:nas:status:_dropped
 $C exec -T netops-redis redis-cli xlen netops:nas:log:events
 $C exec -T netops-redis redis-cli xlen netops:nas:log:files
+$C exec -T netops-redis redis-cli memory usage netops:nas:log:events
+$C exec -T netops-redis redis-cli memory usage netops:nas:log:files
+$C exec -T netops-redis redis-cli info memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
 - **預期結果**:
-  - `netops-nas-receiver` 為 `healthy`,啟動日誌印出 `tlsEnabled: true`、`allowedHosts: ["GSMC-NAS"]`,且**日誌不含任何 Syslog 原文內容**。
+  - `netops-nas-receiver` 為 `healthy`,啟動日誌印出 `tlsEnabled: true`、`allowedHosts: ["GSMC-NAS"]`,且**日誌不含任何 Syslog 原文內容**,也沒有持續出現 `redis:overload`、`rate:limit` 或 `Redis 寫入失敗` 警告。
   - `netops:nas:hosts` 包含 `GSMC-NAS`。
   - `netops:nas:status:GSMC-NAS` 有 `lastReceivedAt`、`received > 0`,且 `dropped` 不存在或為 `0`。
   - `netops:nas:status:_dropped` 沒有 `unallowedHost`、`malformed`、`tlsError`(均為空或 `0`)。
+  - `memory usage` 與 `used_memory_human` 在預期範圍內(遠低於 2 GB)。
 - **失敗時怎麼辦**:
   - 若 `_dropped` 的 `unallowedHost > 0`:代表 DSM 送出的 Syslog `HOSTNAME` 與 `GSMC-NAS` 不完全相同(例如含網域 `GSMC-NAS.gsmc.com.tw` 或小寫);先確認 DSM 實際送出的主機名,再調整 `NAS_ALLOWED_HOSTS` 並重跑 `deploy-api-test`。
   - 若 `received` 為 `0` 且無任何錯誤:在主機 2 WSL 測 `openssl s_client -connect 127.0.0.1:51296 -CAfile /srv/giganexus/netops-nas-tls/nas-ca.crt` 確認本機 TLS 監聽正常,再排查主機防火牆與 DSM。
@@ -205,13 +216,20 @@ docker inspect -f 'netops-ad-receiver={{.State.StartedAt}}' "$($C ps -q netops-a
 
 ### 5.2 從 Redis 擷取原始樣本到 repo 外部
 
-在主機 2 WSL 執行(輸出到 `/srv/giganexus/tmp/nas-samples/`,**不在 repo 內**):
+在開始執行 §5.1 測試動作**之前**,先在主機 2 WSL 記下起點時間(毫秒)作為 `XRANGE` 起點,確保四類測試事件都能完整撈出(不漏掉):
+
+```bash
+START_MS="$(date +%s000)"
+echo "START_MS=$START_MS"
+```
+
+執行完 §5.1 四大類測試事件後,於**主機 2 NetOps repo 根目錄**執行(輸出到 `/srv/giganexus/tmp/nas-samples/`,**不在 repo 內**):
 
 ```bash
 sudo install -d -m 700 /srv/giganexus/tmp/nas-samples
 C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
-$C exec -T netops-redis redis-cli xrevrange netops:nas:log:events + - COUNT 50 | sudo tee /srv/giganexus/tmp/nas-samples/raw-events.txt >/dev/null
-$C exec -T netops-redis redis-cli xrevrange netops:nas:log:files + - COUNT 50 | sudo tee /srv/giganexus/tmp/nas-samples/raw-files.txt >/dev/null
+$C exec -T netops-redis redis-cli xrange netops:nas:log:events "${START_MS}-0" + COUNT 500 | sudo tee /srv/giganexus/tmp/nas-samples/raw-events.txt >/dev/null
+$C exec -T netops-redis redis-cli xrange netops:nas:log:files "${START_MS}-0" + COUNT 500 | sudo tee /srv/giganexus/tmp/nas-samples/raw-files.txt >/dev/null
 ```
 
 ### 5.3 遮罩規則(規劃書 §9 第 4 項)
@@ -227,6 +245,7 @@ $C exec -T netops-redis redis-cli xrevrange netops:nas:log:files + - COUNT 50 | 
 
 ## 6. 主機 3(正式區 `10.10.130.122`)上架與轉送測試區(NS-12)
 
+> **工作目錄**:主機 3 PKI 腳本在 `/root/netops-deploy/`(或放 `host2-nas-pki.sh` / `host3-nas-pki.sh` 且為 `root:root` `755` 的目錄)執行;`docker compose` 指令在該主機 NetOps 部署工作目錄執行。
 > 前提:NS-11 測試區驗收完成,且含 NS-5 的程式碼已合併至 `main`。
 > 依據:D53(NQ3 ②,比照 D52) — DSM 7.3.2 只能送一個目的地,正式區上架後 DSM 改指主機 3(`10.10.130.122:51296`),由主機 3 `netops-nas-receiver` 寫入正式區 Redis 成功後,經背景 TLS 佇列轉送一份給主機 2 測試區(`10.10.130.124:51296`)。
 
@@ -310,13 +329,15 @@ NETOPS_NAS_MIRROR_CA_FILE=/run/nas-tls/mirror-test-ca.crt
 1. 在 DSM **日誌中心 › 傳送日誌**:
    - 將 **伺服器** 從 `10.10.130.124` 改為 `10.10.130.122`(埠號維持 `51296`、TCP + TLS)。
    - 重新 **匯入憑證** 為主機 3 正式區的 `nas-ca.crt`,點 **傳送測試日誌** 並 **套用**。
-2. 同時在主機 3 與主機 2 WSL 檢查 Redis 狀態鍵:
+2. 同時在主機 3 與主機 2 WSL 檢查 Redis 狀態鍵(主機 3 另檢查轉送統計鍵 `netops:nas:status:_mirror`):
    ```bash
    C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
    $C exec -T netops-redis redis-cli hgetall netops:nas:status:GSMC-NAS
    $C exec -T netops-redis redis-cli hgetall netops:nas:status:_dropped
+   # 主機 3(正式區)額外檢查轉送統計:
+   $C exec -T netops-redis redis-cli hgetall netops:nas:status:_mirror
    ```
-   - **預期結果**:正式區與測試區的 `lastReceivedAt` 與 `received` 皆持續增加,且 `_dropped` 無新增錯誤;正式區日誌無持續 `NAS 轉送到測試區失敗` 警告。
+   - **預期結果**:正式區與測試區的 `lastReceivedAt` 與 `received` 皆持續增加,且 `_dropped` 無新增錯誤;主機 3 的 `_mirror` 顯示 `sent > 0`、`failed = 0`、`dropped = 0`,且日誌無持續 `NAS 轉送到測試區失敗` 警告。
    - **失敗時怎麼辦**:若正式區有收到但測試區沒收到,先檢查主機 3 日誌中的錯誤碼(`TIMEOUT` / `UNABLE_TO_VERIFY_LEAF_SIGNATURE` / `ECONNREFUSED`),必要時先於主機 3 `netops.env` 將 `NETOPS_NAS_MIRROR_ENABLED=0` 並重跑 `deploy-prod`(不影響正式區接收)。
 
 ---
@@ -325,10 +346,22 @@ NETOPS_NAS_MIRROR_CA_FILE=/run/nas-tls/mirror-test-ca.crt
 
 > 停用 `netops-nas-receiver` 不會影響 `netops-api`、`netops-pa`、`netops-ad-receiver`。
 
+### 7.1 只關閉正式區轉送測試區(不影響正式區接收)
+
+1. 編輯主機 3 `/srv/giganexus/deploy/netops.env`,將 `NETOPS_NAS_MIRROR_ENABLED=1` 改為 `NETOPS_NAS_MIRROR_ENABLED=0`。
+2. 在 GitLab 重跑最新 `main` pipeline 的 `deploy-prod`(只重建 `netops-nas-receiver`,日誌確認 `mirrorEnabled: false`)。
+3. 在主機 2 系統管理員 PowerShell 將防火牆規則改回只放行 NAS(移除主機 3 `10.10.130.122`):
+   ```powershell
+   Set-NetFirewallRule -DisplayName "NetOps NAS Syslog 51296" -RemoteAddress 10.10.130.31
+   Get-NetFirewallRule -DisplayName "NetOps NAS Syslog 51296" | Get-NetFirewallAddressFilter | Select-Object RemoteAddress
+   ```
+
+### 7.2 完整停用與回滾
+
 1. **DSM 停止傳送**:在 DSM **日誌中心 › 傳送日誌** 取消勾選「將日誌傳送至 Syslog 伺服器」並按 **套用**。
 2. **停用容器**:
-   - 編輯目標主機 `/srv/giganexus/deploy/netops.env`,將 `NETOPS_NAS_RECEIVER=1` 改為 `NETOPS_NAS_RECEIVER=0`(正式區若只關閉轉送則改 `NETOPS_NAS_MIRROR_ENABLED=0`)。
-   - 重跑對應分支的 CI 部署(`develop` `deploy-api-test` 或 `main` `deploy-prod`),CI 會自動停止並移除 `netops-nas-receiver`;若需立即停止,可在該主機 WSL 執行:
+   - 編輯目標主機 `/srv/giganexus/deploy/netops.env`,將 `NETOPS_NAS_RECEIVER=1` 改為 `NETOPS_NAS_RECEIVER=0`。
+   - 重跑對應分支的 CI 部署(`develop` `deploy-api-test` 或 `main` `deploy-prod`),CI 會自動停止並移除 `netops-nas-receiver`;若需立即停止,可在該主機 WSL NetOps 目錄執行:
      ```bash
      C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
      $C rm -sf netops-nas-receiver
@@ -339,9 +372,22 @@ NETOPS_NAS_MIRROR_CA_FILE=/run/nas-tls/mirror-test-ca.crt
    Remove-NetFirewallRule -DisplayName "NetOps NAS Syslog 51296"
    netsh interface portproxy show v4tov4
    ```
-   - **預期結果**:portproxy 與防火牆清單不再出現 `51296`。
-4. **Redis 既有資料**(選做):Stream 會依保留期自動修剪;若要立即清除狀態鍵,在 WSL 執行:
+   - **預期結果**:portproxy 與防火牆清單不再出現 `51296`。若主機 2 仍保留給測試用、只移除轉送,改執行 §7.1 第 3 步將主機 2 防火牆還原為僅放行 `10.10.130.31`。
+4. **Redis 既有資料**(選做):Stream 會依保留期自動修剪;若要立即清除狀態鍵,在 WSL NetOps 目錄執行:
    ```bash
    C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
-   $C exec -T netops-redis redis-cli del netops:nas:log:events netops:nas:log:files netops:nas:hosts netops:nas:status:GSMC-NAS netops:nas:status:_dropped
+   $C exec -T netops-redis redis-cli del netops:nas:log:events netops:nas:log:files netops:nas:hosts netops:nas:status:GSMC-NAS netops:nas:status:_dropped netops:nas:status:_mirror
    ```
+
+---
+
+## 8. 憑證到期更新(`server.crt` 效期 825 天)
+
+1. 定期以 `sudo sh deploy/host2-nas-pki.sh status`(主機 3 用 `sudo sh host3-nas-pki.sh status`)檢視到期日。
+2. 到期前執行重簽(會自動備份舊檔至 `/srv/giganexus/netops-nas-ca/*.bak-*`,CA 不變故 DSM 不需重匯入 CA):
+   - **主機 2(測試區)**:`sudo sh deploy/host2-nas-pki.sh server --renew`
+   - **主機 3(正式區)**:`sudo sh host3-nas-pki.sh server --renew`
+3. 重建 `netops-nas-receiver` 載入新憑證(不影響 `netops-pa` / `netops-ad-receiver`):
+   - **測試區**:在 GitLab 重跑最新 `develop` pipeline 的 `deploy-api-test`。
+   - **正式區**:在 GitLab 重跑最新 `main` pipeline 的 `deploy-prod`。
+4. 以 §4.1 確認容器健康、TLS 連線恢復且無新增 `tlsError`。

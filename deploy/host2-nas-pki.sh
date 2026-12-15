@@ -3,7 +3,7 @@
 # 本人以 root 執行,私鑰不離開主機、不印在畫面(AGENT.md §7.5)。正式區由 host3-nas-pki.sh 呼叫本腳本(NAS_PKI_ENV=prod)。
 #   sudo sh host2-nas-pki.sh init                       建專用 CA 並匯出公開 nas-ca.crt 供 DSM 匯入(已存在不動)
 #   sudo sh host2-nas-pki.sh server [--renew]           簽接收端 server.crt / server.key(SAN 含主機 IP;--renew 先備份再重簽)
-#   sudo sh host2-nas-pki.sh import-server <CERT檔>     匯入既有的伺服器憑證與私鑰(私鑰隱藏輸入,不印在畫面;核對公私鑰匹配)
+#   sudo sh host2-nas-pki.sh import-server <CERT檔> [--force] 匯入既有的伺服器憑證與私鑰(私鑰隱藏輸入;檢查 SAN 含主機 IP;--force 先備份再覆蓋)
 #   sudo sh host2-nas-pki.sh import-mirror-ca <CA檔>    (正式區用)匯入測試區 nas-ca.crt 供轉送驗證(寫入 mirror-test-ca.crt)
 #   sudo sh host2-nas-pki.sh status                     列出 CA、server.crt、mirror-test-ca.crt 的到期日與指紋
 #
@@ -179,10 +179,19 @@ EOF
 
 cmd_import_server() {
   CERT_SRC="${1:-}"
-  [ -n "$CERT_SRC" ] && [ -f "$CERT_SRC" ] || die "用法:import-server <伺服器憑證 PEM 檔>"
+  FORCE="${2:-}"
+  [ -n "$CERT_SRC" ] && [ -f "$CERT_SRC" ] || die "用法:import-server <伺服器憑證 PEM 檔> [--force]"
+  case "$FORCE" in ''|--force) ;; *) die "import-server 只接受 --force:$FORCE" ;; esac
   ensure_tls_dir
+  if [ -f "$TLS_DIR/server.crt" ] || [ -f "$TLS_DIR/server.key" ]; then
+    old="$(enddate "$TLS_DIR/server.crt" 2>/dev/null)" || old=""
+    [ "$FORCE" = "--force" ] || die "$TLS_DIR 已有 server.crt / server.key(到期 ${old:-不明});要覆蓋請加 --force(會先備份舊檔)"
+  fi
   mkwork
   openssl x509 -in "$CERT_SRC" -out "$WORK/server.crt" 2>/dev/null || die "$CERT_SRC 不是有效的 PEM 憑證"
+  # 建議 7(b): 驗證憑證 SAN 含本機伺服器 IP
+  openssl x509 -in "$WORK/server.crt" -noout -checkip "$SERVER_IP" >/dev/null 2>&1 \
+    || die "$CERT_SRC 的 SAN 未包含本機 IP $SERVER_IP,拒絕匯入"
 
   echo "請貼上對應的 PEM 私鑰(輸入已隱藏,貼完後按 Ctrl-D 結束):"
   if [ -t 0 ]; then stty -echo; fi
@@ -190,18 +199,28 @@ cmd_import_server() {
   if [ -t 0 ]; then stty echo; echo; fi
 
   [ -s "$WORK/server.key" ] || die "未輸入私鑰"
-  cert_pub="$(openssl x509 -in "$WORK/server.crt" -noout -pubkey 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)" \
-    || die "無法讀取憑證公鑰"
-  key_pub="$(openssl pkey -in "$WORK/server.key" -pubout -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)" \
-    || die "私鑰格式無效(須為未加密 PEM 私鑰)"
+  # 建議 7(c): POSIX sh 無 pipefail,先分步寫入暫存檔並檢查非空後再算雜湊
+  ossl x509 -in "$WORK/server.crt" -noout -pubkey -out "$WORK/cert.pub.pem" || die "無法讀取憑證公鑰"
+  ossl pkey -pubin -in "$WORK/cert.pub.pem" -outform DER -out "$WORK/cert.pub.der" || die "無法轉換憑證公鑰"
+  ossl pkey -in "$WORK/server.key" -pubout -outform DER -out "$WORK/key.pub.der" || die "私鑰格式無效(須為未加密 PEM 私鑰)"
+  [ -s "$WORK/cert.pub.der" ] && [ -s "$WORK/key.pub.der" ] || die "公鑰輸出為空,已中止"
+  cert_pub="$(sha256sum "$WORK/cert.pub.der" | cut -d' ' -f1)"
+  key_pub="$(sha256sum "$WORK/key.pub.der" | cut -d' ' -f1)"
   [ "$cert_pub" = "$key_pub" ] || die "憑證與私鑰不匹配,已中止"
 
   install -m 644 -o root -g root "$WORK/server.crt" "$TLS_DIR/.server.crt.new"
   install -m 400 -o 1000 -g 1000 "$WORK/server.key" "$TLS_DIR/.server.key.new"
+  # 建議 7(a): 覆蓋前備份舊檔至 root 700 的 $CA_DIR
+  if [ -f "$TLS_DIR/server.crt" ] || [ -f "$TLS_DIR/server.key" ]; then
+    [ -d "$CA_DIR" ] || install -d -m 700 -o root -g root "$CA_DIR"
+    TS="$(date +%Y%m%d%H%M%S)"
+    for f in server.crt server.key; do if [ -f "$TLS_DIR/$f" ]; then cp -p "$TLS_DIR/$f" "$CA_DIR/$f.bak-$TS"; fi; done
+    echo "舊的 server.crt / server.key 已備份到 $CA_DIR/*.bak-$TS"
+  fi
   mv -f "$TLS_DIR/.server.key.new" "$TLS_DIR/server.key"
   mv -f "$TLS_DIR/.server.crt.new" "$TLS_DIR/server.crt"
   ensure_env_default
-  echo "已匯入伺服器憑證與私鑰:$TLS_DIR/server.crt(到期 $(enddate "$TLS_DIR/server.crt"))"
+  echo "已匯入伺服器憑證與私鑰:$TLS_DIR/server.crt(SAN IP:$SERVER_IP,到期 $(enddate "$TLS_DIR/server.crt"))"
   ls -l "$TLS_DIR"
   print_env_hint
 }

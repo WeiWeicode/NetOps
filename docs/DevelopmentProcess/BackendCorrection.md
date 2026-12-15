@@ -2,6 +2,17 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-15 NS-5 MR !327 Claude 審查修正(M1–M4、建議 1–11;敏感變更)
+- 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2099,審查者 Claude)
+- 內容:
+  - **M1(`infra/redis/nas-receiver.ts`、`nas-receiver/main.ts`)**:新增 `waitReady(timeoutMs)` 等待 ioredis `ready` 後才 `ping()`,修正 `enableOfflineQueue: false` 啟動立刻 reject 造成重啟迴圈;抽出可測試的 `startNasReceiver()`、加上 `stop()` 防重入與 `clientCaConfigured` 啟動日誌。
+  - **M2(`infra/redis/nas-receiver.ts`、`nas-receiver/server.ts`)**:移除丟棄與連線數路徑的逐筆即時 Redis 寫入,改在記憶體累加並由計時器每 2 秒批次 `flushGlobalStatus` / `flushHostStatus`(含背壓硬上限丟棄),且單一連線異常比例過高時主動 `destroy` 斷線。
+  - **M3 / 建議 4(`nas-receiver/syslog.ts`)**:移除 `FILE_TRANSFER_MSG_RE` 連續 `.*` 改為前 2 KB 線性 `indexOf` 消除 ReDoS(8 KB 惡意輸入實測 < 1 ms);移出 `smbd` / `smb` / `ftpd` / `afpd` / `webdav` 推測值,確保登入事件保守進 `events`。
+  - **M4(`infra/redis/nas-receiver.ts`、`nas-receiver/config.ts`、`deploy/{docker-compose.yml,test.env.example,netops-prod.env.example,RUNBOOK-nas.md}`)**:預設 `MAXLEN` 調降為 `events 15,000 / files 15,000`,新增 `NAS_REDIS_BUDGET_BYTES`(預設 256 MiB)啟動時強制驗證最壞情況容量不超標,RUNBOOK 補上 `memory usage` 與 `info memory`。
+  - **建議 1–3、5–11**:`framer.ts` octet 長度前綴錯誤回報 `fatal: true` 直接關閉連線;`server.ts` 改為單連線(`NAS_MAX_MESSAGES_PER_CONN_PER_SEC=800`) + 全域兩層速率限制、閒置計時改以「未產生完整訊息」防慢速 1-byte 佔位、TLS `tlsClientError` / `connection` 雙保險確保握手逾時關閉連線、定時寫入轉送統計至 `netops:nas:status:_mirror`;`.gitlab-ci.yml` 兩區補齊所有 NAS 變數 `unset`;`host2-nas-pki.sh` 補 `--force` 備份、`-checkip` SAN 檢查與無 pipefail 管線修正;`host3-nas-pki.sh` 補目錄 root 權限防 TOCTOU 與註解修正;`RUNBOOK-nas.md` 補工作目錄、主機 2 防火牆檢查、`XRANGE` 起點時間、只關閉轉送與憑證到期更新章節;補強單元與整合測試(22 項單元測試、4 項整合測試)並更新測試報告。
+- 檔案:`backend/src/infra/redis/nas-receiver.ts`、`backend/src/nas-receiver/{config,framer,syslog,server,main}.ts`、`backend/test/unit/nas-receiver.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`、`deploy/{docker-compose.yml,test.env.example,netops-prod.env.example,host2-nas-pki.sh,host3-nas-pki.sh,RUNBOOK-nas.md}`、`.gitlab-ci.yml`、`docs/test-reports/2026-12-15-ns-5.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1053 通過 / 0 失敗)、`bash -n deploy/host{2,3}-nas-pki.sh` 通過;本機未啟動 Docker daemon 故 `test:int` 待新 CI pipeline `check:ingest-int` 驗證
+
 ## 2026-12-15 NS-5 群暉 NAS Syslog 接收容器與 NS-6 上架手冊(敏感變更)
 - 工作項目:NS-5(`netops-nas-receiver`)、NS-6(`deploy/RUNBOOK-nas.md`)
 - 內容:

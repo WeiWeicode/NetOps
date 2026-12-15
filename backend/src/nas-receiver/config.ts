@@ -2,40 +2,48 @@
  * netops-nas-receiver 設定(NS-5;docs/NAS-SYSLOG-PLAN.md §3.3、§7.3、§7.5、ARCHITECTURE D53)。
  * 缺少必要設定時啟動失敗,不加預設值繞過(AGENT.md §6);GW_ENV=prod / test 不允許明文。
  *
- *   GW_ENV                            dev / test / prod(必填)
- *   REDIS_URL                         redis://netops-redis:6379/0(必填)
- *   NAS_ALLOWED_HOSTS                 允許的 NAS Syslog HOSTNAME 白名單(逗號分隔,至少 1 台,例 GSMC-NAS)
- *   NAS_TLS_CERT_FILE                 TLS 伺服器憑證檔(test / prod 必填,只接受 *_FILE)
- *   NAS_TLS_KEY_FILE                  TLS 伺服器私鑰檔(test / prod 必填,只接受 *_FILE)
- *   NAS_TLS_CLIENT_CA_FILE            雙向 TLS 用戶端 CA 憑證檔(選用;NAS_TLS_REQUIRE_CLIENT_CERT=1 時必填)
- *   NAS_TLS_REQUIRE_CLIENT_CERT       0 / 1(預設 0;DSM 7.3.2 畫面無用戶端憑證選項〔待實測〕)
- *   NAS_ALLOW_PLAINTEXT               0 / 1(預設 0;僅 GW_ENV=dev 可設 1,test / prod 拒絕)
- *   NAS_MAX_MESSAGE_BYTES             單筆訊息上限位元組(預設 8192 = 8 KB;§7.5)
- *   NAS_MAX_CONNECTIONS               同時連線數上限(預設 16)
- *   NAS_MAX_MESSAGES_PER_SEC          每秒筆數上限(預設 1000)
- *   NAS_TLS_HANDSHAKE_TIMEOUT_MS      TLS 握手逾時毫秒(預設 10000)
- *   NAS_IDLE_TIMEOUT_MS               閒置連線逾時毫秒(預設 300000 = 5 分鐘)
- *   NAS_EVENTS_MAXLEN                 netops:nas:log:events MAXLEN ~ 上限(預設 500000)
- *   NAS_FILES_MAXLEN                  netops:nas:log:files MAXLEN ~ 上限(預設 200000)
- *   NAS_REDIS_MAX_INFLIGHT            進行中 Redis 寫入上限(預設 256)
+ *   GW_ENV                              dev / test / prod(必填)
+ *   REDIS_URL                           redis://netops-redis:6379/0(必填)
+ *   NAS_ALLOWED_HOSTS                   允許的 NAS Syslog HOSTNAME 白名單(逗號分隔,至少 1 台,例 GSMC-NAS)
+ *   NAS_TLS_CERT_FILE                   TLS 伺服器憑證檔(test / prod 必填,只接受 *_FILE)
+ *   NAS_TLS_KEY_FILE                    TLS 伺服器私鑰檔(test / prod 必填,只接受 *_FILE)
+ *   NAS_TLS_CLIENT_CA_FILE              雙向 TLS 用戶端 CA 憑證檔(選用;NAS_TLS_REQUIRE_CLIENT_CERT=1 時必填)
+ *   NAS_TLS_REQUIRE_CLIENT_CERT         0 / 1(預設 0;DSM 7.3.2 畫面無用戶端憑證選項〔待實測〕)
+ *   NAS_ALLOW_PLAINTEXT                 0 / 1(預設 0;僅 GW_ENV=dev 可設 1,test / prod 拒絕)
+ *   NAS_MAX_MESSAGE_BYTES               單筆訊息上限位元組(預設 8192 = 8 KB;§7.5)
+ *   NAS_MAX_CONNECTIONS                 同時連線數上限(預設 16)
+ *   NAS_MAX_MESSAGES_PER_SEC            全域每秒筆數上限(預設 1000)
+ *   NAS_MAX_MESSAGES_PER_CONN_PER_SEC   單一連線每秒筆數上限(預設 800,不超過全域上限;建議 2)
+ *   NAS_TLS_HANDSHAKE_TIMEOUT_MS        TLS 握手逾時毫秒(預設 10000)
+ *   NAS_IDLE_TIMEOUT_MS                 閒置無完整訊息逾時毫秒(預設 300000 = 5 分鐘;建議 3)
+ *   NAS_EVENTS_MAXLEN                   netops:nas:log:events MAXLEN ~ 上限(預設 15000;M4)
+ *   NAS_FILES_MAXLEN                    netops:nas:log:files MAXLEN ~ 上限(預設 15000;M4)
+ *   NAS_REDIS_BUDGET_BYTES              兩條 Stream 最壞情況總位元組預算(預設 268435456 = 256 MiB;M4)
+ *   NAS_REDIS_MAX_INFLIGHT              進行中 Redis 寫入上限(預設 256)
  *   正式區轉送測試區(僅 GW_ENV=prod 可開啟;NQ3 ②、比照 D52):
- *     NETOPS_NAS_MIRROR_ENABLED       0 / 1(預設 0)
- *     NETOPS_NAS_MIRROR_HOST          測試區主機 IP / 主機名(例 10.10.130.124),禁止指向自己
- *     NETOPS_NAS_MIRROR_PORT          測試區埠號(預設 51296)
- *     NETOPS_NAS_MIRROR_CA_FILE       驗證測試區 TLS 憑證的 CA 檔(只接受 *_FILE)
+ *     NETOPS_NAS_MIRROR_ENABLED         0 / 1(預設 0)
+ *     NETOPS_NAS_MIRROR_HOST            測試區主機 IP / 主機名(例 10.10.130.124),禁止指向自己
+ *     NETOPS_NAS_MIRROR_PORT            測試區埠號(預設 51296)
+ *     NETOPS_NAS_MIRROR_CA_FILE         驗證測試區 TLS 憑證的 CA 檔(只接受 *_FILE)
  *     NETOPS_NAS_MIRROR_QUEUE_MAX_ITEMS 佇列筆數上限(預設 1000)
  *     NETOPS_NAS_MIRROR_QUEUE_MAX_BYTES 佇列總位元組上限(預設 8388608 = 8 MiB)
- *     NETOPS_NAS_MIRROR_TIMEOUT_MS    單次轉送逾時毫秒(預設 5000)
- *     NETOPS_NAS_MIRROR_SELF_HOSTS    正式區自身主機黑名單(逗號分隔,追加於預設 10.10.130.122)
+ *     NETOPS_NAS_MIRROR_TIMEOUT_MS      單次轉送逾時毫秒(預設 5000)
+ *     NETOPS_NAS_MIRROR_SELF_HOSTS      正式區自身主機黑名單(逗號分隔,追加於預設 10.10.130.122)
  */
 import { readFileSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
-import { DEFAULT_NAS_EVENTS_MAXLEN, DEFAULT_NAS_FILES_MAXLEN } from '../infra/redis/nas-receiver.js';
+import {
+  DEFAULT_NAS_EVENTS_MAXLEN,
+  DEFAULT_NAS_FILES_MAXLEN,
+  DEFAULT_NAS_REDIS_BUDGET_BYTES,
+  NAS_STREAM_ENTRY_OVERHEAD_BYTES,
+} from '../infra/redis/nas-receiver.js';
 
 export const NAS_RECEIVER_PORT = 51296;
 export const DEFAULT_MAX_MESSAGE_BYTES = 8192;
 export const DEFAULT_MAX_CONNECTIONS = 16;
 export const DEFAULT_MAX_MESSAGES_PER_SEC = 1000;
+export const DEFAULT_MAX_MESSAGES_PER_CONN_PER_SEC = 800;
 export const DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 export const DEFAULT_REDIS_MAX_INFLIGHT = 256;
@@ -75,10 +83,12 @@ export interface NasReceiverConfig {
   maxMessageBytes: number;
   maxConnections: number;
   maxMessagesPerSec: number;
+  maxMessagesPerConnPerSec: number;
   tlsHandshakeTimeoutMs: number;
   idleTimeoutMs: number;
   eventsMaxLen: number;
   filesMaxLen: number;
+  redisBudgetBytes: number;
   redisMaxInflight: number;
   mirror: NasMirrorConfig | null;
 }
@@ -182,7 +192,6 @@ export function isSelfMirrorHost(rawHostInput: string, extraSelfHosts: ReadonlyS
 }
 
 function loadTlsConfig(env: NodeJS.ProcessEnv, gwEnv: 'dev' | 'test' | 'prod'): NasTlsConfig | null {
-  // 拒絕明文憑證 / 私鑰環境變數(AGENT.md §7.5)
   for (const forbidden of ['NAS_TLS_CERT', 'NAS_TLS_KEY', 'NAS_TLS_CLIENT_CA']) {
     if (str(env, forbidden)) {
       throw new NasReceiverConfigError(`不可用 ${forbidden} 明文設定,請改用 ${forbidden}_FILE`);
@@ -275,10 +284,32 @@ export function loadNasReceiverConfig(env: NodeJS.ProcessEnv = process.env): Nas
   const maxMessageBytes = intInRange(env, 'NAS_MAX_MESSAGE_BYTES', DEFAULT_MAX_MESSAGE_BYTES, 512, 65_536);
   const maxConnections = intInRange(env, 'NAS_MAX_CONNECTIONS', DEFAULT_MAX_CONNECTIONS, 1, 256);
   const maxMessagesPerSec = intInRange(env, 'NAS_MAX_MESSAGES_PER_SEC', DEFAULT_MAX_MESSAGES_PER_SEC, 1, 100_000);
+  const defaultPerConn = Math.min(DEFAULT_MAX_MESSAGES_PER_CONN_PER_SEC, maxMessagesPerSec);
+  const maxMessagesPerConnPerSec = intInRange(
+    env,
+    'NAS_MAX_MESSAGES_PER_CONN_PER_SEC',
+    defaultPerConn,
+    1,
+    maxMessagesPerSec,
+  );
   const tlsHandshakeTimeoutMs = intInRange(env, 'NAS_TLS_HANDSHAKE_TIMEOUT_MS', DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS, 1000, 60_000);
   const idleTimeoutMs = intInRange(env, 'NAS_IDLE_TIMEOUT_MS', DEFAULT_IDLE_TIMEOUT_MS, 5000, 3_600_000);
-  const eventsMaxLen = intInRange(env, 'NAS_EVENTS_MAXLEN', DEFAULT_NAS_EVENTS_MAXLEN, 1000, 5_000_000);
-  const filesMaxLen = intInRange(env, 'NAS_FILES_MAXLEN', DEFAULT_NAS_FILES_MAXLEN, 1000, 5_000_000);
+  const eventsMaxLen = intInRange(env, 'NAS_EVENTS_MAXLEN', DEFAULT_NAS_EVENTS_MAXLEN, 1000, 500_000);
+  const filesMaxLen = intInRange(env, 'NAS_FILES_MAXLEN', DEFAULT_NAS_FILES_MAXLEN, 1000, 500_000);
+  const redisBudgetBytes = intInRange(
+    env,
+    'NAS_REDIS_BUDGET_BYTES',
+    DEFAULT_NAS_REDIS_BUDGET_BYTES,
+    16 * 1024 * 1024,
+    1024 * 1024 * 1024,
+  );
+  // M4: 以最壞情況(每筆 maxMessageBytes + 200 B 開銷)驗證不超過共用 Redis 預算
+  const worstCaseBytes = (eventsMaxLen + filesMaxLen) * (maxMessageBytes + NAS_STREAM_ENTRY_OVERHEAD_BYTES);
+  if (worstCaseBytes > redisBudgetBytes) {
+    throw new NasReceiverConfigError(
+      `Stream 最壞情況容量(${worstCaseBytes} bytes = (${eventsMaxLen}+${filesMaxLen})×(${maxMessageBytes}+${NAS_STREAM_ENTRY_OVERHEAD_BYTES}))超過 NAS_REDIS_BUDGET_BYTES(${redisBudgetBytes} bytes),請調降 NAS_EVENTS_MAXLEN / NAS_FILES_MAXLEN 或調整預算`,
+    );
+  }
   const redisMaxInflight = intInRange(env, 'NAS_REDIS_MAX_INFLIGHT', DEFAULT_REDIS_MAX_INFLIGHT, 1, 4096);
   const mirror = loadMirrorConfig(env, gwEnv);
 
@@ -291,10 +322,12 @@ export function loadNasReceiverConfig(env: NodeJS.ProcessEnv = process.env): Nas
     maxMessageBytes,
     maxConnections,
     maxMessagesPerSec,
+    maxMessagesPerConnPerSec,
     tlsHandshakeTimeoutMs,
     idleTimeoutMs,
     eventsMaxLen,
     filesMaxLen,
+    redisBudgetBytes,
     redisMaxInflight,
     mirror,
   };

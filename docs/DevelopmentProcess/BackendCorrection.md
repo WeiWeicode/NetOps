@@ -2,6 +2,25 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-15 NS-2 MR !329 Claude 審查修正(M1–M3、S1–S7)
+- 工作項目:NS-2 MR `!329`(`feature/nas-parsing`,審查意見 note 2113,審查者 Claude)
+- 內容:
+  - **M1 + S7(`docs/NAS-SYSLOG-PLAN.md` §3.4)**:區分測試區初測 1,300 筆/2 小時(近全天平均)與上班尖峰 30 筆/分 ≈ 3,600 筆/2 小時,改以 3,600 筆/2 小時重算加開 Write / Create / Move 後的 3 倍 / 10 倍 / 30 倍情境(10,800 / 36,000 / 108,000 筆/2 小時),明寫中度(10 倍)起即超過 `NAS_FILES_MAXLEN=15,000`,現況表補上尖峰 Redis 2.9 MB 並放回主機 2 WSL 記憶體吃緊說明。
+  - **M2(`docs/NAS-SYSLOG-PARSING.md` §2、§7、`docs/test-reports/2026-12-15-ns-2.md`)**:補上正式區寫 Redis 後原文轉送測試區的權杖外流路徑,記錄需求方 2026-12-15 決定改由接收端寫 Redis 與轉送前遮罩 `0x0014` `arg_5`(另開 NS-5b 實作,不在本 MR),測試區與正式區 NS-7 亦維持防禦性丟棄與 Parquet 遮罩。
+  - **M3 + S6(`docs/NAS-SYSLOG-PARSING.md`、`backend/test/unit/nas-receiver.test.ts`)**:樣本中的隨機副檔名與檔名已全數改為假值(`report01.abcxyz` 等)並全文複查無樣本原值;範例與測試假 IP 改用 RFC 5737 文件位址(`192.0.2.10`–`12`)。
+  - **S1 / S2 / S3 / S4 / S5(`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`)**:非空未知 `APP-NAME` 一律保守進 `events`(僅 `APP-NAME` 為 `-` 時才看 `synotype`);SD 參數格式不符直接回傳 `''`;修正 `SD_PARAM_SCAN_LIMIT` 與測試檔頭註解;補上 S1/S2/S5 邊界測試與 64 KB(`NAS_MAX_MESSAGE_BYTES` 上限)惡意 SD 輸入 ReDoS 測試(< 50 ms)。
+- 檔案:`docs/NAS-SYSLOG-PLAN.md`、`docs/NAS-SYSLOG-PARSING.md`、`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-2.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1057 通過 / 0 失敗,含 `nas-receiver.test.ts` 26/26 通過)
+
+## 2026-12-15 NS-2 群暉 NAS Syslog 解析對照表、容量重算與接收端分流修正
+- 工作項目:NS-2(`feature/nas-parsing`;`docs/NAS-SYSLOG-PLAN.md` §3.4、§8、`docs/GEMINI-PROMPT-NS2.md`)
+- 內容:
+  - 新增 `docs/NAS-SYSLOG-PARSING.md`,依 2026-12-15 實收 12 筆遮罩樣本(全數以假值重寫,不進原始樣本)寫明 RFC 5424 共通格式、跳脫與 BOM 規則、`0x0014` `arg_5` 權杖丟棄與 Parquet 遮罩規定、`Connection` / `System` / `WinFileService` 欄位對照、AD / 本機帳號正規化、`fname` 改名拆分、`fsize` 解析、與 §4.2 DDL 差異建議、四大類 30 條規則覆蓋度對照(有 4 / 部分 8 / 未實測 18,其中 NA-1~3 SMB 登入失敗為 DSM 不記錄)及兩項待決事項。
+  - 重算 `docs/NAS-SYSLOG-PLAN.md` §3.4 容量(現況實測與加開 Write / Create / Move 假設估算分開呈現),並移除已實測確認的〔待實測〕標記。
+  - 修正 `backend/src/nas-receiver/syslog.ts`(依需求方 2026-12-15 決定方案 1):線性掃描前 2 KB 取出 `[synolog@6574 ...]` 的 `synotype` 並剝除 MSG 開頭 UTF-8 BOM;`Connection` / `System` 一律進 `events`,僅 `WinFileService`(APP-NAME 或 `synotype`)進 `files`,移除其餘推測 APP-NAME 與 `hasFileTransferFeature()` 內文比對,消除系統訊息誤分進短保留 `files` 的風險;補齊實測格式單元測試並移除對應 `TODO(NS-2)`。
+- 檔案:`docs/NAS-SYSLOG-PARSING.md`、`docs/NAS-SYSLOG-PLAN.md`、`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-2.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1055 通過 / 0 失敗);`test:int` 未執行(未改動 Redis 寫入與啟動流程),詳見 `docs/test-reports/2026-12-15-ns-2.md`
+
 ## 2026-12-15 NS-5 MR !327 第 2 輪 Claude 審查修正(N1、B1–B3)
 - 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2102,審查者 Claude)
 - 內容:

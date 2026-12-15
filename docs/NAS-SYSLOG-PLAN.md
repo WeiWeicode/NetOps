@@ -1,6 +1,6 @@
 # NetOps 群暉 NAS Syslog 資安監控規劃書(NS-0 ~ NS-13)
 
-> **狀態**:規劃已定案(需求方 2026-12-14 決定 NQ1–NQ15「全部照建議」,見 §10),**尚未寫程式**;NS-3 決策登記已做(ARCHITECTURE D53、AGENT §7.2、IMPL-PLAN「NS」段),2026-12-15 分工變更(見下一列)。下一步 NS-4(Gateway 埠號登記)、NS-5 / NS-6([GEMINI-PROMPT-NS5.md](GEMINI-PROMPT-NS5.md))。**時程以 NexusPlan 甘特圖為準**,本文件只記架構、規格、工作分批與完成標準。
+> **狀態**:規劃已定案(需求方 2026-12-14 決定 NQ1–NQ15「全部照建議」,見 §10)。2026-12-15:NS-3 決策登記(ARCHITECTURE D53、AGENT §7.2、IMPL-PLAN「NS」段,!326)、NS-5 接收容器(!327)已合併;NS-6 測試區已接通;NS-1 部分完成(類別 4 樣本未取得)。下一步 NS-2([GEMINI-PROMPT-NS2.md](GEMINI-PROMPT-NS2.md))。**時程以 NexusPlan 甘特圖為準**,本文件只記架構、規格、工作分批與完成標準。
 > **需求原話(2026-12-14)**:「NetOps規劃新功能,先做規劃書就好,並分配工作項目。我有一台群暉NAS 型號為RS4021xs+ 要做syslog,有跟AD做連線跟信任」。
 > **分工**(需求方 2026-12-15 變更,原話「3~9 程式碼給gemin做 你審」「如果要操作nas 你跟我一起做」):NS-2、NS-5、NS-6(RUNBOOK 撰寫)、NS-7、NS-8、NS-9、NS-10 由 **Gemini** 實作、**Claude** 審查;NAS 與主機的實際操作由**需求方與 Claude 一起做**;核准由**需求方**。Compose、`.env*` 範本、ClickHouse DDL / migration、`gateway-rbac.yaml`、CI/CD 屬敏感變更,合併前必須有另一方的審查紀錄(`AGENT.md`「AI 分工」)。
 > **相關文件**:[ARCHITECTURE.md](ARCHITECTURE.md)(D20、D27、D37–D39、D49–D52)、[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(接收容器、Redis Stream、ClickHouse、去重的範本)、[AD-VIZ-PLAN.md](AD-VIZ-PLAN.md)(儀表板、熱力圖、IP 對照表連動)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單來源擴充)、[PA-LOG-CLICKHOUSE-GUIDE.md](PA-LOG-CLICKHOUSE-GUIDE.md)(保留期、Parquet 歸檔)、`deploy/RUNBOOK-ad.md`(portproxy 與防火牆)。
@@ -58,7 +58,7 @@
 
 ## 2. NAS 端設定(需求方 / 網管)
 
-> AI 不單獨操作 NAS;需要操作 NAS 或主機時由需求方與 Claude 一起做(需求方 2026-12-15),系統本身(NetOps)不連 NAS 管理介面。以下是 NAS 設定清單,**以 DSM 7.3.2-86009 Update 1 為準**;實際選項名稱與位置**設定時請截圖附在 NS-1 回覆**,本節之後依截圖修正。
+> AI 不單獨操作 NAS;需要操作 NAS 或主機時由需求方與 Claude 一起做(需求方 2026-12-15),系統本身(NetOps)不連 NAS 管理介面。以下是 NAS 設定清單,**以 DSM 7.3.2-86009 Update 1 為準**;§2.1、§2.4 已依 2026-12-15 實際設定與收到的 syslog 原文修正。
 
 ### 2.0 環境
 
@@ -72,35 +72,64 @@
 | 時間同步 | NTP `gsmc-dc3.gsmc.com.tw`,時區 GMT+8;運作時間 274 天(2026-12-14) | 2026-12-14 NS-1 畫面查閱 |
 | 已啟用服務(Info Center) | DSM 5000-5001(**HTTP 5000 明文登入**)、SMB、**SSH 22**、**FTP 21(明文)**、NFS、SNMP、iSCSI、rsync、WS-Discovery;套件 Hyper Backup、Snapshot Replication、Active Backup for Business、GoodSync、Hybrid Share、Replication Service、SAN Manager、**Python2**、Log Center(**本機 514 接收**)等 | 2026-12-14 NS-1 畫面查閱 |
 | Log Center 日誌類型 | General(系統)、Connection(連線)、**File Transfer(SMB 傳輸日誌已開啟,目前只記 Delete、Rename)**、Drives | 2026-12-14 NS-1 畫面查閱 |
+| 自動封鎖 | **已開**:5 分鐘內失敗 10 次封鎖 IP,**不會自動解除** | 2026-12-15 唯讀查閱 |
+| 帳號保護 | **未開** | 2026-12-15 唯讀查閱 |
+| 內建 `admin` / 2FA | 內建 `admin` **未停用、沒有 2FA**;administrators 群組有開 Adaptive MFA | 2026-12-15 唯讀查閱 |
+| 測試用物件 | 共用資料夾 `netops-test`(Volume 1,配額 1 GB)、帳號 `nas-test01`(只能讀寫 `netops-test`) | 2026-12-15 建立(§2.5) |
 
 ### 2.1 Log Center「傳送日誌」(Log Sending)
 
 | 項目 | 建議 | 說明 |
 | --- | --- | --- |
 | 目的地 | 正式區 `10.10.130.122`,埠 **51296**(NQ11;待 Gateway 登記,NS-4);**測試區由正式區轉送**(見右欄) | **DSM 7.3.2 的「傳送日誌」只有一組伺服器欄位(2026-12-14 畫面查閱)**,不能同時送兩個目的地 → 採 NQ3 備案 ②:正式區接收端轉送測試區(比照 D52)。測試區先行驗證期間(NS-6)NAS 暫時指向測試區,正式區上架(NS-12)時改指正式區 |
-| 傳輸協定 | **TCP + TLS**(NQ2 決定) | 目前**未啟用傳送**,預設值 UDP / 埠 514。主機 2 / 3 的對外入口是 Windows `netsh portproxy`,只支援 TCP,不能用 UDP;下拉選單的實際選項(TCP 是否可選)**〔待實測,啟用時確認〕** |
-| TLS | 匯入 NetOps 接收端的 CA 憑證 | 畫面有「Enable secure connection (TLS/SSL)」與「Import certificate」(2026-12-14 查閱);**用戶端憑證(雙向 TLS)畫面上沒看到選項,視為不支援〔待實測〕**,來源辨識改靠防火牆 + 主機名稱白名單(§3.3) |
-| 格式 | **IETF(RFC 5424)建議**,BSD(RFC 3164)也接受 | 預設 BSD(RFC 3164);IETF 是否可選 **〔待實測,啟用時確認〕**。另有「Log Filters」分頁(未啟用傳送時看不到內容),可篩選送出的日誌類別 **〔待實測〕** |
-| 時區 / 時間 | NAS 啟用 NTP(建議指向 AD DC) | 時間不準會讓關聯(AD、PA、VPN)對不起來 |
+| 傳輸協定 | **TCP + TLS**(NQ2 決定) | 可選 **TCP、UDP**(預設 UDP / 埠 514)。主機 2 / 3 的對外入口是 Windows `netsh portproxy`,只支援 TCP,不能用 UDP。**要選 TCP 才能勾 TLS** |
+| TLS | 匯入 NetOps 接收端的 CA 憑證 | 「Enable secure connection (TLS/SSL)」+「Import certificate」;匯入畫面只有一個「信任的憑證」欄位,**沒有用戶端憑證 → 不支援雙向 TLS**,來源辨識靠防火牆 + 主機名稱白名單(§3.3) |
+| 格式 | **IETF(RFC 5424)** | 可選 **BSD(RFC 3164)**(預設)、**IETF(RFC 5424)** |
+| 測試 | **先按 Apply,再按「Send test log」** | Apply 前按「Send test log」只建立 TCP 連線、**不送任何資料**,接收端會記 TLS 握手逾時 |
+| Log Filters | 11 類全勾、Info 以上 | 類別:System、Connection、File Station log、SMB、FTP、WebDAV、AFP、TFTP、Backup、Network Backup、Hyper Backup;**沒有 Snapshot Replication 類別**。嚴重度三選一:Error 以上 / Warning 以上 / Info 以上 |
+| 時區 / 時間 | NAS 啟用 NTP(建議指向 AD DC) | 時間不準會讓關聯(AD、PA、VPN)對不起來;目前有時間差(§11 R12) |
+
+**目前設定(2026-12-15 測試區)**:11 類全勾、Info 以上、`10.10.130.124:51296`、TCP、TLS、IETF。正式區上架(NS-12)時改指 `10.10.130.122`。
 
 ### 2.2 要開啟的日誌來源
 
 | 需求類別 | DSM 日誌來源(預期) | 要開的選項 | 備註 |
 | --- | --- | --- | --- |
-| 1 身分驗證 | 系統日誌 / 連線日誌(Connection) | DSM 網頁登入、SSH 登入、SMB / AFP / FTP / WebDAV 連線、登入失敗、自動封鎖、帳號保護(Account Protection)鎖定 | 連線日誌是否預設送進 Log Sending **〔待實測〕**;**AD 帳號登入失敗時 NAS 是否記錄失敗原因**〔待實測〕 |
+| 1 身分驗證 | 系統日誌 / 連線日誌(Connection) | DSM 網頁登入、SSH 登入、SMB / AFP / FTP / WebDAV 連線、登入失敗、自動封鎖、帳號保護(Account Protection)鎖定 | Log Filters 有 Connection 類別(已勾)。**DSM 不記錄 SMB 登入失敗**(本機帳號實測,§5.1);**AD 帳號登入失敗時 NAS 是否記錄、有無失敗原因**〔待實測〕 |
 | 2 檔案操作 | 檔案傳輸日誌(File Transfer;**2026-12-14 確認 SMB 已開啟,只記 Delete、Rename**;可選操作 Create、Write、Move、Delete、Read、Rename、Permission change,**不能依共用資料夾設定**;**變更操作類型會重啟 SMB / AFP / NFS 服務**,要排離峰時段,見 §2.5):SMB(必要)、AFP / FTP / WebDAV / File Station(有用到才開) | 操作類型:**Delete、Rename / Move、Write / Create 必開;Read 只對敏感共用資料夾有意義(NQ4)** | **SMB 傳輸日誌量最大**,先依 §3.4 估算;DSM 能否依共用資料夾分開設定 **〔待實測〕**(不能時由 NetOps 端過濾,§3.4) |
 | 3 組態異動 | 系統日誌(System) | 使用者 / 群組、共用資料夾權限、終端機(SSH / Telnet)、SMB 設定(最小 / 最大協定)、防火牆、自動封鎖設定、工作排程器、Log Center 本身設定 | 設定異動是否寫進系統日誌、寫到多細 **〔待實測〕** |
-| 4 備份與系統 | 系統日誌;Snapshot Replication;Hyper Backup;套件中心 | 快照建立 / 刪除 / 排程停用、Hyper Backup 成功 / 失敗、套件安裝 / 移除 / 更新、開關機 / 重新開機 / 異常斷電 | 套件自己的 log 是否經 Log Center 轉送 **〔待實測〕** |
+| 4 備份與系統 | 系統日誌;Snapshot Replication;Hyper Backup;套件中心 | 快照建立 / 刪除 / 排程停用、Hyper Backup 成功 / 失敗、套件安裝 / 移除 / 更新、開關機 / 重新開機 / 異常斷電 | Log Filters 有 Backup、Network Backup、Hyper Backup,**沒有 Snapshot Replication**;快照事件是否出現在 System、各套件事件實際內容 **〔待實測,類別 4 樣本未取得〕** |
 
 ### 2.3 NAS 端一併檢查(建議,非 NetOps 範圍)
 
-- 確認「自動封鎖」「帳號保護」已啟用,且門檻與 NetOps 規則不衝突(NetOps 只記錄、不封鎖)。
-- administrators 群組只放必要帳號;內建 `admin` 停用(和 NC-2 規則搭配)。
+- 確認「自動封鎖」「帳號保護」已啟用,且門檻與 NetOps 規則不衝突(NetOps 只記錄、不封鎖)。**2026-12-15**:自動封鎖已開(5 分鐘 10 次、不自動解除),帳號保護未開。
+- administrators 群組只放必要帳號;內建 `admin` 停用(和 NC-2 規則搭配)。**2026-12-15**:內建 `admin` 未停用、沒有 2FA;administrators 群組有開 Adaptive MFA(§11 R10)。
 - 快照設定「不可變快照(Immutable Snapshot)」是否可用 **〔待實測,在 DSM 7.3.2 上確認〕**;可用時強烈建議開啟,讓 NB-1 就算觸發也刪不掉。
 
-### 2.4 DSM 畫面上的日誌格式(2026-12-14 查閱,遮罩)
+### 2.4 日誌格式(syslog 原文與 DSM 畫面,遮罩)
 
-> 以下是 **Log Center 畫面欄位**,不等於 syslog 原文;syslog 原文(前置欄位、`APP-NAME`、分隔)**〔待實測〕**。完整遮罩紀錄在 repo 外,不進版控。
+#### syslog 原文格式(2026-12-15 測試區實收,IETF)
+
+> 以下範例是**依實收格式用假值重寫**;遮罩樣本在 repo 外,不進版控。`<BOM>` 代表 UTF-8 BOM 位元組。
+
+```text
+<12>1 2026-12-15T10:00:00+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0015" synotype="Connection" username="user01" luser="user01" event="User [user01\] from [10.10.0.10\] failed to sign in to [DSM\] via [password\] due to authorization failure." arg_1="user01" arg_2="1000" arg_3="10.10.0.10" arg_4="DSM" arg_5="" arg_6="" arg_7="password"][meta sequenceId="1"] <BOM>User [user01] from [10.10.0.10] failed to sign in to [DSM] via [password] due to authorization failure.
+<14>1 2026-12-15T10:00:01+08:00 GSMC-NAS System - - [synolog@6574 synotype="System" luser="admin01" event="The description of the user [user01\] was changed to [demo\]."][meta sequenceId="2"] <BOM>admin01:	The description of the user [user01] was changed to [demo].
+<14>1 2026-12-15T10:00:02+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="10.10.0.10" luser="GSMCTW\\user01" event="rename" isdir="File" fsize="10 Bytes" fname="/SHARE01/a.txt -> /SHARE01/b.txt"][meta sequenceId="3"] <BOM>Event: rename, Path: /SHARE01/a.txt -> /SHARE01/b.txt, File/Folder: File, Size: 10 Bytes, User: GSMCTW\user01, IP: 10.10.0.10
+```
+
+| 項目 | 實際格式 |
+| --- | --- |
+| 前置欄位 | `HOSTNAME`=`GSMC-NAS`(大寫、不含網域);`PROCID`、`MSGID` 是 `-` |
+| `APP-NAME` | `Connection`、`System`、`WinFileService`(檔案日誌) |
+| PRI | 一般 `<14>`;登入失敗 `<12>` |
+| STRUCTURED-DATA | 兩段:`[synolog@6574 …]`、`[meta sequenceId="…"]`;值裡的 `]`、`\` 會跳脫 |
+| MSG | 開頭有 BOM |
+| `Connection` 欄位 | `event_id`、`arg_1` ~ `arg_7`。**DSM 登入成功的 `arg_5` 是權杖,解析時必須丟棄**;AD 帳號的 `arg_2` 是數字帳號 ID |
+| `System` 欄位 | 只有 `luser`、`event` |
+| 檔案日誌欄位 | 具名欄位 `ip`、`luser`、`event`、`isdir`、`fsize`、`fname`;改名的 `fname` 寫成 `舊 -> 新` |
+
+#### DSM 畫面欄位(2026-12-14 查閱)
 
 | 類別 | 畫面欄位 | 訊息樣式(遮罩) | 有無紀錄 |
 | --- | --- | --- | --- |
@@ -118,6 +147,12 @@
 | --- | --- | --- | --- |
 | 2026-12-14 約 16:00–16:12 | Claude(內建瀏覽器;需求方自行以 `admin` 登入 DSM) | 唯讀查閱資訊中心、Log Center(總覽、日誌、傳送日誌) | 無變更;結果見 §2.0、§2.4 |
 | 2026-12-14 約 16:14–16:17 | Claude(需求方指示「你操作即可」) | 控制台 › 檔案服務 › SMB › 傳輸日誌 › Log Settings 勾選 Write 後按 Save;DSM 提示「套用會重啟 SMB / AFP / NFS 網路服務」 | **取消,未套用**:上班時段重啟會中斷 `GSMC` 共用與主機 `docker-folder` 掛載,超出核准範圍;按 No → Cancel → Don't Save,重新打開確認仍只有 Delete、Rename。**NAS 設定未變更** |
+| 2026-12-15 09:40–09:42 | Claude(需求方以 `admin` 登入) | 查看傳送日誌選項 | 未套用;結果見 §2.1 |
+| 2026-12-15 09:43 | Claude(需求方同意) | 建立共用資料夾 `netops-test`(Volume 1,配額 1 GB) | 已建立 |
+| 2026-12-15 09:45 | Claude(需求方輸入密碼) | 建立帳號 `nas-test01`,只能讀寫 `netops-test` | 已建立 |
+| 2026-12-15 09:45–09:46 | Claude | 唯讀查看安全性設定 | 無變更;結果見 §2.0 |
+| 2026-12-15 11:05–11:10 | Claude(需求方同意) | 設定傳送日誌到測試區並按 Apply | 已套用;Apply 前兩次「Send test log」都沒送出資料 |
+| 2026-12-15 11:18–11:33 | 樣本擷取(時間以主機 2 為準) | `nas-test01` DSM 登入失敗、成功各 1 次;SMB 密碼錯誤 1 次;SMB 成功 1 次;建立假檔、改名、刪除;`nas-test01` 描述改了再改回;中斷 SMB 連線 | **SMB 密碼錯誤 DSM 沒有記錄**;建立 / 改名 / 刪除中只有改名、刪除有紀錄 |
 
 **後續(2026-12-14 需求方決定)**:由系統工程師依 [NAS 設定手冊](manual/nas-syslog/NAS-設定手冊.md) 排離峰時段加開 Write、Create、Move、Permission change(Read 不開);原待決說明:是否在離峰時段(例如下班後)加開 Write(勒索軟體大量寫入偵測 NF-3 需要);Create(勒索信偵測 NF-4)、Move、Permission change 是否一起開。套用會短暫中斷 SMB / AFP / NFS 連線。
 
@@ -181,7 +216,7 @@ flowchart LR
 | 埠號 | **51296(NQ11 決定)**:51290–51300 是 NetOps 區段,51292–51295 已用;**要先在 Gateway `BACKEND-GUIDE` §3.3 登記**(跨 repo,NQ11、NS-4) |
 | Compose | 只發佈在 WSL `127.0.0.1:51296`;主機 Windows `netsh interface portproxy` 轉入(同 `RUNBOOK-ad.md` §3) |
 | 來源限制 | **主機 Windows 防火牆只放行 NAS 的 IP**。portproxy 會遺失來源 IP,容器看到的是本機位址,所以容器內不做來源 IP 白名單(同 AD4、PA 51294) |
-| 身分辨識 | Syslog 本身沒有 Token。接收端以 Syslog `HOSTNAME` 欄位對照設定 `NAS_ALLOWED_HOSTS`,不在名單的整筆丟棄並計數;雙向 TLS 可用時以用戶端憑證辨識(NQ2) |
+| 身分辨識 | Syslog 本身沒有 Token。接收端以 Syslog `HOSTNAME` 欄位對照設定 `NAS_ALLOWED_HOSTS`,不在名單的整筆丟棄並計數;DSM 7.3.2 不支援雙向 TLS(§2.1),不能以用戶端憑證辨識 |
 | 測試區 / 正式區 | **DSM 7.3.2 只能送一個目的地(2026-12-14 查閱),採 NQ3 備案 ②**:由正式區接收端轉送測試區(比照 D52:寫 Redis 成功後背景有上限佇列轉送、`GW_ENV=prod` 才可開、滿則丟棄並計數)。測試區只驗功能,TTL 短 |
 | 部署 | `netops-nas-receiver` 以 `--no-deps --force-recreate` 啟動,**不重建 `netops-pa`、`netops-ad-receiver`** |
 
@@ -342,6 +377,13 @@ V-c 偵測規則引擎(D38:`netops-ingest` 每分鐘一輪、`detect_alerts`、�
 | **NA-7** `NAS_SSH_LOGIN` | 任何帳號 SSH 成功登入 | 即時 | ≥ 1 | high(白名單帳號 + IP:info) | account | 網管維護;SSH 平時應關閉(NC-4) |
 | **NA-8** `NAS_LOGIN_FROM_UNUSUAL_SOURCE` | 成功登入的來源 IP 是 VPN 位址池、或不在任何已知網段 / IP 對照表 | 即時 | ≥ 1 | medium | account | 出差同仁經 VPN 存取:VPN 帳號與 NAS 帳號是同一人時降為 info(§5.5) |
 
+**實測發現(2026-12-15)**:**DSM 不記錄 SMB 登入失敗**(本機帳號 `nas-test01` 實測;AD 帳號未測)。NA-1、NA-2、NA-3 的 **SMB 暴力破解 / 噴灑部分目前沒有資料來源**(DSM 網頁登入失敗有紀錄)。
+
+| 候選替代來源 | 說明 | 狀態 |
+| --- | --- | --- |
+| AD 事件 4625 / 4771 | NetOps 已在收;只涵蓋 AD 帳號,且要能辨識是 NAS 來的驗證(§5.5) | **待需求方決定** |
+| DSM 自動封鎖事件(NA-4) | 5 分鐘失敗 10 次才觸發;SMB 失敗是否計入、syslog 樣本都〔待實測〕 | **待需求方決定** |
+
 ### 5.2 檔案傳輸與操作(類別 2)
 
 規則都以 `nas_file_5m` 計算(主體 = 帳號,亦列出來源 IP)。
@@ -475,7 +517,7 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 1. **資料分級**:帳號、來源 IP(可對到人)、檔案路徑與檔名屬**個資 / 營業秘密**。明細、發現、設定、匯出只給 `netops-admin`;viewer 只看計數。
 2. **存取稽核**:明細、匯出、發現 API 設 `x-audit-level: meta`;設定修改設 `body`(不含機密)。
 3. **傳輸**:TLS(NQ2 決定),路徑與帳號才不會在內網明文傳送。TLS 伺服器憑證與私鑰以 Docker secret(`*_FILE`)掛載,由需求方執行主機腳本產生 / 匯入(AI 不讀機密檔,`AGENT.md` §7.5);雙向 TLS 可用時,NAS 用戶端憑證的 CA 也走 secret。
-4. **來源限制與偽造**:Syslog 沒有認證,任何能連到 51296 的主機都能偽造 NAS 事件。對策:Windows 防火牆只放行 NAS IP;接收端只收 `NAS_ALLOWED_HOSTS`;雙向 TLS(若 DSM 支援)。**剩餘風險**:NAS IP 被冒用或 TLS 無法雙向時仍可能被偽造,列入 §11。
+4. **來源限制與偽造**:Syslog 沒有認證,任何能連到 51296 的主機都能偽造 NAS 事件。對策:Windows 防火牆只放行 NAS IP;接收端只收 `NAS_ALLOWED_HOSTS`;DSM 7.3.2 不支援雙向 TLS(§2.1)。**剩餘風險**:NAS IP 被冒用時仍可能被偽造,列入 §11。
 5. **接收端防護**:單筆訊息上限(例如 8 KB,超過截斷並計數)、同時連線數上限、每秒筆數上限(超過丟棄並計數,不讓 Redis 被灌爆)、TLS 握手逾時;容器日誌**不印訊息內容**,只印計數。
 6. **輸出防護**:檔名與路徑是攻擊者可控字串:前端一律以文字顯示(不用 `v-html`);CSV 匯出對 `=`、`+`、`-`、`@` 開頭的欄位加前置字元,防公式注入;API 回應不暴露 Redis 鍵與歸檔實體路徑(`AGENT.md` §7.2)。
 7. **ClickHouse 查詢**:只經 `infra/clickhouse` 具名函式,條件一律 `query_params`,表名只用常數。
@@ -506,10 +548,21 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 
 **建議順序**:NS-0、NS-1(並行)→ NS-2 → NS-3、NS-4 → NS-5 → NS-6 / NS-7 → NS-8 → NS-9 / NS-10(並行)→ NS-11 → NS-12。第一批(NS-1、NS-2)只動文件與樣本,風險最低,不需要任何核准即可開始。
 
-**目前卡點(2026-12-15)**:
+**進度(2026-12-15)**:
+
+| 代號 | 狀態 |
+| --- | --- |
+| NS-1 | **部分完成**:類別 1–3 有 syslog 原文樣本(共 12 筆,repo 外),**類別 4 未取得**(待補) |
+| NS-3 | 已完成(!326) |
+| NS-5 | 已合併(!327) |
+| NS-6 | **測試區接通完成**:約 11:10 起 `GSMC-NAS` 以 TCP + TLS、IETF 送到 `10.10.130.124:51296` |
+
+**目前卡點**:
 
 - **NF-3、NF-4 與 Write / Create / Move 樣本要等 SMB 傳輸日誌加開**(離峰重啟 SMB / AFP / NFS,§2.5;暫時不做)。**其他批次不用等。**
-- syslog 原文樣本要等 NS-6 接通後才擷取得到(§9 第 4 項),所以 NS-5 先依 RFC 5424 / 3164 實作,不等 NS-2;實際格式不同時在 NS-2 之後修正。
+- 類別 4(系統狀態)樣本待補。
+- SMB 登入失敗的替代資料來源待需求方決定(§5.1、§11 R11)。
+- NS-5 是在沒有原文樣本時依 RFC 實作;與實際格式不同處在 NS-2 修正。
 
 ---
 
@@ -517,8 +570,8 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 
 1. **NAS 基本資料**:**已取得**(DSM 7.3.2-86009 Update 1、`10.10.130.31`、`GSMC-NAS`、網域 GSMCTW,§2.0);仍缺:是否有第二台 NAS 也要納管。
 2. **這台 NAS 是不是 `10.10.130.31`**:**已確認是**(就是 `docker-folder` 備份目的地),歸檔位置見 NQ10。
-3. **Log Center 設定**(**部分已取得**:傳送日誌只有一組伺服器、有 TLS 與匯入憑證、預設 UDP / BSD;仍缺下拉選單選項與 Log Filters 內容,啟用時確認):「傳送日誌」設定畫面(協定、格式、能否多個目的地、TLS 選項);檔案傳輸日誌設定畫面(可選的操作類型、能否依資料夾設定)。
-4. **原始 Syslog 樣本(遮罩後,每類各 3–5 筆)**(**仍缺**:目前只有 DSM 畫面格式,見 §2.4;syslog 原文要等 NS-6 接通後擷取):可先在 DSM 送到一台測試用 Syslog 接收器(或 DSM 自己的 Log Center 接收)擷取。**遮罩規則**:帳號換成 `user01` 這類代號、IP 最後一段換成 `x`、路徑只保留結構(`/share/dirA/file01.docx`),**不改訊息的格式與欄位順序**。需要的事件:
+3. **Log Center 設定**(**已取得**,2026-12-15,§2.1):「傳送日誌」設定畫面(協定、格式、能否多個目的地、TLS 選項);檔案傳輸日誌設定畫面(可選的操作類型、能否依資料夾設定)。
+4. **原始 Syslog 樣本(遮罩後,每類各 3–5 筆)**(**已取得,類別 4 除外**:2026-12-15 共 12 筆,格式見 §2.4;下列事件中類別 1–3 也只取得一部分,缺哪些由 NS-2 逐項標明):可先在 DSM 送到一台測試用 Syslog 接收器(或 DSM 自己的 Log Center 接收)擷取。**遮罩規則**:帳號換成 `user01` 這類代號、IP 最後一段換成 `x`、路徑只保留結構(`/share/dirA/file01.docx`),**不改訊息的格式與欄位順序**。需要的事件:
    - 類別 1:DSM 登入失敗 / 成功(管理員)、SSH 登入失敗 / 成功、SMB 登入失敗(AD 帳號與本機帳號各一)、自動封鎖觸發、帳號鎖定。
    - 類別 2:SMB 的 create、write、rename(改副檔名)、move、delete、read 各一;File Station 下載一筆(若有用)。
    - 類別 3:新增本機使用者、加入 administrators、修改共用資料夾權限、開 / 關 SSH、改 SMB 最小協定、防火牆規則變更、工作排程新增(使用者定義指令碼)、Log Center 設定變更。
@@ -561,10 +614,12 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 | R1 | DSM 不一定記錄需求列的每一種事件 | 例如「下載」可能只記 read、快照自動 / 手動刪除可能無法區分、AD 帳號登入失敗原因可能沒有;NS-2 逐項標「有 / 沒有 / 部分」,沒有的規則改用替代訊號或明確標示做不到,**不假裝有** |
 | R2 | 檔案日誌量超出預期 | §3.4 取捨;Redis 檔案 Stream 只留 2 小時;ingest 落後告警 |
 | R3 | Syslog 遺失 | TCP 斷線、接收端重建期間的訊息可能遺失;**沒有 FTP 對帳可補**(和 PA / AD 不同)。對策:接收端重建時間最短化;NB-7 靜默告警;畫面標示接收中斷的時段為「資料不完整」 |
-| R4 | 重複 | NAS 端重送無序號可辨識,可能有少量重複;規則門檻不受少量重複影響 |
-| R5 | 偽造 | §7.4;雙向 TLS 能否使用〔待實測〕 |
+| R4 | 重複 | NAS 端重送可能有少量重複;規則門檻不受少量重複影響。實收原文帶 `[meta sequenceId]`,能否用於去重(重啟後是否歸零)〔待實測,NS-7 時確認〕 |
+| R5 | 偽造 | §7.4;DSM 7.3.2 不支援雙向 TLS(§2.1) |
 | R6 | 監控的 NAS 也是備份目的地 | NQ10;建議 NAS 備份另有離線 / 異地副本(非 NetOps 範圍) |
 | R7 | 主機 2 記憶體 | 新容器 + Redis 使用量上升;NS-6 前先看主機 2 WSL 記憶體,必要時排維護調整 |
 | R8 | 規則門檻與實際使用差異大 | 查詢時計算的「發現」沒有冷卻,誤報多時頁面會很吵;以白名單與觀察期調整,V-c 後再加冷卻 |
 | R9 | NAS 硬體健康 | 需求沒列;RAID 降級、硬碟壞軌也會影響可用性,可在 NS-13 或另立項目;2026-12-14 畫面已有多次「Volume 1 空間不足」警告 |
-| R10 | NAS 現況資安(2026-12-14 查閱,非 NetOps 範圍,交需求方處理) | ① 以內建 `admin` 帳號、只用密碼登入 DSM,未開 2FA(DSM 也在提示);② DSM 用 HTTP 5000 明文登入,建議改 HTTPS 5001;③ SSH、FTP(明文)、SNMP、NFS、Python2 啟用中,不需要的建議關閉;④ 多個共用 AD 帳號(部門 / 印表機 / 通用帳號)從不同電腦存取,NAS 規則對「人」的歸屬會失準(§5.5 改以來源 IP 對照補足);⑤ 有本機使用者的「描述」欄疑似寫了密碼提示,建議清除;⑥ 有用戶端仍用 SMB2.1 |
+| R10 | NAS 現況資安(2026-12-14 查閱,非 NetOps 範圍,交需求方處理) | ① 以內建 `admin` 帳號、只用密碼登入 DSM,未開 2FA(DSM 也在提示);② DSM 用 HTTP 5000 明文登入,建議改 HTTPS 5001;③ SSH、FTP(明文)、SNMP、NFS、Python2 啟用中,不需要的建議關閉;④ 多個共用 AD 帳號(部門 / 印表機 / 通用帳號)從不同電腦存取,NAS 規則對「人」的歸屬會失準(§5.5 改以來源 IP 對照補足);⑤ 有本機使用者的「描述」欄疑似寫了密碼提示,建議清除;⑥ 有用戶端仍用 SMB2.1。**2026-12-15 查閱**:⑦ 自動封鎖有開(5 分鐘內失敗 10 次封鎖 IP,不自動解除);⑧ 帳號保護沒開;⑨ 內建 `admin` 沒停用、沒有 2FA(administrators 群組有開 Adaptive MFA) |
+| R11 | DSM 不記錄 SMB 登入失敗 | 本機帳號實測,AD 帳號未測;SMB 暴力破解規則目前沒有資料來源。候選:AD 4625 / 4771、DSM 自動封鎖事件,**待需求方決定**(§5.1) |
+| R12 | NAS 時間與主機 2 不一致 | NAS 訊息時間比主機 2 收到時間**快約 32 秒**;NAS 的 NTP 是 `gsmc-dc3`,哪一台不準未查。**做關聯分析(§5.5)前要先查清楚** |

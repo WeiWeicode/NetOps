@@ -280,6 +280,33 @@ $R xrange netops:nas:log:files "${START_MS}-0" + COUNT 500 | sudo tee /srv/gigan
 > 前提:NS-11 測試區驗收完成,且含 NS-5 的程式碼已合併至 `main`。
 > 依據:D53(NQ3 ②,比照 D52) — DSM 7.3.2 只能送一個目的地,正式區上架後 DSM 改指主機 3(`10.10.130.122:51296`),由主機 3 `netops-nas-receiver` 寫入正式區 Redis 成功後,經背景 TLS 佇列轉送一份給主機 2 測試區(`10.10.130.124:51296`)。
 
+### 6.0 確認主機 3 的 Windows 時間來源是 `gsmc-dc3`(上架前必做,風險 R12)
+
+原因:2026-12-15 查明主機 2、主機 3 的 Windows 時間來源原本都是 `Free-running System Clock`(沒有同步任何來源),主機 2 慢約 32 秒、主機 3 慢約 35 秒;NAS 的 NTP 是 `gsmc-dc3`,時間是對的。主機 2 已校正(規劃書 §2.5)。時間不準會讓 NAS 事件與 AD / PA / VPN 的關聯錯位,也會讓 `receivedAt` 與 NAS 訊息時間對不起來。主機 3 上有舊系統,**要挑空檔,由需求方安排**。
+
+1. 在主機 3 的 Windows(系統管理員 PowerShell 或 cmd)查目前來源與偏差:
+
+   ```powershell
+   w32tm /query /source
+   w32tm /query /status
+   w32tm /stripchart /computer:gsmc-dc3.gsmc.com.tw /samples:3 /dataonly
+   ```
+
+   預期:來源是 `gsmc-dc3.gsmc.com.tw`,與 DC 相差 < 1 秒。若來源是 `Free-running System Clock` 或偏差明顯,做第 2 步。
+2. 校正(需求方同意後執行;主機 2 已用同樣步驟處理):
+
+   ```powershell
+   w32tm /config /manualpeerlist:"gsmc-dc3.gsmc.com.tw" /syncfromflags:manual /reliable:no /update
+   Set-Service w32time -StartupType Automatic
+   Restart-Service w32time
+   w32tm /resync
+   ```
+
+3. 再查一次第 1 步的指令,確認來源是 `gsmc-dc3.gsmc.com.tw`、與 DC 相差 < 1 秒;`w32time` 服務狀態為 Running、啟動類型為自動。
+4. 校正會讓主機時間一次往前跳數十秒,影響該主機上其他服務的時間序列(舊系統、日誌時間戳)。校正前確認上面沒有對時間敏感的工作,失敗或有疑慮時停下回報,不要硬改。
+
+> 未完成本步驟前**不要**進 §6.1。
+
 ### 6.1 主機 3 建立正式區 CA、伺服器憑證與匯入測試區 CA
 
 在主機 3 WSL 放 `host2-nas-pki.sh` 與 `host3-nas-pki.sh` 的目錄(例 `/root/netops-deploy/`,確認兩支腳本皆為 `root:root`、`644`):

@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-15 群暉 NAS Syslog:NS-6 測試區實測結果與 NS-2 提示詞
+- 工作項目:NS-1、NS-6(`docs/NAS-SYSLOG-PLAN.md` §8)
+- 內容:規劃書寫入 DSM 傳送日誌實際選項、syslog 原文格式、安全性設定現況、操作紀錄、進度與新風險(SMB 登入失敗不記錄、時間差);`deploy/RUNBOOK-nas.md` 依實際接通過程修正;新增 `docs/GEMINI-PROMPT-NS2.md`。只改文件。
+- 檔案:`docs/NAS-SYSLOG-PLAN.md`、`deploy/RUNBOOK-nas.md`、`docs/GEMINI-PROMPT-NS2.md`
+- 驗證:文件變更,無測試;手冊內新的防火牆掃描指令未在主機上重跑
+
 ## 2026-12-15 群暉 NAS Syslog:決策登記(NS-3)、分工變更與 NS-5 提示詞
 - 工作項目:NS-3(`docs/NAS-SYSLOG-PLAN.md` §8)
 - 內容:ARCHITECTURE 新增 D53、`AGENT.md` §7.2 補 NAS 例外、`IMPL-PLAN.md` 新增 NS-0 ~ NS-13 段;需求方 2026-12-15 分工變更寫進規劃書(Gemini 實作、Claude 審查);新增 `docs/GEMINI-PROMPT-NS5.md`(NS-5 接收容器與 NS-6 RUNBOOK)。只改文件。

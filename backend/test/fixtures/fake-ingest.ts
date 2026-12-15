@@ -108,7 +108,7 @@ export class FakeIngestRedis implements IngestRedis {
 }
 
 export class FakeClickHouse implements ClickHouseWriter {
-  tables: Record<TableKey, Record<string, unknown>[]> = { traffic: [], threat: [], ad: [], gp: [] };
+  tables: Record<TableKey, Record<string, unknown>[]> = { traffic: [], threat: [], ad: [], gp: [], nas_events: [], nas_file_ops: [], nas_file_read_stage: [] };
   tokens = new Set<string>();
   calls: { table: TableKey; rows: number; token: string }[] = [];
   /** 接下來幾次 insert 拋暫時性錯誤 */

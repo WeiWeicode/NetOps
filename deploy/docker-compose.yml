@@ -240,6 +240,8 @@ services:
       - ${NETOPS_ARCHIVE_HOST_DIR:-/mnt/nas-docker/giga-netops/${GW_ENV}/pa-archive}:/var/lib/clickhouse/user_files/archive:ro
       # AD 事件歸檔(AD-1):歸檔後讀回核對列數(netops_cold);目錄與標記檔由 deploy/host2-setup-pa-archive.sh ad 建立
       - ${NETOPS_AD_ARCHIVE_HOST_DIR:-/mnt/nas-docker/giga-netops/${GW_ENV}/ad-archive}:/var/lib/clickhouse/user_files/ad-archive:ro
+      # 群暉 NAS Syslog 雙份歸檔(NS-7,NQ10):本機主要一份唯讀掛載供 netops_cold 核對列數;目錄與標記檔由 deploy/host2-setup-pa-archive.sh nas 建立
+      - ${NETOPS_NAS_ARCHIVE_LOCAL_HOST_DIR:-/srv/giga-netops/${GW_ENV}/nas-archive}:/var/lib/clickhouse/user_files/nas-archive:ro
     # 關閉前讓背景合併與緩衝寫完
     stop_grace_period: 60s
     healthcheck:
@@ -315,11 +317,31 @@ services:
       #   NETOPS_TTL_GP_DAYS:pa_globalprotect 保留天數(補漏範圍;不設 = 正式區 365、測試區 3,要和 apply-schema.sh 的 TTL_GP 一致)
       FTP_GLOBALPROTECT_DIR: ${FTP_GLOBALPROTECT_DIR:-}
       NETOPS_TTL_GP_DAYS: ${NETOPS_TTL_GP_DAYS:-}
+      # 群暉 NAS Syslog(NS-7,docs/NAS-SYSLOG-PLAN.md §3.4、§4.2–§4.3、NQ4、NQ10):
+      #   NETOPS_DATA_DIR 唯讀讀取 nas/config.json(敏感共用資料夾與管理員清單,缺漏或空 = 無敏感資料夾)
+      NETOPS_DATA_DIR: /data
+      NAS_INGEST_BATCH_MS: ${NAS_INGEST_BATCH_MS:-}
+      NAS_INGEST_BATCH_MAX: ${NAS_INGEST_BATCH_MAX:-}
+      NAS_INGEST_LAG_WARN_SECONDS: ${NAS_INGEST_LAG_WARN_SECONDS:-}
+      NAS_INGEST_LAG_ALERT_SECONDS: ${NAS_INGEST_LAG_ALERT_SECONDS:-}
+      NETOPS_TTL_NAS_EVENTS_DAYS: ${NETOPS_TTL_NAS_EVENTS_DAYS:-}
+      NETOPS_TTL_NAS_FILE_OPS_DAYS: ${NETOPS_TTL_NAS_FILE_OPS_DAYS:-}
+      # NAS 雙份冷歸檔開關預設 0(關閉);先由需求方執行 sudo sh deploy/host2-setup-pa-archive.sh nas 建目錄與標記檔後再於 netops.env 設 1
+      NETOPS_NAS_ARCHIVE_ENABLED: ${NETOPS_NAS_ARCHIVE_ENABLED:-0}
+      INGEST_NAS_ARCHIVE_LOCAL_DIR: /archive-nas-local
+      INGEST_NAS_ARCHIVE_NAS_DIR: /archive-nas
+      INGEST_NAS_ARCHIVE_KEEP_DAYS: ${NETOPS_NAS_ARCHIVE_KEEP_DAYS:-}
+      INGEST_NAS_ARCHIVE_ALERT_DAYS: ${NETOPS_NAS_ARCHIVE_ALERT_DAYS:-}
     volumes:
+      # 唯讀掛載資料目錄,讀取 nas/config.json(敏感共用資料夾與管理員清單;NS-7)
+      - ${NETOPS_DATA_HOST_DIR:?NETOPS_DATA_HOST_DIR 必須設定}:/data:ro
       # NAS 歸檔目錄(只掛自己的目錄,不掛整個 /mnt/nas-docker);沒有標記檔 .giga-netops-archive 時不寫入
       - ${NETOPS_ARCHIVE_HOST_DIR:-/mnt/nas-docker/giga-netops/${GW_ENV}/pa-archive}:/archive
       # AD 事件歸檔(AD-1;同樣要有標記檔才寫)
       - ${NETOPS_AD_ARCHIVE_HOST_DIR:-/mnt/nas-docker/giga-netops/${GW_ENV}/ad-archive}:/archive-ad
+      # 群暉 NAS Syslog 雙份歸檔(NS-7,NQ10):本機主要一份 + NAS 副本一份(皆須標記檔才寫入,缺目錄不擋部署)
+      - ${NETOPS_NAS_ARCHIVE_LOCAL_HOST_DIR:-/srv/giga-netops/${GW_ENV}/nas-archive}:/archive-nas-local
+      - ${NETOPS_NAS_ARCHIVE_NAS_HOST_DIR:-/mnt/nas-docker/giga-netops/${GW_ENV}/nas-archive}:/archive-nas
       # 匯出暫存(WSL 磁碟;一天約 0.2–0.4 GB,完成後刪除)。映像預先建立目錄(node 擁有),volume 第一次掛載時沿用擁有者
       - netops_ingest_staging:/var/lib/netops-ingest/staging
     secrets: [ch_writer_password, ftp_password, ch_cold_password]

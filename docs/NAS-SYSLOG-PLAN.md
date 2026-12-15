@@ -376,7 +376,7 @@ SETTINGS ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000;
 | Redis `netops:nas:log:events` | 2 天 | 2 天 | 同 AD |
 | Redis `netops:nas:log:files` | 2 小時 | 2 小時 | 記憶體(§3.4) |
 | `nas_events` | **90 天** | 3 天 | 同 `ad_events` |
-| `nas_file_ops` | **30 天** | 1 天 | 量大;勒索軟體通常數天內就會發現 |
+| `nas_file_ops` | **30 天** | 2 天(需求方 2026-12-15 改 2 天,!333) | 量大;勒索軟體通常數天內就會發現 |
 | `nas_file_5m` | 1 年 | 3 天 | 個人基準線、季報 |
 | `nas_heat_5m` / `1h` / `1d` | 1 年 / 5 年 / 5 年 | 3 天 | 同 `ad_heat_*` |
 | Parquet 冷歸檔 | `nas_events` 至少 1 年;`nas_file_ops` 只歸檔敏感資料夾明細(NQ4);**主機本機一份(主要)+ NAS 一份**(NQ10,2026-12-15) | 14 天 | 同 AD7 |

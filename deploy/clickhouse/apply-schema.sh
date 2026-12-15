@@ -7,12 +7,13 @@
 # 熱力圖彙總(V-a,D34 / V1、X4):正式區 5 分鐘 1 年、每小時與每天 5 年;測試區 3 天。
 # AD 事件(AD-1,D49 / AD7):ad_events 正式區 90 天、測試區 14 天(需求方 2026-12-01:AV-2 圖表驗收要看 7 天以上;彙總表仍 3 天);ad_heat_5m / 1h / 1d 同 PA 熱力圖(migrations/005)。
 # GlobalProtect 逐筆(VP-1,需求方 2026-12-09 Q2):pa_globalprotect 正式區 1 年、測試區 3 天(migrations/007)。
+# 群暉 NAS Syslog(NS-7,NQ1,docs/NAS-SYSLOG-PLAN.md §4.3):nas_events 正式區 90 天 / 測試區 3 天、nas_file_ops 30 天 / 2 天(需求方 2026-12-15 改 2 天,!333)、nas_file_5m 1 年 / 3 天、nas_heat_* 同熱力圖(migrations/008)。
 set -eu
 ENV="${1:?用法:apply-schema.sh <test|prod> <容器名稱>}"
 CONTAINER="${2:?缺少容器名稱}"
 case "$ENV" in
-  test) T_TRAFFIC='3 DAY'; T_THREAT='3 DAY'; T_APP='3 DAY'; T_SRC='3 DAY'; T_H5='3 DAY'; T_H1='3 DAY'; T_HD='3 DAY'; T_AD='14 DAY'; T_GP='3 DAY' ;;
-  prod) T_TRAFFIC='30 DAY'; T_THREAT='90 DAY'; T_APP='13 MONTH'; T_SRC='90 DAY'; T_H5='1 YEAR'; T_H1='5 YEAR'; T_HD='5 YEAR'; T_AD='90 DAY'; T_GP='1 YEAR' ;;
+  test) T_TRAFFIC='3 DAY'; T_THREAT='3 DAY'; T_APP='3 DAY'; T_SRC='3 DAY'; T_H5='3 DAY'; T_H1='3 DAY'; T_HD='3 DAY'; T_AD='14 DAY'; T_GP='3 DAY'; T_NAS_EV='3 DAY'; T_NAS_FO='2 DAY'; T_NAS_F5='3 DAY' ;;
+  prod) T_TRAFFIC='30 DAY'; T_THREAT='90 DAY'; T_APP='13 MONTH'; T_SRC='90 DAY'; T_H5='1 YEAR'; T_H1='5 YEAR'; T_HD='5 YEAR'; T_AD='90 DAY'; T_GP='1 YEAR'; T_NAS_EV='90 DAY'; T_NAS_FO='30 DAY'; T_NAS_F5='1 YEAR' ;;
   *) echo "部署區只能是 test 或 prod:$ENV" >&2; exit 2 ;;
 esac
 DIR="$(dirname "$0")"
@@ -22,7 +23,8 @@ ch() { docker exec -i "$CONTAINER" clickhouse-client "$@"; }
 subst() {
   sed -e "s/{{TTL_TRAFFIC}}/$T_TRAFFIC/" -e "s/{{TTL_THREAT}}/$T_THREAT/" \
       -e "s/{{TTL_HOURLY_APP}}/$T_APP/" -e "s/{{TTL_HOURLY_SRC}}/$T_SRC/" -e "s/{{TTL_HEAT_5M}}/$T_H5/" -e "s/{{TTL_HEAT_1H}}/$T_H1/" -e "s/{{TTL_HEAT_1D}}/$T_HD/" \
-      -e "s/{{TTL_AD_RAW}}/$T_AD/" -e "s/{{TTL_GP}}/$T_GP/" "$1"
+      -e "s/{{TTL_AD_RAW}}/$T_AD/" -e "s/{{TTL_GP}}/$T_GP/" \
+      -e "s/{{TTL_NAS_EVENTS}}/$T_NAS_EV/" -e "s/{{TTL_NAS_FILE_OPS}}/$T_NAS_FO/" -e "s/{{TTL_NAS_FILE_5M}}/$T_NAS_F5/" "$1"
 }
 subst "$DIR/schema.sql" | ch --multiquery
 
@@ -56,5 +58,11 @@ modify ad_heat_5m bucket "$T_H5"
 modify ad_heat_1h bucket "$T_H1"
 modify ad_heat_1d bucket "$T_HD"
 modify pa_globalprotect event_time "$T_GP"
+modify nas_events event_time "$T_NAS_EV"
+modify nas_file_ops event_time "$T_NAS_FO"
+modify nas_file_5m bucket "$T_NAS_F5"
+modify nas_heat_5m bucket "$T_H5"
+modify nas_heat_1h bucket "$T_H1"
+modify nas_heat_1d bucket "$T_HD"
 
 ch --query "SELECT name, total_rows, formatReadableSize(total_bytes) AS size, extract(engine_full, 'TTL [^S]*') AS ttl FROM system.tables WHERE database = 'netops' AND engine LIKE '%MergeTree' ORDER BY name FORMAT PrettyCompactMonoBlock"

@@ -31,6 +31,10 @@ export interface KindDef {
   states: Readonly<Record<string, string>>;
   /** ClickHouse user_files 底下的掛載目錄;不寫 = USER_FILES_DIR(pa-archive) */
   userDir?: string;
+  /** 額外 WHERE 條件常數(例 nas_file_ops 只歸檔 sensitive = 1;NQ4) */
+  extraWhere?: string;
+  /** 匯出前對特定欄位做的防禦性替換(例 nas_events 對 0x0014 的 message 遮罩 arg_5;NQ21) */
+  replaceCols?: Readonly<Record<string, string>>;
 }
 const IP_COLS = ['src', 'dst', 'nat_src', 'nat_dst'] as const;
 const HEAT_STATES = {
@@ -51,16 +55,42 @@ export const ARCHIVE_KINDS = {
   hourly_src: { source: 'netops.pa_traffic_hourly_src', file: 'pa_traffic_hourly_src', time: 'hour', derived: { window: 'traffic', deps: ['traffic'] }, ips: ['src'], states: {} },
   // AD 事件原始表(AD-1;ad_heat_* 不備份:可由 ad_events 重算)
   ad: { source: 'netops.ad_events', file: 'ad_events', time: 'event_time', derived: null, ips: ['src_ip'], states: {}, userDir: 'ad-archive' },
+  // 群暉 NAS Syslog(NS-7;NQ4 / NQ10 / NQ21):nas_events 全部歸檔(並防禦性遮罩 0x0014 arg_5),nas_file_ops 只歸檔敏感資料夾明細(sensitive = 1)
+  nas_events: {
+    source: 'netops.nas_events',
+    file: 'nas_events',
+    time: 'event_time',
+    derived: null,
+    ips: ['src_ip'],
+    states: {},
+    userDir: 'nas-archive',
+    replaceCols: {
+      message: "if(event_id = '0x0014', replaceRegexpAll(message, 'arg_5=\"[^\"]*\"', 'arg_5=\"<redacted>\"'), message)",
+    },
+  },
+  nas_file_ops: {
+    source: 'netops.nas_file_ops',
+    file: 'nas_file_ops',
+    time: 'event_time',
+    derived: null,
+    ips: ['src_ip'],
+    states: {},
+    userDir: 'nas-archive',
+    extraWhere: 'sensitive = 1',
+  },
 } as const satisfies Record<string, KindDef>;
 export type ArchiveKind = keyof typeof ARCHIVE_KINDS;
 /** 所有種類(檔名解析、manifest 讀取) */
 const ALL_ARCHIVE_KINDS = Object.keys(ARCHIVE_KINDS) as ArchiveKind[];
 /** AD 事件的歸檔種類(另一個 Archiver、另一個 NAS 目錄) */
 export const AD_ARCHIVE_KIND_LIST: readonly ArchiveKind[] = ['ad'];
+/** 群暉 NAS Syslog 的歸檔種類(另一個雙份 Archiver:本機主要 + NAS 副本,NQ10) */
+export const NAS_ARCHIVE_KIND_LIST: readonly ArchiveKind[] = ['nas_events', 'nas_file_ops'];
+export type NasArchiveKind = 'nas_events' | 'nas_file_ops';
 /** PA 的歸檔種類(pa-archive;C4 起的既有行為) */
-export const ARCHIVE_KIND_LIST = ALL_ARCHIVE_KINDS.filter((k) => !AD_ARCHIVE_KIND_LIST.includes(k));
-/** 原始表保留天數的種類(歸檔重試範圍):PA 兩種 + AD */
-export type WindowKind = RawKind | 'ad';
+export const ARCHIVE_KIND_LIST = ALL_ARCHIVE_KINDS.filter((k) => !AD_ARCHIVE_KIND_LIST.includes(k) && !NAS_ARCHIVE_KIND_LIST.includes(k));
+/** 原始表保留天數的種類(歸檔重試範圍):PA 兩種 + AD + NAS 兩種 */
+export type WindowKind = RawKind | 'ad' | NasArchiveKind;
 export const kindDef = (kind: ArchiveKind): KindDef => ARCHIVE_KINDS[kind];
 /** 原始表的時間欄位(冷查詢讀回時轉回台灣時區) */
 const RAW_TIMES: Record<RawKind, readonly string[]> = { traffic: ['event_time', 'session_start'], threat: ['event_time'] };
@@ -134,23 +164,28 @@ export function parseArchiveName(name: string): { kind: ArchiveKind; day: string
 
 /** IP → 文字(歸檔時;:: 保留 ::,讀回時 toIPv6 還原) */
 const ipOut = (c: string) => `replaceRegexpOne(toString(${c}), '^::ffff:', '') AS ${c}`;
-/** 一天的範圍條件([from, to) Unix 秒,參數) */
+/** 一天的範圍條件([from, to) Unix 秒,參數;含選用常數過濾條件如 sensitive = 1) */
 const dayWhere = (kind: ArchiveKind) => {
-  const t = ARCHIVE_KINDS[kind].time;
-  return `${t} >= toDateTime({from:UInt32}) AND ${t} < toDateTime({to:UInt32})`;
+  const k = kindDef(kind);
+  const base = `${k.time} >= toDateTime({from:UInt32}) AND ${k.time} < toDateTime({to:UInt32})`;
+  return k.extraWhere ? `${base} AND ${k.extraWhere}` : base;
 };
 /** 來源表;彙總表加 FINAL(背景還沒合併的 part 先合併,一個 key 一列,列數才和 Parquet 一致) */
 const sourceOf = (kind: ArchiveKind) => `${ARCHIVE_KINDS[kind].source}${kindDef(kind).derived ? ' FINAL' : ''}`;
 /**
  * 匯出 SQL:一天([from, to) Unix 秒,參數);不排序(全量排序吃記憶體,Parquet 不需要)。
- * 原始表:IP 欄位移到最後(冷查詢依欄位名稱讀;既有檔案格式不變)。
+ * 原始表:IP 與防禦性替換欄位移到最後(冷查詢依欄位名稱讀;既有檔案格式不變)。
  * 彙總表:SELECT * REPLACE 保持原始表欄位順序(還原時 INSERT SELECT 依位置對應),AggregateFunction 狀態轉 hex
  */
 export function exportSql(kind: ArchiveKind): string {
   const k = kindDef(kind);
-  if (!k.derived)
-    return `SELECT * EXCEPT (${k.ips.join(', ')}), ${k.ips.map(ipOut).join(', ')} FROM ${k.source}
+  if (!k.derived) {
+    const replEntries = Object.entries(k.replaceCols ?? {});
+    const exceptCols = [...k.ips, ...replEntries.map(([c]) => c)];
+    const outCols = [...k.ips.map(ipOut), ...replEntries.map(([c, expr]) => `${expr} AS ${c}`)];
+    return `SELECT * EXCEPT (${exceptCols.join(', ')}), ${outCols.join(', ')} FROM ${k.source}
           WHERE ${dayWhere(kind)}`;
+  }
   const repl = [...k.ips.map(ipOut), ...Object.keys(k.states).map((c) => `hex(CAST(${c} AS String)) AS ${c}`)];
   return `SELECT *${repl.length ? ` REPLACE (${repl.join(', ')})` : ''} FROM ${sourceOf(kind)}
           WHERE ${dayWhere(kind)}`;

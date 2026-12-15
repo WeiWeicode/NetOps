@@ -2,6 +2,16 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-15 NS-2 MR !329 Claude 審查修正(M1–M3、S1–S7)
+- 工作項目:NS-2 MR `!329`(`feature/nas-parsing`,審查意見 note 2113,審查者 Claude)
+- 內容:
+  - **M1 + S7(`docs/NAS-SYSLOG-PLAN.md` §3.4)**:區分測試區初測 1,300 筆/2 小時(近全天平均)與上班尖峰 30 筆/分 ≈ 3,600 筆/2 小時,改以 3,600 筆/2 小時重算加開 Write / Create / Move 後的 3 倍 / 10 倍 / 30 倍情境(10,800 / 36,000 / 108,000 筆/2 小時),明寫中度(10 倍)起即超過 `NAS_FILES_MAXLEN=15,000`,現況表補上尖峰 Redis 2.9 MB 並放回主機 2 WSL 記憶體吃緊說明。
+  - **M2(`docs/NAS-SYSLOG-PARSING.md` §2、§7、`docs/test-reports/2026-12-15-ns-2.md`)**:補上正式區寫 Redis 後原文轉送測試區的權杖外流路徑,記錄需求方 2026-12-15 決定改由接收端寫 Redis 與轉送前遮罩 `0x0014` `arg_5`(另開 NS-5b 實作,不在本 MR),測試區與正式區 NS-7 亦維持防禦性丟棄與 Parquet 遮罩。
+  - **M3 + S6(`docs/NAS-SYSLOG-PARSING.md`、`backend/test/unit/nas-receiver.test.ts`)**:移除樣本原隨機副檔名 `wnjlck` 與 `file06.*` 改為假值 `report01.abcxyz` 並全文複查無樣本原值;範例與測試假 IP 改用 RFC 5737 文件位址(`192.0.2.10`–`12`)。
+  - **S1 / S2 / S3 / S4 / S5(`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`)**:非空未知 `APP-NAME` 一律保守進 `events`(僅 `APP-NAME` 為 `-` 時才看 `synotype`);SD 參數格式不符直接回傳 `''`;修正 `SD_PARAM_SCAN_LIMIT` 與測試檔頭註解;補上 S1/S2/S5 邊界測試與 64 KB(`NAS_MAX_MESSAGE_BYTES` 上限)惡意 SD 輸入 ReDoS 測試(< 50 ms)。
+- 檔案:`docs/NAS-SYSLOG-PLAN.md`、`docs/NAS-SYSLOG-PARSING.md`、`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-2.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1057 通過 / 0 失敗,含 `nas-receiver.test.ts` 26/26 通過)
+
 ## 2026-12-15 NS-2 群暉 NAS Syslog 解析對照表、容量重算與接收端分流修正
 - 工作項目:NS-2(`feature/nas-parsing`;`docs/NAS-SYSLOG-PLAN.md` §3.4、§8、`docs/GEMINI-PROMPT-NS2.md`)
 - 內容:

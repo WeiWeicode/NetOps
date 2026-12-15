@@ -1,7 +1,7 @@
 /**
  * NS-5 netops-nas-receiver 單元測試(含 MR !327 審查 M1–M4 與建議 1–5、10 補強):
  *   - 兩種格式(RFC 5424 / RFC 3164)、兩種分框(octet-counting / 換行)、分段與黏包、超長截斷與對齊、錯誤長度前綴(fatal 斷線)
- *   - 分流純函式(檔案傳輸進 files、smbd 登入與未知進 events)與 8 KB 惡意輸入 ReDoS 防護(< 50 ms)
+ *   - 分流純函式(僅 WinFileService(APP-NAME 或空 APP-NAME 時的 synotype)進 files,其餘進 events)與 8 KB / 64 KB 惡意輸入 ReDoS 防護(< 50 ms)
  *   - 非白名單主機丟棄(不組鍵)、1 萬筆灌入批次寫 Redis(呼叫次數有上限)、異常連線自動斷線
  *   - 兩層速率上限(單連線 + 全域)、同時連線上限、TLS 握手逾時、閒置無完整訊息逾時(防慢速佔位)
  *   - TLS 伺服器(正確 TLS、明文被拒、雙向 TLS)、Redis 失敗 / 背壓硬上限丟棄與「成功才轉送」
@@ -320,17 +320,17 @@ describe('parseSyslogHeader 與 classifyNasStream(M3 ReDoS + 建議 4)', () => {
   });
 
   it('NS-2 實測格式:三種 APP-NAME、synotype、SD 跳脫 ] 與 \\、BOM 與內文含 file transfer 的 System 進 events', () => {
-    // 1. Connection(SD 含跳脫 \] 與 \\、兩段 SD、MSG 開頭 BOM)
+    // 1. Connection(SD 含跳脫 \] 與 \\、兩段 SD、MSG 開頭 BOM;假 IP 用 RFC 5737)
     const connLine =
       '<12>1 2026-12-15T10:00:00+08:00 GSMC-NAS Connection - - ' +
       '[synolog@6574 event_id="0x0015" synotype="Connection" luser="GSMCTW\\\\user01" ' +
-      'event="User [GSMCTW\\\\user01\\] from [10.10.0.10\\] failed to sign in to [DSM\\]."]' +
-      '[meta sequenceId="101"] \uFEFFUser [GSMCTW\\user01] from [10.10.0.10] failed to sign in to [DSM].';
+      'event="User [GSMCTW\\\\user01\\] from [192.0.2.10\\] failed to sign in to [DSM\\]."]' +
+      '[meta sequenceId="101"] \uFEFFUser [GSMCTW\\user01] from [192.0.2.10] failed to sign in to [DSM].';
     const connParsed = parseSyslogHeader(connLine);
     assert.ok(connParsed);
     assert.equal(connParsed.appName, 'Connection');
     assert.equal(connParsed.synotype, 'Connection');
-    assert.equal(connParsed.message, 'User [GSMCTW\\user01] from [10.10.0.10] failed to sign in to [DSM].');
+    assert.equal(connParsed.message, 'User [GSMCTW\\user01] from [192.0.2.10] failed to sign in to [DSM].');
     assert.equal(classifyNasStream(connParsed), 'events');
 
     // 2. System 內文含 "file transfer" 與 Event: delete 仍一律進 events
@@ -349,7 +349,7 @@ describe('parseSyslogHeader 與 classifyNasStream(M3 ReDoS + 建議 4)', () => {
     // 3. WinFileService(SD 含跳脫 \\、兩段 SD、MSG 開頭 BOM)進 files
     const fileLine =
       '<14>1 2026-12-15T10:00:02+08:00 GSMC-NAS WinFileService - - ' +
-      '[synolog@6574 synotype="WinFileService" ip="10.10.0.10" luser="GSMCTW\\\\user01" event="rename" ' +
+      '[synolog@6574 synotype="WinFileService" ip="192.0.2.10" luser="GSMCTW\\\\user01" event="rename" ' +
       'isdir="File" fsize="10 Bytes" fname="/SHARE01/a.txt -> /SHARE01/b.txt"]' +
       '[meta sequenceId="103"] \uFEFFEvent: rename, Path: /SHARE01/a.txt -> /SHARE01/b.txt';
     const fileParsed = parseSyslogHeader(fileLine);
@@ -376,6 +376,58 @@ describe('parseSyslogHeader 與 classifyNasStream(M3 ReDoS + 建議 4)', () => {
     assert.equal(classifyNasStream(guessedApp!), 'events');
   });
 
+  it('S1 / S2 / S5 邊界測試:未知 APP-NAME、非首段 SD、大小寫、空 SD、截斷與格式錯誤參數', () => {
+    // (a) S1:未知非空 APP-NAME 即使 synotype=WinFileService 仍保守進 events
+    const unknownAppWithFileSynotype = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:10+08:00 GSMC-NAS CustomPkg - - [synolog@6574 synotype="WinFileService"] msg',
+    );
+    assert.ok(unknownAppWithFileSynotype);
+    assert.equal(unknownAppWithFileSynotype.synotype, 'WinFileService');
+    assert.equal(classifyNasStream(unknownAppWithFileSynotype), 'events');
+
+    // (b) synolog@6574 在第二段([meta ...][synolog@6574 ...])且 APP-NAME="-" → 進 files
+    const secondSd = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:11+08:00 GSMC-NAS - - - [meta sequenceId="1"][synolog@6574 synotype="WinFileService"] msg',
+    );
+    assert.ok(secondSd);
+    assert.equal(secondSd.synotype, 'WinFileService');
+    assert.equal(classifyNasStream(secondSd), 'files');
+
+    // (c) APP-NAME 與 SD-ID 大小寫不敏感
+    const upperApp = parseSyslogHeader('<14>1 2026-12-15T10:00:12+08:00 GSMC-NAS WINFILESERVICE - - - msg');
+    const upperSd = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:13+08:00 GSMC-NAS - - - [SYNOLOG@6574 synotype="WINFILESERVICE"] msg',
+    );
+    assert.equal(classifyNasStream(upperApp!), 'files');
+    assert.equal(classifyNasStream(upperSd!), 'files');
+
+    // (d) 空 SD [] 不拋錯且進 events
+    const emptySd = parseSyslogHeader('<14>1 2026-12-15T10:00:14+08:00 GSMC-NAS - - - [] msg');
+    assert.ok(emptySd);
+    assert.equal(emptySd.synotype, '');
+    assert.equal(classifyNasStream(emptySd), 'events');
+
+    // (e) 截斷:SD 無結尾 ]、synotype 值沒有結尾引號 → 不拋錯且進 events
+    const truncNoBracket = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:15+08:00 GSMC-NAS - - - [synolog@6574 event="unterminated',
+    );
+    const truncNoQuote = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:16+08:00 GSMC-NAS - - - [synolog@6574 synotype="WinFile',
+    );
+    assert.ok(truncNoBracket);
+    assert.ok(truncNoQuote);
+    assert.equal(classifyNasStream(truncNoBracket), 'events');
+    assert.equal(classifyNasStream(truncNoQuote), 'events');
+
+    // (f) S5:key 沒有 "=" 時立刻停止解析,不誤吃後方帶引號文字中的 synotype
+    const malformedParam = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:17+08:00 GSMC-NAS - - - [synolog@6574 badkey synotype="WinFileService"] msg',
+    );
+    assert.ok(malformedParam);
+    assert.equal(malformedParam.synotype, '');
+    assert.equal(classifyNasStream(malformedParam), 'events');
+  });
+
   it('M3 ReDoS 防護:8 KB 惡意重複輸入必須在 50 ms 內完成', () => {
     const evilBody = 'File/Folder File size '.repeat(400); // ~8.8 KB
     assert.ok(evilBody.length >= 8192);
@@ -388,6 +440,39 @@ describe('parseSyslogHeader 與 classifyNasStream(M3 ReDoS + 建議 4)', () => {
 
     assert.equal(res, 'events');
     assert.ok(elapsed < 50, `classifyNasStream 耗時過長:${elapsed.toFixed(2)} ms(應 < 50 ms)`);
+  });
+
+  it('S2 ReDoS 防護:64 KB(NAS_MAX_MESSAGE_BYTES 上限)惡意 SD 輸入皆須在 50 ms 內完成', () => {
+    const cases: { name: string; raw: string }[] = [
+      {
+        name: '大量 [',
+        raw: `<14>1 2026-12-15T10:00:00+08:00 GSMC-NAS - - - ${'['.repeat(65_536)}`,
+      },
+      {
+        name: '大量 []',
+        raw: `<14>1 2026-12-15T10:00:00+08:00 GSMC-NAS - - - ${'[]'.repeat(32_768)}`,
+      },
+      {
+        name: '未結束引號加反斜線',
+        raw: `<14>1 2026-12-15T10:00:00+08:00 GSMC-NAS - - - [synolog@6574 a="${'\\"\\\\'.repeat(17_000)}`,
+      },
+      {
+        name: '大量不含 synotype 的 synolog@6574 元素',
+        raw: `<14>1 2026-12-15T10:00:00+08:00 GSMC-NAS - - - ${'[synolog@6574 a="1" b="2"]'.repeat(2_600)}`,
+      },
+    ];
+
+    for (const c of cases) {
+      assert.ok(c.raw.length >= 65_536, `${c.name} 長度須達 64 KB`);
+      const t0 = performance.now();
+      const parsed = parseSyslogHeader(c.raw);
+      assert.ok(parsed, `${c.name} 應回傳合法標頭`);
+      const res = classifyNasStream(parsed);
+      const elapsed = performance.now() - t0;
+
+      assert.equal(res, 'events', `${c.name} 應保守進 events`);
+      assert.ok(elapsed < 50, `${c.name} 耗時過長:${elapsed.toFixed(2)} ms(應 < 50 ms)`);
+    }
   });
 });
 

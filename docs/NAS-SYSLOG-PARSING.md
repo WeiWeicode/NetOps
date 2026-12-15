@@ -41,10 +41,12 @@
 1. **解析階段（`parseNasSyslog`）**：
    - 當 `event_id === "0x0014"` 時，**必須直接丟棄 `arg_5`**，絕不可存入 `nas_events` 任何欄位（含 `message`、`target`），也不可印在錯誤日誌或測試輸出。
    - **不可無條件遮罩所有事件的 `arg_5`**：在 `event_id === "0x0004"`（SMB 存取）中，`arg_5` 是協定名稱 `"CIFS"`，並非權杖；遮罩與丟棄必須以 `event_id === "0x0014"`（或未來發現其他含權杖的 `event_id`）為條件。
-2. **Redis 與 Parquet 冷歸檔（NS-7）**：
-   - `netops-nas-receiver` 目前將原始 `raw` 寫入 Redis Stream `netops:nas:log:events`（保留 2 天，不做完整解析）。
-   - **NS-7 寫入 ClickHouse `message` 欄位時**：只寫入剝除 BOM 後的 `MSG`（或還原後的 `event` 文字），不含 `arg_1`–`arg_8` 原始 SD 參數，故天然不含 `arg_5`。
-   - **NS-7 每日 Parquet 冷歸檔若包含原始 Syslog 欄位**：寫出前**必須先將 `event_id="0x0014"` 的 `arg_5="..."` 替換為 `arg_5="<redacted>"`**，確保權杖絕不進入冷歸檔。
+2. **Redis、正式區轉送測試區與 Parquet 冷歸檔（NS-5b / NS-7）**：
+   - **現況風險**：`netops-nas-receiver` 目前將原始 `raw` 寫入 Redis Stream `netops:nas:log:events`（保留 2 天），且正式區在寫入 Redis 成功後會透過背景 TLS 佇列將 `raw` **原文轉送至測試區**（`server.ts` `mirror.enqueue({ host, raw })`、`NETOPS_NAS_MIRROR_ENABLED=1`）。若接收端未先遮罩，正式區 NAS 管理員的有效 DSM 登入權杖會原樣進入正式區 Redis、測試區 Redis，並傳至測試區 NS-7 的 ClickHouse / Parquet 流程。
+   - **需求方 2026-12-15 決定（另開 NS-5b 實作，不在本 MR 範圍）**：由接收端（`netops-nas-receiver`）在**寫入 Redis 與轉送測試區之前**即遮罩 DSM 登入成功（`event_id="0x0014"`）的 `arg_5` 權杖（建議採允許清單處理：`Connection` 僅 `0x0004` 保留 `arg_5`，其餘遮罩）。**正式區開啟轉送前必須先完成 NS-5b**。
+   - **NS-7 縱深防禦（正式區與測試區皆適用）**：
+     - 寫入 ClickHouse `message` 欄位時只寫入剝除 BOM 後的 `MSG`（或還原後的 `event` 文字），不含 `arg_1`–`arg_8` 原始 SD 參數，天然不含 `arg_5`。
+     - 每日 Parquet 冷歸檔若包含原始 Syslog 欄位，寫出前**仍必須防禦性將 `event_id="0x0014"` 的 `arg_5="..."` 替換為 `arg_5="<redacted>"`**，確保權杖絕不進入正式區或測試區冷歸檔。
 
 ---
 
@@ -81,7 +83,7 @@
 | `synotype` / `APP-NAME` | `WinFileService` | `protocol` = `'smb'` | 固定對應 `'smb'` |
 | `event` | `rename`、`delete` | `action` | 轉小寫；對應 `'delete' \| 'rename' \| 'move' \| 'write' \| 'create' \| 'read' \| 'other'` |
 | `luser` | `nas-test01`、`GSMCTW\\user01` | `account` | 依 §4.1 帳號正規化規則處理 |
-| `ip` | `10.10.0.10` | `src_ip` | 驗證為合法 IP 後存入 `IPv6`（IPv4 轉 `::ffff:...`），無效時 `'::'` |
+| `ip` | `192.0.2.10` | `src_ip` | 驗證為合法 IP 後存入 `IPv6`（IPv4 轉 `::ffff:...`），無效時 `'::'` |
 | `fname` | `/SHARE01/a.txt -> /SHARE01/b.txt` 或 `/SHARE01/a.txt` | `share`、`path`、`path_to`、`ext`、`ext_to` | 依 §4.2 路徑拆分與副檔名規則處理 |
 | `isdir` | `File`、`Folder` | （DDL 差異，見 §5） | 用於判斷是否萃取副檔名（`Folder` 不取 `ext` / `ext_to`） |
 | `fsize` | `25 Bytes`、`1.49 KB`、`2.09 MB`、`NA` | （DDL 差異，見 §5） | 依 §4.3 檔案大小規則處理 |
@@ -106,9 +108,9 @@
 ### 4.2 檔案日誌 `fname` 拆分（`share`、`path`、`path_to`、`ext`、`ext_to`）
 
 1. **非改名/移動事件（如 `delete`）**：
-   - `fname` 為單一路徑，以 `/` 開頭（例 `/SHARE01/dir1/file06.xlsx`）。
+   - `fname` 為單一路徑，以 `/` 開頭（例 `/SHARE01/dir1/report01.xlsx`）。
    - `share` = 第一段目錄名（不含前導 `/`，例 `SHARE01`）。
-   - `path` = `share` 之後的相對路徑（不含 `share` 與前導 `/`，例 `dir1/file06.xlsx`；若操作對象為共用資料夾根目錄本身則為 `''`）。
+   - `path` = `share` 之後的相對路徑（不含 `share` 與前導 `/`，例 `dir1/report01.xlsx`；若操作對象為共用資料夾根目錄本身則為 `''`）。
    - `path_to = ''`、`ext_to = ''`。
 2. **改名/移動事件（`rename` / `move`，`fname` 格式為 `<舊全路徑> -> <新全路徑>`）**：
    - 每個完整路徑皆以 `/<share>/` 開頭，且 POSIX / SMB 檔名不可含 `/`，因此**切分分隔符應優先找 ` -> /`**（而非僅找 ` -> `）：
@@ -119,7 +121,7 @@
 3. **副檔名（`ext` / `ext_to`）**：
    - **僅當 `isdir === 'File'`** 時萃取；`isdir === 'Folder'` 一律設為 `''`（避免將資料夾名稱中的 `.` 如 `v1.2` 誤判為副檔名）。
    - 取檔名（最後一個 `/` 之後的片段）中最後一個 `.` 之後的字串轉小寫（不含 `.`，上限 16 字元）；若無 `.`、`.` 在開頭（如 `.env`）或 `.` 在結尾，則為 `''`。
-   - 例：`file06.xlsx` → `xlsx`、`file06.tmp` → `tmp`、`file06.wnjlck` → `wnjlck`。
+   - 例：`report01.xlsx` → `xlsx`、`report01.tmp` → `tmp`、`report01.abcxyz` → `abcxyz`（Office 存檔暫存檔常見隨機副檔名）。
 
 ### 4.3 `fsize` 解析規則
 
@@ -169,16 +171,16 @@
 
 ```text
 # 1. DSM 登入失敗 (event_id="0x0015", NA-1 / NA-2 / NA-3)
-<12>1 2026-12-15T10:00:00+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0015" synotype="Connection" username="nas-test01" luser="nas-test01" event="User [nas-test01\] from [10.10.0.10\] failed to sign in to [DSM\] via [password\] due to authorization failure." arg_1="nas-test01" arg_2="1036" arg_3="10.10.0.10" arg_4="DSM" arg_5="" arg_6="" arg_7="password"][meta sequenceId="101"] <BOM>User [nas-test01] from [10.10.0.10] failed to sign in to [DSM] via [password] due to authorization failure.
+<12>1 2026-12-15T10:00:00+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0015" synotype="Connection" username="nas-test01" luser="nas-test01" event="User [nas-test01\] from [192.0.2.10\] failed to sign in to [DSM\] via [password\] due to authorization failure." arg_1="nas-test01" arg_2="1036" arg_3="192.0.2.10" arg_4="DSM" arg_5="" arg_6="" arg_7="password"][meta sequenceId="101"] <BOM>User [nas-test01] from [192.0.2.10] failed to sign in to [DSM] via [password] due to authorization failure.
 
 # 2. DSM 登入成功 (event_id="0x0014", NA-3 / NA-6 / NA-8; arg_5 實為權杖，解析時必丟棄)
-<14>1 2026-12-15T10:00:05+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0014" synotype="Connection" username="nas-test01" luser="nas-test01" event="User [nas-test01\] from [10.10.0.10\] signed in to [DSM\] successfully via [password\]." arg_1="nas-test01" arg_2="1036" arg_3="10.10.0.10" arg_4="DSM" arg_5="<redacted>" arg_6="Mozilla/5.0 (Windows NT 10.0; Win64; x64)" arg_7="NO" arg_8="password"][meta sequenceId="102"] <BOM>User [nas-test01] from [10.10.0.10] signed in to [DSM] successfully via [password].
+<14>1 2026-12-15T10:00:05+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0014" synotype="Connection" username="nas-test01" luser="nas-test01" event="User [nas-test01\] from [192.0.2.10\] signed in to [DSM\] successfully via [password\]." arg_1="nas-test01" arg_2="1036" arg_3="192.0.2.10" arg_4="DSM" arg_5="<redacted>" arg_6="Mozilla/5.0 (Windows NT 10.0; Win64; x64)" arg_7="NO" arg_8="password"][meta sequenceId="102"] <BOM>User [nas-test01] from [192.0.2.10] signed in to [DSM] successfully via [password].
 
 # 3. SMB 存取共用資料夾 — 本機帳號 (event_id="0x0004", NA-8)
-<14>1 2026-12-15T10:01:00+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0004" synotype="Connection" username="nas-test01" luser="nas-test01" event="User [nas-test01\] from [HOST01(10.10.0.10)\] via [CIFS(SMB3)\] accessed shared folder [netops-test\]." arg_1="nas-test01" arg_2="1036" arg_3="10.10.0.10" arg_4="HOST01" arg_5="CIFS" arg_6="SMB3" arg_7="netops-test"][meta sequenceId="103"] <BOM>User [nas-test01] from [HOST01(10.10.0.10)] via [CIFS(SMB3)] accessed shared folder [netops-test].
+<14>1 2026-12-15T10:01:00+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0004" synotype="Connection" username="nas-test01" luser="nas-test01" event="User [nas-test01\] from [HOST01(192.0.2.10)\] via [CIFS(SMB3)\] accessed shared folder [netops-test\]." arg_1="nas-test01" arg_2="1036" arg_3="192.0.2.10" arg_4="HOST01" arg_5="CIFS" arg_6="SMB3" arg_7="netops-test"][meta sequenceId="103"] <BOM>User [nas-test01] from [HOST01(192.0.2.10)] via [CIFS(SMB3)] accessed shared folder [netops-test].
 
 # 4. SMB 存取共用資料夾 — AD 帳號 (event_id="0x0004", NA-8; SMB2.1 無主機名時 arg_4 等於 IP)
-<14>1 2026-12-15T10:01:10+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0004" synotype="Connection" username="GSMCTW\\user01" luser="GSMCTW\\user01" event="User [GSMCTW\\user01\] from [10.10.0.11(10.10.0.11)\] via [CIFS(SMB2.1)\] accessed shared folder [SHARE01\]." arg_1="GSMCTW\\user01" arg_2="3460000000" arg_3="10.10.0.11" arg_4="10.10.0.11" arg_5="CIFS" arg_6="SMB2.1" arg_7="SHARE01"][meta sequenceId="104"] <BOM>User [GSMCTW\user01] from [10.10.0.11(10.10.0.11)] via [CIFS(SMB2.1)] accessed shared folder [SHARE01].
+<14>1 2026-12-15T10:01:10+08:00 GSMC-NAS Connection - - [synolog@6574 event_id="0x0004" synotype="Connection" username="GSMCTW\\user01" luser="GSMCTW\\user01" event="User [GSMCTW\\user01\] from [192.0.2.11(192.0.2.11)\] via [CIFS(SMB2.1)\] accessed shared folder [SHARE01\]." arg_1="GSMCTW\\user01" arg_2="3460000000" arg_3="192.0.2.11" arg_4="192.0.2.11" arg_5="CIFS" arg_6="SMB2.1" arg_7="SHARE01"][meta sequenceId="104"] <BOM>User [GSMCTW\user01] from [192.0.2.11(192.0.2.11)] via [CIFS(SMB2.1)] accessed shared folder [SHARE01].
 ```
 
 ### 6.2 類別 2：檔案傳輸與操作（NF-1 ~ NF-7）
@@ -197,16 +199,16 @@
 
 ```text
 # 1. SMB 檔案改名 (event="rename", isdir="File", NF-1 / NF-6)
-<14>1 2026-12-15T10:02:00+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="10.10.0.10" luser="nas-test01" event="rename" isdir="File" fsize="25 Bytes" fname="/netops-test/fake-a.txt -> /netops-test/fake-b.txt"][meta sequenceId="201"] <BOM>Event: rename, Path: /netops-test/fake-a.txt -> /netops-test/fake-b.txt, File/Folder: File, Size: 25 Bytes, User: nas-test01, IP: 10.10.0.10
+<14>1 2026-12-15T10:02:00+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="192.0.2.10" luser="nas-test01" event="rename" isdir="File" fsize="25 Bytes" fname="/netops-test/fake-a.txt -> /netops-test/fake-b.txt"][meta sequenceId="201"] <BOM>Event: rename, Path: /netops-test/fake-a.txt -> /netops-test/fake-b.txt, File/Folder: File, Size: 25 Bytes, User: nas-test01, IP: 192.0.2.10
 
 # 2. SMB 檔案刪除 (event="delete", isdir="File", NF-2 / NF-6)
-<14>1 2026-12-15T10:02:05+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="10.10.0.10" luser="GSMCTW\\user01" event="delete" isdir="File" fsize="1.49 KB" fname="/SHARE01/dir1/file01.tmp"][meta sequenceId="202"] <BOM>Event: delete, Path: /SHARE01/dir1/file01.tmp, File/Folder: File, Size: 1.49 KB, User: GSMCTW\user01, IP: 10.10.0.10
+<14>1 2026-12-15T10:02:05+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="192.0.2.10" luser="GSMCTW\\user01" event="delete" isdir="File" fsize="1.49 KB" fname="/SHARE01/dir1/report01.tmp"][meta sequenceId="202"] <BOM>Event: delete, Path: /SHARE01/dir1/report01.tmp, File/Folder: File, Size: 1.49 KB, User: GSMCTW\user01, IP: 192.0.2.10
 
 # 3. SMB 資料夾改名 (event="rename", isdir="Folder", fsize="NA", NF-1)
-<14>1 2026-12-15T10:02:10+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="10.10.0.12" luser="GSMCTW\\user02" event="rename" isdir="Folder" fsize="NA" fname="/SHARE01/dir1/old-folder -> /SHARE01/dir1/new-folder"][meta sequenceId="203"] <BOM>Event: rename, Path: /SHARE01/dir1/old-folder -> /SHARE01/dir1/new-folder, File/Folder: Folder, Size: NA, User: GSMCTW\user02, IP: 10.10.0.12
+<14>1 2026-12-15T10:02:10+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="192.0.2.12" luser="GSMCTW\\user02" event="rename" isdir="Folder" fsize="NA" fname="/SHARE01/dir1/old-folder -> /SHARE01/dir1/new-folder"][meta sequenceId="203"] <BOM>Event: rename, Path: /SHARE01/dir1/old-folder -> /SHARE01/dir1/new-folder, File/Folder: Folder, Size: NA, User: GSMCTW\user02, IP: 192.0.2.12
 
 # 4. SMB Office 存檔改副檔名 (event="rename", fsize 帶 MB 單位, NF-1)
-<14>1 2026-12-15T10:02:15+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="10.10.0.10" luser="GSMCTW\\user01" event="rename" isdir="File" fsize="2.09 MB" fname="/SHARE01/dir1/report01.xlsx -> /SHARE01/dir1/report01.tmp"][meta sequenceId="204"] <BOM>Event: rename, Path: /SHARE01/dir1/report01.xlsx -> /SHARE01/dir1/report01.tmp, File/Folder: File, Size: 2.09 MB, User: GSMCTW\user01, IP: 10.10.0.10
+<14>1 2026-12-15T10:02:15+08:00 GSMC-NAS WinFileService - - [synolog@6574 synotype="WinFileService" ip="192.0.2.10" luser="GSMCTW\\user01" event="rename" isdir="File" fsize="2.09 MB" fname="/SHARE01/dir1/report01.xlsx -> /SHARE01/dir1/report01.tmp"][meta sequenceId="204"] <BOM>Event: rename, Path: /SHARE01/dir1/report01.xlsx -> /SHARE01/dir1/report01.tmp, File/Folder: File, Size: 2.09 MB, User: GSMCTW\user01, IP: 192.0.2.10
 ```
 
 ### 6.3 類別 3：權限與組態異動（NC-1 ~ NC-8）
@@ -262,4 +264,4 @@
    - 候選替代方案：① 改以 NetOps 已收集的 **AD 事件 4625 / 4771**（只涵蓋 AD 帳號，需確認如何辨識來自 NAS 的驗證）；② 依賴 **DSM 自動封鎖事件（NA-4）**（5 分鐘失敗 10 次才觸發，且 SMB 失敗是否計入仍待實測）。**待需求方決定。**
 2. **NAS 與主機 2 時間差約 32 秒（規劃書 §11 R12）**：
    - 實測 NAS 訊息內 `TIMESTAMP` 比主機 2 `receivedAt` **快約 32 秒**；NAS 的 NTP 指向 `gsmc-dc3.gsmc.com.tw`，目前尚未查明是哪一台時鐘偏移。
-   - **做跨資料源關聯分析（§5.5：AD / VPN / PA）前必須先查清楚並校正**，否則時間窗比對會錯位。
+   - **做跨資料源關聯分析（§5.5：AD / VPN / PA）前必須先查清楚並校正**，否則時間窗比對會錯位。**待需求方查明。**

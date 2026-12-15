@@ -21,7 +21,7 @@ const RFC3164_BSD_RE = /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\
 const RFC3164_ISO_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+(\S+)\s+(.*)$/s;
 const TAG_RE = /^([^\s:[\]]+)(?:\[[^\]]*\])?:\s*(.*)$/s;
 
-/** 掃描 STRUCTURED-DATA 參數的字元上限(M3:只掃有限長度,避免長輸入額外成本) */
+/** 單一 [synolog@6574 ...] SD 元素內部參數掃描的字元上限(M3;外層找 MSG 起點則受 NAS_MAX_MESSAGE_BYTES 上限限制) */
 const SD_PARAM_SCAN_LIMIT = 2048;
 
 const SYNOLOG_SD_ID = 'synolog@6574';
@@ -50,9 +50,8 @@ function extractSynotypeFromElement(elem: string): string {
     while (i < limit && elem[i] !== '=' && elem[i] !== ' ') i++;
     const key = elem.slice(keyStart, i);
     if (i >= limit || elem[i] !== '=' || i + 1 >= limit || elem[i + 1] !== '"') {
-      // 格式不符時跳到下一個空白,維持線性掃描
-      while (i < limit && elem[i] !== ' ') i++;
-      continue;
+      // S5:參數格式不符時直接停止解析,避免跳到空白後落進後方引號值內誤判
+      return '';
     }
     i += 2; // 跳過 ="
 
@@ -184,17 +183,16 @@ const FILE_STREAM_TYPES = new Set(['winfileservice']);
 
 /**
  * 分流純函式:決定寫入 netops:nas:log:files(2 小時)還是 netops:nas:log:events(2 天)。
- * 原則:
- *   1. APP-NAME 為 Connection / System → 一律進 events(不受內文影響)
- *   2. APP-NAME 為 WinFileService → 進 files
- *   3. SD synotype 為 Connection / System → 進 events;為 WinFileService → 進 files
- *   4. 其餘(未實測協定、BSD 非 WinFileService、未知格式)一律保守進 events
+ * 原則(需求方 2026-12-15 同意方案 1;MR !329 S1):
+ *   1. APP-NAME 非空時只看 APP-NAME:WinFileService 進 files;Connection / System 與其他未知值一律保守進 events
+ *   2. 僅當 APP-NAME 為空("-")時,才退回看 SD synotype:WinFileService 進 files;Connection / System 與其他一律進 events
  */
 export function classifyNasStream(parsed: ParsedSyslogHeader): NasStreamKind {
   const app = parsed.appName.trim().toLowerCase();
   if (app) {
     if (EVENT_STREAM_TYPES.has(app)) return 'events';
     if (FILE_STREAM_TYPES.has(app)) return 'files';
+    return 'events';
   }
   const synotype = parsed.synotype.trim().toLowerCase();
   if (synotype) {

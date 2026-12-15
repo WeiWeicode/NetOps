@@ -43,7 +43,8 @@
    - **不可無條件遮罩所有事件的 `arg_5`**：在 `event_id === "0x0004"`（SMB 存取）中，`arg_5` 是協定名稱 `"CIFS"`，並非權杖；遮罩與丟棄必須以 `event_id === "0x0014"`（或未來發現其他含權杖的 `event_id`）為條件。
 2. **Redis、正式區轉送測試區與 Parquet 冷歸檔（NS-5b / NS-7）**：
    - **現況風險**：`netops-nas-receiver` 目前將原始 `raw` 寫入 Redis Stream `netops:nas:log:events`（保留 2 天），且正式區在寫入 Redis 成功後會透過背景 TLS 佇列將 `raw` **原文轉送至測試區**（`server.ts` `mirror.enqueue({ host, raw })`、`NETOPS_NAS_MIRROR_ENABLED=1`）。若接收端未先遮罩，正式區 NAS 管理員的有效 DSM 登入權杖會原樣進入正式區 Redis、測試區 Redis，並傳至測試區 NS-7 的 ClickHouse / Parquet 流程。
-   - **需求方 2026-12-15 決定（另開 NS-5b 實作，不在本 MR 範圍）**：由接收端（`netops-nas-receiver`）在**寫入 Redis 與轉送測試區之前**即遮罩 DSM 登入成功（`event_id="0x0014"`）的 `arg_5` 權杖（建議採允許清單處理：`Connection` 僅 `0x0004` 保留 `arg_5`，其餘遮罩）。**正式區開啟轉送前必須先完成 NS-5b**。
+   - **已實作（NS-5b，!331 合併，2026-12-15）**：`backend/src/nas-receiver/mask.ts` `maskNasRaw()` 在 `server.ts` 寫 Redis 與 `mirror.enqueue` 之前把 `[synolog@6574]` 同段 `event_id="0x0014"` 的 `arg_5` 值換成 `<redacted>`，其餘位元組不動；值未正常結尾時自 `arg_5="` 起遮到結尾（不依賴參數順序）。允許清單做法尚未採用（待需求方決定）。
+   - **需求方 2026-12-15 決定（NS-5b）**：由接收端（`netops-nas-receiver`）在**寫入 Redis 與轉送測試區之前**即遮罩 DSM 登入成功（`event_id="0x0014"`）的 `arg_5` 權杖（建議採允許清單處理：`Connection` 僅 `0x0004` 保留 `arg_5`，其餘遮罩）。**正式區開啟轉送前必須先完成 NS-5b**。
    - **NS-7 縱深防禦（正式區與測試區皆適用）**：
      - 寫入 ClickHouse `message` 欄位時只寫入剝除 BOM 後的 `MSG`（或還原後的 `event` 文字），不含 `arg_1`–`arg_8` 原始 SD 參數，天然不含 `arg_5`。
      - 每日 Parquet 冷歸檔若包含原始 Syslog 欄位，寫出前**仍必須防禦性將 `event_id="0x0014"` 的 `arg_5="..."` 替換為 `arg_5="<redacted>"`**，確保權杖絕不進入正式區或測試區冷歸檔。

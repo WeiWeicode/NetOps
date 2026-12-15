@@ -33,7 +33,7 @@
 | V-d | AD:AD 事件進 ClickHouse、AD 指標與圖表、規則 8–9 | **拆為 AD-1 ~ AD-6**(見上;原 V-d 的指標與圖表屬 AD-4,規則屬 AD-5) |
 | AC1–AC7 | AI 改用 ClickHouse、PA 頁面新增 AI 功能、IP 對照表(IP 自動帶出名稱) | **規劃(2026-11-13,需求方已決定範圍)**;AC1 可先開工(D44、D45) |
 | IR / RP(DB-0 ~ RP-4) | 事件處理紀錄(IR:事件單、處理時間軸、甘特圖 / 日曆、各頁標記)與管理報告(RP:每日統計、週 / 月 / 季報、AI 擬稿、列印),寫 SQL Server schema `netops`(`docs/INCIDENT-REPORT-PLAN.md`、`docs/DATABASE.md`、ARCHITECTURE D51) | **全系列 DB-0 ~ RP-4 實作完成(2026-12-04)**:DB-0(!222)、DB-1(!224)、IR-1(!225)、IR-2(!226)已合併;IR-3(!227)、IR-4(!228)、IR-5(!229)、RP-1(!230)、RP-2(!231)、RP-3(!232)、RP-4 待 Claude 下週統一審查 |
-| NS-0 ~ NS-13 | 群暉 NAS Syslog 資安監控(`NAS-SYSLOG-PLAN.md`、ARCHITECTURE D53) | **規劃定案(2026-12-14),實作前置中**;各批狀態見下方「NS」段 |
+| NS-0 ~ NS-13 | 群暉 NAS Syslog 資安監控(`NAS-SYSLOG-PLAN.md`、ARCHITECTURE D53) | **NS-2 ~ NS-5b 已合併、NS-6 測試區接通(2026-12-15)**;下一批 NS-7;各批狀態見下方「NS」段 |
 | ~~後續~~ | ~~服務寫入資料庫~~ | 取消(D20;PA log 改寫 ClickHouse 見 C0–C6,D27) |
 | ~~後續~~ | ~~接入 AI 中控台~~ | 取消(D17 → D23) |
 
@@ -604,16 +604,17 @@ D13:骨架直接留用;AI 不在這次範圍,不做串流驗證(D7、D17)。
 | 批 | 內容 | 負責 / 審查 | 狀態 |
 | --- | --- | --- | --- |
 | NS-0 | 需求方審閱規劃書、決定 NQ1–NQ15 | 需求方 | 完成(2026-12-14,全部照建議) |
-| NS-1 | 樣本與環境資訊 | 需求方與 Claude | **部分完成**:DSM 版本、NAS IP、畫面欄位與量已查;缺 syslog 原文樣本(接通後擷取)、清單(§9 第 6 項)、Write / Create / Move 樣本(等 SMB 傳輸日誌加開) |
-| NS-2 | 解析對照表與容量報告 | Gemini / Claude | 未開工(等原文樣本) |
-| NS-3 | 決策登記(D53、AGENT §7.2、本段) | Claude / Gemini | 本 MR |
-| NS-4 | Gateway `BACKEND-GUIDE` §3.3 登記 51296 | Claude | 待開(Gateway 另開 MR) |
-| NS-5 | `netops-nas-receiver` | Gemini / Claude | 未開工;提示詞 `GEMINI-PROMPT-NS5.md` |
-| NS-6 | 測試區接通、`deploy/RUNBOOK-nas.md` | RUNBOOK:Gemini / Claude;操作:需求方與 Claude | 未開工 |
-| NS-7 | ClickHouse 與 ingest | Gemini / Claude | 未開工 |
-| NS-8 | API、規則、權限 | Gemini / Claude | 未開工 |
-| NS-9 | 前端頁面 | Gemini / Claude | 未開工 |
-| NS-10 | 關聯與 AI | Gemini / Claude | 未開工 |
+| NS-1 | 樣本與環境資訊 | 需求方與 Claude | **部分完成**:類別 1–3 原文樣本 12 筆(repo 外);缺類別 4 樣本、清單(§9 第 6 項,NS-8 開工前問)、Write / Create / Move 樣本(等 SMB 傳輸日誌加開) |
+| NS-2 | 解析對照表與容量報告 | Gemini / Claude | 已合併(!329) |
+| NS-3 | 決策登記(D53、AGENT §7.2、本段) | Claude / Gemini | 已合併(!326) |
+| NS-4 | Gateway `BACKEND-GUIDE` §3.3 登記 51296 | Claude | 已合併(Gateway !43) |
+| NS-5 | `netops-nas-receiver` | Gemini / Claude | 已合併(!327) |
+| NS-5b | 接收端權杖遮罩(`0x0014` `arg_5`,NQ19) | Gemini / Claude | 已合併(!331,2026-12-15;Claude 審查 M1 由 Claude 修正) |
+| NS-6 | 測試區接通、`deploy/RUNBOOK-nas.md` | RUNBOOK:Gemini / Claude;操作:需求方與 Claude | 測試區接通(2026-12-15 約 11:10 起) |
+| NS-7 | ClickHouse 與 ingest | Gemini / Claude | **可開工**(`GEMINI-PROMPT-NS7.md`);含 migration,合併前由需求方與 Claude 套測試區 |
+| NS-8 | API、規則、權限 | Gemini / Claude | 未開工;等 NS-7 合併且 migration 已套,開工前問 §9 第 6 項清單 |
+| NS-9 | 前端頁面 | Gemini / Claude | 未開工;等 NS-8 |
+| NS-10 | 關聯與 AI | Gemini / Claude | 未開工;等 NS-8 與主機 3 校時 |
 | NS-11 | 測試區驗收 | 操作:需求方與 Claude;報告:Claude | 未開工 |
 | NS-12 | 正式區上架 | 需求方與 Claude | 未開工 |
 | NS-13 | 後續(規則搬到 V-c、p95 基準線) | 屆時決定 | 等 V-c |

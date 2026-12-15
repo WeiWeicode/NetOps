@@ -4,6 +4,23 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-15 NAS Syslog:NS-5b 權杖遮罩已合併,下一批 NS-7
+
+> NAS Syslog 監控(NS)接手從這一段開始;規格與各批狀態看 `docs/NAS-SYSLOG-PLAN.md` §8(進度表、相依表、目前卡點)。KB / AO 段的待辦仍在下面。
+
+- **已合併 `develop`**:NS-2 解析對照表(!329)、NS-3 決策登記(!326)、NS-5 `netops-nas-receiver`(!327)、**NS-5b 接收端權杖遮罩(!331,`f531c22`)**;NS-4 埠號 51296(Gateway !43)。NS-6 測試區接通:`GSMC-NAS` 約 11:10 起以 TCP + TLS、IETF 送到 `10.10.130.124:51296`。
+- **NS-5b 內容**:`backend/src/nas-receiver/mask.ts` `maskNasRaw()` 在寫 Redis 與 `mirror.enqueue` 之前,把 `[synolog@6574]` 同段 `event_id="0x0014"`(DSM 登入成功)的 `arg_5` 值換成 `<redacted>`,其餘位元組不動;值未正常結尾時自 `arg_5="` 遮到結尾。Gemini 實作,Claude 審查(note 2124)發現 M1「fail-closed 依賴參數順序」,需求方指示由 Claude 直接修(`be2df5e`,note 2127)。`npm test` 1063 通過。測試報告 `docs/test-reports/2026-12-15-ns-5b.md`(§6 為修正後重測與已知限制)。
+- **部署**:合併後 develop pipeline 1779 會重建測試區 `netops-nas-receiver`(`NETOPS_NAS_RECEIVER=1` 時)。**部署後確認**:`netops:nas:status:GSMC-NAS` 計數持續增加、丟棄數為 0;之後新進的 `0x0014` 在 Redis 是 `arg_5="<redacted>"`(唯讀 `XREVRANGE`,不印 `arg_5` 原值)。
+- **待需求方決定**:
+  1. 測試區 Redis Stream `netops:nas:log:events` 內 NS-5b 部署前收進的 `0x0014` 權杖原文(2 天保留期,約 12-17 自然修剪):提前清除或等它過期。
+  2. 遮罩要不要改成允許清單(`Connection` 只有 `0x0004` 保留 `arg_5`,其餘遮罩);目前只遮 `0x0014`,SSH 登入成功等沒有樣本。
+- **下一步(依序,每批上一批合併後才開)**:
+  1. **NS-7**(Gemini,`docs/GEMINI-PROMPT-NS7.md`,分支 `feature/nas-ingest`):ClickHouse migration + ingest + 冷歸檔。**含 DDL,合併前需求方與 Claude 先套測試區 migration**;歸檔目錄腳本由需求方執行。
+  2. **NS-8**(Gemini,`GEMINI-PROMPT-NS8.md`):開工前需求方要提供 §9 第 6 項清單(管理員帳號、重要共用資料夾等);NQ17 的 DC 端欄位與 NA-4 自動封鎖樣本〔待實測〕由需求方與 Claude 補。
+  3. **NS-9**(UI)與 **NS-10**(關聯與 AI)在 NS-8 合併後可並行;**NS-10 開工前主機 3 要先校時**(R12)。
+  4. NS-11 測試區驗收、NS-12 正式區上架由需求方與 Claude 做。
+- **仍缺**:類別 4(系統狀態)樣本;SMB 傳輸日誌 Write / Create / Move(離峰重啟 SMB 才能開,NF-3、NF-4 等它)。
+
 ## 2026-12-14 收尾:KB-1 Windows 更新 KB 目錄已上正式區
 
 > 接手從這一段開始;下面「2026-12-14 收尾:AO」段的「下一步 KB-1」已完成。已完成工作的測試報告、審查紀錄、Gemini 提示詞與 AV / IR-RP 上架清單已搬到 `docs/archive/`(本次 docs MR)。

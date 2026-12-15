@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-15 群暉 NAS Syslog:決策登記(NS-3)、分工變更與 NS-5 提示詞
+- 工作項目:NS-3(`docs/NAS-SYSLOG-PLAN.md` §8)
+- 內容:ARCHITECTURE 新增 D53、`AGENT.md` §7.2 補 NAS 例外、`IMPL-PLAN.md` 新增 NS-0 ~ NS-13 段;需求方 2026-12-15 分工變更寫進規劃書(Gemini 實作、Claude 審查);新增 `docs/GEMINI-PROMPT-NS5.md`(NS-5 接收容器與 NS-6 RUNBOOK)。只改文件。
+- 檔案:`AGENT.md`、`docs/{ARCHITECTURE,IMPL-PLAN,NAS-SYSLOG-PLAN,GEMINI-PROMPT-NS5}.md`
+- 驗證:文件變更,無測試
+
 ## 2026-12-14 KB-1a Windows 更新 KB 目錄資料庫層與 MSRC 抓取(不含 WSUS / 派送)
 - 工作項目:KB-1a(`feature/kb-1a-schema-msrc`;`docs/WINUPDATE-KB-PLAN.md` §3、§5、§10;需求方 2026-12-11 決定改以 SmartIT + MSRC 規劃,Gemini 實作、Claude 審查)
 - 內容:

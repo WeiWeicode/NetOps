@@ -157,6 +157,8 @@ check:ingest-int:
     - mkdir -m 755 "$T/a"
     # AD-1:AD 事件的「NAS」ad-archive(ClickHouse 唯讀掛在 user_files/ad-archive,同 Compose)
     - mkdir -m 755 "$T/ad"
+    # NS-7:NAS Syslog 雙份歸檔(本機主要掛給 ClickHouse user_files/nas-archive:ro + NAS 副本目錄)
+    - mkdir -m 755 "$T/nas-local" "$T/nas-remote"
     - find /tmp -maxdepth 1 -name 'netops-int-*.log' -mtime +3 -delete 2>/dev/null || true
     - NETOPS_SECRETS_DIR="$T/s" sh deploy/host2-set-clickhouse-secrets.sh >/dev/null
     # 容器內 uid 101 要讀得到帳號檔(一次性密碼;主機上的正式檔是 101:101 / 400)
@@ -173,6 +175,7 @@ check:ingest-int:
       -v "$T/s/clickhouse/netops-users.xml:/etc/clickhouse-server/users.d/zz-netops-users.xml:ro"
       -v "$T/a:/var/lib/clickhouse/user_files/archive:ro"
       -v "$T/ad:/var/lib/clickhouse/user_files/ad-archive:ro"
+      -v "$T/nas-local:/var/lib/clickhouse/user_files/nas-archive:ro"
       "$CH_IMAGE" >/dev/null
     - docker run -d --name "$N-redis" --network "$N-net" -p 127.0.0.1::6379 redis:7.4-alpine >/dev/null
     - for i in $(seq 1 60); do docker exec "$N-ch" wget -qO- http://127.0.0.1:8123/ping >/dev/null 2>&1 && break; sleep 1; done
@@ -190,6 +193,8 @@ check:ingest-int:
     - export INT_CLICKHOUSE_COLD_PASSWORD_FILE="$T/s/ch_cold_password" INT_ARCHIVE_DIR="$T/a"
     # AD-1:AD 事件接收、寫入、Parquet(test/integration/ad.int.test.ts)
     - export INT_AD_ARCHIVE_DIR="$T/ad"
+    # NS-7:NAS Syslog 寫入、MV、雙份 Parquet(test/integration/nas.int.test.ts)
+    - export INT_NAS_ARCHIVE_LOCAL_DIR="$T/nas-local" INT_NAS_ARCHIVE_NAS_DIR="$T/nas-remote"
     # npm Token 只給 npm ci(測試碼與相依套件的 script 讀不到;資安審查 L5)
     - (cd backend && GITLAB_NPM_TOKEN="$(cat "$NPM_TOKEN_FILE")" npm ci --no-audit --no-fund)
     - (cd backend && npm run test:int) > "$L.test" 2>&1 && R=0 || R=$?; cat "$L.test" >> "$L"; tail -n 120 "$L.test"; rm -f "$L.test"; test "$R" = 0
@@ -276,8 +281,8 @@ deploy-api-test:
     #   不讓部署失敗;符號連結或非一般檔則失敗(deploy/ci-smartit-secret.sh,Gemini 審查 M1)
     #   連線目標、帳號、TLS 只認 netops.env:不讓 pipeline 變數把共用的唯讀帳密送到別的主機(同 deploy-prod;security-auditor 複審 M-a)
     - unset SMARTIT_DB_HOST SMARTIT_DB_PORT SMARTIT_DB_USER SMARTIT_DB_NAME NANA_DB_NAME SMARTIT_DB_ENCRYPT SMARTIT_DB_TRUST_SERVER_CERT SMARTIT_DB_PASSWORD SMARTIT_DB_PASSWORD_FILE SMARTIT_DB_PASSWORD_HOST_FILE
-    #   NS-5 群暉 NAS Syslog(建議 6):所有 NAS 設定一律由 netops.env 提供,不讓 pipeline 變數覆蓋
-    - unset NETOPS_NAS_RECEIVER NETOPS_NAS_TLS_HOST_DIR NETOPS_NAS_RECEIVER_MEM_LIMIT NAS_ALLOWED_HOSTS NAS_TLS_CERT_FILE NAS_TLS_KEY_FILE NAS_TLS_CLIENT_CA_FILE NAS_TLS_REQUIRE_CLIENT_CERT NAS_ALLOW_PLAINTEXT NAS_MAX_MESSAGE_BYTES NAS_MAX_CONNECTIONS NAS_MAX_MESSAGES_PER_SEC NAS_MAX_MESSAGES_PER_CONN_PER_SEC NAS_TLS_HANDSHAKE_TIMEOUT_MS NAS_IDLE_TIMEOUT_MS NAS_EVENTS_MAXLEN NAS_FILES_MAXLEN NAS_REDIS_BUDGET_BYTES NAS_REDIS_MAX_INFLIGHT NETOPS_NAS_MIRROR_ENABLED NETOPS_NAS_MIRROR_HOST NETOPS_NAS_MIRROR_PORT NETOPS_NAS_MIRROR_CA_FILE NETOPS_NAS_MIRROR_QUEUE_MAX_ITEMS NETOPS_NAS_MIRROR_QUEUE_MAX_BYTES NETOPS_NAS_MIRROR_TIMEOUT_MS NETOPS_NAS_MIRROR_SELF_HOSTS
+    #   NS-5 / NS-7 群暉 NAS Syslog(建議 6):所有 NAS 接收、寫入與歸檔設定一律由 netops.env 提供,不讓 pipeline 變數覆蓋
+    - unset NETOPS_NAS_RECEIVER NETOPS_NAS_TLS_HOST_DIR NETOPS_NAS_RECEIVER_MEM_LIMIT NAS_ALLOWED_HOSTS NAS_TLS_CERT_FILE NAS_TLS_KEY_FILE NAS_TLS_CLIENT_CA_FILE NAS_TLS_REQUIRE_CLIENT_CERT NAS_ALLOW_PLAINTEXT NAS_MAX_MESSAGE_BYTES NAS_MAX_CONNECTIONS NAS_MAX_MESSAGES_PER_SEC NAS_MAX_MESSAGES_PER_CONN_PER_SEC NAS_TLS_HANDSHAKE_TIMEOUT_MS NAS_IDLE_TIMEOUT_MS NAS_EVENTS_MAXLEN NAS_FILES_MAXLEN NAS_REDIS_BUDGET_BYTES NAS_REDIS_MAX_INFLIGHT NETOPS_NAS_MIRROR_ENABLED NETOPS_NAS_MIRROR_HOST NETOPS_NAS_MIRROR_PORT NETOPS_NAS_MIRROR_CA_FILE NETOPS_NAS_MIRROR_QUEUE_MAX_ITEMS NETOPS_NAS_MIRROR_QUEUE_MAX_BYTES NETOPS_NAS_MIRROR_TIMEOUT_MS NETOPS_NAS_MIRROR_SELF_HOSTS NETOPS_NAS_ARCHIVE_ENABLED NETOPS_NAS_ARCHIVE_LOCAL_HOST_DIR NETOPS_NAS_ARCHIVE_NAS_HOST_DIR NETOPS_NAS_ARCHIVE_KEEP_DAYS NETOPS_NAS_ARCHIVE_ALERT_DAYS NETOPS_TTL_NAS_EVENTS_DAYS NETOPS_TTL_NAS_FILE_OPS_DAYS NAS_INGEST_BATCH_MS NAS_INGEST_BATCH_MAX NAS_INGEST_LAG_WARN_SECONDS NAS_INGEST_LAG_ALERT_SECONDS
     - SMARTIT_DB_PASSWORD_HOST_FILE="$(sh deploy/ci-smartit-secret.sh info)" || exit 1
     - export SMARTIT_DB_PASSWORD_HOST_FILE
     - export IMAGE_TAG=$CI_COMMIT_SHORT_SHA RELEASE_SHA=$CI_COMMIT_SHORT_SHA COMPOSE_ENV_FILES="$NETOPS_ENV_FILE"
@@ -342,6 +347,8 @@ deploy-api-test:
       done
     # AD 事件(AD-1):寫入狀態只顯示不擋部署(adState、adArchiveState:nas-missing = 還沒執行 deploy/host2-setup-pa-archive.sh ad)
     - echo "INFO AD 寫入:$($C exec -T netops-redis redis-cli hmget netops:ingest:heartbeat adState read:ad inserted:ad adArchiveState adLastError | paste -sd ' ' -)"
+    # NAS Syslog(NS-7):寫入與雙份歸檔狀態只顯示不擋部署(nasArchiveState 預設 disabled)
+    - echo "INFO NAS 寫入:$($C exec -T netops-redis redis-cli hmget netops:ingest:heartbeat nasState read:nas_events read:nas_files pending:nas_files nasArchiveState nasArchiveNasCopyState nasLastError | paste -sd ' ' -)"
     # AD 事件接收(AD-1,D49 / H1):netops-ad-receiver(netops-api 同映像)。--no-deps:不動 netops-redis 與 netops-pa(PA Syslog 不中斷)
     #   對應表至少要有一台 DC 才會啟動(deploy/host2-set-ad-secrets.sh add)
     - $C up -d --no-deps --wait --force-recreate netops-ad-receiver || { $C logs --tail 20 netops-ad-receiver >&2; echo "FAIL netops-ad-receiver 不健康(DC Token 對應表?deploy/RUNBOOK-ad.md §2)" >&2; exit 1; }
@@ -492,8 +499,8 @@ deploy-prod:
     #   AV-1 SmartIT / NaNa(Gemini 審查 H1):連線目標、帳號、TLS 一律由 netops.env 提供,不讓 pipeline 變數把密碼送到別的主機或改成明文連線
     - unset SMARTIT_DB_HOST SMARTIT_DB_PORT SMARTIT_DB_USER SMARTIT_DB_NAME NANA_DB_NAME SMARTIT_SYNC_HOUR SMARTIT_DB_ENCRYPT SMARTIT_DB_TRUST_SERVER_CERT SMARTIT_DB_CONNECT_TIMEOUT_MS SMARTIT_DB_REQUEST_TIMEOUT_MS SMARTIT_DB_PASSWORD SMARTIT_DB_PASSWORD_FILE SMARTIT_DB_PASSWORD_HOST_FILE
     - unset NETOPS_DB_HOST NETOPS_DB_PORT NETOPS_DB_NAME NETOPS_DB_USER NETOPS_DB_PASSWORD NETOPS_DB_PASSWORD_FILE
-    #   NS-5 群暉 NAS Syslog(建議 6):憑證目錄、白名單、上限、轉送設定一律由 netops.env 提供,不讓 pipeline 變數覆蓋
-    - unset NETOPS_NAS_RECEIVER NETOPS_NAS_TLS_HOST_DIR NETOPS_NAS_RECEIVER_MEM_LIMIT NAS_ALLOWED_HOSTS NAS_TLS_CERT_FILE NAS_TLS_KEY_FILE NAS_TLS_CLIENT_CA_FILE NAS_TLS_REQUIRE_CLIENT_CERT NAS_ALLOW_PLAINTEXT NAS_MAX_MESSAGE_BYTES NAS_MAX_CONNECTIONS NAS_MAX_MESSAGES_PER_SEC NAS_MAX_MESSAGES_PER_CONN_PER_SEC NAS_TLS_HANDSHAKE_TIMEOUT_MS NAS_IDLE_TIMEOUT_MS NAS_EVENTS_MAXLEN NAS_FILES_MAXLEN NAS_REDIS_BUDGET_BYTES NAS_REDIS_MAX_INFLIGHT NETOPS_NAS_MIRROR_ENABLED NETOPS_NAS_MIRROR_HOST NETOPS_NAS_MIRROR_PORT NETOPS_NAS_MIRROR_CA_FILE NETOPS_NAS_MIRROR_QUEUE_MAX_ITEMS NETOPS_NAS_MIRROR_QUEUE_MAX_BYTES NETOPS_NAS_MIRROR_TIMEOUT_MS NETOPS_NAS_MIRROR_SELF_HOSTS
+    #   NS-5 / NS-7 群暉 NAS Syslog(建議 6):憑證目錄、白名單、上限、轉送與歸檔設定一律由 netops.env 提供,不讓 pipeline 變數覆蓋
+    - unset NETOPS_NAS_RECEIVER NETOPS_NAS_TLS_HOST_DIR NETOPS_NAS_RECEIVER_MEM_LIMIT NAS_ALLOWED_HOSTS NAS_TLS_CERT_FILE NAS_TLS_KEY_FILE NAS_TLS_CLIENT_CA_FILE NAS_TLS_REQUIRE_CLIENT_CERT NAS_ALLOW_PLAINTEXT NAS_MAX_MESSAGE_BYTES NAS_MAX_CONNECTIONS NAS_MAX_MESSAGES_PER_SEC NAS_MAX_MESSAGES_PER_CONN_PER_SEC NAS_TLS_HANDSHAKE_TIMEOUT_MS NAS_IDLE_TIMEOUT_MS NAS_EVENTS_MAXLEN NAS_FILES_MAXLEN NAS_REDIS_BUDGET_BYTES NAS_REDIS_MAX_INFLIGHT NETOPS_NAS_MIRROR_ENABLED NETOPS_NAS_MIRROR_HOST NETOPS_NAS_MIRROR_PORT NETOPS_NAS_MIRROR_CA_FILE NETOPS_NAS_MIRROR_QUEUE_MAX_ITEMS NETOPS_NAS_MIRROR_QUEUE_MAX_BYTES NETOPS_NAS_MIRROR_TIMEOUT_MS NETOPS_NAS_MIRROR_SELF_HOSTS NETOPS_NAS_ARCHIVE_ENABLED NETOPS_NAS_ARCHIVE_LOCAL_HOST_DIR NETOPS_NAS_ARCHIVE_NAS_HOST_DIR NETOPS_NAS_ARCHIVE_KEEP_DAYS NETOPS_NAS_ARCHIVE_ALERT_DAYS NETOPS_TTL_NAS_EVENTS_DAYS NETOPS_TTL_NAS_FILE_OPS_DAYS NAS_INGEST_BATCH_MS NAS_INGEST_BATCH_MAX NAS_INGEST_LAG_WARN_SECONDS NAS_INGEST_LAG_ALERT_SECONDS
     - export GW_ENV=prod NETOPS_SECRETS_DIR=/srv/giganexus/netops-secrets
     - for k in FTP_ROOT FTP_LOG_DIR FTP_AD_DIR FTP_THREAT_DIR FTP_URL_DIR FTP_DATA_FILTER_DIR FTP_WILDFIRE_DIR FTP_DECRYPTION_DIR FTP_GLOBALPROTECT_DIR FTP_USERID_DIR; do eval "v=\${$k:-}"; [ -n "$v" ] || { echo "FAIL 缺少正式區 FTP 目錄 $k(.gitlab-ci.yml deploy-prod variables)" >&2; exit 1; }; done
     # 正式區 FTP 不可略過憑證驗證(netops-api 啟動時也會擋;這裡提早失敗)。PA_TLS_INSECURE 由 netops.env 決定(需求方 2026-11-17 正式區也不驗證 PA-560 管理介面憑證)
@@ -525,7 +532,7 @@ deploy-prod:
     #   以 shell 環境變數固定(優先於 netops.env);第二段開關改 1 後才依 netops.env
     #   FTP 自動同步:第一段每 60 分鐘(需求方 2026-11-16;PA TRAFFIC 摘要、其他類型、AD;沒有 ClickHouse,每日同步不會跑);
     #   第二段(開關 1)一律 0,改由對帳後每日同步(API.md §5.4)
-    - if [ "$PIPE" = 0 ]; then export NETOPS_AI_SOURCE=ftp NETOPS_AI_DAILY_SUMMARY=0 NETOPS_ARCHIVE_ENABLED=0 NETOPS_RECON_TIME=-1 NETOPS_RECON_AUTO_BACKFILL=0 NETOPS_CH_SUMMARY_MINUTES=0 FTP_SYNC_MINUTES=60; else export FTP_SYNC_MINUTES=0; fi
+    - if [ "$PIPE" = 0 ]; then export NETOPS_AI_SOURCE=ftp NETOPS_AI_DAILY_SUMMARY=0 NETOPS_ARCHIVE_ENABLED=0 NETOPS_NAS_ARCHIVE_ENABLED=0 NETOPS_RECON_TIME=-1 NETOPS_RECON_AUTO_BACKFILL=0 NETOPS_CH_SUMMARY_MINUTES=0 FTP_SYNC_MINUTES=60; else export FTP_SYNC_MINUTES=0; fi
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - export IMAGE_TAG=$CI_COMMIT_SHA RELEASE_SHA=$CI_COMMIT_SHORT_SHA NETOPS_IMAGE_PREFIX="$NETOPS_IMAGE_PREFIX_PROD" COMPOSE_ENV_FILES="$NETOPS_ENV_FILE"
     # 正式區不建置:compose 檔的 build secret npm_token 只需變數存在

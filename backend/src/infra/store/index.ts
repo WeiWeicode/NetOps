@@ -25,6 +25,7 @@ import { createWarroomStore, type WarroomStore } from './warroom.js';
 import { createPaPolicyStore, type PaPolicyStore } from './pa-policy.js';
 import { createPaSignatureStore, type PaSignatureStore } from './pa-signature.js';
 import { createEndpointMarkStore, type EndpointMarkStore } from './endpoints.js';
+import { createNasStore, type NasStore } from './nas.js';
 
 export type { AdStore } from './ad.js';
 export type { KbStore } from './kb.js';
@@ -32,6 +33,8 @@ export type { PaIndex, PaStore } from './pa.js';
 export type { IpNameStore, IpNamesFile } from './ip-names.js';
 export type { WarroomStore } from './warroom.js';
 export type { EndpointMarkStore, EndpointMarksFile } from './endpoints.js';
+export type { NasConfigFile, NasConfigReader, NasIngestLists, NasOffHoursConfig, NasStore } from './nas.js';
+export { createNasConfigReader, createNasStore, EMPTY_NAS_INGEST_LISTS, extractNasIngestLists } from './nas.js';
 export type { PaPolicyStore, PaPolicyVersionMeta } from './pa-policy.js';
 export type {
   CompactSigEntry,
@@ -57,6 +60,7 @@ export const LAYOUT = {
   paPolicy: 'papolicy',
   paSignature: 'pa-signature',
   endpoints: 'endpoints',
+  nas: 'nas',
 } as const;
 
 export interface Store {
@@ -78,6 +82,8 @@ export interface Store {
   paSignature: PaSignatureStore;
   /** 端點標記(SI-3) */
   endpoints: EndpointMarkStore;
+  /** 群暉 NAS 監控設定(NS-7 / NS-8) */
+  nas: NasStore;
 }
 
 export function createStore(dataDir: string): Store {
@@ -94,6 +100,7 @@ export function createStore(dataDir: string): Store {
     paPolicy: createPaPolicyStore(root),
     paSignature: createPaSignatureStore(root),
     endpoints: createEndpointMarkStore(root),
+    nas: createNasStore(root),
     async ready() {
       const probe = path.join(root, `.ready-${process.pid}`);
       try {

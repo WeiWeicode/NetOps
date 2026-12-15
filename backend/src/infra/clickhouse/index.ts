@@ -15,6 +15,12 @@ export const TABLES = {
   ad: 'netops.ad_events',
   /** GlobalProtect 逐筆(VP-1;migrations/007) */
   gp: 'netops.pa_globalprotect',
+  /** 群暉 NAS Syslog 事件(NS-7;migrations/008) */
+  nas_events: 'netops.nas_events',
+  /** 群暉 NAS 檔案操作明細(NS-7;migrations/008) */
+  nas_file_ops: 'netops.nas_file_ops',
+  /** 群暉 NAS 非敏感 Read 短 TTL 暫存表(NS-7;migrations/008,透過 MV 併入 nas_file_5m 與 nas_heat_*) */
+  nas_file_read_stage: 'netops.nas_file_read_stage',
 } as const;
 export type TableKey = keyof typeof TABLES;
 

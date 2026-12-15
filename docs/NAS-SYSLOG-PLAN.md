@@ -96,7 +96,7 @@
 | 需求類別 | DSM 日誌來源(預期) | 要開的選項 | 備註 |
 | --- | --- | --- | --- |
 | 1 身分驗證 | 系統日誌 / 連線日誌(Connection) | DSM 網頁登入、SSH 登入、SMB / AFP / FTP / WebDAV 連線、登入失敗、自動封鎖、帳號保護(Account Protection)鎖定 | Log Filters 有 Connection 類別(已勾)。**DSM 不記錄 SMB 登入失敗**(本機帳號實測,§5.1);**AD 帳號登入失敗時 NAS 是否記錄、有無失敗原因**〔待實測〕 |
-| 2 檔案操作 | 檔案傳輸日誌(File Transfer;**2026-12-14 確認 SMB 已開啟,只記 Delete、Rename**;可選操作 Create、Write、Move、Delete、Read、Rename、Permission change,**不能依共用資料夾設定**;**變更操作類型會重啟 SMB / AFP / NFS 服務**,要排離峰時段,見 §2.5):SMB(必要)、AFP / FTP / WebDAV / File Station(有用到才開) | 操作類型:**Delete、Rename / Move、Write / Create 必開;Read 只對敏感共用資料夾有意義(NQ4)** | **SMB 傳輸日誌量最大**,先依 §3.4 估算;DSM 能否依共用資料夾分開設定 **〔待實測〕**(不能時由 NetOps 端過濾,§3.4) |
+| 2 檔案操作 | 檔案傳輸日誌(File Transfer;**2026-12-14 確認 SMB 已開啟,只記 Delete、Rename**;可選操作 Create、Write、Move、Delete、Read、Rename、Permission change,**不能依共用資料夾設定**;**變更操作類型會重啟 SMB / AFP / NFS 服務**,要排離峰時段,見 §2.5):SMB(必要)、AFP / FTP / WebDAV / File Station(有用到才開) | 操作類型:**Delete、Rename / Move、Write / Create 必開;Read 只對敏感共用資料夾有意義(NQ4)** | **SMB 傳輸日誌量最大**,先依 §3.4 估算;DSM 不能依共用資料夾分開設定(2026-12-14 確認),由 NetOps 端過濾(§3.4) |
 | 3 組態異動 | 系統日誌(System) | 使用者 / 群組、共用資料夾權限、終端機(SSH / Telnet)、SMB 設定(最小 / 最大協定)、防火牆、自動封鎖設定、工作排程器、Log Center 本身設定 | 設定異動是否寫進系統日誌、寫到多細 **〔待實測〕** |
 | 4 備份與系統 | 系統日誌;Snapshot Replication;Hyper Backup;套件中心 | 快照建立 / 刪除 / 排程停用、Hyper Backup 成功 / 失敗、套件安裝 / 移除 / 更新、開關機 / 重新開機 / 異常斷電 | Log Filters 有 Backup、Network Backup、Hyper Backup,**沒有 Snapshot Replication**;快照事件是否出現在 System、各套件事件實際內容 **〔待實測,類別 4 樣本未取得〕** |
 
@@ -220,20 +220,50 @@ flowchart LR
 | 測試區 / 正式區 | **DSM 7.3.2 只能送一個目的地(2026-12-14 查閱),採 NQ3 備案 ②**:由正式區接收端轉送測試區(比照 D52:寫 Redis 成功後背景有上限佇列轉送、`GW_ENV=prod` 才可開、滿則丟棄並計數)。測試區只驗功能,TTL 短 |
 | 部署 | `netops-nas-receiver` 以 `--no-deps --force-recreate` 啟動,**不重建 `netops-pa`、`netops-ad-receiver`** |
 
-### 3.4 容量估算(方法與取捨)
+### 3.4 容量估算(實測重算、假設與取捨)
 
-**目前沒有任何實測數字**,以下是估算方法與情境表,NS-1 / NS-2 取得實際數字後重算。
+> **NS-2 重算(2026-12-15)**:依測試區接通後現況筆數與 12 筆遮罩樣本實際長度重算;實測數字與加開 Write / Create / Move 後的假設估算分開呈現。
 
-**實際數字(2026-12-14 畫面查閱)**:Connection 日誌上班時段約 **100 筆 / 小時**(30 分鐘約 50 筆),推估 **1,000–2,000 筆 / 天**;Log Center 目前保留 Connection 9,302 筆、General 7,002 筆(保留期設定未查);**File Transfer(只含 Delete + Rename)**:Log Center 保留 83,621 筆,最舊 2026-12-09 01:32 → **約 15,000 筆 / 天**,上班時段約 30 筆 / 分鐘;Office 暫存檔(`*.tmp`)存檔流程會產生大量 Rename + Delete。**Write 未開,量未知**;加開後觀察 1 個工作日再填(NS-2)。以 15,000 筆 / 天計,Delete + Rename 明細 30 天約 30 MB,遠低於 §3.4 情境表下限。驗證 / 組態 / 系統類量很小,容量問題只在檔案日誌。
+#### 3.4.1 現況實測數字與限制(只開 SMB Delete + Rename)
 
-**估算方法**:
+- **測試區現況量(目前分流下)**:
+  - `netops:nas:log:events`:約 **4,000 筆 / 2 天**(≈ **2,000 筆 / 天**,與 2026-12-14 DSM 畫面查閱 Connection 上班時段約 100 筆 / 小時、推估 1,000–2,000 筆 / 天吻合;Log Center 累積 Connection 9,302 筆、General 7,002 筆)。
+  - `netops:nas:log:files`:約 **1,300 筆 / 2 小時**(與 2026-12-14 Log Center 5 天累積 83,621 筆 → **約 15,000 筆 / 天**、上班時段約 30 筆 / 分鐘吻合;Office 暫存檔 `*.tmp` 存檔會產生大量 Rename + Delete)。
+- **原始訊息長度(2026-12-15 實收 12 筆遮罩樣本 UTF-8 位元組量測)**:
+  - `Connection`(5 筆):502–548 bytes(平均 **521 B**;註:`0x0014` 樣本 `arg_5` 權杖已遮罩,未遮罩原長約多 50–150 B)。
+  - `System`(2 筆):313–321 bytes(平均 **317 B**)。
+  - `WinFileService`(5 筆):362–499 bytes(平均 **436 B**;真實業務路徑含中文 UTF-8 每字 3 bytes 且層級較深,估算 Redis 時保守抓 **600 B / 筆**)。
+- **取樣與時段限制**:
+  1. 測試區現況筆數採自一般工作日上班時段與 5 天累積平均,**未涵蓋月底、大型搬檔或整機備份等尖峰日**。
+  2. SMB 傳輸日誌目前**只開啟 Delete 與 Rename**(Write / Create / Move / Read 皆未開)。
+  3. 測試區量測時 `netops-nas-receiver` 仍使用 NS-5 初版分流規則;NS-2 修正為僅 `WinFileService` 進 `files` 後,非檔案事件不會誤進 `files`。
 
-1. 需求方在 DSM Log Center 查一個**一般工作日**與一個**尖峰日**(月底、備份或大量搬檔的日子)的各類日誌筆數,或匯出 1 天的檔案傳輸日誌(NS-1)。
-2. 由樣本量每筆原始長度(預估 200–600 bytes,**〔待實測〕**)。
-3. 依 AD 的經驗(`ad_events` 約 3–8 MB / 10 萬筆),ClickHouse 壓縮後**每筆約 30–80 bytes**;檔案路徑重複性高,壓縮可能更好。
-4. Redis Stream 是**記憶體**:每筆約原始長度 + 100 bytes。主機 2 WSL 記憶體已吃緊(曾 swap 用滿),**檔案日誌不能照 AD 留 2 天在 Redis**。
+**現況估算結果**(Redis 每筆含 Stream 開銷 +200 B:`events` 以 700 B/筆、`files` 以 800 B/筆計;ClickHouse 依 AD 經驗壓縮後 30–80 B/筆,取中位 **60 B / 筆**):
 
-**情境表(假設值,只用來說明取捨)**:
+| 資料流 | 現況量 | Redis 記憶體(保留期內) | ClickHouse 30 天 | ClickHouse 90 天 |
+| --- | --- | --- | --- | --- |
+| `events`(`nas_events`) | 約 4,000 筆 / 2 天(約 2,000 筆 / 天) | 約 **2.8 MB**(保留 2 天,< 5 MB) | 約 **3.6 MB**(1.8–4.8 MB) | 約 **10.8 MB**(5.4–14.4 MB,正式區保留期) |
+| `files`(`nas_file_ops`) | 約 1,300 筆 / 2 小時(約 15,000 筆 / 天) | 約 **1.0 MB**(保留 2 小時,< 3 MB) | 約 **27 MB**(13.5–36 MB,正式區保留期) | 約 **81 MB**(40.5–108 MB) |
+| **現況合計** | — | **約 4 MB**(預算上限 256 MiB) | **約 31 MB** | **約 92 MB** |
+
+> 現況下兩條 Stream 合計僅佔 Redis 約 4 MB,遠低於共用 `netops-redis`(2 GB、`noeviction`)與 `netops-nas-receiver` 預設預算上限(256 MiB,`MAXLEN` 各 15,000 筆)。驗證 / 組態 / 系統類量很小,容量瓶頸只在檔案日誌。
+
+#### 3.4.2 【假設估算】SMB 傳輸日誌加開 Write / Create / Move 後
+
+> **注意:以下皆為假設值,與上表實測數字無關**,待離峰加開 Write / Create / Move 並觀察 1 個工作日後再以實測取代(Read 依需求方 2026-12-14 決定暫不開)。
+
+以現況 Delete + Rename(約 15,000 筆 / 天、上班時段約 1,300 筆 / 2 小時)為基準,考量一般辦公環境 SMB Write 頻率明顯高於 Delete / Rename,分三種倍數情境估算(Redis 以 800 B / 筆、ClickHouse 壓縮以 60 B / 筆計):
+
+| 假設情境(相對於 Delete+Rename) | 推估檔案日誌量 / 天 | 上班尖峰 2 小時筆數 | Redis `files`(留 2 小時) | ClickHouse 30 天 | ClickHouse 90 天 | 備註 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 保守(3 倍) | 約 4.5 萬 | 約 4,000 | 約 **3.2 MB** | 約 **81 MB** | 約 **243 MB** | 遠低於預設 `NAS_FILES_MAXLEN=15,000` |
+| 中度(10 倍) | 約 15 萬 | 約 15,000 | 約 **12 MB** | 約 **270 MB** | 約 **810 MB** | 2 小時筆數逼近預設 `MAXLEN=15,000`,尖峰可能觸及修剪 |
+| 重度 / 尖峰(30 倍) | 約 45 萬 | 約 45,000 | 約 **36 MB** | 約 **810 MB** | 約 **2.4 GB** | 需調高 `NAS_FILES_MAXLEN` 並確認 `netops-ingest` 消化速率 |
+
+- ClickHouse 磁碟用量即便在 30 倍重度假設下,30 天仍低於 1 GB,完全可承受。
+- 加開 Write / Create / Move 後的首要觀察指標是 **`netops:nas:log:files` 上班尖峰 2 小時筆數是否超過預設 `NAS_FILES_MAXLEN`(15,000)**;若超過再同步調整 `NAS_FILES_MAXLEN`(須留意與 `NAS_REDIS_BUDGET_BYTES` 256 MiB 預算相容)。
+
+**極端量級情境表(規劃階段取捨參考,假設值)**:
 
 | 檔案日誌量 / 天 | ClickHouse(壓縮,60 B/筆) | 保留 30 天 | 保留 90 天 | Redis 留 2 天(500 B/筆) | Redis 留 2 小時 |
 | --- | --- | --- | --- | --- | --- |
@@ -278,7 +308,7 @@ CREATE TABLE IF NOT EXISTS netops.nas_events
     event_time   DateTime('Asia/Taipei'),
     received_at  DateTime64(3, 'Asia/Taipei'),
     host         LowCardinality(String),   -- NAS 主機名稱(Syslog HOSTNAME)
-    app          LowCardinality(String),   -- Syslog APP-NAME / 程式名稱〔待實測〕
+    app          LowCardinality(String),   -- Syslog APP-NAME(實測:Connection / System / WinFileService,見 docs/NAS-SYSLOG-PARSING.md)
     severity     UInt8,                    -- Syslog severity 0–7
     category     LowCardinality(String),   -- 'auth' | 'config' | 'backup' | 'system' | 'other'
     action       LowCardinality(String),   -- 正規化動作,例 login_fail / login_ok / autoblock / user_add / snapshot_delete(對照表見 NS-2)
@@ -306,7 +336,7 @@ CREATE TABLE IF NOT EXISTS netops.nas_file_ops
     event_time   DateTime('Asia/Taipei'),
     host         LowCardinality(String),
     protocol     LowCardinality(String),
-    action       LowCardinality(String),   -- 'delete' | 'rename' | 'move' | 'write' | 'create' | 'read' | 'other'〔DSM 實際動作名稱待實測〕
+    action       LowCardinality(String),   -- 'delete' | 'rename'(已實測小寫) | 'move' | 'write' | 'create' | 'read' | 'other'〔move/write/create/read 待加開後確認〕
     account      String CODEC(ZSTD(1)),
     src_ip       IPv6,
     share        LowCardinality(String),   -- 共用資料夾

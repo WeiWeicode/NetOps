@@ -302,8 +302,9 @@ describe('parseSyslogHeader 與 classifyNasStream(M3 ReDoS + 建議 4)', () => {
     assert.equal(parseSyslogHeader('<134>1 2026-12-15T09:00:00Z - System - - - no host'), null);
   });
 
-  it('分流:檔案傳輸進 files,smbd 登入訊息與認不出來的進 events(建議 4)', () => {
+  it('分流:僅 WinFileService 進 files,其餘推測 APP-NAME / 內文關鍵字 / smbd / 未知皆保守進 events(NS-2 方案 1)', () => {
     const fileByApp = parseSyslogHeader('<134>1 2026-12-15T09:00:00+08:00 GSMC-NAS WinFileService - - - Event: Delete, Path: /S/a');
+    // NS-2(方案 1):移除 hasFileTransferFeature() 內文猜測,synolog BSD 訊息改保守進 events(原 NS-5 斷言為 files)
     const fileByMsg = parseSyslogHeader('<134>Dec 15 09:00:00 GSMC-NAS synolog: File Transfer Event: Rename Path: /S/a -> /S/b');
     const fileByColumns = parseSyslogHeader('<134>Dec 15 09:00:00 GSMC-NAS synolog: File/Folder: File, File size: 12 KB, File name: /S/a');
     const smbdLogin = parseSyslogHeader('<134>Dec 15 09:00:00 GSMC-NAS smbd: User [GSMCTW\\u01] failed to sign in');
@@ -311,11 +312,68 @@ describe('parseSyslogHeader 與 classifyNasStream(M3 ReDoS + 建議 4)', () => {
     const unknownEvt = parseSyslogHeader('<134>1 2026-12-15T09:00:00+08:00 GSMC-NAS CustomPkg - - - something unknown');
 
     assert.equal(classifyNasStream(fileByApp!), 'files');
-    assert.equal(classifyNasStream(fileByMsg!), 'files');
-    assert.equal(classifyNasStream(fileByColumns!), 'files');
+    assert.equal(classifyNasStream(fileByMsg!), 'events');
+    assert.equal(classifyNasStream(fileByColumns!), 'events');
     assert.equal(classifyNasStream(smbdLogin!), 'events');
     assert.equal(classifyNasStream(connEvt!), 'events');
     assert.equal(classifyNasStream(unknownEvt!), 'events');
+  });
+
+  it('NS-2 實測格式:三種 APP-NAME、synotype、SD 跳脫 ] 與 \\、BOM 與內文含 file transfer 的 System 進 events', () => {
+    // 1. Connection(SD 含跳脫 \] 與 \\、兩段 SD、MSG 開頭 BOM)
+    const connLine =
+      '<12>1 2026-12-15T10:00:00+08:00 GSMC-NAS Connection - - ' +
+      '[synolog@6574 event_id="0x0015" synotype="Connection" luser="GSMCTW\\\\user01" ' +
+      'event="User [GSMCTW\\\\user01\\] from [10.10.0.10\\] failed to sign in to [DSM\\]."]' +
+      '[meta sequenceId="101"] \uFEFFUser [GSMCTW\\user01] from [10.10.0.10] failed to sign in to [DSM].';
+    const connParsed = parseSyslogHeader(connLine);
+    assert.ok(connParsed);
+    assert.equal(connParsed.appName, 'Connection');
+    assert.equal(connParsed.synotype, 'Connection');
+    assert.equal(connParsed.message, 'User [GSMCTW\\user01] from [10.10.0.10] failed to sign in to [DSM].');
+    assert.equal(classifyNasStream(connParsed), 'events');
+
+    // 2. System 內文含 "file transfer" 與 Event: delete 仍一律進 events
+    const sysLine =
+      '<14>1 2026-12-15T10:00:01+08:00 GSMC-NAS System - - ' +
+      '[synolog@6574 synotype="System" luser="testadmin" ' +
+      'event="SMB file transfer log setting changed: Event: delete, Path: /SHARE01/a [ok\\]."]' +
+      '[meta sequenceId="102"] \uFEFFtestadmin:\tSMB file transfer log setting changed: Event: delete, Path: /SHARE01/a [ok].';
+    const sysParsed = parseSyslogHeader(sysLine);
+    assert.ok(sysParsed);
+    assert.equal(sysParsed.appName, 'System');
+    assert.equal(sysParsed.synotype, 'System');
+    assert.ok(sysParsed.message.startsWith('testadmin:\t'));
+    assert.equal(classifyNasStream(sysParsed), 'events');
+
+    // 3. WinFileService(SD 含跳脫 \\、兩段 SD、MSG 開頭 BOM)進 files
+    const fileLine =
+      '<14>1 2026-12-15T10:00:02+08:00 GSMC-NAS WinFileService - - ' +
+      '[synolog@6574 synotype="WinFileService" ip="10.10.0.10" luser="GSMCTW\\\\user01" event="rename" ' +
+      'isdir="File" fsize="10 Bytes" fname="/SHARE01/a.txt -> /SHARE01/b.txt"]' +
+      '[meta sequenceId="103"] \uFEFFEvent: rename, Path: /SHARE01/a.txt -> /SHARE01/b.txt';
+    const fileParsed = parseSyslogHeader(fileLine);
+    assert.ok(fileParsed);
+    assert.equal(fileParsed.appName, 'WinFileService');
+    assert.equal(fileParsed.synotype, 'WinFileService');
+    assert.equal(fileParsed.message, 'Event: rename, Path: /SHARE01/a.txt -> /SHARE01/b.txt');
+    assert.equal(classifyNasStream(fileParsed), 'files');
+
+    // 4. APP-NAME 為 "-" 時改依 SD synotype 分流
+    const bySynotypeFiles = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:03+08:00 GSMC-NAS - - - [synolog@6574 synotype="WinFileService" event="delete"][meta sequenceId="104"] \uFEFFEvent: delete',
+    );
+    const bySynotypeEvents = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:04+08:00 GSMC-NAS - - - [synolog@6574 synotype="Connection"][meta sequenceId="105"] \uFEFFUser signed in',
+    );
+    assert.equal(classifyNasStream(bySynotypeFiles!), 'files');
+    assert.equal(classifyNasStream(bySynotypeEvents!), 'events');
+
+    // 5. 未實測的推測 APP-NAME(FileStation)在方案 1 下保守進 events
+    const guessedApp = parseSyslogHeader(
+      '<14>1 2026-12-15T10:00:05+08:00 GSMC-NAS FileStation - - - Event: download, Path: /SHARE01/a.txt',
+    );
+    assert.equal(classifyNasStream(guessedApp!), 'events');
   });
 
   it('M3 ReDoS 防護:8 KB 惡意重複輸入必須在 50 ms 內完成', () => {

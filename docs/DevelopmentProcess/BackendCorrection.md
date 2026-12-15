@@ -2,6 +2,15 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-15 NS-2 群暉 NAS Syslog 解析對照表、容量重算與接收端分流修正
+- 工作項目:NS-2(`feature/nas-parsing`;`docs/NAS-SYSLOG-PLAN.md` §3.4、§8、`docs/GEMINI-PROMPT-NS2.md`)
+- 內容:
+  - 新增 `docs/NAS-SYSLOG-PARSING.md`,依 2026-12-15 實收 12 筆遮罩樣本(全數以假值重寫,不進原始樣本)寫明 RFC 5424 共通格式、跳脫與 BOM 規則、`0x0014` `arg_5` 權杖丟棄與 Parquet 遮罩規定、`Connection` / `System` / `WinFileService` 欄位對照、AD / 本機帳號正規化、`fname` 改名拆分、`fsize` 解析、與 §4.2 DDL 差異建議、四大類 30 條規則覆蓋度對照(有 4 / 部分 8 / 未實測 18,其中 NA-1~3 SMB 登入失敗為 DSM 不記錄)及兩項待決事項。
+  - 重算 `docs/NAS-SYSLOG-PLAN.md` §3.4 容量(現況實測與加開 Write / Create / Move 假設估算分開呈現),並移除已實測確認的〔待實測〕標記。
+  - 修正 `backend/src/nas-receiver/syslog.ts`(依需求方 2026-12-15 決定方案 1):線性掃描前 2 KB 取出 `[synolog@6574 ...]` 的 `synotype` 並剝除 MSG 開頭 UTF-8 BOM;`Connection` / `System` 一律進 `events`,僅 `WinFileService`(APP-NAME 或 `synotype`)進 `files`,移除其餘推測 APP-NAME 與 `hasFileTransferFeature()` 內文比對,消除系統訊息誤分進短保留 `files` 的風險;補齊實測格式單元測試並移除對應 `TODO(NS-2)`。
+- 檔案:`docs/NAS-SYSLOG-PARSING.md`、`docs/NAS-SYSLOG-PLAN.md`、`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-2.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1055 通過 / 0 失敗);`test:int` 未執行(未改動 Redis 寫入與啟動流程),詳見 `docs/test-reports/2026-12-15-ns-2.md`
+
 ## 2026-12-15 NS-5 MR !327 第 2 輪 Claude 審查修正(N1、B1–B3)
 - 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2102,審查者 Claude)
 - 內容:

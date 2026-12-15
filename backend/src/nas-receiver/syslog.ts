@@ -1,5 +1,5 @@
 /**
- * Syslog 標頭解析(RFC 5424 / RFC 3164)與分流純函式(NS-5;docs/NAS-SYSLOG-PLAN.md §3.1、§3.2、§4.1)。
+ * Syslog 標頭解析(RFC 5424 / RFC 3164)與分流純函式(NS-5 / NS-2;docs/NAS-SYSLOG-PLAN.md §3.1、§3.2、§4.1、docs/NAS-SYSLOG-PARSING.md)。
  * 接收端只做切訊息、驗主機名稱、量大小、分流,不做完整解析(完整解析在 NS-7 netops-ingest)。
  */
 import type { NasStreamKind } from '../infra/redis/nas-receiver.js';
@@ -9,6 +9,8 @@ export interface ParsedSyslogHeader {
   pri: number;
   hostname: string;
   appName: string;
+  /** RFC 5424 [synolog@6574 ...] 的 synotype 參數(無則為空字串) */
+  synotype: string;
   message: string;
 }
 
@@ -19,20 +21,76 @@ const RFC3164_BSD_RE = /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\
 const RFC3164_ISO_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+(\S+)\s+(.*)$/s;
 const TAG_RE = /^([^\s:[\]]+)(?:\[[^\]]*\])?:\s*(.*)$/s;
 
-/** 分流只檢視訊息前 2 KB,避免長訊息造成不必要掃描成本(M3) */
-const CLASSIFY_SCAN_LIMIT = 2048;
+/** 掃描 STRUCTURED-DATA 參數的字元上限(M3:只掃有限長度,避免長輸入額外成本) */
+const SD_PARAM_SCAN_LIMIT = 2048;
 
-/** 跳過 RFC 5424 STRUCTURED-DATA(可能是 "-" 或多個 "[id k=\"v\"]"),回傳 MSG */
-function extractRfc5424Message(sdAndMsg: string): string {
-  if (sdAndMsg === '-') return '';
-  if (sdAndMsg.startsWith('- ')) return sdAndMsg.slice(2);
-  if (!sdAndMsg.startsWith('[')) return sdAndMsg;
+const SYNOLOG_SD_ID = 'synolog@6574';
+
+/** 剝除 RFC 5424 MSG 開頭常見的 UTF-8 BOM(\uFEFF) */
+function stripLeadingBom(s: string): string {
+  return s.startsWith('\uFEFF') ? s.slice(1) : s;
+}
+
+/**
+ * 從單一 SD-ELEMENT 內部(不含外層 [ 與 ])線性掃描 [synolog@6574 ...] 的 synotype 參數。
+ * 僅掃描前 SD_PARAM_SCAN_LIMIT 字元、無回溯、正確處理 \" / \\ / \] 跳脫。
+ */
+function extractSynotypeFromElement(elem: string): string {
+  const limit = Math.min(elem.length, SD_PARAM_SCAN_LIMIT);
+  let i = 0;
+  while (i < limit && elem[i] !== ' ') i++;
+  const sdId = elem.slice(0, i).toLowerCase();
+  if (sdId !== SYNOLOG_SD_ID) return '';
+
+  while (i < limit) {
+    while (i < limit && elem[i] === ' ') i++;
+    if (i >= limit) break;
+
+    const keyStart = i;
+    while (i < limit && elem[i] !== '=' && elem[i] !== ' ') i++;
+    const key = elem.slice(keyStart, i);
+    if (i >= limit || elem[i] !== '=' || i + 1 >= limit || elem[i + 1] !== '"') {
+      // 格式不符時跳到下一個空白,維持線性掃描
+      while (i < limit && elem[i] !== ' ') i++;
+      continue;
+    }
+    i += 2; // 跳過 ="
+
+    let value = '';
+    while (i < limit) {
+      const ch = elem[i]!;
+      if (ch === '\\' && i + 1 < limit) {
+        const next = elem[i + 1]!;
+        if (key === 'synotype') value += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        i++;
+        break;
+      }
+      if (key === 'synotype') value += ch;
+      i++;
+    }
+    if (key === 'synotype') return value;
+  }
+  return '';
+}
+
+/** 掃描 RFC 5424 STRUCTURED-DATA(可能是 "-" 或多個 "[id k=\"v\"]"),取出 synotype 與 MSG(去開頭 BOM) */
+function extractRfc5424SdAndMessage(sdAndMsg: string): { synotype: string; message: string } {
+  if (sdAndMsg === '-') return { synotype: '', message: '' };
+  if (sdAndMsg.startsWith('- ')) return { synotype: '', message: stripLeadingBom(sdAndMsg.slice(2)) };
+  if (!sdAndMsg.startsWith('[')) return { synotype: '', message: stripLeadingBom(sdAndMsg) };
 
   let i = 0;
   const n = sdAndMsg.length;
+  let synotype = '';
   while (i < n && sdAndMsg[i] === '[') {
+    const elemStart = i + 1;
     i++;
     let inQuotes = false;
+    let elemEnd = n;
     while (i < n) {
       const ch = sdAndMsg[i]!;
       if (ch === '\\' && inQuotes) {
@@ -45,18 +103,22 @@ function extractRfc5424Message(sdAndMsg: string): string {
         continue;
       }
       if (ch === ']' && !inQuotes) {
+        elemEnd = i;
         i++;
         break;
       }
       i++;
     }
+    if (!synotype && elemEnd > elemStart) {
+      synotype = extractSynotypeFromElement(sdAndMsg.slice(elemStart, elemEnd));
+    }
   }
-  if (i < n && sdAndMsg[i] === ' ') return sdAndMsg.slice(i + 1);
-  return sdAndMsg.slice(i);
+  const rawMsg = i < n && sdAndMsg[i] === ' ' ? sdAndMsg.slice(i + 1) : sdAndMsg.slice(i);
+  return { synotype, message: stripLeadingBom(rawMsg) };
 }
 
 /**
- * 解析 RFC 5424 或 RFC 3164 Syslog 標頭,取出 HOSTNAME 與 APP-NAME / TAG。
+ * 解析 RFC 5424 或 RFC 3164 Syslog 標頭,取出 HOSTNAME、APP-NAME / TAG、synotype 與 MSG。
  * 無法辨識出有效 HOSTNAME(例如空值或 "-")時回傳 null。
  */
 export function parseSyslogHeader(raw: string): ParsedSyslogHeader | null {
@@ -76,12 +138,14 @@ export function parseSyslogHeader(raw: string): ParsedSyslogHeader | null {
     const appName = m5424[4] === '-' ? '' : m5424[4]!;
     const sdAndMsg = m5424[7]!;
     if (version >= 1 && hostname && hostname !== '-') {
+      const { synotype, message } = extractRfc5424SdAndMessage(sdAndMsg);
       return {
         format: 'rfc5424',
         pri,
         hostname,
         appName,
-        message: extractRfc5424Message(sdAndMsg),
+        synotype,
+        message,
       };
     }
   }
@@ -94,12 +158,13 @@ export function parseSyslogHeader(raw: string): ParsedSyslogHeader | null {
     if (!hostname || hostname === '-') return null;
     const tagMatch = TAG_RE.exec(body);
     const appName = tagMatch ? tagMatch[1]! : '';
-    const message = tagMatch ? tagMatch[2]! : body;
+    const message = stripLeadingBom(tagMatch ? tagMatch[2]! : body);
     return {
       format: 'rfc3164',
       pri,
       hostname,
       appName,
+      synotype: '',
       message,
     };
   }
@@ -107,66 +172,34 @@ export function parseSyslogHeader(raw: string): ParsedSyslogHeader | null {
   return null;
 }
 
-/**
- * DSM 明確屬於檔案傳輸日誌的 APP-NAME(不分大小寫;審查建議 4:移除 smbd/ftpd/afpd/webdav 等會記登入事件的推測 daemon,
- * 確保認不出來的登入與連線事件保守進 events)。
- * TODO(NS-2): 群暉 DSM 7.3.2-86009 Update 1 的實際 syslog 原文尚未取得〔待實測〕,
- * NS-6 接通並擷取樣本後,在 NS-2 依實測的 APP-NAME 與訊息格式回來校對修正。
- */
-const FILE_TRANSFER_APPS = new Set([
-  'winfileservice',
-  'synologyfilestation',
-  'filestation',
-  'filetransfer',
-  'synologd-filetransfer',
-]);
-
-/** 單純無回溯的檔案動作比對(不含連續 .* ;M3) */
-const FILE_EVENT_RE = /\bevent:\s*(?:delete|rename|write|create|move|read)\b/;
+/** 明確屬於事件流(2 天保留)的 DSM APP-NAME / synotype(不分大小寫;docs/NAS-SYSLOG-PARSING.md §3) */
+const EVENT_STREAM_TYPES = new Set(['connection', 'system']);
 
 /**
- * 線性時間比對檔案傳輸日誌特徵(只檢視前 2 KB,使用 indexOf 避免 ReDoS;M3)。
- * TODO(NS-2): 取得 DSM 7.3.2 實測樣本後修正此比對條件。
+ * 明確屬於檔案傳輸流(2 小時保留)的 DSM APP-NAME / synotype(不分大小寫;NS-2 需求方 2026-12-15 決定方案 1):
+ * 僅認實測確認的 WinFileService,移除 NS-5 推測的其他 APP-NAME 與訊息內文比對,
+ * 避免未實測協定或內文含關鍵字的系統事件誤進短保留 files。
  */
-function hasFileTransferFeature(message: string): boolean {
-  const head = message.slice(0, CLASSIFY_SCAN_LIMIT).toLowerCase();
-
-  // 1. 明確含 "file transfer" 標記
-  if (head.includes('file transfer')) return true;
-
-  // 2. 依規劃書 §2.4 畫面欄位順序: File/Folder → File size → File name
-  const ffIdx = head.indexOf('file/folder');
-  if (ffIdx !== -1) {
-    const fsIdx = head.indexOf('file size', ffIdx + 11);
-    if (fsIdx !== -1 && head.indexOf('file name', fsIdx + 9) !== -1) {
-      return true;
-    }
-  }
-
-  // 3. Event: Delete/Rename/Write/Create/Move/Read 後面出現路徑欄位
-  const evMatch = FILE_EVENT_RE.exec(head);
-  if (evMatch) {
-    const after = evMatch.index + evMatch[0].length;
-    if (
-      head.indexOf('path', after) !== -1 ||
-      head.indexOf('file name', after) !== -1 ||
-      head.indexOf('file/folder', after) !== -1
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
+const FILE_STREAM_TYPES = new Set(['winfileservice']);
 
 /**
  * 分流純函式:決定寫入 netops:nas:log:files(2 小時)還是 netops:nas:log:events(2 天)。
- * 原則:認不出來的(包含連線、系統、組態、備份、快照、未知格式)一律進 events,寧可進長保留也不誤丟。
- * TODO(NS-2): 取得 DSM 7.3.2 實際 syslog 原文樣本後回來修正。
+ * 原則:
+ *   1. APP-NAME 為 Connection / System → 一律進 events(不受內文影響)
+ *   2. APP-NAME 為 WinFileService → 進 files
+ *   3. SD synotype 為 Connection / System → 進 events;為 WinFileService → 進 files
+ *   4. 其餘(未實測協定、BSD 非 WinFileService、未知格式)一律保守進 events
  */
 export function classifyNasStream(parsed: ParsedSyslogHeader): NasStreamKind {
   const app = parsed.appName.trim().toLowerCase();
-  if (app && FILE_TRANSFER_APPS.has(app)) return 'files';
-  if (hasFileTransferFeature(parsed.message)) return 'files';
+  if (app) {
+    if (EVENT_STREAM_TYPES.has(app)) return 'events';
+    if (FILE_STREAM_TYPES.has(app)) return 'files';
+  }
+  const synotype = parsed.synotype.trim().toLowerCase();
+  if (synotype) {
+    if (EVENT_STREAM_TYPES.has(synotype)) return 'events';
+    if (FILE_STREAM_TYPES.has(synotype)) return 'files';
+  }
   return 'events';
 }

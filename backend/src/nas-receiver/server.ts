@@ -17,6 +17,7 @@ import type {
 } from '../infra/redis/nas-receiver.js';
 import type { NasReceiverConfig } from './config.js';
 import { SyslogFramer } from './framer.js';
+import { maskNasRaw } from './mask.js';
 import type { Log, NasMirror } from './mirror.js';
 import { classifyNasStream, parseSyslogHeader } from './syslog.js';
 
@@ -30,6 +31,8 @@ export interface NasReceiverCounters {
   receivedEvents: number;
   receivedFiles: number;
   truncated: number;
+  /** NS-5b: 寫入 Redis 與轉送前完成權杖遮罩的筆數(僅記憶體計數,不新增 Redis 鍵) */
+  masked: number;
   droppedUnallowedHost: number;
   droppedMalformed: number;
   droppedRateLimited: number;
@@ -104,6 +107,7 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
     receivedEvents: 0,
     receivedFiles: 0,
     truncated: 0,
+    masked: 0,
     droppedUnallowedHost: 0,
     droppedMalformed: 0,
     droppedRateLimited: 0,
@@ -403,6 +407,9 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
         }
 
         const stream = classifyNasStream(parsed);
+        // NS-5b(NQ19): 寫入 Redis 與轉送測試區前遮罩 DSM 登入成功(0x0014)的 arg_5 權杖;兩邊共用同一份已遮罩內容
+        const safeRaw = maskNasRaw(raw);
+        const wasMasked = safeRaw !== raw;
         inflightRedis++;
         if (inflightRedis >= config.redisMaxInflight && !socket.destroyed) {
           socket.pause();
@@ -414,7 +421,7 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
             stream,
             host: canonicalHost,
             receivedAt: tsIso,
-            raw,
+            raw: safeRaw,
             truncated,
             nowMs: tsMs,
           })
@@ -423,9 +430,10 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
             if (stream === 'files') stats.receivedFiles++;
             else stats.receivedEvents++;
             if (truncated) stats.truncated++;
-            // 僅在寫入 Redis 成功後放入背景轉送佇列(D52 / NQ3 ②)
+            if (wasMasked) stats.masked++;
+            // 僅在寫入 Redis 成功後放入背景轉送佇列(D52 / NQ3 ②;送出已遮罩內容)
             if (mirror) {
-              mirror.enqueue({ host: canonicalHost, raw });
+              mirror.enqueue({ host: canonicalHost, raw: safeRaw });
             }
           })
           .catch((e) => {

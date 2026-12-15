@@ -2,6 +2,24 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-15 NS-5b MR !331 Claude 審查修正(M1)
+- 工作項目:NS-5b MR `!331`(`feature/nas-mask-token`,審查意見 note 2124,審查者 Claude;需求方指示由 Claude 直接修正)
+- 內容:
+  - M1:`maskNasRaw()` 的 fail-closed 原本只在同一段已讀到 `event_id="0x0014"` 時生效;`arg_5` 排在 `event_id` 之前且值未正常結尾(含未跳脫 `]` 或被截斷)時會整段放行。改為 `arg_5` 未閉合時,除非已先讀到 `event_id` 且不是 `0x0014`,一律自 `arg_5="` 起遮至結尾(新增 `eventIdSeen` 旗標)。
+  - `nas-receiver-mask.test.ts` fail-closed 案例補 3 項斷言:`arg_5` 在前且含未跳脫 `]`、`arg_5` 在前且截斷、已讀到 `0x0004` 時未閉合 `arg_5` 不誤遮。
+  - S1(MSGID 與 SD 間多空白)、S2(`event_id` 值含空白)為非 DSM 格式、僅偽造來源可觸發,列為已知限制,本次不改。
+- 檔案:`backend/src/nas-receiver/mask.ts`、`backend/test/unit/nas-receiver-mask.test.ts`、`docs/test-reports/2026-12-15-ns-5b.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1063 通過 / 0 失敗)
+
+## 2026-12-15 NS-5b 接收端 DSM 登入權杖遮罩
+- 工作項目:NS-5b(`feature/nas-mask-token`;`docs/NAS-SYSLOG-PLAN.md` §8、§10 NQ19、`docs/NAS-SYSLOG-PARSING.md` §2、`docs/GEMINI-PROMPT-NS5b.md`)
+- 內容:
+  - 新增 `backend/src/nas-receiver/mask.ts` 純函式 `maskNasRaw(raw)`:嚴格 O(n) 線性狀態機掃描 RFC 5424 STRUCTURED-DATA,僅替換 `[synolog@6574 ...]` 且同一段含 `event_id="0x0014"` 的 `arg_5` 值為 `<redacted>`,其餘位元組(含鍵名、其他參數、`[meta ...]`、BOM 與 MSG)原樣保留;非目標事件(含 `0x0004` `arg_5="CIFS"`、`0x0015`、`System`、`WinFileService`、BSD 格式、無 `arg_5`)原樣回傳;正確處理 `\"` / `\\` / `\]` 跳脫與偽造 `arg_5="` 字樣;值未閉合或格式損毀時採 fail-closed 自 `arg_5="` 起整段遮罩。
+  - 更新 `backend/src/nas-receiver/server.ts`:在 `onFrame` 寫入 Redis 與放入 `mirror.enqueue` 之前呼叫 `maskNasRaw(raw)`,確保 Redis 與正式區轉送測試區共用同一份已遮罩內容,並於記憶體 `NasReceiverCounters` 新增 `masked` 計數(不新增 Redis 鍵、日誌絕不印訊息內容)。
+  - 新增 `backend/test/unit/nas-receiver-mask.test.ts`(6 項單元與接收流程整合測試:遮罩前後逐字比對、非目標不動、跳脫與偽造、fail-closed 截斷/壞格式、8 KB / 64 KB 惡意輸入線性耗時 < 50 ms、整合 `createNasReceiverServer` + 假 Redis + 假 mirror 含超長截斷落於權杖中間驗證)。
+- 檔案:`backend/src/nas-receiver/mask.ts`、`backend/src/nas-receiver/server.ts`、`backend/test/unit/nas-receiver-mask.test.ts`、`docs/test-reports/2026-12-15-ns-5b.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1063 通過 / 0 失敗);`test:int` 沒有跑(未改動 `infra/redis/nas-receiver.ts` 與啟動流程,詳見 `docs/test-reports/2026-12-15-ns-5b.md`)
+
 ## 2026-12-15 NS-2 MR !329 Claude 審查修正(M1–M3、S1–S7)
 - 工作項目:NS-2 MR `!329`(`feature/nas-parsing`,審查意見 note 2113,審查者 Claude)
 - 內容:

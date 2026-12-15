@@ -719,6 +719,51 @@ describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾�
     }
   });
 
+  it('N1: TLS 握手完成後保持安靜超過 tlsHandshakeTimeoutMs(但小於 idleTimeoutMs),連線不可被切斷且 tlsErrors 為 0', async () => {
+    const fake = createFakeRedis();
+    const cfg = baseConfig(pki, { tlsHandshakeTimeoutMs: 120, idleTimeoutMs: 1000 });
+    const srv = createNasReceiverServer({
+      config: cfg,
+      redis: fake.redis,
+      log: () => undefined,
+      statusFlushIntervalMs: 60_000,
+    });
+    const port = await srv.listen(0, '127.0.0.1');
+
+    try {
+      const sock = await new Promise<tls.TLSSocket>((resolve, reject) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => {
+          s.resume();
+          resolve(s);
+        });
+        s.once('error', reject);
+      });
+
+      let closedEarly = false;
+      sock.once('close', () => {
+        closedEarly = true;
+      });
+
+      sock.write('<134>Dec 15 09:00:00 GSMC-NAS System: before-quiet\n');
+      await waitUntil(() => srv.counters().received === 1);
+
+      // 保持安靜 260 ms(> tlsHandshakeTimeoutMs 120 ms, < idleTimeoutMs 1000 ms)
+      await new Promise((r) => setTimeout(r, 260));
+      assert.equal(closedEarly, false, '已握手的連線不應在 tlsHandshakeTimeoutMs 後被切斷');
+      assert.equal(srv.counters().tlsErrors, 0);
+
+      // 安靜期後仍可正常送第 2 筆訊息
+      sock.end('<134>Dec 15 09:00:01 GSMC-NAS System: after-quiet\n');
+      await waitUntil(() => srv.counters().received === 2);
+      await srv.flushPending();
+
+      assert.equal(srv.counters().received, 2);
+      assert.equal(srv.counters().tlsErrors, 0);
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('雙向 TLS(requireClientCert=true):未帶用戶端憑證被拒,帶合法憑證成功', async () => {
     const fake = createFakeRedis();
     const cfg = baseConfig(pki, {

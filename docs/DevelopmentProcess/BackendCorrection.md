@@ -2,6 +2,16 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-15 NS-5 MR !327 第 2 輪 Claude 審查修正(N1、B1–B3)
+- 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2102,審查者 Claude)
+- 內容:
+  - **N1(`nas-receiver/server.ts`)**:將 TLS 握手逾時雙保險由 `rawSocket.setTimeout` 改為 `WeakMap<net.Socket, Timeout>` + `setTimeout`,並於 `handleSocket`(`secureConnection`)透過 `_parent` 與 `rawSocket` `close` 清除計時器,修正已握手連線安靜超過 `tlsHandshakeTimeoutMs`(10 秒)被誤切並記 `tlsErrors` 的問題;補上 N1 單元測試(握手後安靜 260 ms > 120 ms 且 < 1000 ms 不斷線、`tlsErrors === 0`)。
+  - **B3(`nas-receiver/server.ts`)**:於 `onFrame` 與 `onMalformed` 開頭加 `if (socket.destroyed) return;`,防止同一個 chunk 觸發斷線後仍將剩餘 frame 寫入 Redis。
+  - **B2(`nas-receiver/framer.ts`)**:於 `detect` 數字開頭分支補上取捨註解(RFC 5424 / 3164 均以 `<PRI>` 開頭)。
+  - **B1(`docs/test-reports/2026-12-15-ns-5.md`)**:補上 `bad71cce` 與 CI `#1763` 全綠結果、新增 N1 原因與修法。
+- 檔案:`backend/src/nas-receiver/{server,framer}.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-5.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npx tsx --test test/unit/nas-receiver.test.ts`(23 通過 / 0 失敗)
+
 ## 2026-12-15 NS-5 MR !327 Claude 審查修正(M1–M4、建議 1–11;敏感變更)
 - 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2099,審查者 Claude)
 - 內容:

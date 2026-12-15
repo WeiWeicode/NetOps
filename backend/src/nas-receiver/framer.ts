@@ -124,6 +124,8 @@ export class SyslogFramer {
           continue;
         }
         if (b >= 0x30 && b <= 0x39) {
+          // B2 取捨說明: RFC 5424 / 3164 Syslog(含 DSM)一律以 '<PRI>' 開頭,
+          // 因此在 detect 狀態遇到數字開頭視為 octet-counting 長度前綴;若後續格式不符則回報 fatal=true 由呼叫端斷線重對齊
           this.mode = 'octet-len';
           this.lenDigits = String.fromCharCode(b);
           offset++;

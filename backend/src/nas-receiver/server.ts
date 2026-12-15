@@ -74,6 +74,8 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
   const activeSockets = new Set<net.Socket>();
   const pausedSockets = new Set<net.Socket>();
   const pendingWrites = new Set<Promise<void>>();
+  /** N1: 記錄 TLS 握手階段的 rawSocket 計時器,於握手完成(secureConnection)或關閉時清除 */
+  const handshakeTimers = new WeakMap<net.Socket, ReturnType<typeof setTimeout>>();
   let inflightRedis = 0;
 
   // M2: 記憶體累加器(全域丟棄、各白名單主機丟棄與連線數),定時批次寫回 Redis
@@ -246,8 +248,15 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
   };
 
   const handleSocket = (socket: net.Socket) => {
-    // 握手完成進入已連線狀態,清除握手階段的 rawSocket timeout(由下方 frameIdleTimer 接管)
-    socket.setTimeout(0);
+    // N1: 握手完成進入已連線狀態,清除 rawSocket 的握手逾時計時器(_parent 為 Node TLSSocket 內部屬性,用於取得底層 net.Socket)
+    const rawParent = (socket as tls.TLSSocket & { _parent?: net.Socket })._parent;
+    if (rawParent) {
+      const hsTimer = handshakeTimers.get(rawParent);
+      if (hsTimer) {
+        clearTimeout(hsTimer);
+        handshakeTimers.delete(rawParent);
+      }
+    }
     if (activeSockets.size >= config.maxConnections) {
       stats.rejectedConnections++;
       warn('conn:limit', '已達同時連線數上限,拒絕新連線', {
@@ -313,6 +322,7 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
     const framer = new SyslogFramer({
       maxMessageBytes: config.maxMessageBytes,
       onMalformed: ({ fatal }) => {
+        if (socket.destroyed) return;
         stats.droppedMalformed++;
         connBad++;
         addGlobalDrop('malformed', new Date(now()).toISOString());
@@ -328,6 +338,8 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
         checkBadConnection();
       },
       onFrame: ({ raw, truncated }) => {
+        // B3: 若同一個 chunk 前段已觸發 socket.destroy(),不再處理剩餘資料或寫進 Redis
+        if (socket.destroyed) return;
         // 收到完整分框才重設閒置計時器(建議 3)
         armFrameIdleTimer();
 
@@ -489,14 +501,24 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
         tlsErrors: stats.tlsErrors,
       });
     });
-    // 雙保險: 確保不送 ClientHello 的純 TCP 連線一定在 tlsHandshakeTimeoutMs 內被關閉(握手完成後在 handleSocket 清除)
+    // N1 雙保險: Node 內建 handshakeTimeout 不會關閉「完全不送 ClientHello」的 TCP 連線;
+    //   改用 WeakMap + setTimeout 追蹤 rawSocket,於握手完成(handleSocket 透過 _parent)或關閉時清除,避免影響已握手連線的閒置逾時
     tlsServer.on('connection', (rawSocket: net.Socket) => {
-      rawSocket.setTimeout(config.tlsHandshakeTimeoutMs);
-      rawSocket.once('timeout', () => {
+      const hsTimer = setTimeout(() => {
+        handshakeTimers.delete(rawSocket);
         if (!rawSocket.destroyed) {
           stats.tlsErrors++;
           addGlobalDrop('tlsError', new Date(now()).toISOString());
           rawSocket.destroy();
+        }
+      }, config.tlsHandshakeTimeoutMs);
+      hsTimer.unref();
+      handshakeTimers.set(rawSocket, hsTimer);
+      rawSocket.once('close', () => {
+        const t = handshakeTimers.get(rawSocket);
+        if (t) {
+          clearTimeout(t);
+          handshakeTimers.delete(rawSocket);
         }
       });
     });

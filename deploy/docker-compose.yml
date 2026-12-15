@@ -460,6 +460,73 @@ services:
       - "127.0.0.1:51295:51295"
     networks: [ad-ingress, netops-internal]
 
+  # 群暉 NAS Syslog 接收(NS-5,ARCHITECTURE D53、docs/NAS-SYSLOG-PLAN.md §3):
+  #   接收群暉 NAS RS4021xs+ 的 TCP / TLS Syslog(RFC 5424 / 3164,octet-counting 與換行分隔),
+  #   驗主機名稱白名單(NAS_ALLOWED_HOSTS)、分流寫 netops-redis Stream(events 2 天、files 2 小時);
+  #   和 netops-api 同映像不同進入點,和 netops-pa / netops-ad-receiver 分開(改這個服務不會重建它們);不是 Gateway 上游(D24)。
+  #   正式區轉送測試區(NQ3 ②,比照 D52):GW_ENV=prod 且 NETOPS_NAS_MIRROR_ENABLED=1 時,寫入 Redis 成功後於背景走 TLS 轉送一份到測試區。
+  #   port 只綁 WSL 的 127.0.0.1:51296(Gateway BACKEND-GUIDE §3.3 登記,!43);Windows 以 portproxy 帶進來,Windows 防火牆只放行 NAS IP(測試區轉送時另加主機 3 IP)。
+  #   TLS 憑證目錄挂載在 /run/nas-tls(唯讀;deploy/host2-nas-pki.sh / host3-nas-pki.sh 產生):不走 top-level secrets,
+  #   合併後、憑證還沒建立前,既有服務的 docker compose 部署不受影響;CI 依 NETOPS_NAS_RECEIVER=0|1(預設 0)決定是否啟動。
+  netops-nas-receiver:
+    image: ${NETOPS_IMAGE_PREFIX:-giganexus}/netops-api:${IMAGE_TAG:-dev}
+    command: ["node", "dist/src/nas-receiver/main.js"]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${NETOPS_NAS_RECEIVER_MEM_LIMIT:-192m}
+    memswap_limit: ${NETOPS_NAS_RECEIVER_MEM_LIMIT:-192m}
+    logging: *pa-logging
+    depends_on:
+      netops-redis:
+        condition: service_healthy
+    environment:
+      GW_ENV: ${GW_ENV}
+      RELEASE_SHA: ${RELEASE_SHA:-dev}
+      REDIS_URL: redis://netops-redis:6379/0
+      NAS_ALLOWED_HOSTS: ${NAS_ALLOWED_HOSTS:-}
+      # TLS 憑證只從檔案讀取(test / prod 強制 TLS,不允許明文);CA 私鑰留在主機 /srv/giganexus/netops-nas-ca,不可掛進容器
+      NAS_TLS_CERT_FILE: ${NAS_TLS_CERT_FILE:-/run/nas-tls/server.crt}
+      NAS_TLS_KEY_FILE: ${NAS_TLS_KEY_FILE:-/run/nas-tls/server.key}
+      NAS_TLS_CLIENT_CA_FILE: ${NAS_TLS_CLIENT_CA_FILE:-}
+      NAS_TLS_REQUIRE_CLIENT_CERT: ${NAS_TLS_REQUIRE_CLIENT_CERT:-0}
+      # 防護上限(§7.5):空白時沿用程式預設值(8192 bytes、16 連線、全域 1000 / 單連線 800 筆/秒、10 秒握手逾時、300 秒閒置逾時、events/files 各 15000、預算 256 MiB)
+      NAS_MAX_MESSAGE_BYTES: ${NAS_MAX_MESSAGE_BYTES:-}
+      NAS_MAX_CONNECTIONS: ${NAS_MAX_CONNECTIONS:-}
+      NAS_MAX_MESSAGES_PER_SEC: ${NAS_MAX_MESSAGES_PER_SEC:-}
+      NAS_MAX_MESSAGES_PER_CONN_PER_SEC: ${NAS_MAX_MESSAGES_PER_CONN_PER_SEC:-}
+      NAS_TLS_HANDSHAKE_TIMEOUT_MS: ${NAS_TLS_HANDSHAKE_TIMEOUT_MS:-}
+      NAS_IDLE_TIMEOUT_MS: ${NAS_IDLE_TIMEOUT_MS:-}
+      NAS_EVENTS_MAXLEN: ${NAS_EVENTS_MAXLEN:-}
+      NAS_FILES_MAXLEN: ${NAS_FILES_MAXLEN:-}
+      NAS_REDIS_BUDGET_BYTES: ${NAS_REDIS_BUDGET_BYTES:-}
+      NAS_REDIS_MAX_INFLIGHT: ${NAS_REDIS_MAX_INFLIGHT:-}
+      # 正式區背景 TLS 轉送測試區(僅 GW_ENV=prod 可開;預設關閉)
+      NETOPS_NAS_MIRROR_ENABLED: ${NETOPS_NAS_MIRROR_ENABLED:-0}
+      NETOPS_NAS_MIRROR_HOST: ${NETOPS_NAS_MIRROR_HOST:-}
+      NETOPS_NAS_MIRROR_PORT: ${NETOPS_NAS_MIRROR_PORT:-51296}
+      NETOPS_NAS_MIRROR_CA_FILE: ${NETOPS_NAS_MIRROR_CA_FILE:-}
+      NETOPS_NAS_MIRROR_QUEUE_MAX_ITEMS: ${NETOPS_NAS_MIRROR_QUEUE_MAX_ITEMS:-}
+      NETOPS_NAS_MIRROR_QUEUE_MAX_BYTES: ${NETOPS_NAS_MIRROR_QUEUE_MAX_BYTES:-}
+      NETOPS_NAS_MIRROR_TIMEOUT_MS: ${NETOPS_NAS_MIRROR_TIMEOUT_MS:-}
+      NETOPS_NAS_MIRROR_SELF_HOSTS: ${NETOPS_NAS_MIRROR_SELF_HOSTS:-}
+      NODE_OPTIONS: --max-old-space-size=128
+    volumes:
+      - ${NETOPS_NAS_TLS_HOST_DIR:-/srv/giganexus/netops-nas-tls}:/run/nas-tls:ro
+    # 映像的 HEALTHCHECK 是 netops-api 的 /healthz(51292),這裡改看存活檔(同 netops-ingest,不多開埠)
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now() - require('fs').statSync('/tmp/netops-nas-receiver.alive').mtimeMs < 45000 ? 0 : 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    ports:
+      - "127.0.0.1:51296:51296"
+    networks: [nas-ingress, netops-internal]
+
   # 知識庫、網段設定與端點標記每日備份到 NAS(唯讀掛載資料目錄;不連網路)。NAS 晚於容器掛載時需重建容器(--force-recreate,CI 部署每次都會)
   netops-kb-backup:
     image: ${NETOPS_IMAGE_PREFIX:-giganexus}/netops-kb-backup:${IMAGE_TAG:-dev}
@@ -578,3 +645,5 @@ networks:
   ingest-egress:
   # netops-ad-receiver 接收 DC Agent 用(AD-1;published port 需要非 internal 網路;和 netops-pa 的 pa-ingress 分開)
   ad-ingress:
+  # netops-nas-receiver 接收群暉 NAS Syslog 用(NS-5;published port 需要非 internal 網路;與 pa-ingress / ad-ingress 分開)
+  nas-ingress:

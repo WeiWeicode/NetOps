@@ -2,6 +2,36 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-15 NS-5 MR !327 第 2 輪 Claude 審查修正(N1、B1–B3)
+- 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2102,審查者 Claude)
+- 內容:
+  - **N1(`nas-receiver/server.ts`)**:將 TLS 握手逾時雙保險由 `rawSocket.setTimeout` 改為 `WeakMap<net.Socket, Timeout>` + `setTimeout`,並於 `handleSocket`(`secureConnection`)透過 `_parent` 與 `rawSocket` `close` 清除計時器,修正已握手連線安靜超過 `tlsHandshakeTimeoutMs`(10 秒)被誤切並記 `tlsErrors` 的問題;補上 N1 單元測試(握手後安靜 260 ms > 120 ms 且 < 1000 ms 不斷線、`tlsErrors === 0`)。
+  - **B3(`nas-receiver/server.ts`)**:於 `onFrame` 與 `onMalformed` 開頭加 `if (socket.destroyed) return;`,防止同一個 chunk 觸發斷線後仍將剩餘 frame 寫入 Redis。
+  - **B2(`nas-receiver/framer.ts`)**:於 `detect` 數字開頭分支補上取捨註解(RFC 5424 / 3164 均以 `<PRI>` 開頭)。
+  - **B1(`docs/test-reports/2026-12-15-ns-5.md`)**:補上 `bad71cce` 與 CI `#1763` 全綠結果、新增 N1 原因與修法。
+- 檔案:`backend/src/nas-receiver/{server,framer}.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-5.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npx tsx --test test/unit/nas-receiver.test.ts`(23 通過 / 0 失敗)
+
+## 2026-12-15 NS-5 MR !327 Claude 審查修正(M1–M4、建議 1–11;敏感變更)
+- 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2099,審查者 Claude)
+- 內容:
+  - **M1(`infra/redis/nas-receiver.ts`、`nas-receiver/main.ts`)**:新增 `waitReady(timeoutMs)` 等待 ioredis `ready` 後才 `ping()`,修正 `enableOfflineQueue: false` 啟動立刻 reject 造成重啟迴圈;抽出可測試的 `startNasReceiver()`、加上 `stop()` 防重入與 `clientCaConfigured` 啟動日誌。
+  - **M2(`infra/redis/nas-receiver.ts`、`nas-receiver/server.ts`)**:移除丟棄與連線數路徑的逐筆即時 Redis 寫入,改在記憶體累加並由計時器每 2 秒批次 `flushGlobalStatus` / `flushHostStatus`(含背壓硬上限丟棄),且單一連線異常比例過高時主動 `destroy` 斷線。
+  - **M3 / 建議 4(`nas-receiver/syslog.ts`)**:移除 `FILE_TRANSFER_MSG_RE` 連續 `.*` 改為前 2 KB 線性 `indexOf` 消除 ReDoS(8 KB 惡意輸入實測 < 1 ms);移出 `smbd` / `smb` / `ftpd` / `afpd` / `webdav` 推測值,確保登入事件保守進 `events`。
+  - **M4(`infra/redis/nas-receiver.ts`、`nas-receiver/config.ts`、`deploy/{docker-compose.yml,test.env.example,netops-prod.env.example,RUNBOOK-nas.md}`)**:預設 `MAXLEN` 調降為 `events 15,000 / files 15,000`,新增 `NAS_REDIS_BUDGET_BYTES`(預設 256 MiB)啟動時強制驗證最壞情況容量不超標,RUNBOOK 補上 `memory usage` 與 `info memory`。
+  - **建議 1–3、5–11**:`framer.ts` octet 長度前綴錯誤回報 `fatal: true` 直接關閉連線;`server.ts` 改為單連線(`NAS_MAX_MESSAGES_PER_CONN_PER_SEC=800`) + 全域兩層速率限制、閒置計時改以「未產生完整訊息」防慢速 1-byte 佔位、TLS `tlsClientError` / `connection` 雙保險確保握手逾時關閉連線、定時寫入轉送統計至 `netops:nas:status:_mirror`;`.gitlab-ci.yml` 兩區補齊所有 NAS 變數 `unset`;`host2-nas-pki.sh` 補 `--force` 備份、`-checkip` SAN 檢查與無 pipefail 管線修正;`host3-nas-pki.sh` 補目錄 root 權限防 TOCTOU 與註解修正;`RUNBOOK-nas.md` 補工作目錄、主機 2 防火牆檢查、`XRANGE` 起點時間、只關閉轉送與憑證到期更新章節;補強單元與整合測試(22 項單元測試、4 項整合測試)並更新測試報告。
+- 檔案:`backend/src/infra/redis/nas-receiver.ts`、`backend/src/nas-receiver/{config,framer,syslog,server,main}.ts`、`backend/test/unit/nas-receiver.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`、`deploy/{docker-compose.yml,test.env.example,netops-prod.env.example,host2-nas-pki.sh,host3-nas-pki.sh,RUNBOOK-nas.md}`、`.gitlab-ci.yml`、`docs/test-reports/2026-12-15-ns-5.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1053 通過 / 0 失敗)、`bash -n deploy/host{2,3}-nas-pki.sh` 通過;本機未啟動 Docker daemon 故 `test:int` 待新 CI pipeline `check:ingest-int` 驗證
+
+## 2026-12-15 NS-5 群暉 NAS Syslog 接收容器與 NS-6 上架手冊(敏感變更)
+- 工作項目:NS-5(`netops-nas-receiver`)、NS-6(`deploy/RUNBOOK-nas.md`)
+- 內容:
+  - **Redis 存取層(`backend/src/infra/redis/nas-receiver.ts`)**:新增 `netops:nas:log:events`(MINID ~ 2 天 + MAXLEN ~ 上限)、`netops:nas:log:files`(MINID ~ 2 小時 + MAXLEN ~ 上限)、`netops:nas:status:{host}`、`netops:nas:hosts` 與固定鍵 `netops:nas:status:_dropped`(非白名單主機不組鍵)之 Lua 原子寫入與狀態更新函式。
+  - **接收程式(`backend/src/nas-receiver/{config,framer,syslog,mirror,server,main}.ts`)**:實作 TCP / TLS(:51296,`test` / `prod` 強制 TLS、支援可選雙向 TLS)、RFC 6587 octet-counting 與換行分框(含跨封包分段、黏包、8 KB 超長截斷對齊、錯誤前綴復原)、RFC 5424 / 3164 `HOSTNAME` 解析與分流純函式(標明 NS-2 回來校對)、白名單 / 連線數 / 每秒筆數 / 閒置逾時 / Redis 並發上限防護、不印訊息內容日誌、存活檔健康檢查(不多開埠),以及正式區(`GW_ENV=prod` 限定)背景 TLS 轉送測試區模組(佇列筆數與位元組上限、5 秒逾時、最多重試 1 次、防轉送迴圈)。
+  - **部署與機密腳本(敏感變更)**:`deploy/docker-compose.yml` 新增 `netops-nas-receiver` 與 `nas-ingress` 網路(目錄掛載 `/run/nas-tls:ro`,缺憑證不影響既有服務部署);`.gitlab-ci.yml` 的 `check:ingest-int` 加入 `backend/src/nas-receiver/**/*`,於 `deploy-api-test` 與 `deploy-prod` 加入 `NETOPS_NAS_RECEIVER=0|1` 開關(預設 `0`,開啟時以 `--no-deps --wait --force-recreate` 獨立啟動並防掛載 `ca.key`);補齊 `deploy/{test.env.example,netops-prod.env.example}`;新增 `deploy/{host2,host3}-nas-pki.sh` TLS CA / 伺服器憑證與轉送 CA 匯入腳本;撰寫 `deploy/RUNBOOK-nas.md`。
+- 檔案:`backend/src/infra/redis/nas-receiver.ts`、`backend/src/nas-receiver/*.ts`、`backend/test/unit/nas-receiver.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`、`deploy/{docker-compose.yml,test.env.example,netops-prod.env.example,host2-nas-pki.sh,host3-nas-pki.sh,RUNBOOK-nas.md}`、`.gitlab-ci.yml`、`docs/test-reports/2026-12-15-ns-5.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1044 通過 / 0 失敗)、`bash -n deploy/host{2,3}-nas-pki.sh` 通過;本機未啟動 Docker daemon,未於本機執行 `test:int`(待 GitLab CI `check:ingest-int` 驗證);詳見 `docs/test-reports/2026-12-15-ns-5.md`
+
 ## 2026-12-14 KB-1 測試區驗收修正(B1–B6、B8;無 migration / 無部署變更)
 - 工作項目:KB-1 測試區驗收修正(`docs/archive/test-reports/2026-12-14-kb-1-uat.md` §4 B1–B8;分支 `fix/kb-1-uat-findings`,待 Claude 審查)
 - 內容:

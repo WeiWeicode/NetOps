@@ -2,6 +2,12 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-15 NS-5b 遮罩效能測試偶發失敗(量測方式)
+- 工作項目:NS-5b 後續(`fix/nas-mask-perf-test`)
+- 內容:develop pipeline 1781 `check:backend` 偶發失敗:`nas-receiver-mask.test.ts`「惡意輸入耗時」以 10 次中的**最大值**比較 8 KB 與 64 KB,CI 主機單次 GC / 排程停頓(巢狀 `[` `]` 64 KB 一次 14 ms、8 KB 0.19 ms)被誤判為非線性。改為每組量 21 次:**單次 < 50 ms 仍檢查最大值**;**線性成長改比較中位數**。門檻(50 ms、`max(8 KB × 20, 10 ms)`)不變,`maskNasRaw` 程式不變。
+- 檔案:`backend/test/unit/nas-receiver-mask.test.ts`
+- 驗證:該測試連續執行 30 次全部通過;`npm test` 1095 通過 / 0 失敗;`tsc --noEmit` 通過;另以刻意 O(n²) 的函式套同一量測方式,中位數 64 KB 543 ms > 上限 227 ms,仍會被抓到。
+
 ## 2026-12-15 NS-7 MR !333 第 2 輪審查修正(B2、測試區 `nas_file_ops` TTL 改 2 天)
 - 工作項目:NS-7 MR `!333`(`feature/nas-ingest`,審查意見 note 2139 / 需求方決定 note 2141,審查者 Claude)
 - 內容:

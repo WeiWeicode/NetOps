@@ -4,7 +4,7 @@
  *   - 非目標事件(0x0004 arg_5="CIFS"、0x0015、System、WinFileService、BSD、無 arg_5 的 0x0014)原樣不動
  *   - 跳脫字元(\" / \\ / \])與偽造 arg_5=" 字樣(event 前後、[meta]、MSG)不誤判不外洩
  *   - fail-closed:值截斷、結尾單獨反斜線、未閉合引號接 ]、前置格式錯誤皆從 arg_5=" 遮至結尾
- *   - 惡意輸入耗時(8 KB / 16 KB / 64 KB)多次取最大值 < 50 ms 且呈線性非平方成長
+ *   - 惡意輸入耗時(8 KB / 64 KB)每次 < 50 ms(取最大值),且中位數呈線性非平方成長
  *   - 整合接收流程(createNasReceiverServer + 假 Redis + 假 mirror):寫入 Redis、轉送佇列與超長截斷落於權杖中間皆不外洩
  *
  * 所有範例皆用假值與 RFC 5737 文件位址(192.0.2.x),不含任何真實資料。
@@ -228,15 +228,17 @@ describe('maskNasRaw 接收端 DSM 登入權杖遮罩(NS-5b)', () => {
       ];
     };
 
-    const measureMaxMs = (raw: string, runs = 10): number => {
-      let max = 0;
+    // 每次耗時都記下:單次上限檢查用最大值(任何一次都不可超過 50 ms);
+    // 線性成長檢查用中位數(排除 CI 主機偶發 GC / 排程停頓造成的單次尖峰,develop pipeline 1781 曾因此誤判)
+    const measure = (raw: string, runs = 21): { max: number; median: number } => {
+      const times: number[] = [];
       for (let r = 0; r < runs; r++) {
         const t0 = performance.now();
         maskNasRaw(raw);
-        const dt = performance.now() - t0;
-        if (dt > max) max = dt;
+        times.push(performance.now() - t0);
       }
-      return max;
+      times.sort((a, b) => a - b);
+      return { max: times[times.length - 1]!, median: times[Math.floor(times.length / 2)]! };
     };
 
     const cases8k = buildCases(8192);
@@ -252,16 +254,16 @@ describe('maskNasRaw 接收端 DSM 登入權杖遮罩(NS-5b)', () => {
       maskNasRaw(c8.raw);
       maskNasRaw(c64.raw);
 
-      const max8 = measureMaxMs(c8.raw, 10);
-      const max64 = measureMaxMs(c64.raw, 10);
+      const t8 = measure(c8.raw);
+      const t64 = measure(c64.raw);
 
-      assert.ok(max8 < 50, `${c8.name}(8 KB) 耗時過長:${max8.toFixed(2)} ms(應 < 50 ms)`);
-      assert.ok(max64 < 50, `${c64.name}(64 KB) 耗時過長:${max64.toFixed(2)} ms(應 < 50 ms)`);
-      // 8 倍輸入若為 O(n^2) 應成長 ~64 倍;要求耗時不超過 max(max8 * 20, 10 ms) 以驗證線性成長
-      const linearCeiling = Math.max(max8 * 20, 10);
+      assert.ok(t8.max < 50, `${c8.name}(8 KB) 耗時過長:${t8.max.toFixed(2)} ms(應 < 50 ms)`);
+      assert.ok(t64.max < 50, `${c64.name}(64 KB) 耗時過長:${t64.max.toFixed(2)} ms(應 < 50 ms)`);
+      // 8 倍輸入若為 O(n^2) 應成長 ~64 倍;要求中位數耗時不超過 max(8 KB 中位數 * 20, 10 ms) 以驗證線性成長(門檻不變)
+      const linearCeiling = Math.max(t8.median * 20, 10);
       assert.ok(
-        max64 < linearCeiling,
-        `${c64.name} 疑似非線性成長:8 KB=${max8.toFixed(3)} ms,64 KB=${max64.toFixed(3)} ms`,
+        t64.median < linearCeiling,
+        `${c64.name} 疑似非線性成長:中位數 8 KB=${t8.median.toFixed(3)} ms,64 KB=${t64.median.toFixed(3)} ms`,
       );
     }
   });

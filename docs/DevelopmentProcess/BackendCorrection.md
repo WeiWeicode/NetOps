@@ -2,6 +2,17 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-17 群暉 NAS「建立」檔案 log、NF-3/NF-4 恢復、NF-8 危險檔案與 NF-9 程式套件檔（MR-B，待真實樣本驗證）
+- 工作項目:NAS「建立」檔案 log 與危險檔案提示 MR-B（`feature/nas-file-create`，基於 `fix/nas-acceptance-2`，依賴 MR-A `!344`，目標 `develop`）
+- 內容:
+  - **B0 Schema 與解析確認**：確認 `ingest/nas-rows.ts` 與 `008-ns7-nas-syslog.sql` 已支援 `action = 'create'`，未修改資料庫 schema 或解析邏輯；MR 標記「待真實樣本驗證」。
+  - **B1 恢復 NF-3 / NF-4 與獨立統計 create（`modules/nas/{rules,service}.ts`、`infra/clickhouse/nas-reader.ts`）**：恢復 `NF-3`（僅計 `create`、標題改「短時間跨多資料夾大量建立檔案」）、`NF-4`（多資料夾勒索信檔名特徵比對）為 `ready`，`NF-6` 納入 `create`；總覽 KPI 與分析儀表板頁籤 A 將刪除／改名／搬移／建立四者分開計算。
+  - **B2 新規則 NF-8 建立危險類型檔案（`modules/nas/rules.ts`、`infra/clickhouse/nas-reader.ts`、`modules/nas/service.ts`）**：支援 `dangerousExtensions`（預設 42 種，`js` 僅計套件目錄外）、`hashLeakExtensions`（單筆即 `high` 且不豁免）、`countOnlyExtensions`（`lnk` ≥ 20 → `medium`）、`dangerousAllowShares` 豁免、雙副檔名（`報價單.pdf.exe`）與 Unicode 方向控制字元（`U+202E`/`U+202D`/`U+2066`–`U+2069`）單筆即 `high`；證據摘要與 AI 白名單均不帶路徑與檔名，完整路徑僅於 admin 證據抽屜呈現。
+  - **B3 新規則 NF-9 大量建立程式 / 套件檔與分布查詢（`modules/nas/rules.ts`、`infra/clickhouse/nas-reader.ts`、`modules/nas/service.ts`）**：15m 建立 ≥ 500 → `info`（疑似安裝套件或複製專案到 NAS）、≥ 5,000 或跨 ≥ 3 共用資料夾 → `medium`，支援 `codeBurstEnabled` 停用；新增 `insightCreatedRiskFiles` 提供「建立的危險 / 程式檔」圖表資料。
+  - **B4 設定驗證與 32 條規則目錄（`infra/store/nas.ts`、`modules/nas/{settings,routes,rules}.ts`）**：新增全部清單、開關與 `NF-8` / `NF-9` 門檻預設值與正規化驗證（小寫、去前導點、去重、單清單上限 200、409 樂觀鎖）；規則目錄共 32 條且零內部代號。
+- 檔案:`backend/src/infra/store/nas.ts`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{settings,rules,service,routes}.ts`、`backend/test/unit/{nas-rules,nas-insight}.test.ts`、`docs/test-reports/2026-12-17-nas-file-create.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（1,149 通過 / 0 失敗 / 0 略過，292 suites）全數通過；整合測試待 CI `check:ingest-int` 驗證。
+
 ## 2026-12-17 群暉 NAS 第二次驗收修正 MR-A（A1 接收端背壓【敏感變更】、A2 AI 台北時間、A3 NaNa 部門補值、A4 全域丟棄與規則白話化）
 - 工作項目:NAS 第二次驗收修正 MR-A（`fix/nas-acceptance-2`，目標 `develop`；依據 `2026-12-16-nas-insight-acceptance.md` §4–§5 與 `2026-12-16-ns-11-acceptance.md` §3 P1）
 - 內容:

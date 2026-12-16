@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reactive } from 'vue';
 import { ApiError } from '@/api/gateway';
 import {
+  escapeBidiChars,
   formatNasFileSize,
   formatNasMovePath,
   formatStaleClock,
@@ -1096,4 +1097,206 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
     expect(wFind.text()).toContain('暫停中（累計 18.5 秒）');
     wFind.unmount();
   });
+
+  it('MR-B (B1–B4): Unicode 方向控制字元轉可見 [U+202E] 防反轉、總覽/儀表板顯示建立與危險程式檔圖表、設定頁分組編輯', async () => {
+    // 1. B2 方向控制字元跳脫純函式
+    expect(escapeBidiChars('報價單\u202efdp.exe')).toBe('報價單[U+202E]fdp.exe');
+    expect(formatNasMovePath('/Finance/a\u202e.exe', '/Finance/b\u2066.pdf')).toBe('/Finance/a[U+202E].exe → /Finance/b[U+2066].pdf');
+
+    // 2. B1 總覽頁獨立顯示「檔案建立」KPI
+    const ov = sampleOverview();
+    ov.kpi.fileCreate = 88;
+    mocks.overview.mockResolvedValue(ov);
+    const wOv = mount(OverviewPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wOv.text()).toContain('檔案建立');
+    expect(wOv.text()).toContain('88');
+    wOv.unmount();
+
+    // 3. B1 + B2 + B3 分析儀表板：Tab A 顯示「建立」與「建立的危險 / 程式檔」卡片；Tab D 證據抽屜將 U+202E 顯示為 [U+202E]
+    const ins = sampleInsight();
+    ins.files!.totals.create = 35;
+    ins.files!.createdRiskFiles = {
+      byExt: [
+        { ext: 'exe', count: 2, distinctAccounts: 1, distinctShares: 1, kind: 'dangerous' },
+        { ext: 'py', count: 33, distinctAccounts: 1, distinctShares: 1, kind: 'code' },
+      ],
+      topAccounts: [
+        { account: 'GSMCTW\\t000001', displayName: '測試員', department: '研發部', count: 35, topExts: ['py', 'exe'], shares: ['Dev'] },
+      ],
+    };
+    mocks.insight.mockResolvedValue(ins);
+    mocks.findings.mockResolvedValue({
+      generatedAt: '2026-12-16T04:00:00.000Z',
+      from: '2026-12-15T12:00:00+08:00',
+      to: '2026-12-16T12:00:00+08:00',
+      stale: false,
+      dataComplete: true,
+      incompleteReasons: [],
+      summary: { total: 1, bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 } },
+      listStatus: emptyListStatus(),
+      rules: sixStatusRules(),
+      items: [
+        {
+          key: 'NF-8:t000001:1',
+          rule: 'NF-8',
+          ruleId: 'NAS_DANGEROUS_FILE_CREATE',
+          category: 'file',
+          title: '建立危險類型檔案',
+          severity: 'high',
+          subjectType: 'account',
+          subject: 'GSMCTW\\t000001',
+          host: 'TEST-NAS',
+          account: 'GSMCTW\\t000001',
+          srcIp: '192.0.2.10',
+          share: 'Finance-Test',
+          count: 1,
+          threshold: 1,
+          window: '15m',
+          firstAt: '2026-12-16T02:00:00.000Z',
+          lastAt: '2026-12-16T02:00:00.000Z',
+          summary: '帳號建立危險檔案（原因：方向控制字元）',
+          evidenceSummary: { reasons: ['方向控制字元'] },
+          dataComplete: true,
+          incompleteReasons: [],
+        },
+      ],
+    });
+    mocks.findingDetail.mockResolvedValue({
+      finding: {
+        key: 'NF-8:t000001:1',
+        rule: 'NF-8',
+        ruleId: 'NAS_DANGEROUS_FILE_CREATE',
+        category: 'file',
+        title: '建立危險類型檔案',
+        severity: 'high',
+        subjectType: 'account',
+        subject: 'GSMCTW\\t000001',
+        host: 'TEST-NAS',
+        account: 'GSMCTW\\t000001',
+        srcIp: '192.0.2.10',
+        share: 'Finance-Test',
+        count: 1,
+        threshold: 1,
+        window: '15m',
+        firstAt: '2026-12-16T02:00:00.000Z',
+        lastAt: '2026-12-16T02:00:00.000Z',
+        summary: '帳號建立危險檔案（原因：方向控制字元）',
+        evidenceSummary: { reasons: ['方向控制字元'] },
+        dataComplete: true,
+        incompleteReasons: [],
+      },
+      evidence: {
+        events: [],
+        activities: [],
+        fileOps: [
+          {
+            time: '2026-12-16T02:00:00.000Z',
+            receivedAt: '2026-12-16T02:00:01.000Z',
+            host: 'TEST-NAS',
+            protocol: 'smb',
+            action: 'create',
+            account: 'GSMCTW\\t000001',
+            accountType: 'ad',
+            srcIp: '192.0.2.10',
+            share: 'Finance-Test',
+            path: '/Finance-Test/invoice\u202efdp.exe',
+            pathTo: '',
+            ext: 'exe',
+            extTo: '',
+            isDir: false,
+            fileSizeBytes: 1024,
+            seqId: 9,
+            sensitive: false,
+            dataComplete: true,
+            incompleteReasons: [],
+          },
+        ],
+      },
+      dataComplete: true,
+      incompleteReasons: [],
+    });
+
+    const wIns = mount(FindingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wIns.find('[data-testid="nas-created-risk-files-card"]').text()).toContain('建立的危險 / 程式檔');
+    expect(wIns.find('[data-testid="nas-created-risk-files-card"]').text()).toContain('.py, .exe');
+
+    const qualityTab = wIns.findAll('button[role="tab"]')[3]!;
+    await qualityTab.trigger('click');
+    await flushPromises();
+    expect(wIns.text()).toContain('32 條偵測規則狀態目錄');
+    const row = wIns.find('[data-testid="nas-findings-table"] tbody tr');
+    await row.trigger('click');
+    await flushPromises();
+    expect(document.body.textContent).toContain('/Finance-Test/invoice[U+202E]fdp.exe');
+    expect(document.body.textContent?.includes('\u202e')).toBe(false);
+    wIns.unmount();
+
+    // 4. B4 設定頁顯示新分組清單與白話用途說明，儲存時帶回所有新欄位
+    mocks.settings.mockResolvedValue({
+      version: 1,
+      source: 'default',
+      updatedAt: null,
+      updatedBy: null,
+      config: {
+        sensitiveShares: [],
+        adminAccounts: [],
+        serviceAccounts: [],
+        itAdminIps: [],
+        allowedPackages: [],
+        expectedBackupJobs: [],
+        offHours: { startHour: 20, endHour: 7, holidays: [] },
+        thresholds: { 'NF-8': 20, 'NF-9': 500 },
+        ransomNotePatterns: ['*README*.txt'],
+        dangerousExtensions: ['exe', 'ps1'],
+        hashLeakExtensions: ['scf', 'url'],
+        countOnlyExtensions: ['lnk'],
+        dangerousAllowShares: ['IT-Installers'],
+        codeFileExtensions: ['js', 'py'],
+        packageDirMarkers: ['node_modules/'],
+        codeBurstEnabled: true,
+        maintenanceUntil: null,
+        clockSkewSec: 120,
+        adCorrelationEnabled: false,
+        fileLogSilentEnabled: false,
+      },
+      listStatus: emptyListStatus(),
+      ruleCatalog: [],
+      history: [],
+    });
+    mocks.updateSettings.mockImplementation(async (body) => ({
+      version: body.version + 1,
+      source: 'file',
+      updatedAt: '2026-12-16T04:00:00.000Z',
+      updatedBy: { emp: 'T000001', name: '網管' },
+      config: body as unknown as NasSettingsResponse['config'],
+      listStatus: emptyListStatus(),
+      ruleCatalog: [],
+      history: [],
+    }));
+    const wSet = mount(SettingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wSet.text()).toContain('危險類型副檔名（NF-8）');
+    expect(wSet.text()).toContain('NTLM 雜湊外洩副檔名（NF-8）');
+    expect(wSet.text()).toContain('危險檔案豁免共用資料夾（NF-8）');
+    expect(wSet.text()).toContain('勒索信檔名特徵（NF-4）');
+    expect(wSet.text()).toContain('程式 / 套件檔副檔名');
+    expect(wSet.text()).toContain('套件目錄標記');
+    expect(wSet.text()).toContain('NF-9 大量程式 / 套件檔建立提示');
+    const saveBtn = wSet.findAll('button').find((b) => b.text().includes('儲存設定'))!;
+    await saveBtn.trigger('click');
+    await flushPromises();
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.updateSettings.mock.calls[0]?.[0]).toMatchObject({
+      dangerousExtensions: ['exe', 'ps1'],
+      hashLeakExtensions: ['scf', 'url'],
+      countOnlyExtensions: ['lnk'],
+      dangerousAllowShares: ['IT-Installers'],
+      codeFileExtensions: ['js', 'py'],
+      packageDirMarkers: ['node_modules/'],
+      codeBurstEnabled: true,
+    });
+    wSet.unmount();
+  }, 15_000);
 });

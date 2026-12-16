@@ -37,6 +37,13 @@ const form = reactive({
   allowedPackagesText: '',
   expectedBackupJobsText: '',
   ransomNotePatternsText: '',
+  dangerousExtensionsText: '',
+  hashLeakExtensionsText: '',
+  countOnlyExtensionsText: '',
+  dangerousAllowSharesText: '',
+  codeFileExtensionsText: '',
+  packageDirMarkersText: '',
+  codeBurstEnabled: true,
   offHoursStart: '20',
   offHoursEnd: '7',
   holidaysText: '',
@@ -46,6 +53,28 @@ const form = reactive({
   fileLogSilentEnabled: false,
   thresholds: {} as Record<string, string>,
 });
+
+const THRESHOLD_LABELS: Record<string, string> = {
+  'NA-1': 'NA-1 單帳號登入失敗（5m）',
+  'NA-2': 'NA-2 單 IP 密碼噴灑帳號數（5m）',
+  'NA-3': 'NA-3 失敗後成功前失敗數（10m）',
+  'NF-1': 'NF-1 大量改名 / 搬移（5m）',
+  'NF-2': 'NF-2 大量刪除（5m）',
+  'NF-3': 'NF-3 大量建立筆數（5m）',
+  'NF-3_DIRS': 'NF-3 跨資料夾數（5m）',
+  'NF-4': 'NF-4 勒索信資料夾數（15m）',
+  'NF-5': 'NF-5 敏感資料夾讀取（15m）',
+  'NF-6': 'NF-6 非上班操作筆數（1h）',
+  'NF-7': 'NF-7 檔案日誌靜默分鐘',
+  'NF-8': 'NF-8 危險檔升為高風險筆數（15m）',
+  'NF-8_SHARES': 'NF-8 危險檔跨共用資料夾數（15m）',
+  'NF-8_LNK': 'NF-8 捷徑檔（lnk）提示筆數（15m）',
+  'NF-9': 'NF-9 程式 / 套件檔資訊提示（15m）',
+  'NF-9_HIGH': 'NF-9 程式 / 套件檔升中風險（15m）',
+  'NF-9_SHARES': 'NF-9 程式 / 套件檔跨共用資料夾（15m）',
+  'NB-4': 'NB-4 備份逾期小時',
+  'NB-7': 'NB-7 主機靜默分鐘',
+};
 
 const LIST_DEFS: { key: NasListKey; title: string; placeholder: string; textField: keyof typeof form }[] = [
   { key: 'sensitiveShares', title: '敏感共用資料夾', placeholder: '每行一個共用資料夾名稱（例：Finance-Test）', textField: 'sensitiveSharesText' },
@@ -65,6 +94,7 @@ const historyCols: Column[] = [
 
 const adRuleInfo = computed(() => settings.value?.ruleCatalog.find((r) => r.code === 'NA-1') ?? null);
 const nf7RuleInfo = computed(() => settings.value?.ruleCatalog.find((r) => r.code === 'NF-7') ?? null);
+const nf9RuleInfo = computed(() => settings.value?.ruleCatalog.find((r) => r.code === 'NF-9') ?? null);
 const thresholdKeys = computed(() => Object.keys(form.thresholds));
 
 let ctl: AbortController | null = null;
@@ -79,22 +109,29 @@ function linesOf(text: string): string[] {
 function hydrate(res: NasSettingsResponse) {
   settings.value = res;
   const c = res.config;
-  form.sensitiveSharesText = c.sensitiveShares.join('\n');
-  form.adminAccountsText = c.adminAccounts.join('\n');
-  form.serviceAccountsText = c.serviceAccounts.join('\n');
-  form.itAdminIpsText = c.itAdminIps.join('\n');
-  form.allowedPackagesText = c.allowedPackages.join('\n');
-  form.expectedBackupJobsText = c.expectedBackupJobs.join('\n');
-  form.ransomNotePatternsText = c.ransomNotePatterns.join('\n');
-  form.offHoursStart = String(c.offHours.startHour);
-  form.offHoursEnd = String(c.offHours.endHour);
-  form.holidaysText = c.offHours.holidays.join('\n');
+  form.sensitiveSharesText = (c.sensitiveShares ?? []).join('\n');
+  form.adminAccountsText = (c.adminAccounts ?? []).join('\n');
+  form.serviceAccountsText = (c.serviceAccounts ?? []).join('\n');
+  form.itAdminIpsText = (c.itAdminIps ?? []).join('\n');
+  form.allowedPackagesText = (c.allowedPackages ?? []).join('\n');
+  form.expectedBackupJobsText = (c.expectedBackupJobs ?? []).join('\n');
+  form.ransomNotePatternsText = (c.ransomNotePatterns ?? []).join('\n');
+  form.dangerousExtensionsText = (c.dangerousExtensions ?? []).join('\n');
+  form.hashLeakExtensionsText = (c.hashLeakExtensions ?? []).join('\n');
+  form.countOnlyExtensionsText = (c.countOnlyExtensions ?? []).join('\n');
+  form.dangerousAllowSharesText = (c.dangerousAllowShares ?? []).join('\n');
+  form.codeFileExtensionsText = (c.codeFileExtensions ?? []).join('\n');
+  form.packageDirMarkersText = (c.packageDirMarkers ?? []).join('\n');
+  form.codeBurstEnabled = c.codeBurstEnabled ?? true;
+  form.offHoursStart = String(c.offHours?.startHour ?? 20);
+  form.offHoursEnd = String(c.offHours?.endHour ?? 7);
+  form.holidaysText = (c.offHours?.holidays ?? []).join('\n');
   form.maintenanceUntil = c.maintenanceUntil ?? '';
-  form.clockSkewSec = String(c.clockSkewSec);
-  form.adCorrelationEnabled = c.adCorrelationEnabled;
-  form.fileLogSilentEnabled = c.fileLogSilentEnabled;
+  form.clockSkewSec = String(c.clockSkewSec ?? 120);
+  form.adCorrelationEnabled = c.adCorrelationEnabled ?? false;
+  form.fileLogSilentEnabled = c.fileLogSilentEnabled ?? false;
   const th: Record<string, string> = {};
-  for (const [k, v] of Object.entries(c.thresholds)) th[k] = String(v);
+  for (const [k, v] of Object.entries(c.thresholds ?? {})) th[k] = String(v);
   form.thresholds = th;
 }
 
@@ -135,6 +172,13 @@ async function save() {
     allowedPackages: linesOf(form.allowedPackagesText),
     expectedBackupJobs: linesOf(form.expectedBackupJobsText),
     ransomNotePatterns: linesOf(form.ransomNotePatternsText),
+    dangerousExtensions: linesOf(form.dangerousExtensionsText),
+    hashLeakExtensions: linesOf(form.hashLeakExtensionsText),
+    countOnlyExtensions: linesOf(form.countOnlyExtensionsText),
+    dangerousAllowShares: linesOf(form.dangerousAllowSharesText),
+    codeFileExtensions: linesOf(form.codeFileExtensionsText),
+    packageDirMarkers: linesOf(form.packageDirMarkersText),
+    codeBurstEnabled: form.codeBurstEnabled,
     offHours: {
       startHour: Number(form.offHoursStart),
       endHour: Number(form.offHoursEnd),
@@ -229,6 +273,25 @@ onBeforeUnmount(() => ctl?.abort());
           </div>
           <GSwitch v-model="form.fileLogSilentEnabled" :disabled="!canEdit" aria-label="啟用 NF-7 偵測" />
         </div>
+
+        <div class="switch-row">
+          <div class="switch-info">
+            <div class="switch-head">
+              <strong>NF-9 大量程式 / 套件檔建立提示（codeBurstEnabled）</strong>
+              <GBadge
+                v-if="nf9RuleInfo"
+                :tone="NAS_RULE_STATUS_STYLE[nf9RuleInfo.effectiveStatus]?.tone ?? 'neutral'"
+                :variant="NAS_RULE_STATUS_STYLE[nf9RuleInfo.effectiveStatus]?.variant ?? 'soft'"
+              >
+                {{ nf9RuleInfo.statusLabel }}
+              </GBadge>
+            </div>
+            <p class="xs muted">
+              {{ nf9RuleInfo?.missingSampleNote || nf9RuleInfo?.whenConfiguredNote || '15 分鐘內建立大量 js / python 等程式或套件檔時產生低嚴重度提示（疑似安裝套件或複製專案到 NAS）' }}
+            </p>
+          </div>
+          <GSwitch v-model="form.codeBurstEnabled" :disabled="!canEdit" aria-label="啟用 NF-9 提示" />
+        </div>
       </div>
     </GCard>
 
@@ -252,6 +315,87 @@ onBeforeUnmount(() => ctl?.abort());
             :placeholder="item.placeholder"
           />
           <span v-if="settings?.listStatus[item.key]" class="xs muted">{{ settings.listStatus[item.key].degradedBehavior }}</span>
+        </label>
+      </div>
+    </GCard>
+
+    <!-- 危險檔案與勒索信特徵清單（NF-4 / NF-8） -->
+    <GCard
+      title="危險類型檔案與勒索信偵測清單（每行一筆，上限 200 筆）"
+      icon="shield-alert"
+      subtitle="副檔名自動轉小寫、去掉前導點並去重；偵測建立（Create）檔案時套用"
+    >
+      <div class="list-grid">
+        <label class="field">
+          <div class="field-head">
+            <span>危險類型副檔名（NF-8）</span>
+            <GBadge tone="info">{{ linesOf(form.dangerousExtensionsText).length }}</GBadge>
+          </div>
+          <GTextarea v-model="form.dangerousExtensionsText" :rows="5" :disabled="!canEdit" placeholder="exe&#10;ps1&#10;bat" />
+          <span class="xs muted">建立清單內執行檔或腳本即觸發中風險，15 分鐘大量或跨多資料夾升為高風險（js 僅計算套件目錄以外）</span>
+        </label>
+
+        <label class="field">
+          <div class="field-head">
+            <span>NTLM 雜湊外洩副檔名（NF-8）</span>
+            <GBadge tone="warning">{{ linesOf(form.hashLeakExtensionsText).length }}</GBadge>
+          </div>
+          <GTextarea v-model="form.hashLeakExtensionsText" :rows="5" :disabled="!canEdit" placeholder="scf&#10;library-ms&#10;url" />
+          <span class="xs muted">放入共用資料夾即可導致他人開啟時外洩 NTLM 雜湊，單筆即高風險且不受白名單豁免</span>
+        </label>
+
+        <label class="field">
+          <div class="field-head">
+            <span>僅大量建立提示副檔名（NF-8）</span>
+            <GBadge tone="neutral">{{ linesOf(form.countOnlyExtensionsText).length }}</GBadge>
+          </div>
+          <GTextarea v-model="form.countOnlyExtensionsText" :rows="3" :disabled="!canEdit" placeholder="lnk" />
+          <span class="xs muted">單獨建立不提示，同帳號 15 分鐘達門檻（預設 20 筆）才產生中風險提示</span>
+        </label>
+
+        <label class="field">
+          <div class="field-head">
+            <span>危險檔案豁免共用資料夾（NF-8）</span>
+            <GBadge tone="neutral">{{ linesOf(form.dangerousAllowSharesText).length }}</GBadge>
+          </div>
+          <GTextarea v-model="form.dangerousAllowSharesText" :rows="3" :disabled="!canEdit" placeholder="例：IT-Installers" />
+          <span class="xs muted">列入的共用資料夾免除一般危險副檔名與捷徑檔提醒，但雜湊外洩檔與偽裝檔仍會告警</span>
+        </label>
+
+        <label class="field">
+          <div class="field-head">
+            <span>勒索信檔名特徵（NF-4）</span>
+            <GBadge tone="danger">{{ linesOf(form.ransomNotePatternsText).length }}</GBadge>
+          </div>
+          <GTextarea v-model="form.ransomNotePatternsText" :rows="4" :disabled="!canEdit" placeholder="*README*.txt&#10;*DECRYPT*" />
+          <span class="xs muted">不分大小寫比對建立檔名（支援 * 萬用字元），跨多個資料夾同時出現即觸發嚴重告警</span>
+        </label>
+      </div>
+    </GCard>
+
+    <!-- 程式 / 套件檔提示清單（NF-9） -->
+    <GCard
+      title="程式 / 套件檔偵測清單（NF-9，每行一筆，上限 200 筆）"
+      icon="code"
+      subtitle="用於辨識疑似在 NAS 上安裝套件或複製程式專案，並作為 NF-8 排除套件目錄內 .js 的依據"
+    >
+      <div class="list-grid">
+        <label class="field">
+          <div class="field-head">
+            <span>程式 / 套件檔副檔名</span>
+            <GBadge tone="info">{{ linesOf(form.codeFileExtensionsText).length }}</GBadge>
+          </div>
+          <GTextarea v-model="form.codeFileExtensionsText" :rows="4" :disabled="!canEdit" placeholder="js&#10;ts&#10;py" />
+          <span class="xs muted">15 分鐘內建立達 500 筆產生資訊提示，達 5,000 筆或跨 3 個共用資料夾升為中風險</span>
+        </label>
+
+        <label class="field">
+          <div class="field-head">
+            <span>套件目錄標記</span>
+            <GBadge tone="info">{{ linesOf(form.packageDirMarkersText).length }}</GBadge>
+          </div>
+          <GTextarea v-model="form.packageDirMarkersText" :rows="4" :disabled="!canEdit" placeholder="node_modules/&#10;site-packages/&#10;.venv/" />
+          <span class="xs muted">路徑包含這些資料夾名稱時歸為套件檔，且裡面的 .js 不會觸發 NF-8 危險檔告警</span>
         </label>
       </div>
     </GCard>
@@ -288,7 +432,7 @@ onBeforeUnmount(() => ctl?.abort());
     <GCard title="偵測規則門檻覆寫" icon="gauge">
       <div class="th-grid">
         <label v-for="k in thresholdKeys" :key="k" class="field">
-          <span class="mono">{{ k }}</span>
+          <span class="mono">{{ THRESHOLD_LABELS[k] ?? k }}</span>
           <GInput v-model="form.thresholds[k]" type="number" :disabled="!canEdit" />
         </label>
       </div>

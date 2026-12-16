@@ -94,9 +94,10 @@ const kpiCards = computed(() => {
     { key: 'adminLogins', label: '管理員登入', value: k.adminLogins, tone: 'info', icon: 'user-check' },
     { key: 'configChanges', label: '組態異動', value: k.configChanges, tone: k.configChanges > 0 ? 'warning' : 'primary', icon: 'settings' },
     { key: 'backupIssues', label: '備份 / 系統異常', value: k.backupIssues, tone: k.backupIssues > 0 ? 'danger' : 'primary', icon: 'database' },
-    { key: 'fileTotal', label: '檔案異動總計', value: k.fileTotal, tone: 'primary', icon: 'folder', hint: 'Delete / Rename / Move' },
+    { key: 'fileTotal', label: '檔案異動總計', value: k.fileTotal, tone: 'primary', icon: 'folder', hint: 'Delete / Rename / Move / Create' },
     { key: 'fileDelete', label: '檔案刪除', value: k.fileDelete, tone: k.fileDelete > 0 ? 'warning' : 'primary', icon: 'trash' },
     { key: 'fileRename', label: '改名 / 搬移', value: k.fileRename, tone: 'info', icon: 'edit' },
+    { key: 'fileCreate', label: '檔案建立', value: k.fileCreate ?? 0, tone: 'info', icon: 'file' },
   ];
 });
 
@@ -114,6 +115,7 @@ const trendOption = computed(() => {
       { name: '組態異動', type: 'line', smooth: false, data: pts.map((p) => p.configChanges) },
       { name: '檔案刪除', type: 'bar', stack: 'file', data: pts.map((p) => p.fileDelete) },
       { name: '改名 / 搬移', type: 'bar', stack: 'file', data: pts.map((p) => p.fileRename) },
+      { name: '檔案建立', type: 'bar', stack: 'file', data: pts.map((p) => p.fileCreate ?? 0) },
     ],
   };
 });
@@ -260,7 +262,7 @@ onBeforeUnmount(() => ctl?.abort());
     </GCard>
 
     <!-- 趨勢圖（ECharts） -->
-    <GCard title="事件與檔案操作趨勢" icon="activity" subtitle="顯示登入失敗、組態異動、檔案刪除與改名 / 搬移（不含未收集之讀取與寫入）">
+    <GCard title="事件與檔案操作趨勢" icon="activity" subtitle="顯示登入失敗、組態異動、檔案刪除、改名 / 搬移與檔案建立（不含未收集之讀取與寫入）">
       <GEChart
         v-if="overviewData?.trend.length"
         chart="nas-overview-trend"

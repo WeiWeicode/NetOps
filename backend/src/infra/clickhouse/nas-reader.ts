@@ -234,6 +234,30 @@ export interface NasRuleAdFailEvent {
   reason: string;
 }
 
+export interface NasRuleCreateFileOp {
+  eventTime: number;
+  host: string;
+  account: string;
+  srcIp: string;
+  share: string;
+  path: string;
+  ext: string;
+}
+
+export interface NasCreatedRiskExtRow {
+  ext: string;
+  count: number;
+  distinctAccounts: number;
+  distinctShares: number;
+}
+
+export interface NasCreatedRiskAccountRow {
+  account: string;
+  count: number;
+  topExts: string[];
+  shares: string[];
+}
+
 /** B2: 規則輸入查詢列數上限(實查 limit + 1 筆,超過時保留最新時段並標 truncated: true) */
 export const NAS_RULE_QUERY_LIMITS = {
   authEvents: 50_000,
@@ -241,6 +265,7 @@ export const NAS_RULE_QUERY_LIMITS = {
   file5m: 50_000,
   sensitiveFileHours: 20_000,
   adFailEvents: 50_000,
+  createFileOps: 50_000,
 } as const;
 
 export interface NasRuleQueryResult<T> {
@@ -267,6 +292,8 @@ export interface NasChReader {
   ruleSensitiveFileHours(fromMs: number, toMs: number, signal?: AbortSignal): Promise<NasRuleQueryResult<{ hour: number; account: string; shares: string[] }>>;
   /** 規則引擎用:NQ17 AD 4625/4771/4776 登入失敗(時間由新到舊取最多 50,000 筆,超限截斷較早時段並回傳 truncated=true) */
   ruleAdFailEvents(fromMs: number, toMs: number, srcIps: readonly string[], signal?: AbortSignal): Promise<NasRuleQueryResult<NasRuleAdFailEvent>>;
+  /** 規則引擎用:期間內建立檔案明細(action='create' AND is_dir=0,供 NF-4 / NF-8 / NF-9 使用,最多 50,000 筆) */
+  ruleCreateFileOps?(fromMs: number, toMs: number, signal?: AbortSignal): Promise<NasRuleQueryResult<NasRuleCreateFileOp>>;
   /** RP 每日統計用:期間內 delete / rename / move 各自操作筆數(由 nas_file_5m 彙總,只回計數) */
   dailyFileActionCounts?(fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ delete: number; rename: number; move: number }>;
   /** NS-10 關聯用:AD 4740 帳號鎖定次數(一律依帳號查詢,不受 adCorrelationEnabled 影響) */
@@ -287,9 +314,15 @@ export interface NasChReader {
   file5mEarliest?(signal?: AbortSignal): Promise<number | null>;
   fileOpsEarliest?(signal?: AbortSignal): Promise<number | null>;
   eventsEarliest?(signal?: AbortSignal): Promise<number | null>;
-  insightFileTrend?(grain: HeatGrain, fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ t: number; delete: number; rename: number; move: number }[]>;
-  insightFileAccounts?(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<{ account: string; delete: number; rename: number; move: number; total: number }[]>;
-  insightFileTopShares?(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<{ share: string; delete: number; rename: number; move: number; total: number }[]>;
+  insightFileTrend?(grain: HeatGrain, fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ t: number; delete: number; rename: number; move: number; create?: number }[]>;
+  insightFileAccounts?(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<{ account: string; delete: number; rename: number; move: number; create?: number; total: number }[]>;
+  insightFileTopShares?(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<{ share: string; delete: number; rename: number; move: number; create?: number; total: number }[]>;
+  insightCreatedRiskFiles?(
+    fromMs: number,
+    toMs: number,
+    exts: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<{ byExt: NasCreatedRiskExtRow[]; topAccounts: NasCreatedRiskAccountRow[] }>;
   insightRansomwareTrend?(grain: HeatGrain, fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ t: number; totalRenameMove: number; extChangedOther: number; extChangedTmpSwap: number }[]>;
   insightRansomwareTopExtTo?(
     fromMs: number,
@@ -920,6 +953,42 @@ export function createNasChReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch
       };
     },
 
+    async ruleCreateFileOps(fromMs, toMs, signal) {
+      const cap = NAS_RULE_QUERY_LIMITS.createFileOps;
+      type R = { et: number; host: string; account: string; ip: string; share: string; path: string; ext: string };
+      const list = await q<R>(
+        `SELECT toUnixTimestamp(event_time) AS et,
+                host,
+                account,
+                ${ipStr('src_ip')} AS ip,
+                share,
+                path,
+                ext
+         FROM ${NAS_READ_TABLES.fileOps}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND action = 'create'
+           AND is_dir = 0
+         ORDER BY event_time DESC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), lim: cap + 1 },
+        signal,
+      );
+      const truncated = list.length > cap;
+      const sliced = list.slice(0, cap).reverse();
+      return {
+        truncated,
+        rows: sliced.map((r) => ({
+          eventTime: num(r.et) * 1000,
+          host: String(r.host ?? ''),
+          account: String(r.account ?? ''),
+          srcIp: stripMapped(String(r.ip ?? '')),
+          share: String(r.share ?? ''),
+          path: String(r.path ?? ''),
+          ext: String(r.ext ?? ''),
+        })),
+      };
+    },
+
     async dailyFileActionCounts(fromMs, toMs, signal) {
       const list = await q<{ action: string; n: number }>(
         `SELECT action, sum(op_count) AS n
@@ -1064,14 +1133,15 @@ export function createNasChReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch
 
     async insightFileTrend(grain, fromMs, toMs, signal) {
       const expr = bucketExprFor('bucket', grain);
-      const list = await q<{ t: number; del: number; ren: number; mov: number }>(
+      const list = await q<{ t: number; del: number; ren: number; mov: number; crt: number }>(
         `SELECT toUnixTimestamp(${expr}) AS t,
                 sumIf(op_count, action = 'delete') AS del,
                 sumIf(op_count, action = 'rename') AS ren,
-                sumIf(op_count, action = 'move') AS mov
+                sumIf(op_count, action = 'move') AS mov,
+                sumIf(op_count, action = 'create') AS crt
          FROM ${NAS_READ_TABLES.file5m}
          WHERE bucket >= toDateTime({from:UInt32}) AND bucket < toDateTime({to:UInt32})
-           AND action IN ('delete', 'rename', 'move')
+           AND action IN ('delete', 'rename', 'move', 'create')
          GROUP BY t
          ORDER BY t`,
         { from: sec(fromMs), to: secCeil(toMs) },
@@ -1082,20 +1152,22 @@ export function createNasChReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch
         delete: num(r.del),
         rename: num(r.ren),
         move: num(r.mov),
+        create: num(r.crt),
       }));
     },
 
     async insightFileAccounts(fromMs, toMs, limit, signal) {
       const lim = Math.min(Math.max(1, Math.floor(limit)), 1000);
-      const list = await q<{ account: string; del: number; ren: number; mov: number; tot: number }>(
+      const list = await q<{ account: string; del: number; ren: number; mov: number; crt: number; tot: number }>(
         `SELECT account,
                 sumIf(op_count, action = 'delete') AS del,
                 sumIf(op_count, action = 'rename') AS ren,
                 sumIf(op_count, action = 'move') AS mov,
+                sumIf(op_count, action = 'create') AS crt,
                 sum(op_count) AS tot
          FROM ${NAS_READ_TABLES.file5m}
          WHERE bucket >= toDateTime({from:UInt32}) AND bucket < toDateTime({to:UInt32})
-           AND action IN ('delete', 'rename', 'move')
+           AND action IN ('delete', 'rename', 'move', 'create')
            AND account != ''
          GROUP BY account
          ORDER BY tot DESC, account ASC
@@ -1108,21 +1180,23 @@ export function createNasChReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch
         delete: num(r.del),
         rename: num(r.ren),
         move: num(r.mov),
+        create: num(r.crt),
         total: num(r.tot),
       }));
     },
 
     async insightFileTopShares(fromMs, toMs, limit, signal) {
       const lim = Math.min(Math.max(1, Math.floor(limit)), 100);
-      const list = await q<{ share: string; del: number; ren: number; mov: number; tot: number }>(
+      const list = await q<{ share: string; del: number; ren: number; mov: number; crt: number; tot: number }>(
         `SELECT share,
                 sumIf(op_count, action = 'delete') AS del,
                 sumIf(op_count, action = 'rename') AS ren,
                 sumIf(op_count, action = 'move') AS mov,
+                sumIf(op_count, action = 'create') AS crt,
                 sum(op_count) AS tot
          FROM ${NAS_READ_TABLES.file5m}
          WHERE bucket >= toDateTime({from:UInt32}) AND bucket < toDateTime({to:UInt32})
-           AND action IN ('delete', 'rename', 'move')
+           AND action IN ('delete', 'rename', 'move', 'create')
            AND share != ''
          GROUP BY share
          ORDER BY tot DESC, share ASC
@@ -1135,8 +1209,64 @@ export function createNasChReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch
         delete: num(r.del),
         rename: num(r.ren),
         move: num(r.mov),
+        create: num(r.crt),
         total: num(r.tot),
       }));
+    },
+
+    async insightCreatedRiskFiles(fromMs, toMs, exts, signal) {
+      const cleanExts = [...new Set(exts.map((e) => e.trim().replace(/^\.+/, '').toLowerCase()).filter((e) => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(e)))].slice(0, 500);
+      if (!cleanExts.length) return { byExt: [], topAccounts: [] };
+      const extArrParam = `[${cleanExts.map((x) => `'${x}'`).join(',')}]`;
+      const [extRows, accRows] = await Promise.all([
+        q<{ ex: string; n: number; accs: number; shs: number }>(
+          `SELECT lowerUTF8(ext) AS ex,
+                  count() AS n,
+                  uniqExactIf(account, account != '') AS accs,
+                  uniqExactIf(share, share != '') AS shs
+           FROM ${NAS_READ_TABLES.fileOps}
+           WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+             AND action = 'create'
+             AND is_dir = 0
+             AND lowerUTF8(ext) IN {exts:Array(String)}
+           GROUP BY ex
+           ORDER BY n DESC, ex ASC
+           LIMIT 20`,
+          { from: sec(fromMs), to: secCeil(toMs), exts: extArrParam },
+          signal,
+        ),
+        q<{ account: string; n: number; te: string[]; shs: string[] }>(
+          `SELECT account,
+                  count() AS n,
+                  topK(5)(lowerUTF8(ext)) AS te,
+                  groupUniqArray(5)(share) AS shs
+           FROM ${NAS_READ_TABLES.fileOps}
+           WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+             AND action = 'create'
+             AND is_dir = 0
+             AND account != ''
+             AND lowerUTF8(ext) IN {exts:Array(String)}
+           GROUP BY account
+           ORDER BY n DESC, account ASC
+           LIMIT 10`,
+          { from: sec(fromMs), to: secCeil(toMs), exts: extArrParam },
+          signal,
+        ),
+      ]);
+      return {
+        byExt: extRows.map((r) => ({
+          ext: String(r.ex ?? ''),
+          count: num(r.n),
+          distinctAccounts: num(r.accs),
+          distinctShares: num(r.shs),
+        })),
+        topAccounts: accRows.map((r) => ({
+          account: String(r.account ?? ''),
+          count: num(r.n),
+          topExts: (r.te ?? []).filter(Boolean),
+          shares: (r.shs ?? []).filter(Boolean),
+        })),
+      };
     },
 
     async insightRansomwareTrend(grain, fromMs, toMs, signal) {

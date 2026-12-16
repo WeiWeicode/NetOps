@@ -12,6 +12,7 @@ import { fmtNum, fmtTime } from '@/api/format';
 import { ApiError, can, describeError } from '@/api/gateway';
 import type { IncidentCategory, IncidentSeverity, MarkEvidenceDraft } from '@/api/incident';
 import {
+  escapeBidiChars,
   formatNasFileSize,
   formatNasMovePath,
   formatStaleClock,
@@ -790,7 +791,7 @@ onBeforeUnmount(() => {
           :page-size="25"
           clickable
           empty-title="此期間無偵測發現"
-          empty-description="請同時確認下方 30 條規則狀態（未設定清單、不收集或待樣本規則不會產生發現）"
+          empty-description="請同時確認下方 32 條規則狀態（未設定清單、不收集、停用或待樣本規則不會產生發現）"
           @row-click="openFinding"
         >
           <template #cell-severity="{ row }">
@@ -819,8 +820,8 @@ onBeforeUnmount(() => {
         </GTable>
       </GCard>
 
-      <!-- 30 條偵測規則狀態目錄 -->
-      <GCard title="30 條偵測規則狀態目錄" icon="list" subtitle="狀態文字直接對齊後端規則目錄；不收集、待樣本、停用與未設定皆獨立標示">
+      <!-- 32 條偵測規則狀態目錄 -->
+      <GCard title="32 條偵測規則狀態目錄" icon="list" subtitle="狀態文字直接對齊後端規則目錄；不收集、待樣本、停用與未設定皆獨立標示">
         <template #actions>
           <GButton size="sm" variant="ghost" @click="showCatalog = !showCatalog">
             {{ showCatalog ? '收合目錄' : '展開目錄' }}
@@ -923,6 +924,7 @@ onBeforeUnmount(() => {
           <h4>相關事件（前 {{ detail.evidence.events.length }} 筆）</h4>
           <GTable :columns="evCols" :rows="detail.evidence.events" row-key="seqId" :page-size="0" dense>
             <template #cell-time="{ row }"><span class="mono">{{ fmtTime(row.time) }}</span></template>
+            <template #cell-target="{ row }"><span class="break-all">{{ escapeBidiChars(row.target) || '—' }}</span></template>
           </GTable>
         </div>
 

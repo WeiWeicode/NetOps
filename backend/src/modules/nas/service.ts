@@ -635,13 +635,16 @@ export function createNasService(deps: NasServiceDeps) {
 
     try {
       // M2: 互相獨立的規則輸入與 Redis 主機狀態改以 Promise.all 平行查詢
-      const [authRes, configRes, file5mRes, sensRes, heat5m, st] = await Promise.all([
+      const [authRes, configRes, file5mRes, sensRes, createRes, heat5m, st] = await Promise.all([
         r.ruleAuthEvents(fromMs, toMs, ctrl.signal),
         r.ruleConfigEvents(fromMs, toMs, ctrl.signal),
         r.ruleFile5m(fromMs, toMs, ctrl.signal),
         cfg.sensitiveShares.length > 0
           ? r.ruleSensitiveFileHours(fromMs, toMs, ctrl.signal)
           : Promise.resolve({ rows: [] as { hour: number; account: string; shares: string[] }[], truncated: false }),
+        r.ruleCreateFileOps
+          ? r.ruleCreateFileOps(fromMs, toMs, ctrl.signal)
+          : Promise.resolve({ rows: [], truncated: false }),
         r.heatRows('5m', fromMs, toMs, ctrl.signal),
         status(),
       ]);
@@ -650,6 +653,7 @@ export function createNasService(deps: NasServiceDeps) {
       const configEvents = configRes.rows;
       const file5m = file5mRes.rows;
       const sensitiveFileHours = sensRes.rows;
+      const createFileOps = createRes.rows;
 
       // B1 / NQ17: 僅在 adCorrelationEnabled=true 時查詢 AD 4625/4771；關閉時不查 AD 且不將整體 dataComplete 設為 false
       let adFailEvents: NasRuleAdFailEvent[] | null = [];
@@ -694,6 +698,7 @@ export function createNasService(deps: NasServiceDeps) {
         configEvents,
         file5m,
         sensitiveFileHours,
+        createFileOps,
         heat5m,
         adFailEvents,
         adIncompleteReason,
@@ -706,6 +711,7 @@ export function createNasService(deps: NasServiceDeps) {
       if (configRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（組態異動事件，較早時段已截斷）');
       if (file5mRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（5 分鐘檔案彙總，較早時段已截斷）');
       if (sensRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（敏感檔案操作小時索引，較早時段已截斷）');
+      if (createRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（建立檔案明細，較早時段已截斷）');
       if (adTruncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（AD 4625/4771 登入失敗，較早時段已截斷）');
 
       const dropReasons = receiverDropIncompleteReasons(st, fromMs, toMs);
@@ -772,12 +778,21 @@ export function createNasService(deps: NasServiceDeps) {
     const fromMs = t - hours * HOUR_MS;
     const r = requireReader();
 
-    const [heatRows, earliest, categoryCounts, st] = await Promise.all([
+    const [heatRows, earliest, categoryCounts, fileTrend1h, st] = await Promise.all([
       viaCh(() => r.heatRows('1h', fromMs, t), '總覽趨勢'),
       viaCh(() => r.heatEarliest('1h'), '總覽起點'),
       viaCh(() => r.overviewCategoryCounts(fromMs, t), '總覽分類統計'),
+      r.insightFileTrend ? viaCh(() => r.insightFileTrend!('1h', fromMs, t), '總覽建立檔案趨勢') : Promise.resolve([]),
       status(),
     ]);
+
+    const createByHour = new Map<number, number>();
+    let totalFileCreate = 0;
+    for (const row of fileTrend1h) {
+      const c = row.create ?? 0;
+      createByHour.set(row.t, c);
+      totalFileCreate += c;
+    }
 
     const kpi = {
       totalEvents: 0,
@@ -789,6 +804,7 @@ export function createNasService(deps: NasServiceDeps) {
       fileTotal: 0,
       fileDelete: 0,
       fileRename: 0,
+      fileCreate: totalFileCreate,
       fileWrite: 0,
       fileRead: 0,
     };
@@ -865,6 +881,7 @@ export function createNasService(deps: NasServiceDeps) {
         fileTotal: x.fileTotal,
         fileDelete: x.fileDelete,
         fileRename: x.fileRename,
+        fileCreate: createByHour.get(x.t) ?? 0,
         fileWrite: x.fileWrite,
         fileRead: x.fileRead,
       })),
@@ -1401,6 +1418,10 @@ export function createNasService(deps: NasServiceDeps) {
     let activities: Awaited<ReturnType<NasChReader['fileActivities']>>['rows'] = [];
 
     if (finding.category === 'file') {
+      const createOnlyAction =
+        finding.rule === 'NF-3' || finding.rule === 'NF-4' || finding.rule === 'NF-8' || finding.rule === 'NF-9'
+          ? 'create'
+          : undefined;
       const [actRes, opsRes] = await Promise.all([
         viaCh(
           () =>
@@ -1408,6 +1429,7 @@ export function createNasService(deps: NasServiceDeps) {
               {
                 fromMs: evFrom,
                 toMs: evTo,
+                action: createOnlyAction,
                 account: finding.account,
                 accountExact: Boolean(finding.account),
                 ip: ipFilter,
@@ -1425,6 +1447,7 @@ export function createNasService(deps: NasServiceDeps) {
               {
                 fromMs: evFrom,
                 toMs: evTo,
+                action: createOnlyAction,
                 account: finding.account,
                 accountExact: Boolean(finding.account),
                 ip: ipFilter,
@@ -1515,16 +1538,38 @@ export function createNasService(deps: NasServiceDeps) {
 
       const buildFiles = async () => {
         const reasons: string[] = [];
-        const [trendRaw, accountsRaw, sharesRaw, earliestRaw] = await Promise.all([
+        const curCfg = deps.settings.get().config;
+        const hashLeakSet = new Set(curCfg.hashLeakExtensions.map((e) => e.toLowerCase()));
+        const dangerousSet = new Set(curCfg.dangerousExtensions.map((e) => e.toLowerCase()));
+        const countOnlySet = new Set(curCfg.countOnlyExtensions.map((e) => e.toLowerCase()));
+        const allRiskExts = [
+          ...new Set([
+            ...curCfg.hashLeakExtensions,
+            ...curCfg.dangerousExtensions,
+            ...curCfg.countOnlyExtensions,
+            ...curCfg.codeFileExtensions,
+          ]),
+        ];
+
+        const [trendRaw, accountsRaw, sharesRaw, riskRaw, earliestRaw] = await Promise.all([
           runSub(r.insightFileTrend ? () => r.insightFileTrend!(grain, fromMs, toMs, ctrl.signal) : undefined, '檔案操作趨勢', reasons),
           runSub(r.insightFileAccounts ? () => r.insightFileAccounts!(fromMs, toMs, 500, ctrl.signal) : undefined, '檔案操作帳號排行', reasons),
           runSub(r.insightFileTopShares ? () => r.insightFileTopShares!(fromMs, toMs, 10, ctrl.signal) : undefined, '檔案操作共用資料夾排行', reasons),
+          runSub(
+            r.insightCreatedRiskFiles && allRiskExts.length
+              ? () => r.insightCreatedRiskFiles!(fromMs, toMs, allRiskExts, ctrl.signal)
+              : undefined,
+            '建立的危險 / 程式檔分布',
+            reasons,
+          ),
           runSub(r.file5mEarliest ? () => r.file5mEarliest!(ctrl.signal) : () => r.heatEarliest('1d', ctrl.signal), '檔案彙總保留起點', reasons),
         ]);
 
         const accounts = accountsRaw ?? [];
+        const riskAccNames = (riskRaw?.topAccounts ?? []).map((a) => a.account);
+        const allAccToResolve = [...new Set([...accounts.map((a) => a.account), ...riskAccNames])];
         const accLookup = deps.correlator
-          ? await deps.correlator.resolveAccounts(accounts.map((a) => a.account))
+          ? await deps.correlator.resolveAccounts(allAccToResolve)
           : { available: false, reason: 'AD 目錄未啟用，無法對應部門', incompleteReasons: ['AD 目錄未啟用，無法對應部門'], byAccount: new Map() };
 
         if (!accLookup.available && accLookup.reason) {
@@ -1536,6 +1581,7 @@ export function createNasService(deps: NasServiceDeps) {
 
         const enrichAcc = (a: (typeof accounts)[number]) => {
           const hit = accLookup.byAccount.get(a.account);
+          const create = a.create ?? 0;
           return {
             account: a.account,
             displayName: hit?.displayName,
@@ -1544,6 +1590,7 @@ export function createNasService(deps: NasServiceDeps) {
             delete: a.delete,
             rename: a.rename,
             move: a.move,
+            create,
             total: a.total,
           };
         };
@@ -1553,19 +1600,21 @@ export function createNasService(deps: NasServiceDeps) {
           delete: [...accounts].filter((a) => a.delete > 0).sort((a, b) => b.delete - a.delete || a.account.localeCompare(b.account)).slice(0, 10).map(enrichAcc),
           rename: [...accounts].filter((a) => a.rename > 0).sort((a, b) => b.rename - a.rename || a.account.localeCompare(b.account)).slice(0, 10).map(enrichAcc),
           move: [...accounts].filter((a) => a.move > 0).sort((a, b) => b.move - a.move || a.account.localeCompare(b.account)).slice(0, 10).map(enrichAcc),
+          create: [...accounts].filter((a) => (a.create ?? 0) > 0).sort((a, b) => (b.create ?? 0) - (a.create ?? 0) || a.account.localeCompare(b.account)).slice(0, 10).map(enrichAcc),
         };
 
         // Top 10 部門(D50 ① 即時對應;AD 查詢失敗時標 departmentsAvailable=false,絕不當 0)
-        const topDepartments: { department: string; delete: number; rename: number; move: number; total: number; accountCount: number }[] = [];
+        const topDepartments: { department: string; delete: number; rename: number; move: number; create: number; total: number; accountCount: number }[] = [];
         if (accLookup.available) {
-          const deptMap = new Map<string, { department: string; delete: number; rename: number; move: number; total: number; accountCount: number }>();
+          const deptMap = new Map<string, { department: string; delete: number; rename: number; move: number; create: number; total: number; accountCount: number }>();
           for (const a of accounts) {
             const hit = accLookup.byAccount.get(a.account);
             const dept = hit?.department?.trim() || '未對應';
-            const cur = deptMap.get(dept) ?? { department: dept, delete: 0, rename: 0, move: 0, total: 0, accountCount: 0 };
+            const cur = deptMap.get(dept) ?? { department: dept, delete: 0, rename: 0, move: 0, create: 0, total: 0, accountCount: 0 };
             cur.delete += a.delete;
             cur.rename += a.rename;
             cur.move += a.move;
+            cur.create += a.create ?? 0;
             cur.total += a.total;
             cur.accountCount += 1;
             deptMap.set(dept, cur);
@@ -1577,22 +1626,50 @@ export function createNasService(deps: NasServiceDeps) {
           );
         }
 
-        const trend = (trendRaw ?? []).map((x) => ({
-          t: isoTaipei(x.t),
-          delete: x.delete,
-          rename: x.rename,
-          move: x.move,
-          total: x.delete + x.rename + x.move,
-        }));
+        const trend = (trendRaw ?? []).map((x) => {
+          const create = x.create ?? 0;
+          return {
+            t: isoTaipei(x.t),
+            delete: x.delete,
+            rename: x.rename,
+            move: x.move,
+            create,
+            total: x.delete + x.rename + x.move + create,
+          };
+        });
         const totals = trend.reduce(
           (acc, x) => ({
             delete: acc.delete + x.delete,
             rename: acc.rename + x.rename,
             move: acc.move + x.move,
+            create: acc.create + x.create,
             total: acc.total + x.total,
           }),
-          { delete: 0, rename: 0, move: 0, total: 0 },
+          { delete: 0, rename: 0, move: 0, create: 0, total: 0 },
         );
+
+        const classifyRiskExt = (ext: string): 'hashLeak' | 'dangerous' | 'countOnly' | 'code' => {
+          const k = ext.toLowerCase();
+          if (hashLeakSet.has(k)) return 'hashLeak';
+          if (dangerousSet.has(k)) return 'dangerous';
+          if (countOnlySet.has(k)) return 'countOnly';
+          return 'code';
+        };
+
+        const createdRiskFiles = {
+          byExt: (riskRaw?.byExt ?? []).map((x) => ({
+            ...x,
+            kind: classifyRiskExt(x.ext),
+          })),
+          topAccounts: (riskRaw?.topAccounts ?? []).map((x) => {
+            const hit = accLookup.byAccount.get(x.account);
+            return {
+              ...x,
+              displayName: hit?.displayName,
+              department: hit?.department,
+            };
+          }),
+        };
 
         return {
           granularity: grain,
@@ -1602,7 +1679,8 @@ export function createNasService(deps: NasServiceDeps) {
           departmentsAvailable: accLookup.available,
           departmentsNotice: accLookup.available ? null : accLookup.reason ?? 'AD 目錄無法連線，暫無法對應部門',
           topDepartments,
-          topShares: sharesRaw ?? [],
+          topShares: (sharesRaw ?? []).map((s) => ({ ...s, create: s.create ?? 0 })),
+          createdRiskFiles,
           coverage: {
             earliest: earliestRaw === null ? null : isoTaipei(earliestRaw),
             outOfRetention: earliestRaw !== null && fromMs < earliestRaw,

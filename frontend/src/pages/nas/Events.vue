@@ -8,7 +8,7 @@
  *   - 匯出 CSV 走 NS-8 同步 200 / 202 背景工作模式（D6），支援取消背景工作
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { fmtNum, fmtTime } from '@/api/format';
 import { can, describeError } from '@/api/gateway';
 import {
@@ -27,9 +27,35 @@ import type { Column } from '@/ui/components/GTable.vue';
 import NasCorrelationBadges from './NasCorrelationBadges.vue';
 
 const route = useRoute();
+const router = useRouter();
 
 type TabKind = 'events' | 'file-ops' | 'file-activities';
-const tab = ref<TabKind>('events');
+const VALID_TABS: readonly TabKind[] = ['events', 'file-ops', 'file-activities'];
+
+function readQueryStr(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
+function isoToDatetimeLocal(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function datetimeLocalToIso(local: string): string {
+  if (!local) return '';
+  const d = new Date(local);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+}
+
+function initialTabFromQuery(q: Record<string, unknown>): TabKind {
+  const t = readQueryStr(q.tab);
+  return (VALID_TABS as readonly string[]).includes(t) ? (t as TabKind) : 'events';
+}
+
+const tab = ref<TabKind>(initialTabFromQuery(route.query as Record<string, unknown>));
 
 const tabOptions = [
   { value: 'events', label: '驗證 / 系統事件' },
@@ -67,20 +93,114 @@ const sortOptions = [
 ];
 
 const filters = reactive({
-  from: typeof route.query.from === 'string' ? route.query.from : '',
-  to: typeof route.query.to === 'string' ? route.query.to : '',
-  host: typeof route.query.host === 'string' ? route.query.host : '',
-  category: typeof route.query.category === 'string' ? route.query.category : '',
-  action: typeof route.query.action === 'string' ? route.query.action : '',
-  protocol: '',
-  account: typeof route.query.account === 'string' ? route.query.account : '',
-  ip: typeof route.query.ip === 'string' ? route.query.ip : '',
-  share: typeof route.query.share === 'string' ? route.query.share : '',
-  sensitive: '',
-  ext: '',
-  q: '',
+  from: readQueryStr(route.query.from),
+  to: readQueryStr(route.query.to),
+  host: readQueryStr(route.query.host),
+  category: readQueryStr(route.query.category),
+  action: readQueryStr(route.query.action),
+  protocol: readQueryStr(route.query.protocol),
+  account: readQueryStr(route.query.account),
+  ip: readQueryStr(route.query.ip),
+  share: readQueryStr(route.query.share),
+  sensitive: readQueryStr(route.query.sensitive),
+  ext: readQueryStr(route.query.ext),
+  q: readQueryStr(route.query.q),
   sort: 'count' as 'count' | 'uniqPaths' | 'extChanged',
 });
+
+// 供 datetime-local 輸入框雙向顯示，同時保留 URL 下鑽帶入之精確秒數
+const fromInput = ref(isoToDatetimeLocal(filters.from));
+const toInput = ref(isoToDatetimeLocal(filters.to));
+const actualFrom = ref('');
+const actualTo = ref('');
+
+function onFromInputChange(v: string) {
+  fromInput.value = v;
+  filters.from = datetimeLocalToIso(v);
+}
+
+function onToInputChange(v: string) {
+  toInput.value = v;
+  filters.to = datetimeLocalToIso(v);
+}
+
+const hasActiveRange = computed(() => Boolean(filters.from.trim() || filters.to.trim()));
+
+const activeRangeText = computed(() => {
+  if (hasActiveRange.value) {
+    const f = filters.from.trim() ? fmtTime(filters.from.trim()) : '（未限起時）';
+    const t = filters.to.trim() ? fmtTime(filters.to.trim()) : '（現在）';
+    return `${f} ～ ${t}`;
+  }
+  if (actualFrom.value && actualTo.value) {
+    return `${fmtTime(actualFrom.value)} ～ ${fmtTime(actualTo.value)}（預設區間）`;
+  }
+  return '預設最近 24 小時（未指定起訖時間）';
+});
+
+let syncingQuery = false;
+
+function syncFromRouteQuery(q: Record<string, unknown>) {
+  syncingQuery = true;
+  try {
+    const nextTab = initialTabFromQuery(q);
+    tab.value = nextTab;
+    filters.from = readQueryStr(q.from);
+    filters.to = readQueryStr(q.to);
+    filters.host = readQueryStr(q.host);
+    filters.category = readQueryStr(q.category);
+    filters.action = readQueryStr(q.action);
+    filters.protocol = readQueryStr(q.protocol);
+    filters.account = readQueryStr(q.account);
+    filters.ip = readQueryStr(q.ip);
+    filters.share = readQueryStr(q.share);
+    filters.sensitive = readQueryStr(q.sensitive);
+    filters.ext = readQueryStr(q.ext);
+    filters.q = readQueryStr(q.q);
+    fromInput.value = isoToDatetimeLocal(filters.from);
+    toInput.value = isoToDatetimeLocal(filters.to);
+    page.value = 1;
+  } finally {
+    syncingQuery = false;
+  }
+}
+
+function clearRange() {
+  filters.from = '';
+  filters.to = '';
+  fromInput.value = '';
+  toInput.value = '';
+  page.value = 1;
+  if (route.query.from || route.query.to) {
+    const nextQuery = { ...(route.query as Record<string, string>) };
+    delete nextQuery.from;
+    delete nextQuery.to;
+    void router.replace?.({ query: nextQuery });
+  }
+  void load();
+}
+
+function clearAllFilters() {
+  filters.from = '';
+  filters.to = '';
+  filters.host = '';
+  filters.category = '';
+  filters.action = '';
+  filters.protocol = '';
+  filters.account = '';
+  filters.ip = '';
+  filters.share = '';
+  filters.sensitive = '';
+  filters.ext = '';
+  filters.q = '';
+  fromInput.value = '';
+  toInput.value = '';
+  page.value = 1;
+  if (Object.keys(route.query).length > 0) {
+    void router.replace?.({ query: {} });
+  }
+  void load();
+}
 
 const page = ref(1);
 const pageSize = 50;
@@ -187,6 +307,8 @@ async function load() {
       const res = await nasApi.events(q, ctl.signal);
       eventRows.value = res.items;
       total.value = res.total;
+      actualFrom.value = res.from;
+      actualTo.value = res.to;
       retentionDays.value = res.retentionDays;
       dataComplete.value = res.dataComplete;
       incompleteReasons.value = res.incompleteReasons ?? [];
@@ -195,6 +317,8 @@ async function load() {
       const res = await nasApi.fileOps(q, ctl.signal);
       fileOpRows.value = res.items;
       total.value = res.total;
+      actualFrom.value = res.from;
+      actualTo.value = res.to;
       retentionDays.value = res.retentionDays;
       dataComplete.value = res.dataComplete;
       incompleteReasons.value = res.incompleteReasons ?? [];
@@ -203,6 +327,8 @@ async function load() {
       const res = await nasApi.fileActivities(q, ctl.signal);
       activityRows.value = res.items;
       total.value = res.total;
+      actualFrom.value = res.from;
+      actualTo.value = res.to;
       retentionDays.value = null;
       dataComplete.value = res.dataComplete;
       incompleteReasons.value = res.incompleteReasons ?? [];
@@ -283,9 +409,17 @@ async function cancelExport() {
 }
 
 watch(tab, () => {
+  if (syncingQuery) return;
   page.value = 1;
   void load();
 });
+watch(
+  () => route.query,
+  (q) => {
+    syncFromRouteQuery((q ?? {}) as Record<string, unknown>);
+    void load();
+  },
+);
 watch(page, () => void load());
 onMounted(() => void load());
 onBeforeUnmount(() => {
@@ -310,8 +444,36 @@ onBeforeUnmount(() => {
       <GButton size="sm" variant="ghost" @click="cancelExport">取消匯出</GButton>
     </GAlert>
 
+    <!-- 目前時間區間隨時可見，可一鍵清除 -->
+    <div class="nas-active-range xs muted" data-testid="nas-events-active-range">
+      <span>目前區間：</span>
+      <span class="mono">{{ activeRangeText }}</span>
+      <GButton v-if="hasActiveRange" size="sm" variant="ghost" @click="clearRange">清除區間</GButton>
+      <GButton size="sm" variant="ghost" @click="clearAllFilters">清除全部篩選</GButton>
+    </div>
+
     <GCard padding="sm">
       <form class="nas-filters" @submit.prevent="search">
+        <label class="range-field">
+          <span class="xs muted">起時</span>
+          <input
+            :value="fromInput"
+            type="datetime-local"
+            class="range-input"
+            aria-label="起時"
+            @input="onFromInputChange(($event.target as HTMLInputElement).value)"
+          />
+        </label>
+        <label class="range-field">
+          <span class="xs muted">迄時</span>
+          <input
+            :value="toInput"
+            type="datetime-local"
+            class="range-input"
+            aria-label="迄時"
+            @input="onToInputChange(($event.target as HTMLInputElement).value)"
+          />
+        </label>
         <GInput v-model="filters.account" placeholder="帳號" aria-label="帳號" />
         <GInput v-model="filters.ip" placeholder="來源 IP" aria-label="來源 IP" />
         <GSelect v-if="tab === 'events'" v-model="filters.category" :options="categoryOptions" aria-label="分類" />
@@ -433,7 +595,27 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px;
+  align-items: end;
+}
+.nas-active-range {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 8px;
+}
+.range-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.range-input {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--glass-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
 }
 .nas-ul {
   margin: 4px 0 0;

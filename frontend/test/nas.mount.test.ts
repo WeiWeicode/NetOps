@@ -5,6 +5,7 @@
  */
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
 import { ApiError } from '@/api/gateway';
 import {
   formatNasFileSize,
@@ -35,6 +36,7 @@ const mocks = vi.hoisted(() => {
   return {
     chartOptions,
     routerPush: vi.fn(),
+    routerReplace: vi.fn(),
     perms: new Set<string>(),
     status: vi.fn(),
     overview: vi.fn(),
@@ -68,9 +70,11 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+const routeState = reactive<{ query: Record<string, string> }>({ query: {} });
+
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mocks.routerPush }),
-  useRoute: () => ({ query: {} }),
+  useRouter: () => ({ push: mocks.routerPush, replace: mocks.routerReplace }),
+  useRoute: () => routeState,
 }));
 vi.mock('@/ui/charts/echarts', () => mocks.echartsLib);
 vi.mock('@/api/gateway', async (orig) => ({
@@ -440,6 +444,7 @@ const sampleInsight = (overrides: Partial<NasInsightResponse> = {}): NasInsightR
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.chartOptions.length = 0;
+  routeState.query = {};
   localStorage.clear();
   sessionStorage.clear();
   setAdminPerms();
@@ -818,7 +823,7 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
     );
     const wEdit = mount(SettingsPage, { global: { plugins: [ui] } });
     await flushPromises();
-    expect(wEdit.text()).toContain('AD 4625 / 4771 對應');
+    expect(wEdit.text()).toContain('AD 4625 / 4771 / 4776 對應');
     expect(wEdit.text()).toContain('NF-7 檔案日誌靜默偵測');
     const saveBtn = wEdit.findAll('button').find((b) => b.text().includes('儲存設定'));
     expect(saveBtn).toBeTruthy();
@@ -916,5 +921,112 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
     expect(w.text()).not.toContain('NQ26');
     expect(w.text()).not.toContain('D50');
     w.unmount();
+  });
+
+  it('NS-11 P2 事件查詢頁：顯示目前區間、一鍵清除區間與 route.query 變更自動重置殘留條件', async () => {
+    mocks.events.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      retentionDays: 3,
+      dataComplete: true,
+      incompleteReasons: [],
+    });
+    mocks.fileOps.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      retentionDays: 3,
+      dataComplete: true,
+      incompleteReasons: [],
+    });
+
+    // 模擬從分析儀表板下鑽帶入 tab=file-ops + from/to + share
+    routeState.query = {
+      tab: 'file-ops',
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      share: 'Finance-Test',
+    };
+    const w = mount(EventsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+
+    expect(mocks.fileOps).toHaveBeenCalledTimes(1);
+    expect(mocks.fileOps.mock.calls[0]?.[0]).toMatchObject({
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      share: 'Finance-Test',
+    });
+    expect(w.find('[data-testid="nas-events-active-range"]').text()).toContain('目前區間：');
+    const clearBtn = w.findAll('button').find((b) => b.text().includes('清除區間'));
+    expect(clearBtn).toBeTruthy();
+
+    // 點擊「清除區間」應清掉 from/to 並重新查詢
+    await clearBtn!.trigger('click');
+    await flushPromises();
+    expect(mocks.fileOps).toHaveBeenCalledTimes(2);
+    expect(mocks.fileOps.mock.calls[1]?.[0]?.from).toBeUndefined();
+    expect(mocks.fileOps.mock.calls[1]?.[0]?.to).toBeUndefined();
+
+    // 模擬透過側邊選單切回 /nas/events（route.query 變為空）→ 重置為預設 events 頁籤且無殘留 share/from/to
+    routeState.query = {};
+    await flushPromises();
+    expect(mocks.events).toHaveBeenCalled();
+    const lastEvArgs = mocks.events.mock.calls.at(-1)?.[0];
+    expect(lastEvArgs?.from).toBeUndefined();
+    expect(lastEvArgs?.to).toBeUndefined();
+    w.unmount();
+  });
+
+  it('NS-11 P3 總覽頁顯示主機丟棄警示且無內部代號；設定頁註明 AD 4776 且無內部代號', async () => {
+    const st = sampleStatus();
+    st.hosts[0]!.dropped = 3986;
+    st.hosts[0]!.rateLimited = 3986;
+    mocks.status.mockResolvedValue(st);
+    const wOv = mount(OverviewPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wOv.text()).toContain('偵測到 NAS 主機層級日誌丟棄');
+    expect(wOv.text()).toContain('3,986');
+    expect(wOv.text()).not.toContain('NQ26');
+    wOv.unmount();
+
+    mocks.settings.mockResolvedValue({
+      version: 1,
+      source: 'default',
+      updatedAt: null,
+      updatedBy: null,
+      config: {
+        offHoursStart: 20,
+        offHoursEnd: 7,
+        holidays: [],
+        clockSkewSec: 120,
+        adCorrelationEnabled: false,
+        fileLogSilentEnabled: false,
+        maintenanceUntil: null,
+        lists: {
+          nasAdmins: [],
+          serviceAccounts: [],
+          sensitiveShares: [],
+          knownOffHoursAccounts: [],
+          itMgmtIps: [],
+          offboardedAccounts: [],
+        },
+        thresholds: {},
+      },
+      listStatus: emptyListStatus(),
+      ruleCatalog: [],
+      history: [],
+    });
+    const wSet = mount(SettingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wSet.text()).toContain('4776');
+    expect(wSet.text()).not.toContain('NQ5');
+    wSet.unmount();
   });
 });

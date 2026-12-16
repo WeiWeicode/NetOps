@@ -199,7 +199,7 @@ onBeforeUnmount(() => ctl?.abort());
         <div class="switch-row">
           <div class="switch-info">
             <div class="switch-head">
-              <strong>AD 4625 / 4771 對應（adCorrelationEnabled）</strong>
+              <strong>AD 4625 / 4771 / 4776 對應（adCorrelationEnabled）</strong>
               <GBadge
                 v-if="adRuleInfo"
                 :tone="NAS_RULE_STATUS_STYLE[adRuleInfo.effectiveStatus]?.tone ?? 'neutral'"
@@ -232,8 +232,8 @@ onBeforeUnmount(() => ctl?.abort());
       </div>
     </GCard>
 
-    <!-- 六類清單（NQ5：預設空白、依 API listStatus 標示已設定 / 未設定） -->
-    <GCard title="監控與白名單清單（每行一筆）" icon="list" subtitle="未設定時對應規則依 NQ5 自動降級或不執行">
+    <!-- 六類清單（預設空白、依 API listStatus 標示已設定 / 未設定） -->
+    <GCard title="監控與白名單清單（每行一筆）" icon="list" subtitle="未設定時對應規則將自動降級或不執行">
       <div class="list-grid">
         <label v-for="item in LIST_DEFS" :key="item.key" class="field">
           <div class="field-head">

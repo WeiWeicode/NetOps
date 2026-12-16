@@ -53,12 +53,25 @@ const overviewNotices = computed(() => {
   return splitNasNotices(overviewData.value);
 });
 
+const hostDroppedTotal = computed(() =>
+  (statusData.value?.hosts ?? []).reduce((s, h) => s + (h.dropped || 0), 0),
+);
+const hostRateLimitedTotal = computed(() =>
+  (statusData.value?.hosts ?? []).reduce((s, h) => s + (h.rateLimited || 0), 0),
+);
+const hasHostDropWarning = computed(() => hostDroppedTotal.value > 0 || hostRateLimitedTotal.value > 0);
+
 const statusWarnings = computed(() => {
   const out: string[] = [];
   const st = statusData.value;
   if (!st) return out;
   if (!st.redisAvailable) out.push(st.notice || 'Redis 無法讀取即時接收狀態');
   if (st.hosts.some((h) => h.silentAlert)) out.push('偵測到 NAS 主機 Syslog 靜默逾時（NB-7），請確認網路與 Log Center 設定');
+  if (hasHostDropWarning.value) {
+    out.push(
+      `偵測到 NAS 主機層級日誌丟棄：累計主機丟棄 ${fmtNum(hostDroppedTotal.value)} 筆（限速丟棄 ${fmtNum(hostRateLimitedTotal.value)} 筆），此期間統計與發現門檻可能偏低`,
+    );
+  }
   if (st.ingest.lagAlert) out.push('netops-ingest 寫入落後超過告警門檻，近期資料可能尚未完整入庫');
   if (st.ingest.state === 'gap' || st.ingest.recentGaps.length > 0) {
     out.push(`偵測到 ${st.ingest.recentGaps.length || 1} 筆 Syslog 遺漏區間，資料可能不完整`);
@@ -193,6 +206,9 @@ onBeforeUnmount(() => ctl?.abort());
         <GBadge v-if="statusData" :tone="statusData.ingest.state === 'ok' && !statusData.ingest.lagAlert ? 'success' : 'warning'">
           ingest：{{ statusData.ingest.state }}
         </GBadge>
+        <GBadge v-if="statusData" :tone="hasHostDropWarning ? 'warning' : 'success'">
+          主機丟棄：{{ fmtNum(hostDroppedTotal) }}
+        </GBadge>
         <GBadge v-if="statusData" tone="neutral">
           全域丟棄：{{ fmtNum(statusData.globalDropped.unallowedHost + statusData.globalDropped.malformed + statusData.globalDropped.rateLimited) }}
         </GBadge>
@@ -217,7 +233,8 @@ onBeforeUnmount(() => ctl?.abort());
         <template #cell-receivedEvents="{ row }">{{ fmtNum(row.receivedEvents) }}</template>
         <template #cell-receivedFiles="{ row }">{{ fmtNum(row.receivedFiles) }}</template>
         <template #cell-dropped="{ row }">
-          <span>{{ fmtNum(row.dropped) }} / {{ fmtNum(row.truncated) }}</span>
+          <GBadge v-if="row.dropped > 0" tone="warning">{{ fmtNum(row.dropped) }} / {{ fmtNum(row.truncated) }}</GBadge>
+          <span v-else>{{ fmtNum(row.dropped) }} / {{ fmtNum(row.truncated) }}</span>
         </template>
       </GTable>
 
@@ -231,7 +248,7 @@ onBeforeUnmount(() => ctl?.abort());
     </GCard>
 
     <!-- 趨勢圖（ECharts） -->
-    <GCard title="事件與檔案操作趨勢" icon="activity" subtitle="依 NQ26 顯示登入失敗、組態異動、檔案刪除與改名 / 搬移">
+    <GCard title="事件與檔案操作趨勢" icon="activity" subtitle="顯示登入失敗、組態異動、檔案刪除與改名 / 搬移（不含未收集之讀取與寫入）">
       <GEChart
         v-if="overviewData?.trend.length"
         chart="nas-overview-trend"
@@ -243,10 +260,10 @@ onBeforeUnmount(() => ctl?.abort());
     </GCard>
 
     <!-- 最新發現 Top 10（嚴格不含帳號 / IP / 路徑，viewer 可看） -->
-    <GCard title="最新偵測發現 Top 10" icon="shield-alert" subtitle="僅顯示規則與嚴重度計數，明細與帳號限網管於 NAS 發現頁檢視">
+    <GCard title="最新偵測發現 Top 10" icon="shield-alert" subtitle="僅顯示規則與嚴重度計數，明細與帳號限網管於分析儀表板檢視">
       <template #actions>
         <GButton v-if="canFindings" size="sm" variant="ghost" icon="arrow-right" @click="router.push('/nas/findings')">
-          檢視全部發現
+          前往分析儀表板
         </GButton>
       </template>
       <GTable

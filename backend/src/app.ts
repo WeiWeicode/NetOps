@@ -746,7 +746,7 @@ export async function buildApp(
     // NS-10:群暉 NAS 整體活動與單筆發現 AI 分析(單一出口白名單,絕不送完整路徑 / 檔名 / message 原文)
     ...(nasReader
       ? {
-          nasInsight: (q: { hours?: number }) => nasSvc.forAiInsight(q),
+          nasInsight: (q: { hours?: number; from?: string; to?: string }) => nasSvc.forAiInsight(q),
           nasFinding: (q: { key: string; hours?: number; from?: string; to?: string }) => nasSvc.forAiFinding(q),
         }
       : {}),

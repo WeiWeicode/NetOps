@@ -28,6 +28,38 @@ export const NAS_HEAT_TABLES: Record<HeatGrain, string> = {
   '1d': NAS_READ_TABLES.heat1d,
 };
 
+/** Office / 編輯器原子存檔常見暫存副檔名與對應文件副檔名（勒索軟體監看「暫存檔互換」區分用） */
+export const NAS_TEMP_SWAP_TEMP_EXTS = ['tmp', 'temp', 'wbk', 'asd'] as const;
+export const NAS_TEMP_SWAP_DOC_EXTS = [
+  'doc', 'docx', 'docm', 'dotx',
+  'xls', 'xlsx', 'xlsm', 'xlsb',
+  'ppt', 'pptx', 'pptm',
+  'pdf', 'csv', 'rtf', 'txt',
+  'odt', 'ods', 'odp',
+  'dwg', 'dxf', 'psd', 'ai', 'vsd', 'vsdx',
+] as const;
+
+const TMP_EXT_SET = new Set<string>(NAS_TEMP_SWAP_TEMP_EXTS);
+const DOC_EXT_SET = new Set<string>(['', ...NAS_TEMP_SWAP_DOC_EXTS]);
+
+/** 判斷 (ext, extTo) 是否為 Office / 編輯器暫存檔互換（.tmp ↔ 文件副檔名或無副檔名） */
+export function isTempFileSwap(ext: string, extTo: string): boolean {
+  const a = ext.trim().replace(/^\./, '').toLowerCase();
+  const b = extTo.trim().replace(/^\./, '').toLowerCase();
+  if (a === b) return false;
+  return (TMP_EXT_SET.has(a) && DOC_EXT_SET.has(b)) || (TMP_EXT_SET.has(b) && DOC_EXT_SET.has(a));
+}
+
+const TMP_EXT_SQL = `(${NAS_TEMP_SWAP_TEMP_EXTS.map((e) => `'${e}'`).join(',')})`;
+const DOC_EXT_SQL = `('',${NAS_TEMP_SWAP_DOC_EXTS.map((e) => `'${e}'`).join(',')})`;
+const IS_TMP_SWAP_SQL = `((lowerUTF8(ext) IN ${TMP_EXT_SQL} AND lowerUTF8(ext_to) IN ${DOC_EXT_SQL}) OR (lowerUTF8(ext_to) IN ${TMP_EXT_SQL} AND lowerUTF8(ext) IN ${DOC_EXT_SQL}))`;
+
+function bucketExprFor(col: string, grain: HeatGrain): string {
+  if (grain === '5m') return `toStartOfFiveMinutes(${col})`;
+  if (grain === '1h') return `toStartOfHour(${col})`;
+  return `toStartOfDay(${col})`;
+}
+
 const MAX_SECONDS = 15;
 const sec = (ms: number) => Math.floor(ms / 1000);
 const secCeil = (ms: number) => Math.ceil(ms / 1000);
@@ -251,6 +283,44 @@ export interface NasChReader {
   paTrafficBySrcIps?(fromMs: number, toMs: number, srcIps: readonly string[], signal?: AbortSignal): Promise<{ srcIp: string; bytes: number; sessions: number }[]>;
   /** NS-10 關聯用:PA 近期威脅紀錄(NF-1 / NF-2 來源 IP 佐證) */
   paThreatsBySrcIps?(fromMs: number, toMs: number, srcIps: readonly string[], signal?: AbortSignal): Promise<{ srcIp: string; count: number; threatNames: string[] }[]>;
+  /* ───── NS-INSIGHT 分析儀表板唯讀彙總查詢(優先走 nas_file_5m / nas_heat_*,條件一律 query_params) ───── */
+  file5mEarliest?(signal?: AbortSignal): Promise<number | null>;
+  fileOpsEarliest?(signal?: AbortSignal): Promise<number | null>;
+  eventsEarliest?(signal?: AbortSignal): Promise<number | null>;
+  insightFileTrend?(grain: HeatGrain, fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ t: number; delete: number; rename: number; move: number }[]>;
+  insightFileAccounts?(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<{ account: string; delete: number; rename: number; move: number; total: number }[]>;
+  insightFileTopShares?(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<{ share: string; delete: number; rename: number; move: number; total: number }[]>;
+  insightRansomwareTrend?(grain: HeatGrain, fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ t: number; totalRenameMove: number; extChangedOther: number; extChangedTmpSwap: number }[]>;
+  insightRansomwareTopExtTo?(
+    fromMs: number,
+    toMs: number,
+    mode: 'other' | 'tmpSwap',
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<{ extTo: string; count: number; distinctAccounts: number; distinctShares: number }[]>;
+  insightRansomwareTopAccounts?(
+    fromMs: number,
+    toMs: number,
+    mode: 'other' | 'tmpSwap',
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<{ account: string; extChanged: number; totalRenameMove: number; firstAt: number; lastAt: number }[]>;
+  insightAccessTrend?(grain: HeatGrain, fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ t: number; shareAccess: number; loginOk: number; loginFail: number }[]>;
+  insightAccessTopShares?(fromMs: number, toMs: number, limit: number, signal?: AbortSignal): Promise<{ share: string; count: number; distinctAccounts: number }[]>;
+  insightAccessTopAccounts?(fromMs: number, toMs: number, action: 'share_access' | 'login_fail', limit: number, signal?: AbortSignal): Promise<{ account: string; count: number; distinctIps: number }[]>;
+  insightAccessTopIps?(
+    fromMs: number,
+    toMs: number,
+    action: 'all' | 'login_fail',
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<{ srcIp: string; total: number; shareAccess: number; loginOk: number; loginFail: number }[]>;
+  insightAccessAccountsSummary?(
+    fromMs: number,
+    toMs: number,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<{ account: string; total: number; shareAccess: number; loginOk: number; loginFail: number; lastAt: number }[]>;
 }
 
 /** 驗證 / 組態 / 備份 / 系統事件 WHERE 條件(純函式,query_params) */
@@ -962,6 +1032,319 @@ export function createNasChReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch
         srcIp: stripMapped(String(r.ip ?? '')),
         count: num(r.n),
         threatNames: (r.names ?? []).filter(Boolean),
+      }));
+    },
+
+    async file5mEarliest(signal) {
+      const res = await q<{ t: number; n: number }>(
+        `SELECT toUnixTimestamp(min(bucket)) AS t, count() AS n FROM ${NAS_READ_TABLES.file5m}`,
+        {},
+        signal,
+      );
+      return num(res[0]?.n) > 0 && num(res[0]?.t) > 0 ? num(res[0]?.t) * 1000 : null;
+    },
+
+    async fileOpsEarliest(signal) {
+      const res = await q<{ t: number; n: number }>(
+        `SELECT toUnixTimestamp(min(event_time)) AS t, count() AS n FROM ${NAS_READ_TABLES.fileOps}`,
+        {},
+        signal,
+      );
+      return num(res[0]?.n) > 0 && num(res[0]?.t) > 0 ? num(res[0]?.t) * 1000 : null;
+    },
+
+    async eventsEarliest(signal) {
+      const res = await q<{ t: number; n: number }>(
+        `SELECT toUnixTimestamp(min(event_time)) AS t, count() AS n FROM ${NAS_READ_TABLES.events}`,
+        {},
+        signal,
+      );
+      return num(res[0]?.n) > 0 && num(res[0]?.t) > 0 ? num(res[0]?.t) * 1000 : null;
+    },
+
+    async insightFileTrend(grain, fromMs, toMs, signal) {
+      const expr = bucketExprFor('bucket', grain);
+      const list = await q<{ t: number; del: number; ren: number; mov: number }>(
+        `SELECT toUnixTimestamp(${expr}) AS t,
+                sumIf(op_count, action = 'delete') AS del,
+                sumIf(op_count, action = 'rename') AS ren,
+                sumIf(op_count, action = 'move') AS mov
+         FROM ${NAS_READ_TABLES.file5m}
+         WHERE bucket >= toDateTime({from:UInt32}) AND bucket < toDateTime({to:UInt32})
+           AND action IN ('delete', 'rename', 'move')
+         GROUP BY t
+         ORDER BY t`,
+        { from: sec(fromMs), to: secCeil(toMs) },
+        signal,
+      );
+      return list.map((r) => ({
+        t: num(r.t) * 1000,
+        delete: num(r.del),
+        rename: num(r.ren),
+        move: num(r.mov),
+      }));
+    },
+
+    async insightFileAccounts(fromMs, toMs, limit, signal) {
+      const lim = Math.min(Math.max(1, Math.floor(limit)), 1000);
+      const list = await q<{ account: string; del: number; ren: number; mov: number; tot: number }>(
+        `SELECT account,
+                sumIf(op_count, action = 'delete') AS del,
+                sumIf(op_count, action = 'rename') AS ren,
+                sumIf(op_count, action = 'move') AS mov,
+                sum(op_count) AS tot
+         FROM ${NAS_READ_TABLES.file5m}
+         WHERE bucket >= toDateTime({from:UInt32}) AND bucket < toDateTime({to:UInt32})
+           AND action IN ('delete', 'rename', 'move')
+           AND account != ''
+         GROUP BY account
+         ORDER BY tot DESC, account ASC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), lim },
+        signal,
+      );
+      return list.map((r) => ({
+        account: String(r.account ?? ''),
+        delete: num(r.del),
+        rename: num(r.ren),
+        move: num(r.mov),
+        total: num(r.tot),
+      }));
+    },
+
+    async insightFileTopShares(fromMs, toMs, limit, signal) {
+      const lim = Math.min(Math.max(1, Math.floor(limit)), 100);
+      const list = await q<{ share: string; del: number; ren: number; mov: number; tot: number }>(
+        `SELECT share,
+                sumIf(op_count, action = 'delete') AS del,
+                sumIf(op_count, action = 'rename') AS ren,
+                sumIf(op_count, action = 'move') AS mov,
+                sum(op_count) AS tot
+         FROM ${NAS_READ_TABLES.file5m}
+         WHERE bucket >= toDateTime({from:UInt32}) AND bucket < toDateTime({to:UInt32})
+           AND action IN ('delete', 'rename', 'move')
+           AND share != ''
+         GROUP BY share
+         ORDER BY tot DESC, share ASC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), lim },
+        signal,
+      );
+      return list.map((r) => ({
+        share: String(r.share ?? ''),
+        delete: num(r.del),
+        rename: num(r.ren),
+        move: num(r.mov),
+        total: num(r.tot),
+      }));
+    },
+
+    async insightRansomwareTrend(grain, fromMs, toMs, signal) {
+      const expr = bucketExprFor('event_time', grain);
+      const list = await q<{ t: number; tot: number; other: number; tmp: number }>(
+        `SELECT toUnixTimestamp(${expr}) AS t,
+                count() AS tot,
+                countIf(lowerUTF8(ext) != lowerUTF8(ext_to) AND NOT (${IS_TMP_SWAP_SQL})) AS other,
+                countIf(lowerUTF8(ext) != lowerUTF8(ext_to) AND (${IS_TMP_SWAP_SQL})) AS tmp
+         FROM ${NAS_READ_TABLES.fileOps}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND action IN ('rename', 'move')
+         GROUP BY t
+         ORDER BY t`,
+        { from: sec(fromMs), to: secCeil(toMs) },
+        signal,
+      );
+      return list.map((r) => ({
+        t: num(r.t) * 1000,
+        totalRenameMove: num(r.tot),
+        extChangedOther: num(r.other),
+        extChangedTmpSwap: num(r.tmp),
+      }));
+    },
+
+    async insightRansomwareTopExtTo(fromMs, toMs, mode, limit, signal) {
+      const lim = Math.min(Math.max(1, Math.floor(limit)), 50);
+      const modePred = mode === 'tmpSwap' ? `(${IS_TMP_SWAP_SQL})` : `NOT (${IS_TMP_SWAP_SQL})`;
+      const list = await q<{ extt: string; n: number; accs: number; shs: number }>(
+        `SELECT lowerUTF8(ext_to) AS extt,
+                count() AS n,
+                uniqExactIf(account, account != '') AS accs,
+                uniqExactIf(share, share != '') AS shs
+         FROM ${NAS_READ_TABLES.fileOps}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND action IN ('rename', 'move')
+           AND lowerUTF8(ext) != lowerUTF8(ext_to)
+           AND ext_to != ''
+           AND ${modePred}
+         GROUP BY extt
+         ORDER BY n DESC, extt ASC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), lim },
+        signal,
+      );
+      return list.map((r) => ({
+        extTo: String(r.extt ?? ''),
+        count: num(r.n),
+        distinctAccounts: num(r.accs),
+        distinctShares: num(r.shs),
+      }));
+    },
+
+    async insightRansomwareTopAccounts(fromMs, toMs, mode, limit, signal) {
+      const lim = Math.min(Math.max(1, Math.floor(limit)), 50);
+      const cond =
+        mode === 'tmpSwap'
+          ? `lowerUTF8(ext) != lowerUTF8(ext_to) AND (${IS_TMP_SWAP_SQL})`
+          : `lowerUTF8(ext) != lowerUTF8(ext_to) AND NOT (${IS_TMP_SWAP_SQL})`;
+      const list = await q<{ account: string; ec: number; tot: number; firstAt: number; lastAt: number }>(
+        `SELECT account,
+                countIf(${cond}) AS ec,
+                count() AS tot,
+                toUnixTimestamp(minIf(event_time, ${cond})) AS firstAt,
+                toUnixTimestamp(maxIf(event_time, ${cond})) AS lastAt
+         FROM ${NAS_READ_TABLES.fileOps}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND action IN ('rename', 'move')
+           AND account != ''
+         GROUP BY account
+         HAVING ec > 0
+         ORDER BY ec DESC, account ASC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), lim },
+        signal,
+      );
+      return list.map((r) => ({
+        account: String(r.account ?? ''),
+        extChanged: num(r.ec),
+        totalRenameMove: num(r.tot),
+        firstAt: num(r.firstAt) * 1000,
+        lastAt: num(r.lastAt) * 1000,
+      }));
+    },
+
+    async insightAccessTrend(grain, fromMs, toMs, signal) {
+      const expr = bucketExprFor('event_time', grain);
+      const list = await q<{ t: number; sa: number; ok: number; fail: number }>(
+        `SELECT toUnixTimestamp(${expr}) AS t,
+                countIf(action = 'share_access') AS sa,
+                countIf(action = 'login_ok') AS ok,
+                countIf(action = 'login_fail') AS fail
+         FROM ${NAS_READ_TABLES.events}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND action IN ('share_access', 'login_ok', 'login_fail')
+         GROUP BY t
+         ORDER BY t`,
+        { from: sec(fromMs), to: secCeil(toMs) },
+        signal,
+      );
+      return list.map((r) => ({
+        t: num(r.t) * 1000,
+        shareAccess: num(r.sa),
+        loginOk: num(r.ok),
+        loginFail: num(r.fail),
+      }));
+    },
+
+    async insightAccessTopShares(fromMs, toMs, limit, signal) {
+      const lim = Math.min(Math.max(1, Math.floor(limit)), 50);
+      const list = await q<{ share: string; n: number; accs: number }>(
+        `SELECT target AS share,
+                count() AS n,
+                uniqExactIf(account, account != '') AS accs
+         FROM ${NAS_READ_TABLES.events}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND action = 'share_access'
+           AND target != ''
+         GROUP BY share
+         ORDER BY n DESC, share ASC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), lim },
+        signal,
+      );
+      return list.map((r) => ({
+        share: String(r.share ?? ''),
+        count: num(r.n),
+        distinctAccounts: num(r.accs),
+      }));
+    },
+
+    async insightAccessTopAccounts(fromMs, toMs, action, limit, signal) {
+      const lim = Math.min(Math.max(1, Math.floor(limit)), 50);
+      const list = await q<{ account: string; n: number; ips: number }>(
+        `SELECT account,
+                count() AS n,
+                uniqExactIf(${ipStr('src_ip')}, src_ip != toIPv6('::')) AS ips
+         FROM ${NAS_READ_TABLES.events}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND action = {act:String}
+           AND account != ''
+         GROUP BY account
+         ORDER BY n DESC, account ASC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), act: action, lim },
+        signal,
+      );
+      return list.map((r) => ({
+        account: String(r.account ?? ''),
+        count: num(r.n),
+        distinctIps: num(r.ips),
+      }));
+    },
+
+    async insightAccessTopIps(fromMs, toMs, action, limit, signal) {
+      const lim = Math.min(Math.max(1, Math.floor(limit)), 50);
+      const actFilter = action === 'login_fail' ? `action = 'login_fail'` : `action IN ('share_access', 'login_ok', 'login_fail')`;
+      const list = await q<{ ip: string; tot: number; sa: number; ok: number; fail: number }>(
+        `SELECT ${ipStr('src_ip')} AS ip,
+                count() AS tot,
+                countIf(action = 'share_access') AS sa,
+                countIf(action = 'login_ok') AS ok,
+                countIf(action = 'login_fail') AS fail
+         FROM ${NAS_READ_TABLES.events}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND src_ip != toIPv6('::')
+           AND ${actFilter}
+         GROUP BY ip
+         ORDER BY tot DESC, ip ASC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), lim },
+        signal,
+      );
+      return list.map((r) => ({
+        srcIp: stripMapped(String(r.ip ?? '')),
+        total: num(r.tot),
+        shareAccess: num(r.sa),
+        loginOk: num(r.ok),
+        loginFail: num(r.fail),
+      }));
+    },
+
+    async insightAccessAccountsSummary(fromMs, toMs, limit, signal) {
+      const lim = Math.min(Math.max(1, Math.floor(limit)), 500);
+      const list = await q<{ account: string; tot: number; sa: number; ok: number; fail: number; last: number }>(
+        `SELECT account,
+                count() AS tot,
+                countIf(action = 'share_access') AS sa,
+                countIf(action = 'login_ok') AS ok,
+                countIf(action = 'login_fail') AS fail,
+                toUnixTimestamp(max(event_time)) AS last
+         FROM ${NAS_READ_TABLES.events}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND account != ''
+           AND action IN ('share_access', 'login_ok', 'login_fail')
+         GROUP BY account
+         ORDER BY tot DESC, account ASC
+         LIMIT {lim:UInt32}`,
+        { from: sec(fromMs), to: secCeil(toMs), lim },
+        signal,
+      );
+      return list.map((r) => ({
+        account: String(r.account ?? ''),
+        total: num(r.tot),
+        shareAccess: num(r.sa),
+        loginOk: num(r.ok),
+        loginFail: num(r.fail),
+        lastAt: num(r.last) * 1000,
       }));
     },
   };

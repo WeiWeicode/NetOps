@@ -5,6 +5,7 @@
  */
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
 import { ApiError } from '@/api/gateway';
 import {
   formatNasFileSize,
@@ -12,6 +13,7 @@ import {
   formatStaleClock,
   splitNasNotices,
   type NasFindingsResponse,
+  type NasInsightResponse,
   type NasOverviewResponse,
   type NasRuleCatalogEntry,
   type NasSettingsResponse,
@@ -34,6 +36,7 @@ const mocks = vi.hoisted(() => {
   return {
     chartOptions,
     routerPush: vi.fn(),
+    routerReplace: vi.fn(),
     perms: new Set<string>(),
     status: vi.fn(),
     overview: vi.fn(),
@@ -43,6 +46,7 @@ const mocks = vi.hoisted(() => {
     fileActivities: vi.fn(),
     findings: vi.fn(),
     findingDetail: vi.fn(),
+    insight: vi.fn(),
     settings: vi.fn(),
     updateSettings: vi.fn(),
     explain: vi.fn(),
@@ -66,11 +70,19 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+const routeState = reactive<{ query: Record<string, string> }>({ query: {} });
+
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mocks.routerPush }),
-  useRoute: () => ({ query: {} }),
+  useRouter: () => ({ push: mocks.routerPush, replace: mocks.routerReplace }),
+  useRoute: () => routeState,
 }));
 vi.mock('@/ui/charts/echarts', () => mocks.echartsLib);
+// 防禦 Vitest 5 並行執行時動態 import('./echarts') 偶發繞過別名 mock 而載入真實 echarts/core
+vi.mock('echarts/core', () => ({
+  ...mocks.echartsLib.echarts,
+  use: () => undefined,
+  registerMap: () => undefined,
+}));
 vi.mock('@/api/gateway', async (orig) => ({
   ...(await orig<typeof import('@/api/gateway')>()),
   can: (code: string) => mocks.perms.has(code),
@@ -90,6 +102,7 @@ vi.mock('@/api/nas', async (orig) => {
       fileActivities: mocks.fileActivities,
       findings: mocks.findings,
       findingDetail: mocks.findingDetail,
+      insight: mocks.insight,
       settings: mocks.settings,
       updateSettings: mocks.updateSettings,
     },
@@ -348,14 +361,102 @@ const sampleOverview = (): NasOverviewResponse => ({
   incompleteReasons: [],
 });
 
+const sampleInsight = (overrides: Partial<NasInsightResponse> = {}): NasInsightResponse => ({
+  generatedAt: '2026-12-16T04:00:00.000Z',
+  from: '2026-12-15T12:00:00+08:00',
+  to: '2026-12-16T12:00:00+08:00',
+  granularity: '5m',
+  tab: 'all',
+  retention: { eventsDays: 3, fileOpsDays: 2 },
+  dataComplete: true,
+  incompleteReasons: [],
+  files: {
+    granularity: '5m',
+    totals: { delete: 50, rename: 30, move: 20, total: 100 },
+    trend: [{ t: '2026-12-16T10:00:00+08:00', delete: 50, rename: 30, move: 20, total: 100 }],
+    topAccounts: {
+      all: [{ account: 'GSMCTW\\emp01', displayName: '測試員工一', department: '財務部', externalDomain: false, delete: 50, rename: 30, move: 20, total: 100 }],
+      delete: [{ account: 'GSMCTW\\emp01', displayName: '測試員工一', department: '財務部', externalDomain: false, delete: 50, rename: 30, move: 20, total: 100 }],
+      rename: [],
+      move: [],
+    },
+    departmentsAvailable: true,
+    departmentsNotice: null,
+    topDepartments: [
+      { department: '財務部', delete: 50, rename: 30, move: 20, total: 100, accountCount: 1 },
+      { department: '未對應', delete: 0, rename: 5, move: 5, total: 10, accountCount: 1 },
+    ],
+    topShares: [{ share: 'Finance-Test', delete: 50, rename: 30, move: 20, total: 100 }],
+    coverage: { earliest: '2026-12-14T00:00:00+08:00', outOfRetention: false },
+    dataComplete: true,
+    incompleteReasons: [],
+  },
+  ransomware: {
+    granularity: '5m',
+    totals: { totalRenameMove: 200, extChangedOther: 40, extChangedTmpSwap: 120, otherRatioPct: 20, allRatioPct: 80 },
+    trend: [{ t: '2026-12-16T10:00:00+08:00', totalRenameMove: 200, extChangedOther: 40, extChangedTmpSwap: 120, otherRatioPct: 20, allRatioPct: 80 }],
+    topExtTo: {
+      other: [{ extTo: 'locked', count: 40, distinctAccounts: 1, distinctShares: 1 }],
+      tmpSwap: [{ extTo: 'tmp', count: 120, distinctAccounts: 4, distinctShares: 2 }],
+    },
+    topAccounts: {
+      other: [{ account: 'GSMCTW\\emp01', displayName: '測試員工一', department: '財務部', extChanged: 40, totalRenameMove: 160, ratioPct: 25, firstAt: '2026-12-16T02:00:00.000Z', lastAt: '2026-12-16T02:05:00.000Z' }],
+      tmpSwap: [{ account: 'GSMCTW\\emp02', displayName: '測試員工二', department: '業務部', extChanged: 120, totalRenameMove: 140, ratioPct: 85.7, firstAt: '2026-12-16T02:00:00.000Z', lastAt: '2026-12-16T02:05:00.000Z' }],
+    },
+    coverage: { earliest: '2026-12-15T18:00:00+08:00', outOfRetention: true, retentionDays: 2 },
+    dataComplete: true,
+    incompleteReasons: [],
+  },
+  access: {
+    granularity: '5m',
+    totals: { shareAccess: 90, loginOk: 12, loginFail: 5 },
+    trend: [{ t: '2026-12-16T10:00:00+08:00', shareAccess: 90, loginOk: 12, loginFail: 5 }],
+    topShares: [{ share: 'Finance-Test', count: 90, distinctAccounts: 6 }],
+    topShareAccounts: [{ account: 'GSMCTW\\emp01', displayName: '測試員工一', department: '財務部', externalDomain: false, count: 60, distinctIps: 1 }],
+    topSourceIps: [{ srcIp: '192.0.2.10', total: 70, shareAccess: 60, loginOk: 5, loginFail: 5, computerName: 'PC-TEST-01', department: '財務部', deviceUser: '測試員工一' }],
+    loginFail: {
+      total: 5,
+      topIps: [{ srcIp: '192.0.2.10', total: 5, shareAccess: 0, loginOk: 0, loginFail: 5, computerName: 'PC-TEST-01', department: '財務部' }],
+      topAccounts: [{ account: 'GSMCTW\\emp01', displayName: '測試員工一', department: '財務部', externalDomain: false, count: 5, distinctIps: 1 }],
+    },
+    externalDomainAccounts: [{ account: 'WHOLESUN\\ext01', domain: 'WHOLESUN', total: 15, shareAccess: 12, loginOk: 3, loginFail: 0, lastAt: '2026-12-16T02:01:00.000Z' }],
+    coverage: { earliest: '2026-12-14T00:00:00+08:00', outOfRetention: false, retentionDays: 3 },
+    dataComplete: true,
+    incompleteReasons: [],
+  },
+  quality: {
+    hourlyVolume: [{ t: '2026-12-16T10:00:00+08:00', totalEvents: 80, fileTotal: 150 }],
+    findingsSummary: {
+      total: 1,
+      bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
+      byRule: [{ rule: 'NA-1', ruleId: 'NAS_BRUTE_FORCE_ACCOUNT', title: '單一帳號短時間大量登入失敗', severity: 'high', count: 1 }],
+      windowClamped: false,
+    },
+    receiveStatus: {
+      ...sampleStatus(),
+      hosts: [{ ...sampleStatus().hosts[0]!, dropped: 3986, rateLimited: 3986 }],
+      hostDroppedTotal: 3986,
+      hostRateLimitedTotal: 3986,
+      hostTruncatedTotal: 0,
+      globalDroppedTotal: 0,
+      hasHostDropWarning: true,
+    },
+    dataComplete: true,
+    incompleteReasons: [],
+  },
+  ...overrides,
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.chartOptions.length = 0;
+  routeState.query = {};
   localStorage.clear();
   sessionStorage.clear();
   setAdminPerms();
   mocks.status.mockResolvedValue(sampleStatus());
   mocks.overview.mockResolvedValue(sampleOverview());
+  mocks.insight.mockResolvedValue(sampleInsight());
 });
 
 afterEach(() => {
@@ -393,21 +494,31 @@ describe('NS-9 純函式與權限守衛', () => {
     expect(warnOnly.warnings).toEqual(['規則輸入超過上限']);
   });
 
-  it('NQ8 權限分層：viewer 選單只見總覽與熱力圖，進事件/發現/設定路由導向 /403', () => {
-    setViewerPerms();
+  it('NQ8 權限分層與選單新名稱/排序：admin 見 5 頁（分析儀表板第 2 順位），viewer 只見總覽與熱力圖，進分析儀表板/事件/設定導向 /403', () => {
     const groups: MenuGroupDef[] = [{ key: 'nas', code: 'netops.group.nas', title: '群暉 NAS', icon: 'server' }];
     const pages: MenuPage[] = [
-      { path: '/nas/overview', group: 'nas', title: 'NAS 總覽', icon: 'server', permission: NETOPS.nasOverview, requires: [API.nasRead] },
-      { path: '/nas/heatmap', group: 'nas', title: 'NAS 熱力圖', icon: 'activity', permission: NETOPS.nasHeatmap, requires: [API.nasRead] },
-      { path: '/nas/events', group: 'nas', title: 'NAS 事件查詢', icon: 'search', permission: NETOPS.nasEvents, requires: [API.nasRead, API.nasLogRead] },
-      { path: '/nas/findings', group: 'nas', title: 'NAS 發現', icon: 'shield-alert', permission: NETOPS.nasFindings, requires: [API.nasRead, API.nasLogRead] },
-      { path: '/nas/settings', group: 'nas', title: 'NAS 設定', icon: 'settings', permission: NETOPS.nasSettings, requires: [API.nasLogRead] },
+      { path: '/nas/overview', group: 'nas', title: '總覽', icon: 'server', permission: NETOPS.nasOverview, requires: [API.nasRead] },
+      { path: '/nas/findings', group: 'nas', title: '分析儀表板', icon: 'dashboard', permission: NETOPS.nasFindings, requires: [API.nasRead, API.nasLogRead] },
+      { path: '/nas/heatmap', group: 'nas', title: '熱力圖', icon: 'activity', permission: NETOPS.nasHeatmap, requires: [API.nasRead] },
+      { path: '/nas/events', group: 'nas', title: '事件查詢', icon: 'search', permission: NETOPS.nasEvents, requires: [API.nasRead, API.nasLogRead] },
+      { path: '/nas/settings', group: 'nas', title: '設定', icon: 'settings', permission: NETOPS.nasSettings, requires: [API.nasLogRead] },
     ];
+    setAdminPerms();
+    const adminMenu = buildMenu(groups, pages, {
+      can: (c) => mocks.perms.has(c),
+      menuOf: () => undefined,
+      hasIcon: (name): name is string => Boolean(name),
+    });
+    expect(adminMenu[0]?.children.map((x) => x.title)).toEqual(['總覽', '分析儀表板', '熱力圖', '事件查詢', '設定']);
+    expect(adminMenu[0]?.children.map((x) => x.path)).toEqual(['/nas/overview', '/nas/findings', '/nas/heatmap', '/nas/events', '/nas/settings']);
+
+    setViewerPerms();
     const menu = buildMenu(groups, pages, {
       can: (c) => mocks.perms.has(c),
       menuOf: () => undefined,
       hasIcon: (name): name is string => Boolean(name),
     });
+    expect(menu[0]?.children.map((x) => x.title)).toEqual(['總覽', '熱力圖']);
     expect(menu[0]?.children.map((x) => x.path)).toEqual(['/nas/overview', '/nas/heatmap']);
 
     const dEvents = decideGuard({
@@ -632,6 +743,11 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
 
     const w = mount(FindingsPage, { global: { plugins: [ui] } });
     await flushPromises();
+    // 切換到第 4 頁籤「發現與接收品質」驗證既有發現頁全部功能未退化
+    const qualityTab = w.findAll('button[role="tab"]').find((b) => b.text().includes('發現與接收品質'));
+    expect(qualityTab).toBeTruthy();
+    await qualityTab!.trigger('click');
+    await flushPromises();
 
     // #3 stale: true → 顯示 09:45 計算的結果
     expect(w.text()).toContain('顯示的是 09:45 計算的結果');
@@ -656,8 +772,8 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
     expect(w.text()).toContain('帳號與電腦使用者不符');
     expect(w.text()).toContain('PA 看不到（同網段或未經 PA）');
 
-    // #4 點擊列開抽屜遇 404 → 顯示「時間窗已變動，請重新整理清單」與按鈕
-    const row = w.find('tbody tr');
+    // #4 點擊發現清單列開抽屜遇 404 → 顯示「時間窗已變動，請重新整理清單」與按鈕
+    const row = w.find('[data-testid="nas-findings-table"] tbody tr');
     await row.trigger('click');
     await flushPromises();
     expect(document.body.textContent).toContain('時間窗已變動，請重新整理清單');
@@ -713,7 +829,7 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
     );
     const wEdit = mount(SettingsPage, { global: { plugins: [ui] } });
     await flushPromises();
-    expect(wEdit.text()).toContain('AD 4625 / 4771 對應');
+    expect(wEdit.text()).toContain('AD 4625 / 4771 / 4776 對應');
     expect(wEdit.text()).toContain('NF-7 檔案日誌靜默偵測');
     const saveBtn = wEdit.findAll('button').find((b) => b.text().includes('儲存設定'));
     expect(saveBtn).toBeTruthy();
@@ -722,5 +838,201 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
     expect(wEdit.text()).toContain('設定版本衝突（409）');
     expect(wEdit.text()).toContain('v3');
     wEdit.unmount();
+  });
+
+  it('分析儀表板（/nas/findings）：4 頁籤掛載切換、目前區間可見、暫存檔互換區分、部門失敗警告、主機丟棄警示與零內部代號', async () => {
+    mocks.findings.mockResolvedValue({
+      generatedAt: '2026-12-16T04:00:00.000Z',
+      from: '2026-12-15T12:00:00+08:00',
+      to: '2026-12-16T12:00:00+08:00',
+      stale: false,
+      dataComplete: true,
+      incompleteReasons: [],
+      summary: { total: 1, bySeverity: { critical: 1, high: 0, medium: 0, low: 0, info: 0 } },
+      listStatus: emptyListStatus(),
+      rules: [],
+      items: [
+        {
+          key: 'NF-1:emp01:1',
+          rule: 'NF-1',
+          ruleId: 'NAS_MASS_RENAME',
+          category: 'file',
+          title: '短時間大量檔案改名 / 搬移',
+          severity: 'critical',
+          subjectType: 'account',
+          subject: 'GSMCTW\\emp01',
+          host: 'TEST-NAS',
+          account: 'GSMCTW\\emp01',
+          srcIp: '192.0.2.10',
+          share: 'Finance-Test',
+          count: 250,
+          threshold: 200,
+          window: '5m',
+          firstAt: '2026-12-16T02:00:00.000Z',
+          lastAt: '2026-12-16T02:05:00.000Z',
+          summary: '帳號 GSMCTW\\emp01 改名 250 筆',
+          evidenceSummary: {},
+          dataComplete: true,
+          incompleteReasons: [],
+        },
+      ],
+    });
+
+    // 模擬 AD 部門對應失敗（頁籤 A 應顯示警告而非 0）
+    const insData = sampleInsight();
+    insData.files!.departmentsAvailable = false;
+    insData.files!.departmentsNotice = 'AD 目錄查詢失敗或逾時（ad-directory-unavailable）';
+    insData.files!.topDepartments = [];
+    insData.files!.dataComplete = false;
+    insData.files!.incompleteReasons = ['AD 目錄查詢失敗或逾時（ad-directory-unavailable）'];
+    mocks.insight.mockResolvedValue(insData);
+
+    const w = mount(FindingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+
+    // 1. 預設開啟頁籤 A「檔案操作」，目前區間隨時可見，不含內部代號 NQ26 / D50
+    const tabs = w.findAll('button[role="tab"]');
+    expect(tabs.map((t) => t.text().replace(/\s+/g, ''))).toEqual(['檔案操作', '勒索軟體監看', '存取與登入', '發現與接收品質丟棄']);
+    expect(tabs[0]!.attributes('aria-selected')).toBe('true');
+    expect(w.find('[data-testid="nas-active-range"]').text()).toContain('目前區間：');
+    expect(w.text()).toContain('無法對應部門');
+    expect(w.text()).toContain('Finance-Test');
+    expect(w.text()).not.toContain('NQ26');
+    expect(w.text()).not.toContain('D50');
+
+    // 2. 切到頁籤 B「勒索軟體監看」：預設看其他改副檔名(.locked)，切暫存檔互換看到 .tmp，並呈現 NF-1 發現
+    await tabs[1]!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('.locked');
+    expect(w.text()).toContain('NF-1');
+    const tmpBtn = w.findAll('button').find((b) => b.text().includes('暫存檔互換'));
+    expect(tmpBtn).toBeTruthy();
+    await tmpBtn!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('.tmp');
+
+    // 3. 切到頁籤 C「存取與登入」：外部網域帳號與電腦名稱對照，不出現讀取/寫入圖表
+    await tabs[2]!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('WHOLESUN\\ext01');
+    expect(w.text()).toContain('PC-TEST-01');
+    expect(w.text()).not.toContain('檔案讀取');
+    expect(w.text()).not.toContain('檔案寫入');
+
+    // 4. 切到頁籤 D「發現與接收品質」：主機丟棄 3,986 顯示明確警告（即使全域丟棄為 0），且前端畫面零內部代號
+    await tabs[3]!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('偵測到 NAS 主機層級日誌丟棄');
+    expect(w.text()).toContain('3,986');
+    expect(w.text()).not.toContain('NQ26');
+    expect(w.text()).not.toContain('D50');
+    w.unmount();
+  });
+
+  it('NS-11 P2 事件查詢頁：顯示目前區間、一鍵清除區間與 route.query 變更自動重置殘留條件', async () => {
+    mocks.events.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      retentionDays: 3,
+      dataComplete: true,
+      incompleteReasons: [],
+    });
+    mocks.fileOps.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      retentionDays: 3,
+      dataComplete: true,
+      incompleteReasons: [],
+    });
+
+    // 模擬從分析儀表板下鑽帶入 tab=file-ops + from/to + share
+    routeState.query = {
+      tab: 'file-ops',
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      share: 'Finance-Test',
+    };
+    const w = mount(EventsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+
+    expect(mocks.fileOps).toHaveBeenCalledTimes(1);
+    expect(mocks.fileOps.mock.calls[0]?.[0]).toMatchObject({
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      share: 'Finance-Test',
+    });
+    expect(w.find('[data-testid="nas-events-active-range"]').text()).toContain('目前區間：');
+    const clearBtn = w.findAll('button').find((b) => b.text().includes('清除區間'));
+    expect(clearBtn).toBeTruthy();
+
+    // 點擊「清除區間」應清掉 from/to 並重新查詢
+    await clearBtn!.trigger('click');
+    await flushPromises();
+    expect(mocks.fileOps).toHaveBeenCalledTimes(2);
+    expect(mocks.fileOps.mock.calls[1]?.[0]?.from).toBeUndefined();
+    expect(mocks.fileOps.mock.calls[1]?.[0]?.to).toBeUndefined();
+
+    // 模擬透過側邊選單切回 /nas/events（route.query 變為空）→ 重置為預設 events 頁籤且無殘留 share/from/to
+    routeState.query = {};
+    await flushPromises();
+    expect(mocks.events).toHaveBeenCalled();
+    const lastEvArgs = mocks.events.mock.calls.at(-1)?.[0];
+    expect(lastEvArgs?.from).toBeUndefined();
+    expect(lastEvArgs?.to).toBeUndefined();
+    w.unmount();
+  });
+
+  it('NS-11 P3 總覽頁顯示主機丟棄警示且無內部代號；設定頁註明 AD 4776 且無內部代號', async () => {
+    const st = sampleStatus();
+    st.hosts[0]!.dropped = 3986;
+    st.hosts[0]!.rateLimited = 3986;
+    mocks.status.mockResolvedValue(st);
+    const wOv = mount(OverviewPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wOv.text()).toContain('偵測到 NAS 主機層級日誌丟棄');
+    expect(wOv.text()).toContain('3,986');
+    expect(wOv.text()).not.toContain('NQ26');
+    wOv.unmount();
+
+    mocks.settings.mockResolvedValue({
+      version: 1,
+      source: 'default',
+      updatedAt: null,
+      updatedBy: null,
+      config: {
+        offHoursStart: 20,
+        offHoursEnd: 7,
+        holidays: [],
+        clockSkewSec: 120,
+        adCorrelationEnabled: false,
+        fileLogSilentEnabled: false,
+        maintenanceUntil: null,
+        lists: {
+          nasAdmins: [],
+          serviceAccounts: [],
+          sensitiveShares: [],
+          knownOffHoursAccounts: [],
+          itMgmtIps: [],
+          offboardedAccounts: [],
+        },
+        thresholds: {},
+      },
+      listStatus: emptyListStatus(),
+      ruleCatalog: [],
+      history: [],
+    });
+    const wSet = mount(SettingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wSet.text()).toContain('4776');
+    expect(wSet.text()).not.toContain('NQ5');
+    wSet.unmount();
   });
 });

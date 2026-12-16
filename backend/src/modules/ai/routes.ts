@@ -103,12 +103,14 @@ const VPN_PARAMS = {
     region: { type: 'string', maxLength: 64, pattern: '^[^\\u0000-\\u001f]*$', description: '選填地區篩選(例 DE、US)' },
   },
 } as const;
-/** NS-10:群暉 NAS 整體活動 AI 摘要(只送白名單彙總,絕不送完整路徑 / 檔名 / message 原文) */
+/** NS-10 / NS-INSIGHT:群暉 NAS 整體活動 AI 摘要(只送白名單彙總,絕不送完整路徑 / 檔名 / message 原文) */
 const NAS_INSIGHT_PARAMS = {
   type: 'object',
   additionalProperties: false,
   properties: {
     hours: { type: 'integer', minimum: 1, maximum: 168, default: 24, description: '摘要區間小時數(1–168,預設 24)' },
+    from: TIME,
+    to: TIME,
   },
 } as const;
 /** NS-10:群暉 NAS 單筆發現 AI 分析(只送白名單摘要與關聯結果,絕不送完整路徑 / 檔名 / message 原文) */

@@ -494,6 +494,190 @@ export interface NasExportJobView {
   result?: { filename: string; rowCount: number; dataset: 'events' | 'file-ops' };
 }
 
+/* ───────────── 分析儀表板(GET /v1/nas/insight)型別 ───────────── */
+
+export type NasInsightTab = 'all' | 'files' | 'ransomware' | 'access' | 'quality';
+export type NasInsightGrain = '5m' | '1h' | '1d';
+
+export interface NasInsightFileAccountRow {
+  account: string;
+  displayName?: string;
+  department?: string;
+  externalDomain: boolean;
+  delete: number;
+  rename: number;
+  move: number;
+  total: number;
+}
+
+export interface NasInsightDepartmentRow {
+  department: string;
+  delete: number;
+  rename: number;
+  move: number;
+  total: number;
+  accountCount: number;
+}
+
+export interface NasInsightShareOpRow {
+  share: string;
+  delete: number;
+  rename: number;
+  move: number;
+  total: number;
+}
+
+export interface NasInsightFilesBlock {
+  granularity: NasInsightGrain;
+  totals: { delete: number; rename: number; move: number; total: number };
+  trend: { t: string; delete: number; rename: number; move: number; total: number }[];
+  topAccounts: {
+    all: NasInsightFileAccountRow[];
+    delete: NasInsightFileAccountRow[];
+    rename: NasInsightFileAccountRow[];
+    move: NasInsightFileAccountRow[];
+  };
+  departmentsAvailable: boolean;
+  departmentsNotice: string | null;
+  topDepartments: NasInsightDepartmentRow[];
+  topShares: NasInsightShareOpRow[];
+  coverage: { earliest: string | null; outOfRetention: boolean };
+  dataComplete: boolean;
+  incompleteReasons: string[];
+}
+
+export interface NasInsightExtToRow {
+  extTo: string;
+  count: number;
+  distinctAccounts: number;
+  distinctShares: number;
+}
+
+export interface NasInsightRansomAccountRow {
+  account: string;
+  displayName?: string;
+  department?: string;
+  extChanged: number;
+  totalRenameMove: number;
+  ratioPct: number;
+  firstAt: string | null;
+  lastAt: string | null;
+}
+
+export interface NasInsightRansomwareBlock {
+  granularity: NasInsightGrain;
+  totals: {
+    totalRenameMove: number;
+    extChangedOther: number;
+    extChangedTmpSwap: number;
+    otherRatioPct: number;
+    allRatioPct: number;
+  };
+  trend: {
+    t: string;
+    totalRenameMove: number;
+    extChangedOther: number;
+    extChangedTmpSwap: number;
+    otherRatioPct: number;
+    allRatioPct: number;
+  }[];
+  topExtTo: {
+    other: NasInsightExtToRow[];
+    tmpSwap: NasInsightExtToRow[];
+  };
+  topAccounts: {
+    other: NasInsightRansomAccountRow[];
+    tmpSwap: NasInsightRansomAccountRow[];
+  };
+  coverage: { earliest: string | null; outOfRetention: boolean; retentionDays: number };
+  dataComplete: boolean;
+  incompleteReasons: string[];
+}
+
+export interface NasInsightAccessIpRow {
+  srcIp: string;
+  total: number;
+  shareAccess: number;
+  loginOk: number;
+  loginFail: number;
+  ipName?: string;
+  computerName?: string;
+  department?: string;
+  deviceUser?: string;
+}
+
+export interface NasInsightAccessAccountRow {
+  account: string;
+  count: number;
+  distinctIps: number;
+  displayName?: string;
+  department?: string;
+  externalDomain: boolean;
+}
+
+export interface NasInsightExternalAccountRow {
+  account: string;
+  domain: string;
+  total: number;
+  shareAccess: number;
+  loginOk: number;
+  loginFail: number;
+  lastAt: string | null;
+}
+
+export interface NasInsightAccessBlock {
+  granularity: NasInsightGrain;
+  totals: { shareAccess: number; loginOk: number; loginFail: number };
+  trend: { t: string; shareAccess: number; loginOk: number; loginFail: number }[];
+  topShares: { share: string; count: number; distinctAccounts: number }[];
+  topShareAccounts: NasInsightAccessAccountRow[];
+  topSourceIps: NasInsightAccessIpRow[];
+  loginFail: {
+    total: number;
+    topIps: NasInsightAccessIpRow[];
+    topAccounts: NasInsightAccessAccountRow[];
+  };
+  externalDomainAccounts: NasInsightExternalAccountRow[];
+  coverage: { earliest: string | null; outOfRetention: boolean; retentionDays: number };
+  dataComplete: boolean;
+  incompleteReasons: string[];
+}
+
+export interface NasInsightQualityBlock {
+  hourlyVolume: { t: string; totalEvents: number; fileTotal: number }[];
+  findingsSummary: {
+    total: number;
+    bySeverity: Record<NasFindingSeverity, number>;
+    byRule: { rule: string; ruleId: string; title: string; severity: NasFindingSeverity; count: number }[];
+    windowClamped: boolean;
+  };
+  receiveStatus: NasStatusResponse & {
+    hostDroppedTotal: number;
+    hostRateLimitedTotal: number;
+    hostTruncatedTotal: number;
+    globalDroppedTotal: number;
+    hasHostDropWarning: boolean;
+  };
+  dataComplete: boolean;
+  incompleteReasons: string[];
+  notes?: string[];
+}
+
+export interface NasInsightResponse {
+  generatedAt: string;
+  from: string;
+  to: string;
+  granularity: NasInsightGrain;
+  tab: NasInsightTab;
+  retention: { eventsDays: number; fileOpsDays: number };
+  dataComplete: boolean;
+  incompleteReasons: string[];
+  files?: NasInsightFilesBlock;
+  ransomware?: NasInsightRansomwareBlock;
+  access?: NasInsightAccessBlock;
+  quality?: NasInsightQualityBlock;
+}
+
 /* ───────────── 顯示輔助純函式(Addendum #1–#6) ───────────── */
 
 export const NAS_SEVERITY_META: Record<NasFindingSeverity, { label: string; tone: string }> = {
@@ -658,6 +842,8 @@ export const nasApi = {
     http.get<NasFindingsResponse>('/api/netops/nas/findings', { query: q, signal }),
   findingDetail: (key: string, q: { hours?: number; from?: string; to?: string } = {}, signal?: AbortSignal) =>
     http.get<NasFindingDetailResponse>(`/api/netops/nas/findings/${encodeURIComponent(key)}`, { query: q, signal }),
+  insight: (q: { hours?: number; from?: string; to?: string; tab?: NasInsightTab }, signal?: AbortSignal) =>
+    http.get<NasInsightResponse>('/api/netops/nas/insight', { query: q, signal }),
   settings: (signal?: AbortSignal) => http.get<NasSettingsResponse>('/api/netops/nas/settings', { signal }),
   updateSettings: (body: { version: number } & Partial<NasConfig>) => http.put<NasSettingsResponse>('/api/netops/nas/settings', body),
 };

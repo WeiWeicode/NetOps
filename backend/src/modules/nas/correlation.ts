@@ -728,9 +728,74 @@ export function createNasCorrelator(deps: NasCorrelatorDeps) {
     };
   }
 
+  /** D50 ① 即時解析帳號對應的 AD 目錄姓名 / 部門 / 外部網域（絕不快取；AD 查詢失敗回 available=false） */
+  async function resolveAccounts(accounts: readonly string[]): Promise<{
+    available: boolean;
+    reason?: string;
+    byAccount: Map<
+      string,
+      { domain?: string; externalDomain: boolean; displayName?: string; department?: string; disabled?: boolean }
+    >;
+  }> {
+    const failed: string[] = [];
+    const adDirMap = await loadAdDirectory(failed);
+    const byAccount = new Map<
+      string,
+      { domain?: string; externalDomain: boolean; displayName?: string; department?: string; disabled?: boolean }
+    >();
+    const available = deps.adDirectory ? failed.length === 0 : false;
+    const reason = failed[0] ?? (deps.adDirectory ? undefined : 'AD 目錄未啟用，無法對應部門');
+
+    for (const raw of accounts) {
+      const key = raw.trim();
+      if (!key || byAccount.has(key)) continue;
+      const parsed = parseAccountDomain(key, managedSet);
+      if (parsed.externalDomain) {
+        byAccount.set(key, { domain: parsed.domain, externalDomain: true });
+      } else {
+        const hit = parsed.sam ? adDirMap?.get(parsed.sam) : undefined;
+        byAccount.set(key, {
+          domain: parsed.domain ?? hit?.domain,
+          externalDomain: false,
+          displayName: hit?.displayName,
+          department: hit?.department,
+          disabled: hit?.disabled,
+        });
+      }
+    }
+    return { available, reason, byAccount };
+  }
+
+  /** 即時解析來源 IP 的電腦名稱 / 部門 / 持有者（IP 對照表 + SmartIT，絕不快取） */
+  async function resolveEndpoints(ips: readonly string[]): Promise<{
+    incompleteReasons: string[];
+    byIp: Map<string, { ipName?: string; computerName?: string; department?: string; deviceUser?: string }>;
+  }> {
+    const failed: string[] = [];
+    const uniq = [...new Set(ips.map((x) => x.trim()).filter(Boolean))];
+    const ipNameMap = lookupIpNames(uniq, failed);
+    const smartItMap = await loadSmartIt(failed);
+    const byIp = new Map<string, { ipName?: string; computerName?: string; department?: string; deviceUser?: string }>();
+    for (const ip of uniq) {
+      const ipHit = ipNameMap.get(ip);
+      const epHit = smartItMap?.get(ip);
+      if (!ipHit && !epHit) continue;
+      byIp.set(ip, {
+        ipName: ipHit?.name?.trim() || undefined,
+        computerName: epHit?.computerName?.trim() || ipHit?.device?.trim() || undefined,
+        department: epHit?.department?.trim() || ipHit?.department?.trim() || undefined,
+        deviceUser: epHit?.userName?.trim() || ipHit?.name?.trim() || undefined,
+      });
+    }
+    return { incompleteReasons: [...new Set(failed)], byIp };
+  }
+
   return {
     enrichFindings,
     enrichRows,
+    resolveAccounts,
+    resolveEndpoints,
+    parseAccount: (raw: string | null | undefined) => parseAccountDomain(raw, managedSet),
   };
 }
 

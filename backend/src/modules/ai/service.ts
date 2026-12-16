@@ -162,7 +162,7 @@ export interface ExplainSources {
 export type PaPolicyParams = { unusedDays?: number };
 export type PaSignatureParams = { days?: SigDays };
 export type VpnExplainParams = { from: string; to: string; region?: string };
-export type NasInsightExplainParams = { hours?: number };
+export type NasInsightExplainParams = { hours?: number; from?: string; to?: string };
 export type NasFindingExplainParams = { key: string; hours?: number; from?: string; to?: string };
 export interface PaPolicyForAi {
   text: string;

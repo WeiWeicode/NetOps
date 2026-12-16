@@ -116,10 +116,11 @@ import adDirectoryRoutes from './modules/ad-directory/routes.js';
 import reportRoutes from './modules/report/routes.js';
 import { createReportService } from './modules/report/service.js';
 import { createLlm } from './infra/llm/index.js';
-import { createAdReportSource, createPaReportSource, createVpnReportSource, type ReportSource } from './modules/report/sources.js';
+import { createAdReportSource, createNasReportSource, createPaReportSource, createVpnReportSource, type ReportSource } from './modules/report/sources.js';
 import { createNasChReader, type NasChReader } from './infra/clickhouse/nas-reader.js';
 import { connectNasStatusRedis, type NasStatusRedis } from './infra/redis/nas-status.js';
 import { createNasSettingsService } from './modules/nas/settings.js';
+import { createNasCorrelator, type NasCorrelator } from './modules/nas/correlation.js';
 import { createNasService } from './modules/nas/service.js';
 import nasRoutes from './modules/nas/routes.js';
 
@@ -242,10 +243,11 @@ export async function buildApp(
       cooldownSec?: number;
       now?: () => number;
     };
-    /** NS-8: 群暉 NAS Syslog API、偵測規則與設定(測試注入) */
+    /** NS-8 / NS-10: 群暉 NAS Syslog API、偵測規則、跨資料源即時關聯與設定(測試注入) */
     nas?: {
       reader?: NasChReader | null;
       status?: NasStatusRedis | null;
+      correlator?: NasCorrelator | null;
       now?: () => number;
       findingsTimeoutMs?: number;
       exportSyncMs?: number;
@@ -688,6 +690,36 @@ export async function buildApp(
     log: app.log,
   });
 
+  // NS-8 / NS-10:群暉 NAS Syslog API、偵測規則(查詢時計算 NQ6)、跨資料源即時關聯(D50 ①)與設定(nas/config.json)
+  const nasReader = deps.nas?.reader !== undefined ? deps.nas.reader : config.clickhouse ? createNasChReader(config.clickhouse) : null;
+  const nasStatusRedis = deps.nas?.status !== undefined ? deps.nas.status : config.redisUrl ? connectNasStatusRedis(config.redisUrl) : null;
+  if (nasStatusRedis) app.addHook('onClose', async () => nasStatusRedis.close());
+  const nasSettingsSvc = createNasSettingsService({ store: app.store.nas, now: deps.nas?.now });
+  const nasCorrelator =
+    deps.nas?.correlator !== undefined
+      ? deps.nas.correlator
+      : createNasCorrelator({
+          reader: nasReader,
+          adDirectory: adDirStore,
+          ipNames: app.ipNames,
+          smartItCrossRef: () => endpointSvc.crossReference(),
+          vpnStore,
+          log: app.log,
+        });
+  const nasSvc = createNasService({
+    reader: nasReader,
+    status: nasStatusRedis,
+    settings: nasSettingsSvc,
+    correlator: nasCorrelator,
+    eventsTtlDays: config.nas.eventsTtlDays,
+    fileOpsTtlDays: config.nas.fileOpsTtlDays,
+    log: app.log,
+    now: deps.nas?.now,
+    findingsTimeoutMs: deps.nas?.findingsTimeoutMs,
+    exportSyncMs: deps.nas?.exportSyncMs,
+    exportSyncMaxRows: deps.nas?.exportSyncMaxRows,
+  });
+
   // AI 分析、問答、語意搜尋、外部 IP 自動學習(IMPL-PLAN A1;deps.ai 只給測試注入假 AI 主機)
   // AC4:AI 解讀用時段明細(同一人同條件重用 pa-slice 工作)與儀表板快取;AC5:熱力圖(同 GET /pa/heatmap 快取)與威脅彙總
   // AC6:安全事件頁四類總覽(同 GET /pa-events/overview 快取)
@@ -711,6 +743,13 @@ export async function buildApp(
       : {}),
     // VP-6:VPN 登入失敗 AI 撞密碼研判(只送統計,不送帳號原文與原始 log;沒有 ClickHouse gpReader 時不提供,AI 回 503)
     ...(gpReader ? { vpn: (q: { from: string; to: string; region?: string }) => vpnQuerySvc.failuresForAi(q) } : {}),
+    // NS-10:群暉 NAS 整體活動與單筆發現 AI 分析(單一出口白名單,絕不送完整路徑 / 檔名 / message 原文)
+    ...(nasReader
+      ? {
+          nasInsight: (q: { hours?: number }) => nasSvc.forAiInsight(q),
+          nasFinding: (q: { key: string; hours?: number; from?: string; to?: string }) => nasSvc.forAiFinding(q),
+        }
+      : {}),
   };
   // 每日同步這一輪結束(完成 / 停止重試 / 未啟用),或沒有要同步的類型(沒有啟用 PA 三類也沒有 AD)
   const syncReady = () => {
@@ -761,23 +800,6 @@ export async function buildApp(
     },
   });
   await app.register(incidentRoutes, { svc: incidentSvc });
-  // NS-8:群暉 NAS Syslog API、偵測規則(查詢時計算 NQ6)與設定(nas/config.json)
-  const nasReader = deps.nas?.reader !== undefined ? deps.nas.reader : config.clickhouse ? createNasChReader(config.clickhouse) : null;
-  const nasStatusRedis = deps.nas?.status !== undefined ? deps.nas.status : config.redisUrl ? connectNasStatusRedis(config.redisUrl) : null;
-  if (nasStatusRedis) app.addHook('onClose', async () => nasStatusRedis.close());
-  const nasSettingsSvc = createNasSettingsService({ store: app.store.nas, now: deps.nas?.now });
-  const nasSvc = createNasService({
-    reader: nasReader,
-    status: nasStatusRedis,
-    settings: nasSettingsSvc,
-    eventsTtlDays: config.nas.eventsTtlDays,
-    fileOpsTtlDays: config.nas.fileOpsTtlDays,
-    log: app.log,
-    now: deps.nas?.now,
-    findingsTimeoutMs: deps.nas?.findingsTimeoutMs,
-    exportSyncMs: deps.nas?.exportSyncMs,
-    exportSyncMaxRows: deps.nas?.exportSyncMaxRows,
-  });
   await app.register(nasRoutes, { svc: nasSvc });
   // KB-1b:Windows 更新 KB 目錄(SmartIT 唯讀 + MSRC CVRF v3.0 + Release Health + SQL Server netops.kb_*)
   const kbCatalogStore = deps.kbCatalog?.store !== undefined ? deps.kbCatalog.store : dbClient ? createKbCatalogDbStore(dbClient) : null;
@@ -836,13 +858,15 @@ export async function buildApp(
       ...(adCharts ? [createAdReportSource(adCharts, config.ad.ttlDays)] : []),
       // V5-M2:VPN 來源保留期須對齊 ClickHouse gpTtlDays,避免回補超過 TTL 的日子寫入 0 失敗
       ...(vpnStore && gpReader ? [createVpnReportSource(vpnStore, gpReader, config.vpn.gpTtlDays)] : []),
+      // NS-10 §3.2:群暉 NAS 每日統計(只存計數;對齊 nas_events 保留期)
+      ...(nasReader ? [createNasReportSource(nasReader, nasSettingsSvc, config.nas.eventsTtlDays)] : []),
     ];
   const rollupSvc = createDailyRollupService({
     store: dailyMetricStore,
     sources: reportSources,
     jobs: app.jobs,
     log: app.log,
-    maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays, Math.min(366, config.vpn.gpTtlDays)),
+    maxBackfillDays: Math.max(config.paTtlDays.threat, config.ad.ttlDays, config.nas.eventsTtlDays, Math.min(366, config.vpn.gpTtlDays)),
     scheduleEnabled: deps.reportSchedule ?? Boolean(dailyMetricStore && reportSources.length),
   });
   const reportLlm = config.ai.llm.url ? createLlm(config.ai.llm, deps.ai?.fetch ?? fetch) : null;

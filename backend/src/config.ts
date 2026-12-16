@@ -38,6 +38,7 @@ import {
   type MsrcCatalogConfig,
 } from './infra/ms-update-catalog.js';
 import { safeMsUrl } from './modules/endpoints/known-issues.js';
+import { parseNasTtlDays } from './shared/nas-ttl.js';
 
 /** 服務代碼與 port(ARCHITECTURE D1、Gateway BACKEND-GUIDE §3.3) */
 export const SERVICE_CODE = 'netops-api';
@@ -499,16 +500,7 @@ function loadVpn(env: NodeJS.ProcessEnv, gwEnv: string): Config['vpn'] {
 }
 
 function nasTtlDays(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
-  const raw = str(env, key);
-  if (!raw) return fallback;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n > 3650) throw new GatewayEnvError(`${key} 必須是 2–3650 的整數:${raw}`);
-  if (n < 2) {
-    throw new GatewayEnvError(
-      `${key} 下限為 2(目前 ${raw}):歸檔只處理 today −(保留天數 − 1)之前的日子,保留天數 1 會永遠不歸檔`,
-    );
-  }
-  return n;
+  return parseNasTtlDays(env, key, fallback, (msg) => new GatewayEnvError(msg));
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): Config {

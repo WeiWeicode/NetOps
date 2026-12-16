@@ -5,8 +5,11 @@
 import type { AdChartReader } from '../../infra/clickhouse/ad-charts.js';
 import type { GpQueryReader } from '../../infra/clickhouse/gp-reader.js';
 import type { HeatReader } from '../../infra/clickhouse/heat.js';
+import type { NasChReader, NasRuleAdFailEvent } from '../../infra/clickhouse/nas-reader.js';
 import type { DailyRollupPayload } from '../../infra/db/daily-metrics.js';
 import type { VpnSessionQueryStore } from '../../infra/db/vpn-sessions.js';
+import { evaluateNasRules } from '../nas/rules.js';
+import type { NasSettingsService } from '../nas/settings.js';
 import { compute15MinConcurrency, isCountedSession } from '../vpn/core/analytics.js';
 import { splitByDay } from '../vpn/core/pairing.js';
 
@@ -49,6 +52,20 @@ export const VPN_METRICS = {
 } as const;
 
 export const VPN_HOURS_SCALE = 100;
+
+/** NS-10 §3.2:群暉 NAS 每日統計指標(純計數,絕不含帳號 / IP / 路徑) */
+export const NAS_METRICS = {
+  loginFail: 'login_fail',
+  findingsTotal: 'findings_total',
+  findingsCritical: 'findings_critical',
+  findingsHigh: 'findings_high',
+  findingsMedium: 'findings_medium',
+  findingsLow: 'findings_low',
+  findingsInfo: 'findings_info',
+  fileDelete: 'file_delete',
+  fileRename: 'file_rename',
+  fileMove: 'file_move',
+} as const;
 
 export const TOP_DIMENSIONS = {
   threatName: 'threat_name',
@@ -256,6 +273,114 @@ export function createVpnReportSource(
             extra: JSON.stringify({ region: ip.region, everSucceeded: ip.everSucceeded }),
           })),
         },
+      };
+    },
+  };
+}
+
+/**
+ * NS-10 §3.2:群暉 NAS 每日統計來源(只存計數,絕不存帳號 / IP / 路徑;不改動現有管理報告版面)。
+ *   - 登入失敗取自 nas_heat_1d
+ *   - 檔案操作(delete / rename / move)取自 nas_file_5m(分開計算 delete / rename / move)
+ *   - 各嚴重度發現數依當日資料呼叫 evaluateNasRules 計算(NB-7 屬即時連線靜默,不納入歷史日結)
+ *   - 早於 nas_heat_1d 最早資料時丟 RollupNoDataError,不寫 0
+ */
+export function createNasReportSource(
+  nasReader: NasChReader,
+  settings: Pick<NasSettingsService, 'get'>,
+  retentionDays = 90,
+): ReportSource {
+  return {
+    code: 'nas',
+    label: '群暉 NAS',
+    retentionDays,
+    async rollupDay(day, signal) {
+      const { fromMs, toMs } = taipeiDayBoundsMs(day);
+      const earliest = await nasReader.heatEarliest('1d', signal);
+      if (earliest === null || fromMs < earliest) {
+        const since = earliest === null ? '尚無資料' : `最早 ${new Date(earliest + TAIPEI_OFFSET_MS).toISOString().slice(0, 10)}`;
+        throw new RollupNoDataError(`NAS 每日彙總已超過資料保留期或尚未收到資料(${since}),${day} 不計算、不寫 0`);
+      }
+
+      const cfg = settings.get().config;
+      const [heat1d, authRes, configRes, file5mRes, sensRes, heat5m, actionCounts] = await Promise.all([
+        nasReader.heatRows('1d', fromMs, toMs, signal),
+        nasReader.ruleAuthEvents(fromMs, toMs, signal),
+        nasReader.ruleConfigEvents(fromMs, toMs, signal),
+        nasReader.ruleFile5m(fromMs, toMs, signal),
+        cfg.sensitiveShares.length > 0
+          ? nasReader.ruleSensitiveFileHours(fromMs, toMs, signal)
+          : Promise.resolve({ rows: [] as { hour: number; account: string; shares: string[] }[], truncated: false }),
+        nasReader.heatRows('5m', fromMs, toMs, signal),
+        nasReader.dailyFileActionCounts ? nasReader.dailyFileActionCounts(fromMs, toMs, signal) : Promise.resolve(null),
+      ]);
+
+      let adFailEvents: NasRuleAdFailEvent[] | null = [];
+      if (cfg.adCorrelationEnabled) {
+        const ips = new Set<string>();
+        for (const ev of authRes.rows) {
+          if ((ev.action === 'share_access' || ev.eventId === '0x0004') && ev.srcIp) ips.add(ev.srcIp);
+        }
+        for (const f of file5mRes.rows) {
+          if (f.srcIp) ips.add(f.srcIp);
+        }
+        if (ips.size > 0) {
+          const skewMs = cfg.clockSkewSec * 1000;
+          try {
+            const adRes = await nasReader.ruleAdFailEvents(fromMs - skewMs, toMs + skewMs, [...ips], signal);
+            adFailEvents = adRes.rows;
+          } catch (err) {
+            if (signal?.aborted) throw err;
+            adFailEvents = null;
+          }
+        }
+      }
+
+      const evalOut = evaluateNasRules({
+        fromMs,
+        toMs,
+        nowMs: toMs,
+        config: cfg,
+        authEvents: authRes.rows,
+        configEvents: configRes.rows,
+        file5m: file5mRes.rows,
+        sensitiveFileHours: sensRes.rows,
+        heat5m,
+        adFailEvents,
+        hostLastReceived: [],
+      });
+
+      let loginFail = 0;
+      for (const r of heat1d) loginFail += r.failLogins;
+
+      let fileDelete = actionCounts?.delete ?? 0;
+      let fileRename = actionCounts?.rename ?? 0;
+      let fileMove = actionCounts?.move ?? 0;
+      if (!actionCounts) {
+        for (const f of file5mRes.rows) {
+          if (f.action === 'delete') fileDelete += f.opCount;
+          else if (f.action === 'rename') fileRename += f.opCount;
+          else if (f.action === 'move') fileMove += f.opCount;
+        }
+      }
+
+      const sev = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+      for (const f of evalOut.findings) sev[f.severity]++;
+
+      return {
+        metrics: {
+          [NAS_METRICS.loginFail]: loginFail,
+          [NAS_METRICS.findingsTotal]: evalOut.findings.length,
+          [NAS_METRICS.findingsCritical]: sev.critical,
+          [NAS_METRICS.findingsHigh]: sev.high,
+          [NAS_METRICS.findingsMedium]: sev.medium,
+          [NAS_METRICS.findingsLow]: sev.low,
+          [NAS_METRICS.findingsInfo]: sev.info,
+          [NAS_METRICS.fileDelete]: fileDelete,
+          [NAS_METRICS.fileRename]: fileRename,
+          [NAS_METRICS.fileMove]: fileMove,
+        },
+        tops: {},
       };
     },
   };

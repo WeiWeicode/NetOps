@@ -205,6 +205,12 @@ describe('NAS 偵測規則判斷(門檻邊界、白名單、NQ5 降級、NQ17 AD
     assert.equal(na1[0]!.severity, 'high');
     assert.equal(na1[0]!.count, 10);
     assert.equal(na1[0]!.correlation, undefined);
+    // NS-10 §3.1: adCorrelationEnabled=false 時說明在 notes，incompleteReasons 保持空陣列
+    assert.equal(na1[0]!.dataComplete, true);
+    assert.deepEqual(na1[0]!.incompleteReasons, []);
+    assert.ok(na1[0]!.notes?.some((n) => n.includes('AD 4625/4771 對應預設關閉')));
+    assert.deepEqual(exact.incompleteReasons, []);
+    assert.ok(exact.notes.some((n) => n.includes('AD 4625/4771 對應預設關閉')));
 
     // 兩個連續 5 分鐘窗合併為 1 筆
     const merged = evaluateNasRules(baseInput({ authEvents: [...mkFail(10, WORK_T), ...mkFail(10, WORK_T + 5 * 60_000)] }));
@@ -249,6 +255,9 @@ describe('NAS 偵測規則判斷(門檻邊界、白名單、NQ5 降級、NQ17 AD
     const na1 = withinRes.findings.find((f) => f.rule === 'NA-1');
     assert.ok(na1);
     assert.equal(na1.dataComplete, true);
+    assert.deepEqual(na1.incompleteReasons, []);
+    assert.equal(na1.notes, undefined);
+    assert.deepEqual(withinRes.notes, []);
     assert.deepEqual(na1.evidenceSummary.sources, ['ad-nq17']);
 
     // 3. 同 IP 但時間差超過 ±skewMs（例如差 5 分鐘，仍在 1 小時內）→ 不計入

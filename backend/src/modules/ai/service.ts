@@ -80,6 +80,16 @@ import {
   type AdInsightForAi,
 } from './core/ad-explain.js';
 import { VPN_EXPLAIN_PROMPT, VPN_EXPLAIN_TASK, vpnContext, type VpnExplainData } from './core/vpn-explain.js';
+import {
+  buildNasFindingContext,
+  buildNasInsightContext,
+  NAS_FINDING_PROMPT,
+  NAS_FINDING_TASK,
+  NAS_INSIGHT_PROMPT,
+  NAS_INSIGHT_TASK,
+  type NasFindingForAi,
+  type NasInsightForAi,
+} from './core/nas-explain.js';
 
 /** 語意搜尋(kb/core/vector.js searchVectors) */
 export interface VectorSearch {
@@ -144,10 +154,16 @@ export interface ExplainSources {
   adSlice?: (owner: string, q: AdSliceQuery, waitMs: number) => Promise<{ status: 200 | 202; body: unknown }>;
   /** VP-6:VPN(GlobalProtect)登入失敗統計(只送統計,不含帳號原文與原始 log) */
   vpn?: (q: VpnExplainParams) => Promise<VpnExplainData>;
+  /** NS-10:群暉 NAS 整體活動 AI 摘要(單一出口白名單,絕不送完整路徑 / 檔名 / message 原文) */
+  nasInsight?: (q: NasInsightExplainParams) => Promise<NasInsightForAi>;
+  /** NS-10:群暉 NAS 單筆發現 AI 分析(單一出口白名單,絕不送完整路徑 / 檔名 / message 原文) */
+  nasFinding?: (q: NasFindingExplainParams) => Promise<NasFindingForAi>;
 }
 export type PaPolicyParams = { unusedDays?: number };
 export type PaSignatureParams = { days?: SigDays };
 export type VpnExplainParams = { from: string; to: string; region?: string };
+export type NasInsightExplainParams = { hours?: number };
+export type NasFindingExplainParams = { key: string; hours?: number; from?: string; to?: string };
 export interface PaPolicyForAi {
   text: string;
   clipped: boolean;
@@ -175,7 +191,9 @@ export type ExplainInput =
   | { kind: 'ad-insight'; params: AdInsightQuery }
   | { kind: 'ad-account'; params: AdAccountQuery }
   | { kind: 'ad-slice'; params: AdSliceQuery }
-  | { kind: 'vpn'; params: VpnExplainParams };
+  | { kind: 'vpn'; params: VpnExplainParams }
+  | { kind: 'nas-insight'; params: NasInsightExplainParams }
+  | { kind: 'nas-finding'; params: NasFindingExplainParams };
 /** 時段明細工作最多等多久(工作本身 120 秒逾時;再加排隊的餘裕) */
 export const EXPLAIN_SLICE_WAIT_MS = 180_000;
 /** 等時段明細工作時每次等多久 */
@@ -543,7 +561,9 @@ export function createAiService(deps: {
     | { kind: 'ad-insight'; data: AdInsightForAi }
     | { kind: 'ad-account'; data: AdAccountActivity }
     | { kind: 'ad-slice'; owner: string; params: AdSliceQuery; first: { status: 200 | 202; body: unknown } }
-    | { kind: 'vpn'; data: VpnExplainData };
+    | { kind: 'vpn'; data: VpnExplainData }
+    | { kind: 'nas-insight'; data: NasInsightForAi }
+    | { kind: 'nas-finding'; data: NasFindingForAi };
 
   const noSource = () => new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'PA log 資料庫(ClickHouse)暫時無法使用,請稍後再試');
 
@@ -596,6 +616,14 @@ export function createAiService(deps: {
     if (input.kind === 'vpn') {
       if (!src?.vpn) throw noSource();
       return { kind: 'vpn', data: await src.vpn(input.params) };
+    }
+    if (input.kind === 'nas-insight') {
+      if (!src?.nasInsight) throw noSource();
+      return { kind: 'nas-insight', data: await src.nasInsight(input.params) };
+    }
+    if (input.kind === 'nas-finding') {
+      if (!src?.nasFinding) throw noSource();
+      return { kind: 'nas-finding', data: await src.nasFinding(input.params) };
     }
     if (input.kind === 'events') {
       const q = dayRange(input.params);
@@ -761,6 +789,80 @@ ${d.text}`,
 以下是系統彙整的 VPN（GlobalProtect）登入失敗統計資料（不含帳號原文、個人姓名或原始 log）：
 
 ${vpnText}`,
+        },
+      ]);
+      return;
+    }
+    if (ctx.kind === 'nas-insight') {
+      // NS-10:單一出口白名單,只送彙總指標、共用資料夾名稱、副檔名分布、時段分布與發現摘要,絕不送完整路徑 / 檔名 / message 原文
+      const d = ctx.data;
+      const { text: nasText, clipped: nasClipped } = buildNasInsightContext(d);
+      const model = await llm.model();
+      s.send('meta', {
+        kind: 'nas-insight',
+        model,
+        source: 'clickhouse',
+        from: d.from,
+        to: d.to,
+        hours: d.hours,
+        findingsCount: d.findings.length,
+        dataComplete: d.dataComplete,
+        partial: !d.dataComplete,
+        gapsKnown: true,
+        contextChars: nasText.length,
+        clipped: nasClipped,
+        notes: [],
+        vectorError: false,
+      });
+      if (s.signal.aborted) return;
+      await streamAnswer(s, llm, input.think, [
+        { role: 'system', content: NAS_INSIGHT_PROMPT },
+        {
+          role: 'user',
+          content: `${NAS_INSIGHT_TASK}
+
+---
+以下是系統彙整的群暉 NAS 活動與安全發現摘要（不含檔案完整路徑、檔名或日誌原文）：
+
+${nasText}`,
+        },
+      ]);
+      return;
+    }
+    if (ctx.kind === 'nas-finding') {
+      // NS-10:單一出口白名單,只送發現摘要、跨資料源關聯結果、動作統計與共用資料夾 / 副檔名分布,絕不送完整路徑 / 檔名 / message 原文
+      const d = ctx.data;
+      const { text: nasText, clipped: nasClipped } = buildNasFindingContext(d);
+      const model = await llm.model();
+      s.send('meta', {
+        kind: 'nas-finding',
+        model,
+        source: 'clickhouse',
+        from: d.from,
+        to: d.to,
+        key: d.finding.key,
+        rule: d.finding.rule,
+        ruleId: d.finding.ruleId,
+        severity: d.finding.severity,
+        dataComplete: d.dataComplete,
+        partial: !d.dataComplete,
+        gapsKnown: true,
+        contextChars: nasText.length,
+        clipped: nasClipped,
+        notes: [],
+        vectorError: false,
+      });
+      if (s.signal.aborted) return;
+      await streamAnswer(s, llm, input.think, [
+        { role: 'system', content: NAS_FINDING_PROMPT },
+        {
+          role: 'user',
+          content: `${NAS_FINDING_TASK}
+
+---
+以下是系統彙整的群暉 NAS 單筆安全發現與關聯摘要（不含檔案完整路徑、檔名或日誌原文）：
+
+${nasText}`,
         },
       ]);
       return;

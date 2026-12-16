@@ -83,6 +83,8 @@ export interface NasFinding {
   correlation?: Record<string, unknown>;
   dataComplete: boolean;
   incompleteReasons: string[];
+  /** 非故障提示（例如 AD 對應預設關閉），不影響 dataComplete */
+  notes?: string[];
 }
 
 /** 常見一般副檔名(NF-1 判斷「一致的新副檔名且不在常見清單 → critical」) */
@@ -669,6 +671,7 @@ export interface NasRuleEvalOutput {
   findings: NasFinding[];
   dataComplete: boolean;
   incompleteReasons: string[];
+  notes: string[];
 }
 
 const FIVE_MIN_MS = 5 * 60_000;
@@ -801,13 +804,12 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
     }
   }
 
-  // adCorrelationEnabled=false 是設定而非故障，不把 dataComplete 設成 false；但在 NA-1~3 發現的 incompleteReasons 註明 AD 對應未啟用
+  // adCorrelationEnabled=false 是設定而非故障，不把 dataComplete 設成 false，說明文字放在 notes 而非 incompleteReasons(NS-10 §3.1)
   const authAvailable = !adFailed;
-  const authIncomplete = adFailed
-    ? [adIncompleteMsg]
-    : !adEnabled
-      ? ['AD 4625/4771 對應預設關閉（DC 端欄位待實測，僅計入 DSM 驗證事件）']
-      : [];
+  const authIncomplete = adFailed ? [adIncompleteMsg] : [];
+  const authNotes = !adEnabled
+    ? ['AD 4625/4771 對應預設關閉（DC 端欄位待實測，僅計入 DSM 驗證事件）']
+    : [];
 
   // ===== NA-1: 單一帳號 5 分鐘登入失敗 ≥ 門檻 =====
   {
@@ -867,6 +869,7 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
           evidenceSummary: { failCount: total, distinctIps: ips.length, ips: ips.slice(0, 10), sources, windowsMerged: grp.length },
           dataComplete: authAvailable,
           incompleteReasons: [...authIncomplete],
+          ...(authNotes.length ? { notes: [...authNotes] } : {}),
         });
       }
     }
@@ -929,6 +932,7 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
           evidenceSummary: { distinctAccounts: allAcc.size, totalFails, accountsSample: [...allAcc].slice(0, 10), sources, windowsMerged: grp.length },
           dataComplete: authAvailable,
           incompleteReasons: [...authIncomplete],
+          ...(authNotes.length ? { notes: [...authNotes] } : {}),
         });
       }
     }
@@ -992,6 +996,7 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
         evidenceSummary: { failCount: item.failCount, sources: [...item.sources] },
         dataComplete: authAvailable,
         incompleteReasons: [...authIncomplete],
+        ...(authNotes.length ? { notes: [...authNotes] } : {}),
       });
     }
   }
@@ -1468,5 +1473,6 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
     findings,
     dataComplete: globalIncompleteReasons.length === 0,
     incompleteReasons: globalIncompleteReasons,
+    notes: [...authNotes],
   };
 }

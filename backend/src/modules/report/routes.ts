@@ -37,7 +37,7 @@ const reportRoutes: FastifyPluginAsync<ReportRoutesOpts> = async (app, opts) => 
         operationId: 'netops.report.rollups-backfill',
         tags: ['report'],
         summary: '啟動每日統計回補工作',
-        description: '以背景工作一天一天回補 PA / AD / VPN 每日統計至 SQL Server(預設跳過已完成日期,超過各來源保留期不寫 0),回傳 202 與 jobId。',
+        description: '以背景工作一天一天回補 PA / AD / VPN / NAS 每日統計至 SQL Server(預設跳過已完成日期,超過各來源保留期不寫 0),回傳 202 與 jobId。',
         'x-permission': 'netops.report.write',
         'x-audit-level': 'meta',
         'x-gherkin':

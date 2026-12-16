@@ -43,6 +43,7 @@
 import path from 'node:path';
 import type { GwEnv } from '@giganexus/backend-sdk';
 import { archiveEnabled, loadFtp, loadPaTtlDays, readSecret, type FtpConfig } from '../config.js';
+import { parseNasTtlDays } from '../shared/nas-ttl.js';
 import type { NasArchiveKind, RawKind } from '../infra/clickhouse/archive.js';
 import { defaultAlertDays } from './archive.js';
 import type { NasArchiveOptions } from './nas-archive.js';
@@ -143,16 +144,7 @@ export function loadIngestConfig(env: NodeJS.ProcessEnv = process.env): IngestCo
 }
 
 function nasTtlInt(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
-  const raw = str(env, key);
-  if (!raw) return fallback;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n > 3650) throw new IngestConfigError(`${key} 必須是 2–3650 的整數:${raw}`);
-  if (n < 2) {
-    throw new IngestConfigError(
-      `${key} 下限為 2(目前 ${raw}):歸檔只處理 today −(保留天數 − 1)之前的日子,保留天數 1 會永遠不歸檔`,
-    );
-  }
-  return n;
+  return parseNasTtlDays(env, key, fallback, (msg) => new IngestConfigError(msg));
 }
 
 function loadNasIngest(env: NodeJS.ProcessEnv, gwEnv: GwEnv): NasIngestConfig {

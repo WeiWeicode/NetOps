@@ -50,7 +50,7 @@
 | SQL Server 2012 靜態檢查 | `cd backend && npm run db:check-2012` | 通過（0 違規） |
 | 後端正式建置 | `cd backend && npm run build` | 通過 |
 | 全部後端單元測試 | `cd backend && npm test` | **1,139 通過 / 0 失敗 / 0 略過**（292 suites） |
-| 整合測試（ClickHouse + Redis） | `npm run test:int` | 本機未跑 Docker，交由 GitLab CI `check:ingest-int` 執行 |
+| 整合測試（ClickHouse + Redis） | `npm run test:int`（CI `check:ingest-int`） | 通過（GitLab CI Pipeline `#1808` `check:ingest-int` 100 秒通過） |
 
 ### 2.2 前端檢查與元件測試
 | 項目 | 指令 | 結果 |

@@ -278,6 +278,10 @@ $R xrange netops:nas:log:files "${START_MS}-0" + COUNT 500 | sudo tee /srv/gigan
 
 > **工作目錄**:主機 3 PKI 腳本在 `/root/netops-deploy/`(或放 `host2-nas-pki.sh` / `host3-nas-pki.sh` 且為 `root:root` `755` 的目錄)執行;容器相關指令一律用容器名稱(`giganexus-netops-prod-…-1`),任何目錄皆可執行。
 > 前提:NS-11 測試區驗收完成,且含 NS-5 的程式碼已合併至 `main`。
+>
+> **NS-12 兩個必做項目**:
+> 1. **前置條件:主機 3 的 Windows 時間已校時**(NQ27,2026-12-16;做法與確認見 §6.0)。未完成不開始上架。
+> 2. **`deploy-prod` 成功後,到 GigaItApp「Gateway 管理 › 發佈版本」發佈 netops 的草稿路由**。`netops-api` 新註冊的路由預設是草稿,**不發佈的話 `/api/netops/nas/*` 全部回 404 `ROUTE_NOT_FOUND`**(CI 成功也一樣)。發佈會一併發佈所有草稿,按之前先看清單;發佈後未登入打 `/api/netops/nas/status` 應回 401 而不是 404。
 > 依據:D53(NQ3 ②,比照 D52) — DSM 7.3.2 只能送一個目的地,正式區上架後 DSM 改指主機 3(`10.10.130.122:51296`),由主機 3 `netops-nas-receiver` 寫入正式區 Redis 成功後,經背景 TLS 佇列轉送一份給主機 2 測試區(`10.10.130.124:51296`)。
 
 ### 6.0 確認主機 3 的 Windows 時間來源是 `gsmc-dc3`(上架前必做,風險 R12)

@@ -1615,3 +1615,30 @@ VPN 統計與個人明細分兩層權限(`netops.vpn.read` 與 `netops.vpn-sessi
 | GET | `/api/netops/vpn/consistency` | `netops.ad-object.read` | `meta` | **AO-6 V7**(參數 `domain?`):比對 AD VPN 群組、PA 安全規則與 PA Group Mapping 快照(規則 `sourceUsers` 與 Group Mapping `includeGroups` 的 DN 共用同一套解析,2026-12-14 P1),產出「AD 說明欄 IP 與 PA 目的不符」「停用規則仍有群組成員」「有成員但無啟用 PA 規則」「PA Group Mapping 與 AD 差異」(區分未納管網域與 AD 查無;支援空白 include-list 全網域模式、舊快照未收集或 `groupMappingsError` 單獨抓取失敗降級提示,以及未在 `NETOPS_AD_NETBIOS_MAP` 設定對應之 NetBIOS 名稱列於 `unmappedDomains` 不誤報差異) |
 
 - **錯誤代碼**:400 `NETOPS_VPN_INVALID_RANGE` / `NETOPS_VPN_INVALID_PAGE` / `NETOPS_VPN_INVALID_FILTER` / `NETOPS_VPN_INVALID_SORT` / `NETOPS_VPN_TOO_MANY_ACCOUNTS`、404 `NETOPS_AD_OBJECT_NOT_FOUND`、422 `NETOPS_VPN_RANGE_EXCEEDED` / `NETOPS_VPN_EXPORT_TOO_LARGE`、424 `NETOPS_AD_DIRECTORY_NOT_SYNCED` / `NETOPS_DB_UNAVAILABLE`、503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。
+
+---
+
+## 19. 群暉 NAS Syslog — NS-8(`docs/NAS-SYSLOG-PLAN.md` §5、§6,ARCHITECTURE D53)
+
+計數與明細分兩層權限:`netops.nas.read` 只有狀態、總覽與熱力圖(不含帳號、IP、路徑,viewer 可看);帳號、來源 IP、檔案路徑屬個資 / 營業秘密,明細、匯出、發現、讀設定要 `netops.nas-log.read`,改設定要 `netops.nas-settings.write`(兩者只給 `netops-admin`)。路由以 `backend/src/modules/nas/routes.ts` 為準;部署後路由是 Gateway 草稿,發佈前回 404 `ROUTE_NOT_FOUND`。
+
+| 方法 | 路徑(對外 `/api/netops/*`) | 權限 | 稽核 | 說明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/netops/nas/status` | `netops.nas.read` | — | 各白名單主機接收狀態、全域丟棄、轉送統計、`netops-ingest` 心跳與維護中開關 |
+| GET | `/api/netops/nas/overview` | `netops.nas.read` | — | `hours` 1–168(預設 24):KPI、每小時趨勢、Top 10 發現(只有規則、嚴重度、筆數、時間) |
+| GET | `/api/netops/nas/heatmap` | `netops.nas.read` | — | `granularity` 必填(格式同 PA / AD 熱力圖)、`metric` = `all` / `auth` / `file` / `config` / `backup` / `delete` / `rename`、`date`、`weeks` 1–13(預設 4);日視圖超過 1 年回 422 `NETOPS_HEATMAP_OUT_OF_RETENTION` |
+| GET | `/api/netops/nas/events` | `netops.nas-log.read` | `meta` | 驗證 / 組態 / 備份 / 系統事件分頁(`pageSize` ≤ 100);篩選 `from`、`to`、`host`、`category`、`action`、`protocol`、`account`、`ip`、`target`、`result`、`q` |
+| GET | `/api/netops/nas/file-ops` | `netops.nas-log.read` | `meta` | 檔案操作明細分頁;篩選 `from`、`to`、`host`、`action`、`account`、`ip`、`share`、`sensitive`(0 / 1)、`ext`、`q`。`fileSizeBytes` 為 -1 表示 DSM 未提供大小 |
+| GET | `/api/netops/nas/file-activities` | `netops.nas-log.read` | `meta` | 由 5 分鐘彙總排行:帳號 × 來源 IP × 共用資料夾 × 動作;`sort` = `count` / `uniqPaths` / `extChanged` |
+| GET | `/api/netops/nas/events/export` | `netops.nas-log.read` | `meta` | CSV(UTF-8 BOM,`= + - @` 等開頭的文字欄位加前置 `'`);`dataset` = `events`(預設)/ `file-ops`。超過 5,000 筆或 6 秒回 202 轉工作模式(§1.1、D6);超過 50,000 筆回 422 `NETOPS_EXPORT_TOO_LARGE` |
+| GET | `/api/netops/nas/events/exports/{id}` | `netops.nas-log.read` | `meta` | 匯出工作狀態;完成後 `?download=true` 回 CSV。只有建立者可查,別人的或已逾期回 404 `NETOPS_JOB_NOT_FOUND` |
+| DELETE | `/api/netops/nas/events/exports/{id}` | `netops.nas-log.read` | — | 取消匯出工作;不存在或已逾期亦回 204(冪等) |
+| GET | `/api/netops/nas/findings` | `netops.nas-log.read` | `meta` | 查詢時計算的發現與 30 條規則目錄(`rules`,含 `effectiveStatus`、`statusLabel`);`hours` 1–168(預設 24)或 `from` / `to`,可篩 `severity`、`category`、`rule`、`includeInfo` |
+| GET | `/api/netops/nas/findings/{key}` | `netops.nas-log.read` | `meta` | 單筆發現與最多 100 筆證據。**`key` 會隨時間窗滑動而改變**,找不到回 404 `NETOPS_NAS_FINDING_NOT_FOUND`,前端應提示重新整理清單 |
+| GET | `/api/netops/nas/settings` | `netops.nas-log.read` | — | `nas/config.json`、`version`、清單設定狀態、`ruleCatalog`、最近 20 份歷史;尚未建立時 `version: 0`、`source: "default"` |
+| PUT | `/api/netops/nas/settings` | `netops.nas-settings.write` | `body` | 整份更新,須帶目前 `version`;不符回 409 `NETOPS_NAS_SETTINGS_VERSION_CONFLICT`(`details.currentVersion`)。`clockSkewSec` 0–600(預設 120)、`adCorrelationEnabled` 與 `fileLogSilentEnabled` 預設 `false` |
+
+- **資料完整性**:以 `dataComplete === false` 判斷。規則輸入超過查詢上限時只計算較新的部分並設 `dataComplete: false`。AD 對應關閉時,NA-1 ~ NA-3 的發現仍是 `dataComplete: true`,但 `incompleteReasons` 會附一筆說明。
+- **`stale`**:規則計算逾時(8 秒)時,回同時間長度、同設定版本且 5 分鐘內的最近一次結果並標 `stale: true`、`dataComplete: false`;沒有可用結果回 503。
+- **規則狀態**:`effectiveStatus` 為 `active` / `degraded` / `disabled` / `disabled-unset` / `pending-sample` / `no-source`;顯示文字用 `statusLabel`(例如 NA-1 ~ NA-3 是 `active` 但標示「部分啟用(AD 對應待實測)」)。
+- **錯誤代碼**:403 `NETOPS_NAS_SETTINGS_AUTHOR_UNKNOWN`、404 `NETOPS_NAS_FINDING_NOT_FOUND` / `NETOPS_JOB_NOT_FOUND`、409 `NETOPS_NAS_SETTINGS_VERSION_CONFLICT`、422 `NETOPS_EXPORT_TOO_LARGE` / `NETOPS_HEATMAP_OUT_OF_RETENTION`、503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。

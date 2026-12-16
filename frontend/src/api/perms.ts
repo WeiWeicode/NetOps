@@ -24,6 +24,12 @@ export const NETOPS = {
   adObjectPage: 'netops.ad-object-page.read',
   adSearch: 'netops.ad-search.read',
   adFiles: 'netops.ad-files.read',
+  // NS-8 / NS-9:群暉 NAS(總覽與熱力圖計數 viewer 可看;事件查詢、發現、設定只給網管)
+  nasOverview: 'netops.nas-overview.read',
+  nasHeatmap: 'netops.nas-heatmap.read',
+  nasEvents: 'netops.nas-events.read',
+  nasFindings: 'netops.nas-findings.read',
+  nasSettings: 'netops.nas-settings.read',
   // SI-4:端點電腦、Windows 更新合規(SmartIT;含姓名、部門個資只給網管)
   endpointPage: 'netops.endpoint-page.read',
   winUpdatePage: 'netops.winupdate-page.read',
@@ -91,6 +97,11 @@ export const UI = {
   // AO-3:AD 目錄立即同步 / 刪除基準確認、修正 VPN 群組設定(只給 netops-admin)
   adObjectResync: 'netops.ad-object.resync',
   adVpnGroupWrite: 'netops.ad-vpn-group.write',
+  // NS-8 / NS-9:群暉 NAS 按鈕節點(只給 netops-admin;gateway-rbac.yaml)
+  nasOverviewAi: 'netops.nas-overview.ai',
+  nasEventsExport: 'netops.nas-events.export',
+  nasFindingsIncident: 'netops.nas-findings.incident',
+  nasSettingsEdit: 'netops.nas-settings.edit',
 } as const;
 
 export const API = {
@@ -128,4 +139,7 @@ export const API = {
   vpnSessionRead: 'netops.vpn-session.read',
   adObjectRead: 'netops.ad-object.read',
   adObjectWrite: 'netops.ad-object.write',
+  nasRead: 'netops.nas.read',
+  nasLogRead: 'netops.nas-log.read',
+  nasSettingsWrite: 'netops.nas-settings.write',
 } as const;

@@ -186,8 +186,12 @@ export type ExplainInput =
   | { kind: 'ad-account'; params: { account: string; from: string; to: string } }
   /** AV-3:AD 熱力圖 / 儀表板時段明細 AI 解讀(同 GET /ad/slice 條件,不送事件列) */
   | { kind: 'ad-slice'; params: AdSliceQuery }
-  /** VP-6:VPN 登入失敗撞密碼研判(只送期間統計、來源 IP 失敗次數、嘗試帳號數、是否曾成功與地區,不含帳號與原始 log) */
-  | { kind: 'vpn'; params: { from: string; to: string; region?: string } };
+  /** VP-6:VPN 登入失敗撞密碼研判(只送統計、來源 IP 失敗次數、嘗試帳號數、是否曾成功與地區,不含帳號與原始 log) */
+  | { kind: 'vpn'; params: { from: string; to: string; region?: string } }
+  /** NS-10:群暉 NAS 總覽 AI 摘要(只送彙總 KPI、發現統計、資料夾與副檔名分布與帳號/姓名,不含完整路徑與原文) */
+  | { kind: 'nas-insight'; params: { hours?: number } }
+  /** NS-10:群暉 NAS 單筆發現 AI 分析(只送規則結果、彙總與關聯資訊,不含完整路徑、檔名與原文) */
+  | { kind: 'nas-finding'; params: { key: string; hours?: number; from?: string; to?: string } };
 
 /** AC6 安全事件 meta.types:四類各自的筆數與狀態 */
 export interface ExplainEventType {
@@ -213,7 +217,20 @@ export interface ExplainCell {
 
 /** AI 解讀的 meta 事件(docs/API.md §10.3) */
 export interface ExplainMeta {
-  kind: 'slice' | 'insight' | 'threat' | 'heatmap' | 'events' | 'pa-policy' | 'pa-signature' | 'ad-insight' | 'ad-account' | 'ad-slice' | 'vpn';
+  kind:
+    | 'slice'
+    | 'insight'
+    | 'threat'
+    | 'heatmap'
+    | 'events'
+    | 'pa-policy'
+    | 'pa-signature'
+    | 'ad-insight'
+    | 'ad-account'
+    | 'ad-slice'
+    | 'vpn'
+    | 'nas-insight'
+    | 'nas-finding';
   model: string;
   source: 'clickhouse' | 'pa-policy' | 'pa-signature';
   /** 資料落在已知缺口(對帳發現少資料)或 AD 原始事件保留期限 / 截斷限制 */
@@ -288,6 +305,13 @@ export interface ExplainMeta {
   totalFailures?: number;
   uniqueIps?: number;
   suspiciousIps?: number;
+  /** NS-10 nas-insight / nas-finding */
+  hours?: number;
+  findingsCount?: number;
+  rule?: string;
+  ruleId?: string;
+  severity?: string;
+  dataComplete?: boolean;
 }
 
 /** AC7 / AV-3 每日摘要(GET /ai/daily-summary、GET /ai/ad-daily-summary;docs/API.md §10.4) */

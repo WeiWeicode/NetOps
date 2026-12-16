@@ -1,0 +1,720 @@
+// @vitest-environment happy-dom
+/**
+ * NS-9 群暉 NAS 前端 5 頁、熱力圖、證據抽屜、關聯顯示、AI 預留按鈕與設定頁測試。
+ * 全部使用 RFC 5737 假 IP 與假帳號，不含任何真實環境資料。
+ */
+import { flushPromises, mount } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/gateway';
+import {
+  formatNasFileSize,
+  formatNasMovePath,
+  formatStaleClock,
+  splitNasNotices,
+  type NasFindingsResponse,
+  type NasOverviewResponse,
+  type NasRuleCatalogEntry,
+  type NasSettingsResponse,
+  type NasStatusResponse,
+  type NasTimeHeatmapResponse,
+} from '@/api/nas';
+import { API, NETOPS, UI } from '@/api/perms';
+import { decideGuard } from '@/composables/guard';
+import { buildMenu, type MenuGroupDef, type MenuPage } from '@/composables/menu';
+import EventsPage from '@/pages/nas/Events.vue';
+import FindingsPage from '@/pages/nas/Findings.vue';
+import HeatmapPage from '@/pages/nas/Heatmap.vue';
+import NasCorrelationBadges from '@/pages/nas/NasCorrelationBadges.vue';
+import OverviewPage from '@/pages/nas/Overview.vue';
+import SettingsPage from '@/pages/nas/Settings.vue';
+import ui from '@/ui';
+
+const mocks = vi.hoisted(() => {
+  const chartOptions: Record<string, unknown>[] = [];
+  return {
+    chartOptions,
+    routerPush: vi.fn(),
+    perms: new Set<string>(),
+    status: vi.fn(),
+    overview: vi.fn(),
+    heatmap: vi.fn(),
+    events: vi.fn(),
+    fileOps: vi.fn(),
+    fileActivities: vi.fn(),
+    findings: vi.fn(),
+    findingDetail: vi.fn(),
+    settings: vi.fn(),
+    updateSettings: vi.fn(),
+    explain: vi.fn(),
+    echartsLib: {
+      echarts: {
+        init: () => ({
+          setOption: (o: Record<string, unknown>) => chartOptions.push(o),
+          showLoading: () => undefined,
+          hideLoading: () => undefined,
+          resize: () => undefined,
+          on: () => undefined,
+          dispose: () => undefined,
+          getZr: () => ({ refreshImmediately: () => undefined }),
+        }),
+        format: { encodeHTML: (s: string) => String(s) },
+      },
+      buildTheme: () => ({}),
+      themeKey: () => `${document.documentElement.dataset.theme ?? 'light'}/${document.documentElement.dataset.style ?? 'glass'}`,
+      escapeHtml: (s: unknown) => String(s ?? ''),
+    },
+  };
+});
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: mocks.routerPush }),
+  useRoute: () => ({ query: {} }),
+}));
+vi.mock('@/ui/charts/echarts', () => mocks.echartsLib);
+vi.mock('@/api/gateway', async (orig) => ({
+  ...(await orig<typeof import('@/api/gateway')>()),
+  can: (code: string) => mocks.perms.has(code),
+  canAll: (codes: readonly string[] | undefined) => !codes || codes.every((c) => mocks.perms.has(c)),
+}));
+vi.mock('@/api/nas', async (orig) => {
+  const actual = await orig<typeof import('@/api/nas')>();
+  return {
+    ...actual,
+    nasApi: {
+      ...actual.nasApi,
+      status: mocks.status,
+      overview: mocks.overview,
+      heatmap: mocks.heatmap,
+      events: mocks.events,
+      fileOps: mocks.fileOps,
+      fileActivities: mocks.fileActivities,
+      findings: mocks.findings,
+      findingDetail: mocks.findingDetail,
+      settings: mocks.settings,
+      updateSettings: mocks.updateSettings,
+    },
+  };
+});
+vi.mock('@/api/ai', async (orig) => {
+  const actual = await orig<typeof import('@/api/ai')>();
+  return {
+    ...actual,
+    ai: {
+      ...actual.ai,
+      explain: mocks.explain,
+    },
+  };
+});
+
+function setAdminPerms() {
+  mocks.perms.clear();
+  for (const p of [
+    NETOPS.app,
+    NETOPS.nasOverview,
+    NETOPS.nasHeatmap,
+    NETOPS.nasEvents,
+    NETOPS.nasFindings,
+    NETOPS.nasSettings,
+    UI.nasOverviewAi,
+    UI.nasEventsExport,
+    UI.nasFindingsIncident,
+    UI.nasSettingsEdit,
+    API.nasRead,
+    API.nasLogRead,
+    API.nasSettingsWrite,
+    API.incidentWrite,
+    API.aiUse,
+  ]) {
+    mocks.perms.add(p);
+  }
+}
+
+function setViewerPerms() {
+  mocks.perms.clear();
+  for (const p of [NETOPS.app, NETOPS.nasOverview, NETOPS.nasHeatmap, API.nasRead]) {
+    mocks.perms.add(p);
+  }
+}
+
+const emptyListStatus = (): NasSettingsResponse['listStatus'] => ({
+  sensitiveShares: { key: 'sensitiveShares', configured: false, count: 0, status: 'unset', label: '未設定', affectedRules: ['NF-6'], degradedBehavior: '未設定時不升級 critical' },
+  adminAccounts: { key: 'adminAccounts', configured: false, count: 0, status: 'unset', label: '未設定', affectedRules: ['NA-6'], degradedBehavior: '未設定時 NA-6 不執行' },
+  serviceAccounts: { key: 'serviceAccounts', configured: false, count: 0, status: 'unset', label: '未設定', affectedRules: ['NF-1'], degradedBehavior: '無白名單' },
+  itAdminIps: { key: 'itAdminIps', configured: false, count: 0, status: 'unset', label: '未設定', affectedRules: ['NA-6'], degradedBehavior: '不降級' },
+  allowedPackages: { key: 'allowedPackages', configured: false, count: 0, status: 'unset', label: '未設定', affectedRules: ['NB-5'], degradedBehavior: '僅記 info' },
+  expectedBackupJobs: { key: 'expectedBackupJobs', configured: false, count: 0, status: 'unset', label: '未設定', affectedRules: ['NB-4'], degradedBehavior: '不執行' },
+});
+
+const sixStatusRules = (): NasRuleCatalogEntry[] => [
+  {
+    code: 'NA-1',
+    id: 'NAS_BRUTE_FORCE_ACCOUNT',
+    category: 'auth',
+    title: '單一帳號短時間大量登入失敗',
+    window: '5m',
+    defaultSeverity: 'high',
+    subjectType: 'account',
+    sampleStatus: 'partial',
+    requiredLists: [],
+    optionalLists: [],
+    missingSampleNote: 'DSM 登入失敗(0x0015)已啟用；AD 4625/4771 關聯預設關閉',
+    currentThreshold: 10,
+    configStatus: 'not-required',
+    effectiveStatus: 'active',
+    statusLabel: '部分啟用（AD 對應待實測）',
+    missingLists: [],
+  },
+  {
+    code: 'NF-1',
+    id: 'NAS_MASS_RENAME',
+    category: 'file',
+    title: '短時間大量檔案改名 / 搬移',
+    window: '5m',
+    defaultSeverity: 'high',
+    subjectType: 'account',
+    sampleStatus: 'ready',
+    requiredLists: [],
+    optionalLists: ['serviceAccounts'],
+    currentThreshold: 200,
+    configStatus: 'unset',
+    effectiveStatus: 'degraded',
+    statusLabel: '啟用（清單未設定，降級）',
+    missingLists: ['serviceAccounts'],
+  },
+  {
+    code: 'NF-7',
+    id: 'NAS_FILE_LOG_SILENT',
+    category: 'file',
+    title: '上班時段檔案日誌中斷靜默',
+    window: '30m',
+    defaultSeverity: 'medium',
+    subjectType: 'host',
+    sampleStatus: 'ready',
+    requiredLists: [],
+    optionalLists: [],
+    missingSampleNote: '檔案日誌只收 Move / Delete / Rename（NQ26），30 分鐘沒有檔案日誌是常態',
+    currentThreshold: 30,
+    configStatus: 'not-required',
+    effectiveStatus: 'disabled',
+    statusLabel: '停用',
+    missingLists: [],
+  },
+  {
+    code: 'NA-6',
+    id: 'NAS_ADMIN_LOGIN',
+    category: 'auth',
+    title: '管理員帳號登入 DSM / SSH',
+    window: 'realtime',
+    defaultSeverity: 'high',
+    subjectType: 'account',
+    sampleStatus: 'partial',
+    requiredLists: ['adminAccounts'],
+    optionalLists: ['itAdminIps'],
+    currentThreshold: 1,
+    configStatus: 'unset',
+    effectiveStatus: 'disabled-unset',
+    statusLabel: '未設定（不執行）',
+    missingLists: ['adminAccounts', 'itAdminIps'],
+  },
+  {
+    code: 'NA-4',
+    id: 'NAS_AUTOBLOCK',
+    category: 'auth',
+    title: 'DSM 自動封鎖觸發',
+    window: 'realtime',
+    defaultSeverity: 'high',
+    subjectType: 'src_ip',
+    sampleStatus: 'pending-sample',
+    requiredLists: [],
+    optionalLists: [],
+    missingSampleNote: '待取得樣本',
+    currentThreshold: 1,
+    configStatus: 'not-required',
+    effectiveStatus: 'pending-sample',
+    statusLabel: '待樣本',
+    missingLists: [],
+  },
+  {
+    code: 'NF-3',
+    id: 'NAS_MASS_WRITE',
+    category: 'file',
+    title: '短時間跨多資料夾大量寫入 / 建立檔案',
+    window: '5m',
+    defaultSeverity: 'medium',
+    subjectType: 'account',
+    sampleStatus: 'no-source',
+    requiredLists: [],
+    optionalLists: ['serviceAccounts'],
+    missingSampleNote: '依 NQ26 不收集 Write / Create',
+    currentThreshold: 1000,
+    configStatus: 'unset',
+    effectiveStatus: 'no-source',
+    statusLabel: '不收集（需求方決定不開）',
+    missingLists: ['serviceAccounts'],
+  },
+];
+
+const sampleStatus = (): NasStatusResponse => ({
+  generatedAt: '2026-12-16T02:00:00.000Z',
+  redisAvailable: true,
+  maintenance: { active: false, until: null },
+  hosts: [
+    {
+      host: 'TEST-NAS',
+      lastReceivedAt: '2026-12-16T01:59:00.000Z',
+      silentMinutes: 1,
+      silentAlert: false,
+      received: 120,
+      receivedEvents: 40,
+      receivedFiles: 80,
+      truncated: 0,
+      dropped: 0,
+      rateLimited: 0,
+      redisErrors: 0,
+      connections: 1,
+    },
+  ],
+  globalDropped: { unallowedHost: 0, malformed: 0, connLimit: 0, tlsError: 0, rateLimited: 0, redisError: 0, activeConnections: 1, lastDroppedAt: null },
+  mirror: { configured: false, sent: 0, failed: 0, dropped: 0, retried: 0, queuedItems: 0, queuedBytes: 0, updatedAt: null },
+  ingest: {
+    state: 'ok',
+    lagAlert: false,
+    maxOldestAgeMs: 200,
+    failing: 0,
+    insertFailures: 0,
+    lastInsertAt: '2026-12-16T01:59:30.000Z',
+    aliveAt: '2026-12-16T01:59:55.000Z',
+    heartbeatUpdatedAt: '2026-12-16T01:59:55.000Z',
+    streams: {
+      events: { pending: 0, oldestAgeMs: 0, inserted: 40, parseErrors: 0, gapCount: 0, lagMs: 100 },
+      files: { pending: 0, oldestAgeMs: 0, inserted: 80, readStageInserted: 0, parseErrors: 0, gapCount: 0, lagMs: 100 },
+    },
+    recentGaps: [],
+    archive: { enabled: false, state: null, lastRunAt: null, lastOkDay: null, nasPending: 0, lastError: null },
+  },
+});
+
+const sampleOverview = (): NasOverviewResponse => ({
+  generatedAt: '2026-12-16T02:00:00.000Z',
+  from: '2026-12-15T10:00:00+08:00',
+  to: '2026-12-16T10:00:00+08:00',
+  hours: 24,
+  kpi: {
+    totalEvents: 40,
+    failLogins: 12,
+    autoblocks: 1,
+    adminLogins: 2,
+    configChanges: 3,
+    backupIssues: 0,
+    fileTotal: 150,
+    fileDelete: 50,
+    fileRename: 100,
+    fileWrite: 0,
+    fileRead: 0,
+  },
+  byCategory: { auth: 30, config: 3, backup: 0, system: 7, other: 0 },
+  trend: [
+    {
+      t: '2026-12-16T09:00:00+08:00',
+      totalEvents: 20,
+      failLogins: 10,
+      autoblocks: 0,
+      adminLogins: 1,
+      configChanges: 1,
+      backupIssues: 0,
+      fileTotal: 60,
+      fileDelete: 20,
+      fileRename: 40,
+      fileWrite: 0,
+      fileRead: 0,
+    },
+  ],
+  topFindings: [
+    {
+      rule: 'NA-1',
+      ruleId: 'NAS_BRUTE_FORCE_ACCOUNT',
+      category: 'auth',
+      title: '單一帳號短時間大量登入失敗',
+      severity: 'high',
+      count: 12,
+      firstAt: '2026-12-16T01:00:00.000Z',
+      lastAt: '2026-12-16T01:05:00.000Z',
+    },
+  ],
+  statusSummary: { redisAvailable: true, ingestState: 'ok', lagAlert: false, hostCount: 1, silentAlert: false, maintenanceActive: false },
+  listStatus: emptyListStatus(),
+  coverage: { since: '2026-12-15T00:00:00+08:00', eventsRetentionDays: 3, fileOpsRetentionDays: 2 },
+  dataComplete: true,
+  incompleteReasons: [],
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.chartOptions.length = 0;
+  localStorage.clear();
+  sessionStorage.clear();
+  setAdminPerms();
+  mocks.status.mockResolvedValue(sampleStatus());
+  mocks.overview.mockResolvedValue(sampleOverview());
+});
+
+afterEach(() => {
+  document.documentElement.removeAttribute('data-theme');
+  document.documentElement.removeAttribute('data-style');
+});
+
+describe('NS-9 純函式與權限守衛', () => {
+  it('Addendum #2/#3/#5/#6 輔助函式正確處理負數大小、搬移路徑、stale 時間與資料不完整分流', () => {
+    expect(formatNasFileSize(-1)).toBe('未知');
+    expect(formatNasFileSize(-99)).toBe('未知');
+    expect(formatNasFileSize(null)).toBe('未知');
+    expect(formatNasFileSize(0)).toBe('0 B');
+    expect(formatNasFileSize(2048)).toBe('2.0 KB');
+
+    expect(formatNasMovePath('/Finance/a.docx', '/Finance/b.docx')).toBe('/Finance/a.docx → /Finance/b.docx');
+    expect(formatNasMovePath('/Finance/a.docx', '')).toBe('/Finance/a.docx');
+
+    expect(formatStaleClock('2026-12-16T01:35:00.000Z')).toBe('09:35');
+
+    // Addendum #2: dataComplete=true 但 incompleteReasons 非空 → hints（非 incomplete 警示）
+    const hintOnly = splitNasNotices({ dataComplete: true, incompleteReasons: ['AD 4625/4771 對應預設關閉'] });
+    expect(hintOnly.incomplete).toBe(false);
+    expect(hintOnly.warnings).toEqual([]);
+    expect(hintOnly.hints).toEqual(['AD 4625/4771 對應預設關閉']);
+
+    const warnOnly = splitNasNotices({ dataComplete: false, incompleteReasons: ['規則輸入超過上限'] });
+    expect(warnOnly.incomplete).toBe(true);
+    expect(warnOnly.warnings).toEqual(['規則輸入超過上限']);
+  });
+
+  it('NQ8 權限分層：viewer 選單只見總覽與熱力圖，進事件/發現/設定路由導向 /403', () => {
+    setViewerPerms();
+    const groups: MenuGroupDef[] = [{ key: 'nas', code: 'netops.group.nas', title: '群暉 NAS', icon: 'server' }];
+    const pages: MenuPage[] = [
+      { path: '/nas/overview', group: 'nas', title: 'NAS 總覽', icon: 'server', permission: NETOPS.nasOverview, requires: [API.nasRead] },
+      { path: '/nas/heatmap', group: 'nas', title: 'NAS 熱力圖', icon: 'activity', permission: NETOPS.nasHeatmap, requires: [API.nasRead] },
+      { path: '/nas/events', group: 'nas', title: 'NAS 事件查詢', icon: 'search', permission: NETOPS.nasEvents, requires: [API.nasRead, API.nasLogRead] },
+      { path: '/nas/findings', group: 'nas', title: 'NAS 發現', icon: 'shield-alert', permission: NETOPS.nasFindings, requires: [API.nasRead, API.nasLogRead] },
+      { path: '/nas/settings', group: 'nas', title: 'NAS 設定', icon: 'settings', permission: NETOPS.nasSettings, requires: [API.nasLogRead] },
+    ];
+    const menu = buildMenu(groups, pages, {
+      can: (c) => mocks.perms.has(c),
+      menuOf: () => undefined,
+      hasIcon: (name): name is string => Boolean(name),
+    });
+    expect(menu[0]?.children.map((x) => x.path)).toEqual(['/nas/overview', '/nas/heatmap']);
+
+    const dEvents = decideGuard({
+      me: { emp: 'V001', name: '檢視者', permissions: [...mocks.perms] } as never,
+      matched: [{}, { permission: NETOPS.nasEvents, requires: [API.nasRead, API.nasLogRead] }],
+      path: '/nas/events',
+      fromRoot: false,
+      can: (c) => mocks.perms.has(c),
+      pageFirstTab: () => '/nas/events',
+      firstAllowed: () => '/nas/overview',
+    });
+    expect(dEvents).toEqual({ kind: 'redirect', to: '/403' });
+  });
+});
+
+describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 reduced-motion', () => {
+  it('總覽頁：NQ26 不顯示 write / read KPI；四種主題與 prefers-reduced-motion 正常；AI 後端未提供顯示「AI 功能尚未提供」', async () => {
+    // 模擬 prefers-reduced-motion: reduce
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    );
+
+    const combos: [string, string][] = [
+      ['light', 'glass'],
+      ['light', 'flat'],
+      ['dark', 'glass'],
+      ['dark', 'flat'],
+    ];
+    for (const [theme, style] of combos) {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.dataset.style = style;
+      const w = mount(OverviewPage, { global: { plugins: [ui] } });
+      await flushPromises();
+      expect(w.text()).toContain('檔案刪除');
+      expect(w.text()).toContain('改名 / 搬移');
+      expect(w.text()).not.toContain('檔案寫入');
+      expect(w.text()).not.toContain('檔案讀取');
+      w.unmount();
+    }
+    // prefers-reduced-motion 關閉 ECharts 動畫
+    expect(mocks.chartOptions.some((o) => o.animation === false)).toBe(true);
+
+    // AI 按鈕呼叫 nas-insight，後端未提供（400 VALIDATION_FAILED）→ 顯示「AI 功能尚未提供」
+    mocks.explain.mockRejectedValueOnce(new ApiError(400, 'VALIDATION_FAILED', 'body/kind must be equal to one of the allowed values', 'req-ai-1'));
+    const wAi = mount(OverviewPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    const aiBtn = wAi.findAll('button').find((b) => b.text().includes('AI 摘要'));
+    expect(aiBtn).toBeTruthy();
+    await aiBtn!.trigger('click');
+    await flushPromises();
+    expect(document.body.textContent).toContain('AI 功能尚未提供');
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+    wAi.unmount();
+
+    // viewer 看不到 AI 按鈕與「檢視全部發現」按鈕
+    setViewerPerms();
+    const wViewer = mount(OverviewPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wViewer.text()).not.toContain('AI 摘要');
+    expect(wViewer.text()).not.toContain('檢視全部發現');
+    wViewer.unmount();
+  });
+
+  it('事件查詢頁：含 <script> / <img onerror> / javascript: 的檔名、路徑與帳號一律純文字顯示，且負數大小顯示「未知」、Move 顯示「原 → 新」', async () => {
+    mocks.events.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      retentionDays: 3,
+      dataComplete: true,
+      incompleteReasons: [],
+    });
+    mocks.fileOps.mockResolvedValue({
+      items: [
+        {
+          time: '2026-12-16T09:30:00+08:00',
+          receivedAt: '2026-12-16T01:30:00.000Z',
+          host: 'TEST-NAS',
+          protocol: 'smb',
+          action: 'move',
+          account: '<script>alert(1)</script>',
+          accountType: 'local',
+          srcIp: '192.0.2.10',
+          share: 'Finance-Test',
+          path: '/Finance-Test/<img src=x onerror=alert(1)>.xlsx',
+          pathTo: '/Archive/javascript:alert(2).xlsx',
+          ext: 'xlsx',
+          extTo: 'xlsx',
+          isDir: false,
+          fileSizeBytes: -1,
+          seqId: 501,
+          sensitive: true,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      from: '2026-12-15T10:00:00+08:00',
+      to: '2026-12-16T10:00:00+08:00',
+      retentionDays: 2,
+      dataComplete: true,
+      incompleteReasons: [],
+    });
+
+    const w = mount(EventsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    const foTab = w.findAll('button').find((b) => b.text().includes('檔案操作明細'));
+    await foTab!.trigger('click');
+    await flushPromises();
+
+    // DOM 不可解析出 <script> 或 <img>
+    expect(w.element.querySelectorAll('script').length).toBe(0);
+    expect(w.element.querySelectorAll('img').length).toBe(0);
+    // 純文字保留原字樣、Move 顯示原 → 新、負數大小顯示「未知」
+    expect(w.text()).toContain('<script>alert(1)</script>');
+    expect(w.text()).toContain('/Finance-Test/<img src=x onerror=alert(1)>.xlsx → /Archive/javascript:alert(2).xlsx');
+    expect(w.text()).toContain('未知');
+    w.unmount();
+  });
+
+  it('熱力圖頁：viewer 點格子不開時段明細，admin 點格子開啟並查事件與檔案操作', async () => {
+    const heatRes: NasTimeHeatmapResponse = {
+      granularity: 'day',
+      metric: 'all',
+      date: '2026-12-16',
+      from: '2026-12-16T00:00:00+08:00',
+      to: '2026-12-17T00:00:00+08:00',
+      bucketSeconds: 300,
+      coverage: { since: '2026-12-15T00:00:00+08:00' },
+      levels: { method: 'quantile', thresholds: [1, 5, 10, 20] },
+      cells: [
+        {
+          t: '2026-12-16T09:00:00+08:00',
+          v: 15,
+          level: 3,
+          tip: { totalEvents: 5, failLogins: 2, autoblocks: 0, adminLogins: 0, configChanges: 0, backupIssues: 0, fileTotal: 10, fileDelete: 4, fileRename: 6, fileWrite: 0, fileRead: 0 },
+        },
+      ],
+      generatedAt: '2026-12-16T02:00:00.000Z',
+    };
+    mocks.heatmap.mockResolvedValue(heatRes);
+    mocks.events.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20, from: '', to: '', retentionDays: 3, dataComplete: true, incompleteReasons: [] });
+    mocks.fileOps.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20, from: '', to: '', retentionDays: 2, dataComplete: true, incompleteReasons: [] });
+
+    // viewer 點擊格子不呼叫明細 API
+    setViewerPerms();
+    const wViewer = mount(HeatmapPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    const cellV = wViewer.find('button.nas-heat__cell');
+    expect(cellV.exists()).toBe(true);
+    await cellV.trigger('click');
+    await flushPromises();
+    expect(mocks.events).not.toHaveBeenCalled();
+    expect(mocks.fileOps).not.toHaveBeenCalled();
+    wViewer.unmount();
+
+    // admin 點擊格子呼叫明細 API
+    setAdminPerms();
+    const wAdmin = mount(HeatmapPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    const cellA = wAdmin.find('button.nas-heat__cell');
+    await cellA.trigger('click');
+    await flushPromises();
+    expect(mocks.events).toHaveBeenCalledTimes(1);
+    expect(mocks.fileOps).toHaveBeenCalledTimes(1);
+    wAdmin.unmount();
+  });
+
+  it('發現頁：Addendum #1 六種規則狀態、#2 dataComplete 判斷、#3 stale HH:mm、#4 404 重新整理按鈕與關聯顯示', async () => {
+    const fRes: NasFindingsResponse = {
+      generatedAt: '2026-12-16T01:45:00.000Z', // 09:45 +08:00
+      from: '2026-12-15T09:45:00+08:00',
+      to: '2026-12-16T09:45:00+08:00',
+      stale: true,
+      dataComplete: true,
+      incompleteReasons: ['AD 4625/4771 對應預設關閉（提示非故障）'],
+      summary: { total: 1, bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 } },
+      listStatus: emptyListStatus(),
+      rules: sixStatusRules(),
+      items: [
+        {
+          key: 'NA-1:user01:29950000',
+          rule: 'NA-1',
+          ruleId: 'NAS_BRUTE_FORCE_ACCOUNT',
+          category: 'auth',
+          title: '單一帳號短時間大量登入失敗',
+          severity: 'high',
+          subjectType: 'account',
+          subject: 'user01',
+          host: 'TEST-NAS',
+          account: 'user01',
+          srcIp: '192.0.2.20',
+          count: 12,
+          threshold: 10,
+          window: '5m',
+          firstAt: '2026-12-16T01:40:00.000Z',
+          lastAt: '2026-12-16T01:44:00.000Z',
+          summary: '帳號 user01 登入失敗 12 次',
+          evidenceSummary: { failCount: 12 },
+          correlation: {
+            account: { displayName: '王小明', department: '資訊部', externalDomain: true, domain: 'WHOLESUN' },
+            endpoint: { computerName: 'PC-TEST-01', userMismatch: true },
+            vpn: { isVpn: true, vpnAccount: 'S99999', accountMismatch: true },
+            pa: { trafficStatus: 'not-visible', trafficNote: 'PA 看不到（同網段或未經 PA）' },
+          },
+          dataComplete: true,
+          incompleteReasons: ['AD 4625/4771 對應預設關閉'],
+        },
+      ],
+    };
+    mocks.findings.mockResolvedValue(fRes);
+    mocks.findingDetail.mockRejectedValueOnce(new ApiError(404, 'NETOPS_NAS_FINDING_NOT_FOUND', '找不到發現', 'req-404'));
+
+    const w = mount(FindingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+
+    // #3 stale: true → 顯示 09:45 計算的結果
+    expect(w.text()).toContain('顯示的是 09:45 計算的結果');
+    // #2 dataComplete === true 不顯示「資料不完整」警示，而是 info 提示
+    expect(w.text()).not.toContain('資料不完整');
+    expect(w.text()).toContain('AD 4625/4771 對應預設關閉（提示非故障）');
+    // #1 6 種狀態全部用 statusLabel 顯示，且 pending-sample 與 no-source 樣式不同
+    expect(w.text()).toContain('部分啟用（AD 對應待實測）');
+    expect(w.text()).toContain('不收集（需求方決定不開）');
+    expect(w.text()).toContain('待樣本');
+    expect(w.text()).toContain('停用');
+    expect(w.text()).toContain('未設定（不執行）');
+    const pendingBadge = w.find('[data-effective-status="pending-sample"]');
+    const noSourceBadge = w.find('[data-effective-status="no-source"]');
+    expect(pendingBadge.exists()).toBe(true);
+    expect(noSourceBadge.exists()).toBe(true);
+    expect(pendingBadge.classes().join(' ')).not.toBe(noSourceBadge.classes().join(' '));
+
+    // 關聯標籤
+    expect(w.text()).toContain('王小明（資訊部）');
+    expect(w.text()).toContain('外部網域帳號（WHOLESUN）');
+    expect(w.text()).toContain('帳號與電腦使用者不符');
+    expect(w.text()).toContain('PA 看不到（同網段或未經 PA）');
+
+    // #4 點擊列開抽屜遇 404 → 顯示「時間窗已變動，請重新整理清單」與按鈕
+    const row = w.find('tbody tr');
+    await row.trigger('click');
+    await flushPromises();
+    expect(document.body.textContent).toContain('時間窗已變動，請重新整理清單');
+    const refreshBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.includes('重新整理清單'));
+    expect(refreshBtn).toBeTruthy();
+    w.unmount();
+
+    // 空 correlation 不渲染任何元素
+    const wEmptyCorr = mount(NasCorrelationBadges, { props: { correlation: undefined }, global: { plugins: [ui] } });
+    expect(wEmptyCorr.html()).toBe('<!--v-if-->');
+    wEmptyCorr.unmount();
+  });
+
+  it('設定頁：無 netops.nas-settings.edit 時唯讀；有權限儲存遇 409 顯示版本衝突與重新載入按鈕', async () => {
+    const sRes: NasSettingsResponse = {
+      version: 2,
+      source: 'file',
+      updatedAt: '2026-12-16T01:00:00.000Z',
+      updatedBy: { emp: 'S90001', name: '測試網管' },
+      config: {
+        sensitiveShares: [],
+        adminAccounts: [],
+        serviceAccounts: [],
+        itAdminIps: [],
+        allowedPackages: [],
+        expectedBackupJobs: [],
+        offHours: { startHour: 20, endHour: 7, holidays: [] },
+        thresholds: { 'NA-1': 10, 'NF-7': 30 },
+        ransomNotePatterns: ['README*.txt'],
+        maintenanceUntil: null,
+        clockSkewSec: 120,
+        adCorrelationEnabled: false,
+        fileLogSilentEnabled: false,
+      },
+      listStatus: emptyListStatus(),
+      ruleCatalog: sixStatusRules(),
+      history: [{ version: 1, updatedAt: '2026-12-15T10:00:00.000Z', updatedBy: { emp: 'S90001', name: '測試網管' }, archivedAt: '2026-12-16T01:00:00.000Z' }],
+    };
+    mocks.settings.mockResolvedValue(sRes);
+
+    // 1. 缺 netops.nas-settings.edit → 唯讀模式
+    mocks.perms.delete(UI.nasSettingsEdit);
+    const wRo = mount(SettingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wRo.text()).toContain('唯讀檢視模式');
+    expect(wRo.findAll('button').some((b) => b.text().includes('儲存設定'))).toBe(false);
+    wRo.unmount();
+
+    // 2. 有編輯權限但 PUT 回 409 → 顯示版本衝突與重新載入按鈕
+    setAdminPerms();
+    mocks.updateSettings.mockRejectedValueOnce(
+      new ApiError(409, 'NETOPS_NAS_SETTINGS_VERSION_CONFLICT', '設定已被其他人修改', 'req-409', { currentVersion: 3 }),
+    );
+    const wEdit = mount(SettingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wEdit.text()).toContain('AD 4625 / 4771 對應');
+    expect(wEdit.text()).toContain('NF-7 檔案日誌靜默偵測');
+    const saveBtn = wEdit.findAll('button').find((b) => b.text().includes('儲存設定'));
+    expect(saveBtn).toBeTruthy();
+    await saveBtn!.trigger('click');
+    await flushPromises();
+    expect(wEdit.text()).toContain('設定版本衝突（409）');
+    expect(wEdit.text()).toContain('v3');
+    wEdit.unmount();
+  });
+});

@@ -243,10 +243,10 @@ onBeforeUnmount(() => ctl?.abort());
     </GCard>
 
     <!-- 最新發現 Top 10（嚴格不含帳號 / IP / 路徑，viewer 可看） -->
-    <GCard title="最新偵測發現 Top 10" icon="shield-alert" subtitle="僅顯示規則與嚴重度計數，明細與帳號限網管於 NAS 發現頁檢視">
+    <GCard title="最新偵測發現 Top 10" icon="shield-alert" subtitle="僅顯示規則與嚴重度計數，明細與帳號限網管於分析儀表板檢視">
       <template #actions>
         <GButton v-if="canFindings" size="sm" variant="ghost" icon="arrow-right" @click="router.push('/nas/findings')">
-          檢視全部發現
+          前往分析儀表板
         </GButton>
       </template>
       <GTable

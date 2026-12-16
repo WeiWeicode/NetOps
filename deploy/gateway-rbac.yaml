@@ -103,18 +103,18 @@ permissions:
   # P7–P9 端點稽核(K1:獨立頁面與權限,只給 netops-admin,netops-viewer 不列)
   - { code: netops.endpoint-audit-page.read, name: 端點稽核, kind: menu, parent: netops.group.smartit, sort: 30, includes: [netops.endpoint-audit.read] }
 
-  # 群暉 NAS(NS-8;docs/NAS-SYSLOG-PLAN.md §6.3、NQ8):
-  #   帳號、IP、檔案路徑與檔名屬個資 / 營業秘密;事件查詢、發現、匯出、設定只給 netops-admin,netops-viewer 只看總覽與熱力圖計數。
+  # 群暉 NAS(NS-8 / NS-INSIGHT;docs/NAS-SYSLOG-PLAN.md §6.3、NQ8):
+  #   帳號、IP、檔案路徑與檔名屬個資 / 營業秘密;分析儀表板、事件查詢、匯出、設定只給 netops-admin,netops-viewer 只看總覽與熱力圖計數。
   #   依 Gateway BACKEND-GUIDE §6.1(bff/src/openapi.ts),menu 節點只能 includes .read API 權限,因此 netops.nas-settings.write 改由按鈕節點 netops.nas-settings.edit 綁定
-  - { code: netops.nas-overview.read, name: NAS 總覽, kind: menu, parent: netops.group.nas, sort: 10, includes: [netops.nas.read] }
+  - { code: netops.nas-overview.read, name: 總覽, kind: menu, parent: netops.group.nas, sort: 10, includes: [netops.nas.read] }
   - { code: netops.nas-overview.ai, name: AI 摘要, kind: button, parent: netops.nas-overview.read, sort: 10, includes: [netops.ai.use, netops.nas.read] }
-  - { code: netops.nas-heatmap.read, name: NAS 熱力圖, kind: menu, parent: netops.group.nas, sort: 20, includes: [netops.nas.read] }
-  - { code: netops.nas-events.read, name: NAS 事件查詢, kind: menu, parent: netops.group.nas, sort: 30, includes: [netops.nas.read, netops.nas-log.read] }
-  - { code: netops.nas-events.export, name: 匯出, kind: button, parent: netops.nas-events.read, sort: 10, includes: [netops.nas-log.read] }
-  - { code: netops.nas-findings.read, name: NAS 發現, kind: menu, parent: netops.group.nas, sort: 40, includes: [netops.nas.read, netops.nas-log.read] }
+  - { code: netops.nas-findings.read, name: 分析儀表板, kind: menu, parent: netops.group.nas, sort: 20, includes: [netops.nas.read, netops.nas-log.read] }
   - { code: netops.nas-findings.incident, name: 開事件單, kind: button, parent: netops.nas-findings.read, sort: 10, includes: [netops.incident.write] }
-  - { code: netops.nas-settings.read, name: NAS 設定, kind: menu, parent: netops.group.nas, sort: 50, includes: [netops.nas-log.read] }
-  - { code: netops.nas-settings.edit, name: 編輯 NAS 設定, kind: button, parent: netops.nas-settings.read, sort: 10, includes: [netops.nas-settings.write] }
+  - { code: netops.nas-heatmap.read, name: 熱力圖, kind: menu, parent: netops.group.nas, sort: 30, includes: [netops.nas.read] }
+  - { code: netops.nas-events.read, name: 事件查詢, kind: menu, parent: netops.group.nas, sort: 40, includes: [netops.nas.read, netops.nas-log.read] }
+  - { code: netops.nas-events.export, name: 匯出, kind: button, parent: netops.nas-events.read, sort: 10, includes: [netops.nas-log.read] }
+  - { code: netops.nas-settings.read, name: 設定, kind: menu, parent: netops.group.nas, sort: 50, includes: [netops.nas-log.read] }
+  - { code: netops.nas-settings.edit, name: 編輯設定, kind: button, parent: netops.nas-settings.read, sort: 10, includes: [netops.nas-settings.write] }
 
   # 網通設定(順序 網段設定 → IP 對照表 → 知識庫,§6 Q5)
   # SG-1 網段設定:戰情室內部網段,只給 netops-admin(§6 Q1);預覽讀即時流量統計,同在讀取權限

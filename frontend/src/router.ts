@@ -333,26 +333,39 @@ const PAGES: PageDef[] = [
     },
     view: page(() => import('./pages/ai/AdAsk.vue')),
   },
-  // 群暉 NAS(NS-9;docs/NAS-SYSLOG-PLAN.md §6.1、§6.3、NQ8):viewer 只看總覽與熱力圖計數,明細 / 發現 / 設定只給網管
+  // 群暉 NAS(NS-9 / NS-INSIGHT;docs/NAS-SYSLOG-PLAN.md §6.1、§6.3、NQ8):viewer 只看總覽與熱力圖計數,分析儀表板 / 事件查詢 / 設定只給網管
   {
     path: 'nas/overview',
     meta: {
       permission: NETOPS.nasOverview,
       requires: [API.nasRead],
-      title: 'NAS 總覽',
+      title: '總覽',
       subtitle: 'Synology NAS Overview',
       icon: 'server',
       group: 'nas',
-      description: '群暉 NAS Syslog 接收狀態、KPI（不含 write/read）、24 小時趨勢與最新發現摘要',
+      description: '群暉 NAS Syslog 接收狀態、關鍵指標、趨勢與最新偵測發現摘要',
     },
     view: page(() => import('./pages/nas/Overview.vue')),
+  },
+  {
+    path: 'nas/findings',
+    meta: {
+      permission: NETOPS.nasFindings,
+      requires: [API.nasRead, API.nasLogRead],
+      title: '分析儀表板',
+      subtitle: 'Synology NAS Insight',
+      icon: 'dashboard',
+      group: 'nas',
+      description: '檔案操作趨勢與排行、勒索軟體監看、存取與登入、安全偵測發現與接收品質分析',
+    },
+    view: page(() => import('./pages/nas/Findings.vue')),
   },
   {
     path: 'nas/heatmap',
     meta: {
       permission: NETOPS.nasHeatmap,
       requires: [API.nasRead],
-      title: 'NAS 熱力圖',
+      title: '熱力圖',
       subtitle: 'Synology NAS Heatmap',
       icon: 'activity',
       group: 'nas',
@@ -365,7 +378,7 @@ const PAGES: PageDef[] = [
     meta: {
       permission: NETOPS.nasEvents,
       requires: [API.nasRead, API.nasLogRead],
-      title: 'NAS 事件查詢',
+      title: '事件查詢',
       subtitle: 'Synology NAS Events',
       icon: 'search',
       group: 'nas',
@@ -374,24 +387,11 @@ const PAGES: PageDef[] = [
     view: page(() => import('./pages/nas/Events.vue')),
   },
   {
-    path: 'nas/findings',
-    meta: {
-      permission: NETOPS.nasFindings,
-      requires: [API.nasRead, API.nasLogRead],
-      title: 'NAS 發現',
-      subtitle: 'Synology NAS Findings',
-      icon: 'shield-alert',
-      group: 'nas',
-      description: '群暉 NAS 安全偵測規則發現清單、30 條規則狀態目錄、證據抽屜與開立事件單',
-    },
-    view: page(() => import('./pages/nas/Findings.vue')),
-  },
-  {
     path: 'nas/settings',
     meta: {
       permission: NETOPS.nasSettings,
       requires: [API.nasLogRead],
-      title: 'NAS 設定',
+      title: '設定',
       subtitle: 'Synology NAS Settings',
       icon: 'settings',
       group: 'nas',
@@ -582,6 +582,14 @@ router.beforeEach(async (to) => {
 });
 
 router.afterEach((to) => {
-  const title = to.matched[1]?.meta.title ?? to.meta.title;
-  document.title = title ? `${title} - 資訊網通管理系統` : '資訊網通管理系統';
+  const pageMeta = to.matched[1]?.meta;
+  const title = pageMeta?.title ?? to.meta.title;
+  const groupTitle = pageMeta?.group ? MENU_GROUPS.find((g) => g.key === pageMeta.group)?.title : undefined;
+  // 脫離選單群組顯示（瀏覽器分頁標題 / 歷史紀錄）時帶上群組名稱，避免「總覽 / 分析儀表板 / 設定」跨群組混淆
+  const full = title
+    ? groupTitle && !title.startsWith(groupTitle) && title !== groupTitle
+      ? `${groupTitle} › ${title}`
+      : title
+    : '';
+  document.title = full ? `${full} - 資訊網通管理系統` : '資訊網通管理系統';
 });

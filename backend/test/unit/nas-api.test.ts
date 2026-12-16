@@ -758,6 +758,57 @@ describe('NS-8 NAS API 端點、設定、CSV 匯出與逾時保護', () => {
     }
   });
 
+  it('NS-10 §3.1: computeFindings 平行查詢任一失敗時立即 abort 其餘查詢，且不誤判為逾時', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-nas-abort-'));
+    const siblingSignals: AbortSignal[] = [];
+    const base = createFakeReader();
+    const abortReader: NasChReader = {
+      ...base,
+      async ruleAuthEvents() {
+        await new Promise((r) => setTimeout(r, 15));
+        throw new ClickHouseError('simulated single query failure', 209, 500);
+      },
+      async ruleConfigEvents(_f, _t, signal) {
+        if (signal) siblingSignals.push(signal);
+        return await new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve({ rows: [], truncated: false }), 5000);
+          signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        });
+      },
+      async ruleFile5m(_f, _t, signal) {
+        if (signal) siblingSignals.push(signal);
+        return await new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve({ rows: [], truncated: false }), 5000);
+          signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        });
+      },
+    };
+    const aApp = await buildApp(
+      loadConfig({ GW_ENV: 'dev', SERVICE_CODE: 'netops-api', GW_JWKS_URL: jwksUrl, LOG_LEVEL: 'silent', NETOPS_DATA_DIR: dir }),
+      { nas: { reader: abortReader, status: null, now: () => NOW_MS } },
+    );
+    try {
+      const res = await aApp.inject({ url: '/v1/nas/findings?hours=24', headers: { 'x-internal-token': adminToken } });
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.json().code, 'NETOPS_CLICKHOUSE_UNAVAILABLE');
+      assert.ok(siblingSignals.length >= 2, '應已將 AbortSignal 傳給平行查詢');
+      assert.ok(siblingSignals.every((s) => s.aborted), '任一平行查詢失敗時其餘查詢的 signal 必須被立即 abort');
+    } finally {
+      await aApp.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('ClickHouse 失敗統一回 503 NETOPS_CLICKHOUSE_UNAVAILABLE', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-nas-ch-'));
     const failApp = await buildApp(

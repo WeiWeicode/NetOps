@@ -28,6 +28,8 @@ import {
   type NasRuleCatalogEntry,
   type NasRuleCategory,
 } from './rules.js';
+import type { NasCorrelator, NasCorrelation } from './correlation.js';
+import type { NasFindingForAi, NasInsightForAi } from '../ai/core/nas-explain.js';
 import type { NasListStatusMap, NasSettingsActor, NasSettingsService, NasSettingsView } from './settings.js';
 
 const DAY_MS = 86_400_000;
@@ -57,6 +59,7 @@ export interface NasServiceDeps {
   reader: NasChReader | null;
   status: NasStatusRedis | null;
   settings: NasSettingsService;
+  correlator?: NasCorrelator | null;
   eventsTtlDays: number;
   fileOpsTtlDays: number;
   log: { warn(o: object, m: string): void };
@@ -144,6 +147,7 @@ export interface NasFindingsCacheEntry {
   findings: NasFinding[];
   dataComplete: boolean;
   incompleteReasons: string[];
+  notes: string[];
 }
 
 function chUnavailable(details?: Record<string, unknown>) {
@@ -560,6 +564,7 @@ export function createNasService(deps: NasServiceDeps) {
     stale: boolean;
     dataComplete: boolean;
     incompleteReasons: string[];
+    notes: string[];
     computedAt: number;
   }> {
     const t = now();
@@ -575,6 +580,7 @@ export function createNasService(deps: NasServiceDeps) {
         stale: false,
         dataComplete: cached.dataComplete,
         incompleteReasons: cached.incompleteReasons,
+        notes: cached.notes,
         computedAt: cached.computedAt,
       };
     }
@@ -659,6 +665,7 @@ export function createNasService(deps: NasServiceDeps) {
 
       const dataComplete = evalOut.dataComplete && truncatedReasons.length === 0;
       const incompleteReasons = [...new Set([...evalOut.incompleteReasons, ...truncatedReasons])];
+      const notes = [...evalOut.notes];
 
       const entry: NasFindingsCacheEntry = {
         computedAt: t,
@@ -667,6 +674,7 @@ export function createNasService(deps: NasServiceDeps) {
         findings: evalOut.findings,
         dataComplete,
         incompleteReasons,
+        notes,
       };
       if (findingsCache.size >= 30) findingsCache.delete(findingsCache.keys().next().value!);
       findingsCache.set(cacheKey, entry);
@@ -678,10 +686,13 @@ export function createNasService(deps: NasServiceDeps) {
         stale: false,
         dataComplete,
         incompleteReasons,
+        notes,
         computedAt: t,
       };
     } catch (err) {
       const timedOut = ctrl.signal.aborted || (err as Error)?.name === 'AbortError' || (err as Error)?.name === 'TimeoutError';
+      // NS-10 §3.1: 任一平行查詢失敗時主動 abort 其餘進行中的查詢，避免多餘 ClickHouse 查詢繼續執行
+      if (!ctrl.signal.aborted) ctrl.abort(err);
       // M1: 先查完全命中，再回退至「同時間長度 + 同設定版本」的最近一次結果
       const fallback = cached ?? latestFindingsBySpan.get(spanKey);
       if (timedOut && fallback && t - fallback.computedAt <= FINDINGS_STALE_MAX_MS) {
@@ -691,6 +702,7 @@ export function createNasService(deps: NasServiceDeps) {
           stale: true,
           dataComplete: false,
           incompleteReasons: [...new Set([...fallback.incompleteReasons, '規則計算逾時，顯示最近一次快取結果'])],
+          notes: fallback.notes,
           computedAt: fallback.computedAt,
         };
       }
@@ -761,10 +773,12 @@ export function createNasService(deps: NasServiceDeps) {
     }[] = [];
     let findingsComplete = true;
     let incompleteReasons: string[] = [];
+    let notes: string[] = [];
     try {
       const fRes = await computeFindings(fromMs, t);
       findingsComplete = fRes.dataComplete && !fRes.stale;
       incompleteReasons = fRes.incompleteReasons;
+      notes = fRes.notes;
       topFindings = fRes.findings.slice(0, 10).map((f) => ({
         rule: f.rule,
         ruleId: f.ruleId,
@@ -825,6 +839,7 @@ export function createNasService(deps: NasServiceDeps) {
       },
       dataComplete: findingsComplete,
       incompleteReasons,
+      ...(notes.length ? { notes } : {}),
     };
   }
 
@@ -914,16 +929,20 @@ export function createNasService(deps: NasServiceDeps) {
     };
     const r = requireReader();
     const res = await viaCh(() => r.searchEvents(filter, offset, pageSize), '事件明細');
+    const formatted = res.rows.map(formatEventItem);
+    const enriched = deps.correlator
+      ? await deps.correlator.enrichRows(formatted, deps.settings.get().config, fromMs, toMs)
+      : { items: formatted, dataComplete: true, incompleteReasons: [] as string[] };
     return {
-      items: res.rows.map(formatEventItem),
+      items: enriched.items,
       total: res.total,
       page,
       pageSize,
       from: isoTaipei(fromMs),
       to: isoTaipei(toMs),
       retentionDays: deps.eventsTtlDays,
-      dataComplete: true,
-      incompleteReasons: [] as string[],
+      dataComplete: enriched.dataComplete,
+      incompleteReasons: enriched.incompleteReasons,
     };
   }
 
@@ -960,16 +979,20 @@ export function createNasService(deps: NasServiceDeps) {
     };
     const r = requireReader();
     const res = await viaCh(() => r.searchFileOps(filter, offset, pageSize), '檔案操作明細');
+    const formatted = res.rows.map(formatFileOpItem);
+    const enriched = deps.correlator
+      ? await deps.correlator.enrichRows(formatted, deps.settings.get().config, fromMs, toMs)
+      : { items: formatted, dataComplete: true, incompleteReasons: [] as string[] };
     return {
-      items: res.rows.map(formatFileOpItem),
+      items: enriched.items,
       total: res.total,
       page,
       pageSize,
       from: isoTaipei(fromMs),
       to: isoTaipei(toMs),
       retentionDays: deps.fileOpsTtlDays,
-      dataComplete: true,
-      incompleteReasons: [] as string[],
+      dataComplete: enriched.dataComplete,
+      incompleteReasons: enriched.incompleteReasons,
     };
   }
 
@@ -1002,19 +1025,23 @@ export function createNasService(deps: NasServiceDeps) {
     };
     const r = requireReader();
     const res = await viaCh(() => r.fileActivities(filter, offset, pageSize), '檔案彙總排行');
+    const baseItems = res.rows.map((row) => ({
+      ...row,
+      dataComplete: true,
+      incompleteReasons: [] as string[],
+    }));
+    const enriched = deps.correlator
+      ? await deps.correlator.enrichRows(baseItems, deps.settings.get().config, fromMs, toMs)
+      : { items: baseItems, dataComplete: true, incompleteReasons: [] as string[] };
     return {
-      items: res.rows.map((row) => ({
-        ...row,
-        dataComplete: true,
-        incompleteReasons: [] as string[],
-      })),
+      items: enriched.items,
       total: res.total,
       page,
       pageSize,
       from: isoTaipei(fromMs),
       to: isoTaipei(toMs),
-      dataComplete: true,
-      incompleteReasons: [] as string[],
+      dataComplete: enriched.dataComplete,
+      incompleteReasons: enriched.incompleteReasons,
     };
   }
 
@@ -1247,7 +1274,12 @@ export function createNasService(deps: NasServiceDeps) {
     const ruleCatalog = buildRuleCatalog(settingsView.config);
     const res = await computeFindings(fromMs, toMs);
 
-    let items = res.findings;
+    // D50 ①: 快取中不含姓名與關聯；每次回應前即時關聯並重算嚴重度統計
+    const corrOut = deps.correlator
+      ? await deps.correlator.enrichFindings(res.findings, settingsView.config, fromMs, toMs)
+      : { items: res.findings, dataComplete: true, incompleteReasons: [] as string[], notes: [] as string[] };
+
+    let items = corrOut.items;
     if (q.includeInfo === false) items = items.filter((x) => x.severity !== 'info');
     if (q.severity) items = items.filter((x) => x.severity === q.severity);
     if (q.category) items = items.filter((x) => x.category === q.category);
@@ -1259,13 +1291,18 @@ export function createNasService(deps: NasServiceDeps) {
     const bySeverity: Record<NasFindingSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
     for (const f of items) bySeverity[f.severity]++;
 
+    const mergedIncomplete = [...new Set([...res.incompleteReasons, ...corrOut.incompleteReasons])];
+    const mergedNotes = [...new Set([...res.notes, ...corrOut.notes])];
+    const mergedComplete = res.dataComplete && corrOut.dataComplete;
+
     return {
       generatedAt: new Date(res.computedAt).toISOString(),
       from: isoTaipei(fromMs),
       to: isoTaipei(toMs),
       stale: res.stale,
-      dataComplete: res.dataComplete,
-      incompleteReasons: res.incompleteReasons,
+      dataComplete: mergedComplete,
+      incompleteReasons: mergedIncomplete,
+      ...(mergedNotes.length ? { notes: mergedNotes } : {}),
       summary: { total: items.length, bySeverity },
       listStatus: settingsView.listStatus,
       rules: ruleCatalog,
@@ -1281,10 +1318,15 @@ export function createNasService(deps: NasServiceDeps) {
         : { fromMs: t - Math.min(Math.max(1, q.hours ?? NAS_FINDINGS_DEFAULT_HOURS), NAS_FINDINGS_MAX_HOURS) * HOUR_MS, toMs: t };
 
     const res = await computeFindings(fromMs, toMs);
-    const finding = res.findings.find((f) => f.key === key);
-    if (!finding) {
+    const rawFinding = res.findings.find((f) => f.key === key);
+    if (!rawFinding) {
       throw new AppError(404, 'NETOPS_NAS_FINDING_NOT_FOUND', `找不到發現（時間窗可能已變動，請重新整理清單）：${key}`);
     }
+    const cfg = deps.settings.get().config;
+    const corrOut = deps.correlator
+      ? await deps.correlator.enrichFindings([rawFinding], cfg, fromMs, toMs)
+      : { items: [rawFinding], dataComplete: true, incompleteReasons: [] as string[], notes: [] as string[] };
+    const finding = corrOut.items[0] ?? rawFinding;
 
     const r = requireReader();
     const evFrom = Math.max(fromMs, Date.parse(finding.firstAt) - 5 * 60_000);
@@ -1361,12 +1403,155 @@ export function createNasService(deps: NasServiceDeps) {
       events = evRes.rows.map(formatEventItem);
     }
 
+    const mergedIncomplete = [...new Set([...finding.incompleteReasons, ...res.incompleteReasons, ...corrOut.incompleteReasons])];
+    const mergedNotes = [...new Set([...(finding.notes ?? []), ...res.notes, ...corrOut.notes])];
     return {
       finding,
       evidence: { events, fileOps, activities },
-      // NS-10 關聯欄位預留(NS-8 不填值)
-      dataComplete: finding.dataComplete && res.dataComplete,
-      incompleteReasons: [...new Set([...finding.incompleteReasons, ...res.incompleteReasons])],
+      dataComplete: finding.dataComplete && res.dataComplete && corrOut.dataComplete,
+      incompleteReasons: mergedIncomplete,
+      ...(mergedNotes.length ? { notes: mergedNotes } : {}),
+    };
+  }
+
+  /**
+   * NS-10 AI 單一出口資料準備(kind: 'nas-insight'):
+   * 僅回傳白名單摘要(KPI、時段趨勢、共用資料夾與副檔名統計、發現摘要與關聯標記),絕不讀 nas_file_ops 或送任何路徑 / message 原文。
+   */
+  async function forAiInsight(q: { hours?: number } = {}): Promise<NasInsightForAi> {
+    const t = now();
+    const hours = Math.min(Math.max(1, q.hours ?? NAS_FINDINGS_DEFAULT_HOURS), NAS_FINDINGS_MAX_HOURS);
+    const fromMs = t - hours * HOUR_MS;
+    const r = requireReader();
+
+    const [ov, fRes, actRes] = await Promise.all([
+      overview({ hours }),
+      listFindings({ hours, includeInfo: true }),
+      viaCh(() => r.fileActivities({ fromMs, toMs: t, sort: 'count' }, 0, 20), 'AI 共用資料夾摘要'),
+    ]);
+
+    return {
+      from: ov.from,
+      to: ov.to,
+      hours,
+      dataComplete: ov.dataComplete && fRes.dataComplete,
+      incompleteReasons: [...new Set([...ov.incompleteReasons, ...fRes.incompleteReasons])],
+      notes: [...new Set([...(ov.notes ?? []), ...(fRes.notes ?? [])])],
+      kpi: {
+        totalEvents: ov.kpi.totalEvents,
+        failLogins: ov.kpi.failLogins,
+        autoblocks: ov.kpi.autoblocks,
+        adminLogins: ov.kpi.adminLogins,
+        configChanges: ov.kpi.configChanges,
+        backupIssues: ov.kpi.backupIssues,
+        fileTotal: ov.kpi.fileTotal,
+        fileDelete: ov.kpi.fileDelete,
+        fileRename: ov.kpi.fileRename,
+      },
+      statusSummary: ov.statusSummary,
+      hourlyTrend: ov.trend.map((pt) => ({
+        t: pt.t,
+        failLogins: pt.failLogins,
+        configChanges: pt.configChanges,
+        fileDelete: pt.fileDelete,
+        fileRename: pt.fileRename,
+      })),
+      topShares: actRes.rows.map((a) => ({
+        share: a.share,
+        action: a.action,
+        opCount: a.opCount,
+        uniqPaths: a.uniqPaths,
+        extChanged: a.extChanged,
+        topExts: a.topExts,
+        topExtTo: a.topExtTo,
+      })),
+      findings: fRes.items.slice(0, 20).map((f) => {
+        const c = f.correlation as NasCorrelation | undefined;
+        return {
+          rule: f.rule,
+          ruleId: f.ruleId,
+          category: f.category,
+          title: f.title,
+          severity: f.severity,
+          subject: f.subject,
+          account: f.account,
+          displayName: c?.account?.displayName,
+          department: c?.account?.department ?? c?.endpoint?.department,
+          srcIp: f.srcIp,
+          share: f.share,
+          count: f.count,
+          threshold: f.threshold,
+          window: f.window,
+          firstAt: f.firstAt,
+          lastAt: f.lastAt,
+          flags: c?.flags,
+          adNote: c?.ad?.note,
+          paTrafficNote: c?.pa?.trafficNote,
+        };
+      }),
+    };
+  }
+
+  /**
+   * NS-10 AI 單一出口資料準備(kind: 'nas-finding'):
+   * 僅回傳發現摘要、關聯結果、5 分鐘彙總(不含路徑)與事件動作計數(不含 message 原文);絕不傳遞 fileOps 路徑列。
+   */
+  async function forAiFinding(q: { key: string; hours?: number; from?: string; to?: string }): Promise<NasFindingForAi> {
+    const t = now();
+    const { fromMs, toMs } =
+      q.from || q.to
+        ? parseTimeRange(q.from, q.to, t, NAS_FINDINGS_DEFAULT_HOURS, 7)
+        : { fromMs: t - Math.min(Math.max(1, q.hours ?? NAS_FINDINGS_DEFAULT_HOURS), NAS_FINDINGS_MAX_HOURS) * HOUR_MS, toMs: t };
+
+    const detail = await getFinding(q.key, q);
+    const f = detail.finding;
+
+    // 將事件列僅彙總為 (action, protocol, result) 計數，完全丟棄 message / raw
+    const evMap = new Map<string, { action: string; protocol: string; result: string; count: number }>();
+    for (const ev of detail.evidence.events) {
+      const k = `${ev.action}\0${ev.protocol}\0${ev.result}`;
+      const cur = evMap.get(k);
+      if (cur) cur.count++;
+      else evMap.set(k, { action: ev.action, protocol: ev.protocol, result: ev.result, count: 1 });
+    }
+
+    return {
+      from: isoTaipei(fromMs),
+      to: isoTaipei(toMs),
+      dataComplete: detail.dataComplete,
+      incompleteReasons: detail.incompleteReasons,
+      notes: detail.notes ?? [],
+      finding: {
+        key: f.key,
+        rule: f.rule,
+        ruleId: f.ruleId,
+        category: f.category,
+        title: f.title,
+        severity: f.severity,
+        subjectType: f.subjectType,
+        subject: f.subject,
+        host: f.host,
+        account: f.account,
+        srcIp: f.srcIp,
+        share: f.share,
+        count: f.count,
+        threshold: f.threshold,
+        window: f.window,
+        firstAt: f.firstAt,
+        lastAt: f.lastAt,
+        correlation: f.correlation as NasCorrelation | undefined,
+      },
+      activitySummary: detail.evidence.activities.slice(0, 15).map((a) => ({
+        share: a.share,
+        action: a.action,
+        opCount: a.opCount,
+        uniqPaths: a.uniqPaths,
+        uniqDirs: a.uniqDirs,
+        extChanged: a.extChanged,
+        topExts: a.topExts,
+        topExtTo: a.topExtTo,
+      })),
+      eventActionCounts: [...evMap.values()].sort((a, b) => b.count - a.count).slice(0, 15),
     };
   }
 
@@ -1403,6 +1588,8 @@ export function createNasService(deps: NasServiceDeps) {
     cancelExportJob,
     listFindings,
     getFinding,
+    forAiInsight,
+    forAiFinding,
     getSettings,
     updateSettings,
     invalidateFindingsCache,

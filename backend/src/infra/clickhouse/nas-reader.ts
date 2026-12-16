@@ -8,7 +8,7 @@ import { ACCOUNT_KEY, SRC_KEY } from './ad-charts.js';
 import { AD_READ_TABLE, paramBag } from './ad-reader.js';
 import { queryRunner, type HeatGrain, type RowsFn } from './heat.js';
 import type { ClickHouseConfig } from './index.js';
-import { ipText, type Param } from './reader.js';
+import { ipText, READ_TABLES, type Param } from './reader.js';
 
 export const NAS_READ_TABLES = {
   events: 'netops.nas_events',
@@ -18,6 +18,8 @@ export const NAS_READ_TABLES = {
   heat1h: 'netops.nas_heat_1h',
   heat1d: 'netops.nas_heat_1d',
   adEvents: AD_READ_TABLE,
+  paTraffic: READ_TABLES.traffic,
+  paThreat: READ_TABLES.threat,
 } as const;
 
 export const NAS_HEAT_TABLES: Record<HeatGrain, string> = {
@@ -231,8 +233,24 @@ export interface NasChReader {
   ruleFile5m(fromMs: number, toMs: number, signal?: AbortSignal): Promise<NasRuleQueryResult<NasRuleFile5mRow>>;
   /** 規則引擎用:期間內 nas_file_ops 中 sensitive = 1 的帳號與小時(時間由新到舊取最多 20,000 筆,超限截斷較早時段並回傳 truncated=true) */
   ruleSensitiveFileHours(fromMs: number, toMs: number, signal?: AbortSignal): Promise<NasRuleQueryResult<{ hour: number; account: string; shares: string[] }>>;
-  /** 規則引擎用:NQ17 AD 4625/4771 登入失敗(時間由新到舊取最多 50,000 筆,超限截斷較早時段並回傳 truncated=true) */
+  /** 規則引擎用:NQ17 AD 4625/4771/4776 登入失敗(時間由新到舊取最多 50,000 筆,超限截斷較早時段並回傳 truncated=true) */
   ruleAdFailEvents(fromMs: number, toMs: number, srcIps: readonly string[], signal?: AbortSignal): Promise<NasRuleQueryResult<NasRuleAdFailEvent>>;
+  /** RP 每日統計用:期間內 delete / rename / move 各自操作筆數(由 nas_file_5m 彙總,只回計數) */
+  dailyFileActionCounts?(fromMs: number, toMs: number, signal?: AbortSignal): Promise<{ delete: number; rename: number; move: number }>;
+  /** NS-10 關聯用:AD 4740 帳號鎖定次數(一律依帳號查詢,不受 adCorrelationEnabled 影響) */
+  adLockoutsByAccounts?(fromMs: number, toMs: number, accounts: readonly string[], signal?: AbortSignal): Promise<{ account: string; count: number; lastAt: number }[]>;
+  /** NS-10 關聯用:AD 4625/4771/4776 失敗次數彙總(僅 adCorrelationEnabled=true 時呼叫) */
+  adFailSummaryByIpOrAccount?(
+    fromMs: number,
+    toMs: number,
+    ips: readonly string[],
+    accounts: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<{ account: string; srcIp: string; eventId: number; count: number }[]>;
+  /** NS-10 關聯用:PA 流量佐證(NF-6 delete/rename/move 用;0 bytes/sessions 表示 PA 看不到) */
+  paTrafficBySrcIps?(fromMs: number, toMs: number, srcIps: readonly string[], signal?: AbortSignal): Promise<{ srcIp: string; bytes: number; sessions: number }[]>;
+  /** NS-10 關聯用:PA 近期威脅紀錄(NF-1 / NF-2 來源 IP 佐證) */
+  paThreatsBySrcIps?(fromMs: number, toMs: number, srcIps: readonly string[], signal?: AbortSignal): Promise<{ srcIp: string; count: number; threatNames: string[] }[]>;
 }
 
 /** 驗證 / 組態 / 備份 / 系統事件 WHERE 條件(純函式,query_params) */
@@ -810,7 +828,7 @@ export function createNasChReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch
                 reason AS rs
          FROM ${NAS_READ_TABLES.adEvents}
          WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
-           AND event_id IN (4625, 4771)
+           AND event_id IN (4625, 4771, 4776)
            AND ${SRC_KEY} IN {ips:Array(String)}
          ORDER BY event_time DESC
          LIMIT {lim:UInt32}`,
@@ -830,6 +848,121 @@ export function createNasChReader(cfg: ClickHouseConfig, fetchImpl: typeof fetch
           reason: String(r.rs ?? ''),
         })),
       };
+    },
+
+    async dailyFileActionCounts(fromMs, toMs, signal) {
+      const list = await q<{ action: string; n: number }>(
+        `SELECT action, sum(op_count) AS n
+         FROM ${NAS_READ_TABLES.file5m}
+         WHERE bucket >= toDateTime({from:UInt32}) AND bucket < toDateTime({to:UInt32})
+           AND action IN ('delete', 'rename', 'move')
+         GROUP BY action`,
+        { from: sec(fromMs), to: secCeil(toMs) },
+        signal,
+      );
+      const out = { delete: 0, rename: 0, move: 0 };
+      for (const r of list) {
+        if (r.action === 'delete') out.delete = num(r.n);
+        else if (r.action === 'rename') out.rename = num(r.n);
+        else if (r.action === 'move') out.move = num(r.n);
+      }
+      return out;
+    },
+
+    async adLockoutsByAccounts(fromMs, toMs, accounts, signal) {
+      const cleanAccs = [...new Set(accounts.map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z0-9._$@-]{1,128}$/.test(x)))].slice(0, 500);
+      if (!cleanAccs.length) return [];
+      const accArrParam = `[${cleanAccs.map((x) => `'${x}'`).join(',')}]`;
+      const list = await q<{ acc: string; n: number; last: number }>(
+        `SELECT upperUTF8(${ACCOUNT_KEY}) AS acc,
+                count() AS n,
+                toUnixTimestamp(max(event_time)) AS last
+         FROM ${NAS_READ_TABLES.adEvents}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND event_id = 4740
+           AND upperUTF8(${ACCOUNT_KEY}) IN {accs:Array(String)}
+         GROUP BY acc`,
+        { from: sec(fromMs), to: secCeil(toMs), accs: accArrParam },
+        signal,
+      );
+      return list.map((r) => ({ account: String(r.acc ?? ''), count: num(r.n), lastAt: num(r.last) * 1000 }));
+    },
+
+    async adFailSummaryByIpOrAccount(fromMs, toMs, ips, accounts, signal) {
+      const cleanIps = [...new Set(ips.map((x) => stripMapped(x).trim()).filter((x) => /^[0-9a-fA-F:.]{3,45}$/.test(x)))].slice(0, 500);
+      const cleanAccs = [...new Set(accounts.map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z0-9._$@-]{1,128}$/.test(x)))].slice(0, 500);
+      if (!cleanIps.length && !cleanAccs.length) return [];
+      const conds: string[] = [];
+      const params: Record<string, Param> = { from: sec(fromMs), to: secCeil(toMs) };
+      if (cleanIps.length) {
+        conds.push(`${SRC_KEY} IN {ips:Array(String)}`);
+        params.ips = `[${cleanIps.map((x) => `'${x}'`).join(',')}]`;
+      }
+      if (cleanAccs.length) {
+        conds.push(`upperUTF8(${ACCOUNT_KEY}) IN {accs:Array(String)}`);
+        params.accs = `[${cleanAccs.map((x) => `'${x}'`).join(',')}]`;
+      }
+      const list = await q<{ acc: string; ip: string; eid: number; n: number }>(
+        `SELECT upperUTF8(${ACCOUNT_KEY}) AS acc,
+                ${SRC_KEY} AS ip,
+                event_id AS eid,
+                count() AS n
+         FROM ${NAS_READ_TABLES.adEvents}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND event_id IN (4625, 4771, 4776)
+           AND (${conds.join(' OR ')})
+         GROUP BY acc, ip, eid
+         LIMIT 5000`,
+        params,
+        signal,
+      );
+      return list.map((r) => ({
+        account: String(r.acc ?? ''),
+        srcIp: stripMapped(String(r.ip ?? '')),
+        eventId: num(r.eid),
+        count: num(r.n),
+      }));
+    },
+
+    async paTrafficBySrcIps(fromMs, toMs, srcIps, signal) {
+      const cleanIps = [...new Set(srcIps.map((x) => stripMapped(x).trim()).filter((x) => /^[0-9a-fA-F:.]{3,45}$/.test(x)))].slice(0, 500);
+      if (!cleanIps.length) return [];
+      const ipArrParam = `[${cleanIps.map((x) => `'${x}'`).join(',')}]`;
+      const list = await q<{ ip: string; b: number; s: number }>(
+        `SELECT ${ipStr('src')} AS ip,
+                sum(bytes) AS b,
+                count() AS s
+         FROM ${NAS_READ_TABLES.paTraffic}
+         WHERE event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND ${ipStr('src')} IN {ips:Array(String)}
+         GROUP BY ip`,
+        { from: sec(fromMs), to: secCeil(toMs), ips: ipArrParam },
+        signal,
+      );
+      return list.map((r) => ({ srcIp: stripMapped(String(r.ip ?? '')), bytes: num(r.b), sessions: num(r.s) }));
+    },
+
+    async paThreatsBySrcIps(fromMs, toMs, srcIps, signal) {
+      const cleanIps = [...new Set(srcIps.map((x) => stripMapped(x).trim()).filter((x) => /^[0-9a-fA-F:.]{3,45}$/.test(x)))].slice(0, 500);
+      if (!cleanIps.length) return [];
+      const ipArrParam = `[${cleanIps.map((x) => `'${x}'`).join(',')}]`;
+      const list = await q<{ ip: string; n: number; names: string[] }>(
+        `SELECT ${ipStr('src')} AS ip,
+                count() AS n,
+                topK(5)(name) AS names
+         FROM ${NAS_READ_TABLES.paThreat}
+         WHERE log_type = 'threat'
+           AND event_time >= toDateTime({from:UInt32}) AND event_time < toDateTime({to:UInt32})
+           AND ${ipStr('src')} IN {ips:Array(String)}
+         GROUP BY ip`,
+        { from: sec(fromMs), to: secCeil(toMs), ips: ipArrParam },
+        signal,
+      );
+      return list.map((r) => ({
+        srcIp: stripMapped(String(r.ip ?? '')),
+        count: num(r.n),
+        threatNames: (r.names ?? []).filter(Boolean),
+      }));
     },
   };
 }

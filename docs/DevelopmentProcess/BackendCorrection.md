@@ -2,6 +2,17 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-16 NS-10 群暉 NAS 跨資料源即時關聯、AI 摘要、NS-8 審查小修與 RP 每日統計 `nas` 指標
+- 工作項目:NS-10 + RUN §3.1 + §3.2(`feature/nas-correlation`,基於 `feature/nas-ui`,依賴 NS-9 MR `!338`;`docs/GEMINI-PROMPT-NS9-10-RUN.md`、`docs/GEMINI-PROMPT-NS10.md`、`docs/NAS-SYSLOG-PLAN.md` §5.5 / §6.2–§6.4 / NQ9 / NQ15 / NQ26 / NQ27 / D50 ①)
+- 內容:
+  - **§3.1 NS-8 審查小修(`e55fa40`)**:將 `adCorrelationEnabled: false` 提示由 `incompleteReasons` 移至選填 `notes?: string[]`(`modules/nas/{rules,service}.ts`);`computeFindings` `Promise.all` 任一失敗時在 `catch` 主動呼叫 `ctrl.abort(err)` 中止其餘查詢;抽出 `backend/src/shared/nas-ttl.ts` 共用 NAS TTL 下限驗證(`config.ts`、`ingest/config.ts`)。
+  - **§3.2 RP 每日統計新增 `nas` 指標(`eca5af4`)**:確認 `daily_*` 表 `source` 為 `varchar(20)` 無 CHECK 約束(無需 migration);新增 `NAS_METRICS` 與 `createNasReportSource`(`modules/report/sources.ts`、`infra/clickhouse/nas-reader.ts`、`app.ts`),僅存純計數(登入失敗、各嚴重度發現數、`delete`/`rename`/`move` 分開筆數,不含帳號 / IP / 路徑),支援 `sources: ['nas']` 回補;依規範未改動管理報告版面。
+  - **NS-10 ClickHouse 唯讀查詢(`infra/clickhouse/nas-reader.ts`)**:AD 失敗查詢納入 NTLM `4776`(`4625, 4771, 4776`),新增 `adLockoutsByAccounts`(4740)、`adFailSummaryByIpOrAccount`、`paTrafficBySrcIps`、`paThreatsBySrcIps`(全數常數表名 + `query_params`)。
+  - **NS-10 跨資料源即時關聯(`modules/nas/correlation.ts`、`modules/nas/service.ts`、`app.ts`)**:遵循 D50 ①(快取不存姓名,每次回應前即時關聯);整合 AD 目錄(外部網域 NQ15、已停用帳號仍登入升級 `critical`)、AD 4740 鎖定(一律執行)與 4625/4771/4776(受 `adCorrelationEnabled` 控制,關閉標「AD 對應未啟用」不標不完整)、IP 對照 + SmartIT(帳號與電腦使用者不符)、VPN(±`clockSkewSec`、帳號不符升級 NA-8→`high` / NA-3→`critical`、本人降級 NA-8→`info`)、PA 流量(僅 NF-6,0 bytes 標「PA 看不到（同網段或未經 PA）」)與 PA 威脅(NF-1 / NF-2);各來源獨立 2 秒逾時與錯誤隔離(`dataComplete: false` + 來源碼)。
+  - **NS-10 AI 單一出口白名單與事件單 sanitize(`modules/ai/core/nas-explain.ts`、`modules/ai/{service,routes}.ts`、`modules/incident/sources.ts`)**:`POST /v1/ai/explanations` 新增 `nas-insight` 與 `nas-finding`,嚴格只送白名單統計、共用資料夾名、副檔名與時段分布、發現摘要與關聯結果(NQ9 含帳號 / 姓名),絕不送完整路徑 / 檔名 / `message` 原文;事件單 `nas` `sanitize` 支援 `correlation` 並剔除路徑、原文與 `mail`/`phone`/`dn`。
+- 檔案:`backend/src/shared/nas-ttl.ts`、`backend/src/{config,app}.ts`、`backend/src/ingest/config.ts`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{rules,service,correlation}.ts`、`backend/src/modules/report/{sources,routes}.ts`、`backend/src/modules/ai/{service,routes}.ts`、`backend/src/modules/ai/core/nas-explain.ts`、`backend/src/modules/incident/sources.ts`、`backend/test/unit/{nas-rules,nas-api,rollup,nas-correlation-ai}.test.ts`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-16-ns-10.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run build`、`npm run db:check-2012`、`npm test`(1,136 通過 / 0 失敗 / 0 略過)全數通過;`frontend` `npm run typecheck`、`npm test`(68 檔 / 543 通過 / 0 失敗 / 0 略過)、`npm run build` 全數通過;`test:int` 待 CI `check:ingest-int` 執行
+
 ## 2026-12-16 NS-8 MR !335 第 1 輪審查修正
 - 工作項目:NS-8 MR `!335`(`feature/nas-api`,審查者 Claude,審查意見 note 2154 / 需求方決定 note 2156)
 - 內容:

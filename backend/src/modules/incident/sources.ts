@@ -594,8 +594,8 @@ const winupdateSource: IncidentSource = {
   },
 };
 
-// ===== 群暉 NAS Syslog 白名單(NS-8;docs/NAS-SYSLOG-PLAN.md §6.4:絕不存完整路徑 path / pathTo / fname 與 message 原文,含巢狀物件)=====
-const NAS_FORBIDDEN_NESTED_KEY = /(?:^|_)message$|^raw(?:message)?$|^fullmessage$|^xml$|^path(?:_?to)?$|^fname$|^fullpath$|^filepath$/i;
+// ===== 群暉 NAS Syslog 白名單(NS-8 / NS-10;docs/NAS-SYSLOG-PLAN.md §6.4:絕不存完整路徑 path / pathTo / fname、message 原文與非姓名個資 mail / phone / dn,含巢狀物件)=====
+const NAS_FORBIDDEN_NESTED_KEY = /(?:^|_)message$|^raw(?:message)?$|^fullmessage$|^xml$|^path(?:_?to)?$|^fname$|^fullpath$|^filepath$|^mail$|^email$|^phone$|^mobile$|^telephone$|^dn$|^distinguishedname$/i;
 
 function sanitizeNasNested(val: unknown, depth = 0): unknown {
   if (isPrimitive(val)) return val;
@@ -674,7 +674,7 @@ const nasSource: IncidentSource = {
   sanitize(_kind, data) {
     const raw = asObj(data);
     const out = pickAllowedPrimitives(raw, NAS_TOP_FIELDS);
-    for (const nk of ['query', 'stats', 'evidenceSummary'] as const) {
+    for (const nk of ['query', 'stats', 'evidenceSummary', 'correlation'] as const) {
       if (raw[nk] !== undefined && raw[nk] !== null && typeof raw[nk] === 'object') {
         const cleaned = sanitizeNasNested(raw[nk], 0);
         if (cleaned !== undefined) out[nk] = cleaned;

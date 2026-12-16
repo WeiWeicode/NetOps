@@ -376,7 +376,13 @@ describe('NS-9 純函式與權限守衛', () => {
 
     expect(formatStaleClock('2026-12-16T01:35:00.000Z')).toBe('09:35');
 
-    // Addendum #2: dataComplete=true 但 incompleteReasons 非空 → hints（非 incomplete 警示）
+    // NS-10 §3.1: notes 欄位（dataComplete=true 且 incompleteReasons=[]）歸為 info hints，不標示資料不完整
+    const notesOnly = splitNasNotices({ dataComplete: true, incompleteReasons: [], notes: ['AD 4625/4771 對應預設關閉'] });
+    expect(notesOnly.incomplete).toBe(false);
+    expect(notesOnly.warnings).toEqual([]);
+    expect(notesOnly.hints).toEqual(['AD 4625/4771 對應預設關閉']);
+
+    // Addendum #2 相容：dataComplete=true 但舊版 incompleteReasons 非空 → 仍歸 hints
     const hintOnly = splitNasNotices({ dataComplete: true, incompleteReasons: ['AD 4625/4771 對應預設關閉'] });
     expect(hintOnly.incomplete).toBe(false);
     expect(hintOnly.warnings).toEqual([]);

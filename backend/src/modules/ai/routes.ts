@@ -103,7 +103,27 @@ const VPN_PARAMS = {
     region: { type: 'string', maxLength: 64, pattern: '^[^\\u0000-\\u001f]*$', description: '選填地區篩選(例 DE、US)' },
   },
 } as const;
-const KINDS = ['slice', 'insight', 'threat', 'heatmap', 'events', 'pa-policy', 'pa-signature', 'ad-insight', 'ad-account', 'ad-slice', 'vpn'] as const;
+/** NS-10:群暉 NAS 整體活動 AI 摘要(只送白名單彙總,絕不送完整路徑 / 檔名 / message 原文) */
+const NAS_INSIGHT_PARAMS = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    hours: { type: 'integer', minimum: 1, maximum: 168, default: 24, description: '摘要區間小時數(1–168,預設 24)' },
+  },
+} as const;
+/** NS-10:群暉 NAS 單筆發現 AI 分析(只送白名單摘要與關聯結果,絕不送完整路徑 / 檔名 / message 原文) */
+const NAS_FINDING_PARAMS = {
+  type: 'object',
+  required: ['key'],
+  additionalProperties: false,
+  properties: {
+    key: { type: 'string', minLength: 3, maxLength: 160, pattern: '^[^\\u0000-\\u001f]+$', description: '發現鍵(由 GET /nas/findings 取得)' },
+    hours: { type: 'integer', minimum: 1, maximum: 168, default: 24 },
+    from: TIME,
+    to: TIME,
+  },
+} as const;
+const KINDS = ['slice', 'insight', 'threat', 'heatmap', 'events', 'pa-policy', 'pa-signature', 'ad-insight', 'ad-account', 'ad-slice', 'vpn', 'nas-insight', 'nas-finding'] as const;
 const PARAMS_OF = {
   slice: SLICE_QUERY,
   insight: INSIGHT_PARAMS,
@@ -116,6 +136,8 @@ const PARAMS_OF = {
   'ad-account': AD_ACCOUNT_PARAMS,
   'ad-slice': AD_SLICE_QUERY,
   vpn: VPN_PARAMS,
+  'nas-insight': NAS_INSIGHT_PARAMS,
+  'nas-finding': NAS_FINDING_PARAMS,
 } as const;
 
 const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySummaryScheduler | null; adDaily?: DailySummaryScheduler | null }> = async (app, { ai, hub, daily, adDaily }) => {
@@ -379,7 +401,9 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
           '各頁 AI 按鈕共用(AC4–AC6、PR-5、TS-3、AV-3、VP-6;細節見 docs/API.md §10.3)。後端依 params 自己取資料,只送統計與排行給模型,以 SSE 回答,不送原始 log。' +
           'kind:slice(時段明細,同 GET /pa/slice);insight(儀表板 { view, from, to });threat(威脅說明 { name, from, to },最長 31 天);heatmap(熱力圖異常格,同 GET /pa/heatmap,meta.cells 列異常時段);events(四類安全事件 { from, to? });pa-policy(規則排序判讀);pa-signature(威脅特徵碼摘要 { days?: 7|30|90 },不含 IP/姓名);' +
           'ad-insight(同 GET /ad/insight);ad-account({ account, from, to });ad-slice(同 GET /ad/slice);' +
-          'vpn(VPN 登入失敗撞密碼研判 { from, to, region? },只送統計與來源 IP 排行,不含帳號原文/個資/原始 log)。' +
+          'vpn(VPN 登入失敗撞密碼研判 { from, to, region? },只送統計與來源 IP 排行,不含帳號原文/個資/原始 log);' +
+          'nas-insight(NAS 活動摘要 { hours? },只送彙總、共用資料夾名、副檔名與發現摘要,不含路徑與日誌原文);' +
+          'nas-finding(NAS 單筆發現分析 { key, hours?, from?, to? },只送發現摘要與關聯結果,不含路徑與日誌原文)。' +
           '事件:open、meta、scan、thinking、content、done、error、heartbeat。錯誤:400 參數;404 超過保留期限;422 超過上限;409 AI 未設;429 名額/忙碌;503 ClickHouse 不可用。',
         tags: ['AI'],
         'x-permission': 'netops.ai.use',
@@ -479,8 +503,8 @@ const aiRoutes: FastifyPluginAsync<{ ai: AiService; hub: SseHub; daily?: DailySu
           required: ['kind', 'params'],
           additionalProperties: false,
           properties: {
-            kind: { type: 'string', enum: KINDS, description: 'slice = 時段明細;insight = 分析儀表板;threat = 威脅說明(AC5);heatmap = 熱力圖異常格(AC5);events = 安全事件摘要(AC6);pa-policy = PA 安全規則排序 AI 判讀(PR-5);pa-signature = PA 威脅特徵碼 AI 摘要(TS-3);ad-insight = AD 儀表板 AI 摘要、ad-account = AD 帳號 AI 解析、ad-slice = AD 時段明細 AI 解讀(AV-3);vpn = VPN 登入失敗撞密碼研判(VP-6)' },
-            params: { type: 'object', description: 'slice 同 GET /pa/slice 的條件;insight { view, from, to };threat { name, from, to };heatmap 同 GET /pa/heatmap;events { from, to? };pa-policy { unusedDays? };pa-signature { days?: 7|30|90 };ad-insight { from, to, includeMachine? };ad-account { account, from, to };ad-slice 同 GET /ad/slice;vpn { from, to, region? }' },
+            kind: { type: 'string', enum: KINDS, description: 'slice = 時段明細;insight = 分析儀表板;threat = 威脅說明(AC5);heatmap = 熱力圖異常格(AC5);events = 安全事件摘要(AC6);pa-policy = PA 安全規則排序 AI 判讀(PR-5);pa-signature = PA 威脅特徵碼 AI 摘要(TS-3);ad-insight = AD 儀表板 AI 摘要、ad-account = AD 帳號 AI 解析、ad-slice = AD 時段明細 AI 解讀(AV-3);vpn = VPN 登入失敗撞密碼研判(VP-6);nas-insight = NAS 活動摘要、nas-finding = NAS 單筆發現分析(NS-10)' },
+            params: { type: 'object', description: 'slice 同 GET /pa/slice 的條件;insight { view, from, to };threat { name, from, to };heatmap 同 GET /pa/heatmap;events { from, to? };pa-policy { unusedDays? };pa-signature { days?: 7|30|90 };ad-insight { from, to, includeMachine? };ad-account { account, from, to };ad-slice 同 GET /ad/slice;vpn { from, to, region? };nas-insight { hours? };nas-finding { key, hours?, from?, to? }' },
             think: { type: 'boolean', default: false, description: '深入思考(比較久)' },
           },
           allOf: KINDS.map((k) => ({ if: { properties: { kind: { const: k } } }, then: { properties: { params: PARAMS_OF[k] } } })),

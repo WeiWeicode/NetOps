@@ -42,6 +42,8 @@ export const MENU_GROUPS: readonly MenuGroupDef[] = [
   { key: 'ad', code: 'netops.group.ad', title: 'AD 網域', icon: 'gateway' },
   // SI-4:SmartIT 端點資訊(AD 網域與事件與報告之間;需求方 2026-12-08)
   { key: 'smartit', code: 'netops.group.smartit', title: 'SmartIT 端點資訊', icon: 'monitor' },
+  // NS-8 / NS-9:群暉 NAS Syslog(sort 23,SmartIT 與事件與報告之間)
+  { key: 'nas', code: 'netops.group.nas', title: '群暉 NAS', icon: 'server' },
   { key: 'ops', code: 'netops.group.ops', title: '事件與報告', icon: 'ticket' },
   { key: 'knowledge', code: 'netops.group.knowledge', title: '網通設定', icon: 'book-open' },
   // 只放一般連結,不在 BFF 登記(沒有可授予的節點;有應用權限即可看到)
@@ -330,6 +332,72 @@ const PAGES: PageDef[] = [
       description: '問 AD 網域控制站的事件:帳號、登入、鎖定、特權異動、DNS、Kerberos、事件 ID(IMPL-PLAN A1)',
     },
     view: page(() => import('./pages/ai/AdAsk.vue')),
+  },
+  // 群暉 NAS(NS-9;docs/NAS-SYSLOG-PLAN.md §6.1、§6.3、NQ8):viewer 只看總覽與熱力圖計數,明細 / 發現 / 設定只給網管
+  {
+    path: 'nas/overview',
+    meta: {
+      permission: NETOPS.nasOverview,
+      requires: [API.nasRead],
+      title: 'NAS 總覽',
+      subtitle: 'Synology NAS Overview',
+      icon: 'server',
+      group: 'nas',
+      description: '群暉 NAS Syslog 接收狀態、KPI（不含 write/read）、24 小時趨勢與最新發現摘要',
+    },
+    view: page(() => import('./pages/nas/Overview.vue')),
+  },
+  {
+    path: 'nas/heatmap',
+    meta: {
+      permission: NETOPS.nasHeatmap,
+      requires: [API.nasRead],
+      title: 'NAS 熱力圖',
+      subtitle: 'Synology NAS Heatmap',
+      icon: 'activity',
+      group: 'nas',
+      description: '群暉 NAS 活動熱力圖（年 / 月 / 日 / 星期 × 小時）；點格子查看該時段明細（僅網管）',
+    },
+    view: page(() => import('./pages/nas/Heatmap.vue')),
+  },
+  {
+    path: 'nas/events',
+    meta: {
+      permission: NETOPS.nasEvents,
+      requires: [API.nasRead, API.nasLogRead],
+      title: 'NAS 事件查詢',
+      subtitle: 'Synology NAS Events',
+      icon: 'search',
+      group: 'nas',
+      description: '群暉 NAS 驗證 / 組態 / 備份事件、檔案操作明細與 5 分鐘彙總排行查詢與 CSV 匯出',
+    },
+    view: page(() => import('./pages/nas/Events.vue')),
+  },
+  {
+    path: 'nas/findings',
+    meta: {
+      permission: NETOPS.nasFindings,
+      requires: [API.nasRead, API.nasLogRead],
+      title: 'NAS 發現',
+      subtitle: 'Synology NAS Findings',
+      icon: 'shield-alert',
+      group: 'nas',
+      description: '群暉 NAS 安全偵測規則發現清單、30 條規則狀態目錄、證據抽屜與開立事件單',
+    },
+    view: page(() => import('./pages/nas/Findings.vue')),
+  },
+  {
+    path: 'nas/settings',
+    meta: {
+      permission: NETOPS.nasSettings,
+      requires: [API.nasLogRead],
+      title: 'NAS 設定',
+      subtitle: 'Synology NAS Settings',
+      icon: 'settings',
+      group: 'nas',
+      description: '群暉 NAS 敏感共用資料夾、帳號與 IP 清單、規則開關、門檻、維護時段與修改歷史',
+    },
+    view: page(() => import('./pages/nas/Settings.vue')),
   },
   // 事件與報告群組(INCIDENT-REPORT-PLAN §3.10、§5):事件處理(IR-2)、管理報告(RP-3)
   {

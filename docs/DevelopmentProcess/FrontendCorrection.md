@@ -2,6 +2,20 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-16 NS-9 群暉 NAS 前端 5 頁、熱力圖、證據抽屜與設定頁
+- 工作項目:NS-9(`feature/nas-ui`;`docs/NAS-SYSLOG-PLAN.md` §6.1、§6.3、§7、NQ8、NQ9、NQ26–NQ28、`docs/GEMINI-PROMPT-NS9.md`、`docs/GEMINI-PROMPT-NS9-ADDENDUM.md`、`docs/GEMINI-PROMPT-NS9-10-RUN.md`)
+- 內容:
+  - **權限、路由與 API 層(`api/{perms,nas,ai,incident}.ts`、`router.ts`、`composables/useAiExplain.ts`、`components/incident/MarkDialog.vue`)**:新增群組 `netops.group.nas`(圖示 `server`)與 5 個 NAS 路由(`/nas/{overview,heatmap,events,findings,settings}`),依 `gateway-rbac.yaml` 綁定選單 / 按鈕 / API 權限(viewer 只看總覽與熱力圖計數);建立 `api/nas.ts` 對齊 NS-8 OpenAPI 與 NS-10 共用 `NasCorrelation` 型別,並實作 Addendum #1–#6 輔助函式(六種規則狀態樣式、`dataComplete === false` 分流、`stale` `HH:mm`、負數大小「未知」、Move/Rename「原路徑 → 新路徑」、同步 200 / 非同步 202 CSV 匯出);預接 `POST /api/netops/ai/explanations`(`nas-insight` / `nas-finding`,後端未提供時顯示「AI 功能尚未提供」);擴充 `MarkDialog` / `incident.ts` 支援 `source: 'nas'` 並防禦性移除路徑與原文。
+  - **5 個頁面與共用元件(`pages/nas/{Overview,Heatmap,Events,Findings,Settings,NasHeatmapGrid,NasCorrelationBadges}.vue`)**:
+    - 總覽頁:接收狀態(含 NB-7 靜默、ingest 落後 / 遺漏區間標「資料不完整」)、8 項 KPI(依 NQ26 不放 write / read)、ECharts 趨勢圖、Top 10 發現(不含帳號/IP/路徑)、AI 摘要預留按鈕。
+    - 熱力圖頁:年 / 月 / 日 / 星期 × 小時與 7 種指標;viewer 僅看計數不開明細,admin 點格開時段明細抽屜並可跳轉事件查詢頁。
+    - 事件查詢頁(admin):驗證/系統事件、檔案操作明細、5 分鐘彙總排行三種檢視、分頁篩選、純文字防 XSS、關聯標籤與 CSV 匯出(含 202 背景工作與取消)。
+    - 發現頁(admin):依嚴重度排序、30 條規則完整狀態目錄(一律以 `statusLabel` 顯示,`no-source` 與 `pending-sample` 不同樣式)、`stale` 時間提示、證據抽屜(404 顯示「時間窗已變動,請重新整理清單」+ 重整鈕)、開事件單 / 併入事件單與單筆發現 AI 分析。
+    - 設定頁(admin):無 `netops.nas-settings.edit` 時全頁唯讀;六類空白清單搭配 `listStatus`、兩個開關(`adCorrelationEnabled` / `fileLogSilentEnabled`,說明取自 API `ruleCatalog`)、非上班時段、門檻、維護中開關、歷史版本與 409 版本衝突處理。
+  - **測試**:新增 `frontend/test/nas.mount.test.ts`(7 項完整單元與掛載測試,涵蓋 XSS 純文字、viewer/admin 權限與 `/403`、Addendum #1–#6、四種主題、`prefers-reduced-motion`、AI 未提供提示、409 版本衝突與不存 Token)與測試報告 `docs/test-reports/2026-12-16-ns-9.md`。
+- 檔案:`frontend/src/{api/{nas,perms,ai,incident}.ts,composables/useAiExplain.ts,components/incident/MarkDialog.vue,router.ts,pages/nas/{Overview,Heatmap,Events,Findings,Settings,NasHeatmapGrid,NasCorrelationBadges}.vue}`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-16-ns-9.md`
+- 驗證:`frontend` `npm run typecheck`、`npm test`(68 檔 / 543 通過 / 0 失敗 / 0 略過)、`npm run build` 通過
+
 ## 2026-12-14 KB-1 測試區驗收修正(B4–B7)
 - 工作項目:KB-1 測試區驗收修正(`docs/archive/test-reports/2026-12-14-kb-1-uat.md` §4 B4–B7;分支 `fix/kb-1-uat-findings`,待 Claude 審查)
 - 內容:

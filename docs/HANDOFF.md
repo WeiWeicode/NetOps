@@ -4,9 +4,30 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-12-15 NAS Syslog:NS-5b 權杖遮罩已合併,下一批 NS-7
+## 2026-12-16 NAS:NS-8 合併並驗收,NS-9/NS-10 交 Gemini
 
-> NAS Syslog 監控(NS)接手從這一段開始;規格與各批狀態看 `docs/NAS-SYSLOG-PLAN.md` §8(進度表、相依表、目前卡點)。KB / AO 段的待辦仍在下面。
+> NAS Syslog 監控(NS)接手從這一段開始;規格、各批狀態與卡點看 `docs/NAS-SYSLOG-PLAN.md` §8,需求方決定看 §10(NQ23–NQ29)。
+
+- **已完成**:
+  - NS-7 ClickHouse 與 ingest(!333)、NS-8 API / 偵測規則 / 設定 / 權限(!335,`develop` `92518eb`,pipeline 1794 部署測試區含 `rbac-test`)。
+  - 測試區 13 支 `/api/netops/nas/*` 草稿路由已發佈。
+  - 測試區驗收(!336,`docs/test-reports/2026-12-16-ns-8-acceptance.md`):通過 4(admin API、設定寫入與 409、Move 解析、CSV 匯出)、失敗 0、未測 2(viewer 實際 403、DC 取樣;需求方決定先略過)。測試區 `nas/config.json` 現為 version 1,內容同預設、清單全空。
+  - NQ26:SMB 傳輸日誌只收 Move / Delete / Rename;NF-7 與 AD 4625 / 4771 對應預設關閉。
+- **下一步(依序)**:
+  1. **NS-9** 前端(Gemini,分支 `feature/nas-ui`):`docs/GEMINI-PROMPT-NS9-10-RUN.md`,搭配 `GEMINI-PROMPT-NS9.md` 與 `GEMINI-PROMPT-NS9-ADDENDUM.md`。
+  2. **NS-10** 關聯與 AI(Gemini,分支 `feature/nas-correlation`,從 NS-9 分支開;NQ28):含 NS-8 審查小修與每日統計 `nas` 指標(NQ29)。合併順序 NS-9 → NS-10。
+  3. **NS-11** 測試區一次驗收(需求方與 Claude)。
+  4. **NS-12** 正式區上架(需求方與 Claude,`deploy/RUNBOOK-nas.md` §6)。
+- **待補驗收項**:
+  - viewer 實際 403(沒有測試帳號;線上權限設定查核已與規劃一致),最晚 NS-9 畫面驗收時補。
+  - DC 取樣(4625 / 4771 / 4776,以名稱與 IP 各連一次);完成前 `adCorrelationEnabled` 維持 `false`。
+  - 跨共用資料夾 Move(既有 138 筆都是同一共用資料夾內搬移)。
+- **正式區前要記得**:**主機 3 校時**是 NS-12 前置條件(NQ27);`deploy-prod` 後要**發佈 Gateway 草稿路由**,否則 `/api/netops/nas/*` 全部 404。
+- **工作方式**:Gemini 做 NS-9 / NS-10 期間與主討論串共用同一個 checkout,期間主討論串只做唯讀 git。
+
+## 2026-12-15 紀錄:NAS Syslog NS-5b 權杖遮罩已合併,下一批 NS-7
+
+> 以下為 12-15 當時的紀錄,目前狀態看上一段。KB / AO 段的待辦仍在下面。
 
 - **已合併 `develop`**:NS-2 解析對照表(!329)、NS-3 決策登記(!326)、NS-5 `netops-nas-receiver`(!327)、**NS-5b 接收端權杖遮罩(!331,`f531c22`)**;NS-4 埠號 51296(Gateway !43)。NS-6 測試區接通:`GSMC-NAS` 約 11:10 起以 TCP + TLS、IETF 送到 `10.10.130.124:51296`。
 - **NS-5b 內容**:`backend/src/nas-receiver/mask.ts` `maskNasRaw()` 在寫 Redis 與 `mirror.enqueue` 之前,把 `[synolog@6574]` 同段 `event_id="0x0014"`(DSM 登入成功)的 `arg_5` 值換成 `<redacted>`,其餘位元組不動;值未正常結尾時自 `arg_5="` 遮到結尾。Gemini 實作,Claude 審查(note 2124)發現 M1「fail-closed 依賴參數順序」,需求方指示由 Claude 直接修(`be2df5e`,note 2127)。`npm test` 1063 通過。測試報告 `docs/test-reports/2026-12-15-ns-5b.md`(§6 為修正後重測與已知限制)。

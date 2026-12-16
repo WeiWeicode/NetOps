@@ -254,6 +254,8 @@ flowchart LR
 
 #### 3.4.2 【假設估算】SMB 傳輸日誌加開 Write / Create / Move 後
 
+> **不適用(NQ26,2026-12-16)**:需求方決定 SMB 傳輸日誌只收 Move、Delete、Rename,Create、Write、Read、Permission change 不開。本小節的估算與「加開後觀察」的待辦不再執行,內容保留作為紀錄。
+>
 > **注意:以下皆為假設值,與上表實測數字無關**,待離峰加開 Write / Create / Move 並觀察 1 個工作日後再以實測取代(Read 依需求方 2026-12-14 決定暫不開)。
 
 以現況 Delete + Rename(全天約 **15,000 筆 / 天**、上班尖峰約 **30 筆 / 分鐘 ≈ 3,600 筆 / 2 小時**)為基準,考量一般辦公環境 SMB Write 頻率明顯高於 Delete / Rename,分三種倍數情境估算(Redis 以 800 B / 筆、ClickHouse 壓縮以 60 B / 筆計):
@@ -376,12 +378,22 @@ SETTINGS ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000;
 | Redis `netops:nas:log:events` | 2 天 | 2 天 | 同 AD |
 | Redis `netops:nas:log:files` | 2 小時 | 2 小時 | 記憶體(§3.4) |
 | `nas_events` | **90 天** | 3 天 | 同 `ad_events` |
-| `nas_file_ops` | **30 天** | 2 天(需求方 2026-12-15 改 2 天,!333) | 量大;勒索軟體通常數天內就會發現 |
+| `nas_file_ops` | **30 天** | **2 天**(NQ24,需求方 2026-12-15,!333;取代 NQ1 的測試區 1 天) | 量大;勒索軟體通常數天內就會發現 |
 | `nas_file_5m` | 1 年 | 3 天 | 個人基準線、季報 |
 | `nas_heat_5m` / `1h` / `1d` | 1 年 / 5 年 / 5 年 | 3 天 | 同 `ad_heat_*` |
 | Parquet 冷歸檔 | `nas_events` 至少 1 年;`nas_file_ops` 只歸檔敏感資料夾明細(NQ4);**主機本機一份(主要)+ NAS 一份**(NQ10,2026-12-15) | 14 天 | 同 AD7 |
 
+**保留天數的環境變數**(!335):`NETOPS_TTL_NAS_EVENTS_DAYS`、`NETOPS_TTL_NAS_FILE_OPS_DAYS` 下限是 **2**;設成 1 時 `netops-api` 與 `netops-ingest` **啟動失敗**(歸檔只處理原始表還完整的日子,1 天會永遠不歸檔)。ClickHouse 實際的 TTL 由 `deploy/clickhouse/apply-schema.sh` 決定(`T_NAS_EV`、`T_NAS_FO`),環境變數只影響歸檔與 API 的判斷,**兩邊必須一致**;目前沒有自動檢查(NQ29 決定不做 CI 一致性檢查)。
+
 ### 4.4 設定存哪裡:不需要 SQL Server(採用)
+
+- `nas/config.json` 除下列清單與門檻外,NS-8(!335)另有三個欄位:
+
+  | 欄位 | 型別 / 預設 | 作用 |
+  | --- | --- | --- |
+  | `clockSkewSec` | 整數 0–600,預設 120 | 跨資料源時間比對的容許秒數(NQ17 AD 4625 / 4771 對應) |
+  | `adCorrelationEnabled` | 布林,預設 `false` | AD 4625 / 4771 是否計入 NA-1 ~ NA-3;關閉時不查 AD。待 DC 取樣(4625 / 4771 / 4776)後再決定是否開啟 |
+  | `fileLogSilentEnabled` | 布林,預設 `false` | NF-7 是否執行(NQ26 後預設停用) |
 
 - 敏感共用資料夾清單、管理員帳號清單、白名單(備份 / 同步 / 防毒服務帳號、IT 管理 IP)、規則門檻、非上班時段,存 **`infra/store` 的 `nas/config.json`**(有版本與修改歷史),比照 D37 的 `detect/config.json`;只有 `netops-admin` 可改。量小、不需要交易,**不新增 SQL Server 資料表**。
 - 事件單沿用 D51 既有表,來源 `nas` 只在 `backend/src/modules/incident/sources.ts` 加一筆;**預期不需要 migration**(`source` 是一般字串欄位),NS-8 實作時確認,需要時停下回報。
@@ -413,6 +425,15 @@ V-c 偵測規則引擎(D38:`netops-ingest` 每分鐘一輪、`detect_alerts`、�
 | **NA-7** `NAS_SSH_LOGIN` | 任何帳號 SSH 成功登入 | 即時 | ≥ 1 | high(白名單帳號 + IP:info) | account | 網管維護;SSH 平時應關閉(NC-4) |
 | **NA-8** `NAS_LOGIN_FROM_UNUSUAL_SOURCE` | 成功登入的來源 IP 是 VPN 位址池、或不在任何已知網段 / IP 對照表 | 即時 | ≥ 1 | medium | account | 出差同仁經 VPN 存取:VPN 帳號與 NAS 帳號是同一人時降為 info(§5.5) |
 
+**NS-8 實作狀態(2026-12-16,!335;以 `GET /v1/nas/settings` 的 `ruleCatalog` 為準)**:
+
+| 規則 | 狀態 |
+| --- | --- |
+| NA-1、NA-2、NA-3 | 部分啟用(AD 對應待實測):DSM 登入事件已計算;AD 4625 / 4771 由 `adCorrelationEnabled` 控制,預設關閉 |
+| NA-4、NA-5、NA-7 | 待樣本 |
+| NA-6 | 已實作;`adminAccounts` 未設定時不執行 |
+| NA-8 | 部分啟用:只判斷非內網 / 非 IT 管理 IP;VPN 位址池與已知網段比對在 NS-10 |
+
 **實測發現(2026-12-15)**:**DSM 不記錄 SMB 登入失敗**(本機帳號 `nas-test01` 實測;AD 帳號未測)。NA-1、NA-2、NA-3 的 **SMB 暴力破解 / 噴灑部分目前沒有資料來源**(DSM 網頁登入失敗有紀錄)。
 
 | 候選替代來源 | 說明 | 狀態 |
@@ -423,6 +444,16 @@ V-c 偵測規則引擎(D38:`netops-ingest` 每分鐘一輪、`detect_alerts`、�
 ### 5.2 檔案傳輸與操作(類別 2)
 
 規則都以 `nas_file_5m` 計算(主體 = 帳號,亦列出來源 IP)。
+
+> **資料來源(NQ26,2026-12-16)**:SMB 傳輸日誌只收 **Move、Delete、Rename**。下表是原始規則設計;NS-8 實作狀態:
+>
+> | 規則 | 狀態 |
+> | --- | --- |
+> | NF-1 | 啟用,`rename` 與 `move` 都有來源(服務帳號清單未設定時降級) |
+> | NF-2 | 啟用(服務帳號清單未設定時降級) |
+> | NF-3、NF-4、NF-5 | `no-source`:不收集(Write / Create / Read 不開) |
+> | NF-6 | 啟用,計 `delete` / `rename` / `move`,**不含 read**(清單未設定時降級) |
+> | NF-7 | **預設停用**(`fileLogSilentEnabled: false`,!335 note 2156):只收三種操作時,30 分鐘沒有檔案日誌是常態;防禦規避改由 NB-7、NC-7 偵測 |
 
 | 代碼 | 條件 | 時間窗 | 門檻建議 | 嚴重度 | 誤報來源 / 白名單 |
 | --- | --- | --- | --- | --- | --- |
@@ -437,6 +468,8 @@ V-c 偵測規則引擎(D38:`netops-ingest` 每分鐘一輪、`detect_alerts`、�
 > NF-1 / NF-2 / NF-3 的門檻**依 NAS 實際使用量差很多**,NS-2 由一天樣本算出各帳號 5 分鐘量的分布(p99、最大值)後再定初始值。
 
 ### 5.3 權限與組態異動(類別 3)
+
+> **NS-8 實作狀態(2026-12-16)**:NC-2 部分啟用,**只處理 `user_modify`**(解析端目前只產生這個動作,新增使用者等待樣本);NC-8 部分啟用(目前隨 NC-2);NC-3 待樣本(檔案 ACL 變更依 NQ26 不收集,共用資料夾權限設定與建刪仍待 DSM 系統事件樣本);NC-1、NC-4 ~ NC-7 待樣本。
 
 | 代碼 | 條件 | 嚴重度 | 誤報來源 / 白名單 |
 | --- | --- | --- | --- |
@@ -494,44 +527,46 @@ V-c 偵測規則引擎(D38:`netops-ingest` 每分鐘一輪、`detect_alerts`、�
 
 畫面依 `docs/UI-GUIDE.md`;圖表用 ECharts(D40);檔名、路徑、帳號一律以文字顯示(§7.4)。
 
-### 6.2 API 清單(`netops-api`,草案)
+### 6.2 API 清單(`netops-api`)
 
-對外 `/api/netops/*`、後端 `/v1/*`;每支都要 `operationId`、`summary`、`description`、`x-permission`、`x-gherkin`(`AGENT.md` §8)。**新增前先查 Gateway 路由表**(NS-8 開工時查,現在「未查詢」)。
+NS-8(!335)實作共 13 支,以 `backend/src/modules/nas/routes.ts` 為準;參數與回應細節見 `API.md` §19。對外 `/api/netops/*`、後端 `/v1/*`。**新路由由 netops-api 註冊為 Gateway 草稿,各區部署後要在 GigaItApp 發佈才會生效**,發佈前回 404。
 
 | 方法 | 路徑 | operationId | 權限 | 稽核 | 說明 |
 | --- | --- | --- | --- | --- | --- |
-| GET | `/v1/nas/status` | `netops.nas-status.get` | `netops.nas.read` | — | 接收狀態(不含帳號) |
-| GET | `/v1/nas/overview` | `netops.nas-overview.get` | `netops.nas.read` | — | KPI、趨勢(只有計數) |
-| GET | `/v1/nas/heatmap` | `netops.nas-heatmap.get` | `netops.nas.read` | — | 格式同 `/pa/heatmap` |
+| GET | `/v1/nas/status` | `netops.nas-status.get` | `netops.nas.read` | — | 接收與 ingest 狀態(不含帳號) |
+| GET | `/v1/nas/overview` | `netops.nas-overview.get` | `netops.nas.read` | — | KPI、趨勢、Top 10 發現(不含帳號、IP、路徑) |
+| GET | `/v1/nas/heatmap` | `netops.nas-heatmap.get` | `netops.nas.read` | — | 格式同 `/pa/heatmap`,只有計數 |
 | GET | `/v1/nas/events` | `netops.nas-events.list` | `netops.nas-log.read` | `meta` | 驗證 / 組態 / 備份 / 系統事件,分頁 ≤ 100 |
 | GET | `/v1/nas/file-ops` | `netops.nas-file-ops.list` | `netops.nas-log.read` | `meta` | 檔案操作明細(保留期內),分頁 ≤ 100 |
-| GET | `/v1/nas/file-activities` | `netops.nas-file-activities.list` | `netops.nas-log.read` | `meta` | 每帳號 × 資料夾 × 動作的彙總排行 |
-| GET | `/v1/nas/events/export` | `netops.nas-events.export` | `netops.nas-log.read` | `meta` | CSV 匯出(筆數上限;超過轉工作模式 D6) |
-| GET | `/v1/nas/findings` | `netops.nas-findings.list` | `netops.nas-log.read` | `meta` | §5 規則結果(查詢時計算,NQ6) |
-| GET | `/v1/nas/findings/{key}` | `netops.nas-findings.get` | `netops.nas-log.read` | `meta` | 單筆證據與關聯 |
-| GET | `/v1/nas/settings` | `netops.nas-settings.get` | `netops.nas-log.read` | — | 設定與版本 |
-| PUT | `/v1/nas/settings` | `netops.nas-settings.update` | `netops.nas-settings.write` | `body` | 更新設定(比對版本,不一致回 409) |
-| POST | `/v1/ai/explanations` | 既有 | 既有 `netops.ai.use` + `netops.nas.read` | — | 新增 `kind: nas-insight`(總覽彙總)、`nas-finding`(單筆發現彙總);只送彙總(NQ9) |
-| POST | 既有事件單 API | 既有 | 既有 `netops.incident.write` | 既有 | 證據 `source: nas`,`kind: finding` / `events` / `file-activity`;`sanitize` 去掉完整路徑與原文 `message`,只留共用資料夾、筆數、時間、帳號、IP |
+| GET | `/v1/nas/file-activities` | `netops.nas-file-activities.list` | `netops.nas-log.read` | `meta` | 帳號 × IP × 共用資料夾 × 動作的彙總排行 |
+| GET | `/v1/nas/events/export` | `netops.nas-events.export` | `netops.nas-log.read` | `meta` | CSV 匯出(`dataset=events` / `file-ops`);超過同步門檻或逾時回 202 轉工作模式(D6) |
+| GET | `/v1/nas/events/exports/{id}` | `netops.nas-events.export-job-get` | `netops.nas-log.read` | `meta` | 查詢匯出工作、`download=true` 下載;只有建立者可查 |
+| DELETE | `/v1/nas/events/exports/{id}` | `netops.nas-events.export-cancel` | `netops.nas-log.read` | — | 取消匯出工作(冪等 204) |
+| GET | `/v1/nas/findings` | `netops.nas-findings.list` | `netops.nas-log.read` | `meta` | §5 規則結果(查詢時計算,NQ6)與 30 條規則目錄 |
+| GET | `/v1/nas/findings/{key}` | `netops.nas-findings.get` | `netops.nas-log.read` | `meta` | 單筆證據 |
+| GET | `/v1/nas/settings` | `netops.nas-settings.get` | `netops.nas-log.read` | — | 設定、版本、清單狀態、規則目錄、歷史 |
+| PUT | `/v1/nas/settings` | `netops.nas-settings.update` | `netops.nas-settings.write` | `body` | 整份更新(比對版本,不一致回 409 `NETOPS_NAS_SETTINGS_VERSION_CONFLICT`) |
 
-- 一般 API 10 秒內回應;規則計算超過時改快取最近一次結果或轉工作模式,**不延長逾時**(D6)。
-- ClickHouse 失敗回 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`(沿用既有代碼,不自創同義代碼)。
+- **發現的 `key` 會隨查詢時間窗滑動而改變**(由規則、主體與首筆時間組成);找不到時回 404 `NETOPS_NAS_FINDING_NOT_FOUND`,前端提示重新整理清單。
+- **規則計算逾時**(8 秒)時回同時間長度、同設定版本且 5 分鐘內的最近一次結果,標 `stale: true`、`dataComplete: false`;沒有可用結果才回 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。
+- **規則輸入超過查詢上限**時只計算較新的部分,標 `dataComplete: false` 並在 `incompleteReasons` 列出被截斷的資料集。
+- AI(`POST /v1/ai/explanations` 的 `nas-insight` / `nas-finding`)屬 NS-10,NS-8 沒有實作;事件單來源 `nas` 見 §6.4。
 
-### 6.3 權限代碼與畫面節點草案(`deploy/gateway-rbac.yaml`)
+### 6.3 權限代碼與畫面節點(`deploy/gateway-rbac.yaml`)
 
-API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔只登記畫面節點與角色:
+API 權限代碼 `netops.nas.read`、`netops.nas-log.read`、`netops.nas-settings.write` 由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔只登記畫面節點與角色。**Gateway 規則:`kind: menu` 節點的 `includes` 只能綁 `.read`**,所以設定頁的寫入權限掛在按鈕節點 `netops.nas-settings.edit`。
 
 ```yaml
-# NS-8 群暉 NAS Syslog(docs/NAS-SYSLOG-PLAN.md §6):帳號、路徑屬個資 / 營業秘密,明細、發現、設定只給 netops-admin
-- { code: netops.group.nas, name: 群暉 NAS, kind: group, parent: netops.app.access, sort: 23, icon: <待定,須是 icons.ts 已登記的名稱> }
+- { code: netops.group.nas, name: 群暉 NAS, kind: group, parent: netops.app.access, sort: 23, icon: server }
 - { code: netops.nas-overview.read, name: NAS 總覽, kind: menu, parent: netops.group.nas, sort: 10, includes: [netops.nas.read] }
+- { code: netops.nas-overview.ai, name: AI 摘要, kind: button, parent: netops.nas-overview.read, sort: 10, includes: [netops.ai.use, netops.nas.read] }
 - { code: netops.nas-heatmap.read, name: NAS 熱力圖, kind: menu, parent: netops.group.nas, sort: 20, includes: [netops.nas.read] }
 - { code: netops.nas-events.read, name: NAS 事件查詢, kind: menu, parent: netops.group.nas, sort: 30, includes: [netops.nas.read, netops.nas-log.read] }
 - { code: netops.nas-events.export, name: 匯出, kind: button, parent: netops.nas-events.read, sort: 10, includes: [netops.nas-log.read] }
 - { code: netops.nas-findings.read, name: NAS 發現, kind: menu, parent: netops.group.nas, sort: 40, includes: [netops.nas.read, netops.nas-log.read] }
 - { code: netops.nas-findings.incident, name: 開事件單, kind: button, parent: netops.nas-findings.read, sort: 10, includes: [netops.incident.write] }
-- { code: netops.nas-overview.ai, name: AI 摘要, kind: button, parent: netops.nas-overview.read, sort: 10, includes: [netops.ai.use, netops.nas.read] }
-- { code: netops.nas-settings.read, name: NAS 設定, kind: menu, parent: netops.group.nas, sort: 50, includes: [netops.nas-log.read, netops.nas-settings.write] }
+- { code: netops.nas-settings.read, name: NAS 設定, kind: menu, parent: netops.group.nas, sort: 50, includes: [netops.nas-log.read] }
+- { code: netops.nas-settings.edit, name: 編輯 NAS 設定, kind: button, parent: netops.nas-settings.read, sort: 10, includes: [netops.nas-settings.write] }
 ```
 
 | 角色 | 給的節點 |
@@ -539,7 +574,6 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 | `netops-admin` | 全部 |
 | `netops-viewer` | `netops.nas-overview.read`、`netops.nas-heatmap.read`(只有統計;NQ8) |
 
-- 新 API 權限代碼:`netops.nas.read`、`netops.nas-log.read`、`netops.nas-settings.write`。代碼命名照 ARCHITECTURE §5 既有慣例(`netops.ad.read` / `netops.ad-log.read`);實作前對照 Gateway `docs/` 的權限代碼規則確認,不一致先指出。
 - `gateway-rbac.yaml` 屬敏感變更,另一方審查後才合併;測試區由 CI `rbac-test` 套用,正式區由 `rbac-prod`。
 
 ### 6.4 事件單來源 `nas`
@@ -585,38 +619,33 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 
 **建議順序**:NS-0、NS-1(並行)→ NS-2 → NS-3、NS-4 → NS-5 → NS-5b → NS-6 / NS-7 → NS-8 → NS-9 / NS-10(並行)→ NS-11 → NS-12。第一批(NS-1、NS-2)只動文件與樣本,風險最低,不需要任何核准即可開始。
 
-**進度(2026-12-15)**:
+**進度(2026-12-16)**:
 
 | 代號 | 狀態 |
 | --- | --- |
 | NS-1 | **部分完成**:類別 1–3 有 syslog 原文樣本(共 12 筆,repo 外),**類別 4 未取得**(待補) |
-| NS-2 | **已合併(!329)**:`NAS-SYSLOG-PARSING.md`、§3.4 容量重算、分流只依 `APP-NAME`(NQ18) |
+| NS-2 | 已合併(!329):`NAS-SYSLOG-PARSING.md`、§3.4 容量重算、分流只依 `APP-NAME`(NQ18) |
 | NS-3 | 已完成(!326) |
 | NS-4 | 已完成(Gateway !43) |
 | NS-5 | 已合併(!327) |
-| NS-6 | **測試區接通完成**:約 11:10 起 `GSMC-NAS` 以 TCP + TLS、IETF 送到 `10.10.130.124:51296` |
-| NS-5b | **已合併(!331,`develop` `f531c22`)**:接收端寫 Redis 與轉送前遮罩 `0x0014` 的 `arg_5`;fail-closed 不依賴參數順序(Claude 審查 M1 修正,note 2124 / 2127) |
-| NS-7 ~ NS-10 | **提示詞已備齊**(2026-12-15,需求方「NS-5b 到 NS-10 一次寫完」):各批獨立 MR、一批合併 `develop` 後才開下一批;相依順序見下表 |
+| NS-5b | 已合併(!331):接收端寫 Redis 與轉送前遮罩 `0x0014` 的 `arg_5` |
+| NS-6 | 測試區接通完成(2026-12-15,TCP + TLS、IETF) |
+| NS-7 | 已合併(!333):ClickHouse 與 ingest、冷歸檔;NQ23–NQ25 |
+| NS-8 | **已合併(!335)、測試區驗收(!336)**:報告 `test-reports/2026-12-16-ns-8-acceptance.md`;待補 viewer 實際 403、DC 取樣、跨共用資料夾 Move |
+| NS-9 | 交 Gemini,分支 `feature/nas-ui` |
+| NS-10 | 交 Gemini,分支 `feature/nas-correlation`(從 `feature/nas-ui` 開,NQ28);不等主機 3 校時(NQ27);含 NS-8 審查小修與每日統計 `nas` 指標(NQ29) |
+| NS-11 ~ NS-13 | 未開工;NS-11 在 NS-9、NS-10 之後一次驗收 |
 
-**NS-5b ~ NS-10 相依與開工條件**(上一批 MR 已合併 `develop` 才開工;開工前 `git switch develop && git pull --ff-only`,從最新 `develop` 開 `feature/nas-xxx`;建 MR 一律勾 Squash commits):
-
-| 批次 | 提示詞 | 分支 | 前一批 | 另需 |
-| --- | --- | --- | --- | --- |
-| NS-5b | [GEMINI-PROMPT-NS5b.md](GEMINI-PROMPT-NS5b.md) | `feature/nas-mask-token` | NS-5、NS-2 已合併 | — |
-| NS-7 | [GEMINI-PROMPT-NS7.md](GEMINI-PROMPT-NS7.md) | `feature/nas-ingest` | NS-5b | 合併前必須先套 migration(需求方與 Claude 操作) |
-| NS-8 | [GEMINI-PROMPT-NS8.md](GEMINI-PROMPT-NS8.md) | `feature/nas-api` | NS-7(且 migration 已套用到測試區) | 開工前問需求方 §9 第 6 項清單 |
-| NS-9 | [GEMINI-PROMPT-NS9.md](GEMINI-PROMPT-NS9.md) | `feature/nas-ui` | NS-8 | — |
-| NS-10 | [GEMINI-PROMPT-NS10.md](GEMINI-PROMPT-NS10.md) | `feature/nas-correlation` | NS-8;與 NS-9 可並行 | **主機 3 時間已同步**(R12;主機 2 已於 2026-12-15 校正) |
+**NS-9 / NS-10 開工文件**:執行順序與決定以 [GEMINI-PROMPT-NS9-10-RUN.md](GEMINI-PROMPT-NS9-10-RUN.md) 為準;各批範圍見 [GEMINI-PROMPT-NS9.md](GEMINI-PROMPT-NS9.md)、[GEMINI-PROMPT-NS9-ADDENDUM.md](GEMINI-PROMPT-NS9-ADDENDUM.md)、[GEMINI-PROMPT-NS10.md](GEMINI-PROMPT-NS10.md)。NS-5b ~ NS-8 的提示詞:[NS5b](GEMINI-PROMPT-NS5b.md)、[NS7](GEMINI-PROMPT-NS7.md)、[NS8](GEMINI-PROMPT-NS8.md)。
 
 **目前卡點**:
 
-- **NF-3、NF-4 與 Write / Create / Move 樣本要等 SMB 傳輸日誌加開**(離峰重啟 SMB / AFP / NFS,§2.5;暫時不做)。**其他批次不用等。**
-- 類別 4(系統狀態)樣本待補。
-- SMB 登入失敗的替代資料來源**已決定**(NQ17,2026-12-15):AD 帳號用 AD 4625 / 4771,本機帳號用 DSM 自動封鎖事件;DC 端欄位與自動封鎖樣本仍〔待實測〕(NS-8 開工前由需求方與 Claude 補樣本)。
-- 權杖遮罩 NS-5b 已合併(2026-12-15,NQ19 前提已滿足);正式區開轉送前仍要確認正式區映像含 NS-5b。
-- 測試區 Redis 已有 NS-5b 部署前收進的 `0x0014` 權杖原文(2026-12-15 約 11:10 起,2 天保留期內,約 12-17 自然修剪);是否提前清除由需求方決定。
-- 遮罩只認 `0x0014`;改成允許清單(`Connection` 只有 `0x0004` 保留 `arg_5`)待需求方決定。已知限制:MSGID 與 SD 間多空白、`event_id` 值含空白時不遮(非 DSM 格式,見 `docs/test-reports/2026-12-15-ns-5b.md` §6)。
-- NS-5 是在沒有原文樣本時依 RFC 實作;與實際格式不同處在 NS-2 修正。
+- **主機 3 校時**:NS-12 上正式區前的必要條件(NQ27、R12);不擋 NS-9 ~ NS-11。
+- `adCorrelationEnabled` 要開啟前,需先做 DC 端取樣(4625 / 4771 / 4776,R11)。
+- 類別 4(系統狀態)樣本與 NA-4 自動封鎖樣本待補。
+- 測試區沒有只含 `netops-viewer` 的測試帳號,viewer 實際 403 待 NS-9 畫面驗收時補測。
+- 遮罩只認 `0x0014`,維持不改成允許清單(NQ22)。已知限制見 `docs/test-reports/2026-12-15-ns-5b.md` §6。
+- 正式區開轉送前要確認正式區映像含 NS-5b(NQ19)。
 
 ---
 
@@ -671,6 +700,22 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 | **NQ18** | 接收端分流 | 方案 1:**只依 `APP-NAME`**,`WinFileService` 進 `files`,其餘進 `events`(!329 已合併) | NS-7 以此為前提:`files` 只有檔案日誌 |
 | **NQ19** | DSM 登入權杖遮罩 | 接收端在**寫 Redis 與轉送之前**,遮掉 DSM 登入成功(`event_id="0x0014"`)的 `arg_5`;**必須在正式區打開轉送前完成** | 新增 NS-5b(§8);NS-7 解析端仍丟棄 `arg_5`、歸檔不含原文(縱深防禦) |
 | **NQ20** | NAS 與主機 2 的 32 秒時間差(R12) | 已查明(2026-12-15):不是 NAS 的問題,是主機 2、3 的 Windows 時間沒有同步;主機 2 已校正(需求方同意),主機 3 待處理 | NS-10 開工條件:主機 3 時間已同步;NS-12 上線前也要完成 |
+| **NQ21** | NS-5b 上線前已進測試區 Redis Stream `netops:nas:log:events` 的 `0x0014` 權杖原文 | **不提前清除,等 2 天保留期自然修剪(約 12-17)**。來源:需求方 2026-12-15 決定(NS-5b / NS-7 期間) | 12-17 前測試區 Redis 仍可能有舊權杖原文;ClickHouse 與歸檔不含(NS-7 解析端丟棄 `arg_5`) |
+| **NQ22** | 遮罩範圍 | **維持只遮 `0x0014` 的 `arg_5`**,不改成允許清單。來源:需求方 2026-12-15 決定(NS-5b / NS-7 期間) | 其他登入事件(如 SSH)如果日後出現權杖,要取樣後另開 MR |
+
+### 2026-12-15 ~ 12-16 追加決定(NQ23 ~ NQ29)
+
+需求方決定,**照做,不要重新討論**。
+
+| # | 決策 | 需求方決定 | 影響 |
+| --- | --- | --- | --- |
+| **NQ23** | rename / move 的敏感判斷(2026-12-15,!333) | 「S2 rename/move 來源或目的任一方在敏感共用資料夾就 sensitive=1」 | 移入敏感共用資料夾也算敏感;NF-6 可升 `critical` |
+| **NQ24** | 測試區 `nas_file_ops` TTL(2026-12-15,!333) | 2 天 | 取代 NQ1 的測試區 1 天;環境變數下限 2(§4.3) |
+| **NQ25** | 本機歸檔位置(2026-12-15,!333) | 維持 `/srv/giga-netops/{env}/nas-archive` | **已知風險**:位於 `netops-api` 可寫的資料目錄下 |
+| **NQ26** | SMB 傳輸日誌收哪些操作(2026-12-16) | 「系統討論後,只做這三個項目的紀錄」:只收 **Move、Delete、Rename**;Create、Write、Read、Permission change 不開 | NF-3 / NF-4 / NF-5 改 `no-source`;NF-1 rename + move 都有來源;NF-6 不含 read;NC-3 檔案 ACL 不收集,共用資料夾權限設定仍待樣本;NF-7 預設停用(`fileLogSilentEnabled`,!335 note 2156:需求方「兩項都可以」);§3.4.2 估算不適用 |
+| **NQ27** | NS-10 開工條件(2026-12-16) | 現在就開工(主機 2 已校時);**主機 3 校時改為 NS-12 上正式區前的必要條件** | 取代 NQ20 的「NS-10 開工條件:主機 3 時間已同步」 |
+| **NQ28** | NS-9 / NS-10 怎麼做(2026-12-16) | 「請gemini一次做完前端跟AI功能，以及後續項目」「之後一次驗收」:兩個疊在一起的 MR(NS-10 分支從 NS-9 分支開),最後一起做 NS-11 驗收 | 取代 NQ16「上一批合併後才開下一批」 |
+| **NQ29** | 後續項目(2026-12-16) | 做「NS-8 審查小修」與「每日統計加 `nas` 指標(RP)」(原選做改為要做);**保留天數 CI 一致性檢查不做** | 放在 NS-10 MR,見 `GEMINI-PROMPT-NS9-10-RUN.md` §3 |
 
 ---
 
@@ -688,5 +733,5 @@ API 權限由 `netops-api` 啟動時自動註冊(OpenAPI `x-permission`),本檔�
 | R8 | 規則門檻與實際使用差異大 | 查詢時計算的「發現」沒有冷卻,誤報多時頁面會很吵;以白名單與觀察期調整,V-c 後再加冷卻 |
 | R9 | NAS 硬體健康 | 需求沒列;RAID 降級、硬碟壞軌也會影響可用性,可在 NS-13 或另立項目;2026-12-14 畫面已有多次「Volume 1 空間不足」警告 |
 | R10 | NAS 現況資安(2026-12-14 查閱,非 NetOps 範圍,交需求方處理) | ① 以內建 `admin` 帳號、只用密碼登入 DSM,未開 2FA(DSM 也在提示);② DSM 用 HTTP 5000 明文登入,建議改 HTTPS 5001;③ SSH、FTP(明文)、SNMP、NFS、Python2 啟用中,不需要的建議關閉;④ 多個共用 AD 帳號(部門 / 印表機 / 通用帳號)從不同電腦存取,NAS 規則對「人」的歸屬會失準(§5.5 改以來源 IP 對照補足);⑤ 有本機使用者的「描述」欄疑似寫了密碼提示,建議清除;⑥ 有用戶端仍用 SMB2.1。**2026-12-15 查閱**:⑦ 自動封鎖有開(5 分鐘內失敗 10 次封鎖 IP,不自動解除);⑧ 帳號保護沒開;⑨ 內建 `admin` 沒停用、沒有 2FA(administrators 群組有開 Adaptive MFA) |
-| R11 | DSM 不記錄 SMB 登入失敗 | 本機帳號實測,AD 帳號未測。**已決定替代來源(NQ17,2026-12-15)**:AD 帳號用 AD 4625 / 4771(以來源 IP 對應 NAS 存取),本機帳號用 DSM 自動封鎖事件。剩餘風險:DC 端欄位與 NAS 驗證的對應、自動封鎖事件樣本都〔待實測〕;自動封鎖要 5 分鐘 10 次才觸發,低速噴灑看不到;兩邊都沒有的情況畫面標「SMB 失敗資料不完整」 |
-| R12 | 主機 Windows 時間未同步(原「NAS 與主機 2 差 32 秒」) | **原因(2026-12-15 查明)**:主機 2、主機 3 的 Windows 時間來源都是 `Free-running System Clock`,沒有同步任何來源;主機 2 慢約 32 秒、主機 3 慢約 35 秒。NAS 的 NTP 是 `gsmc-dc3`,**NAS 時間是對的**。**主機 2 已處理**(需求方同意,Claude 執行,§2.5):`w32time` 改同步 `gsmc-dc3`,14:07 起與 DC 相差 0.0003 秒,NAS 訊息時間與主機 2 收到時間已一致。**主機 3 待處理**:上面有舊系統,需求方挑空檔另外安排,**NS-12 上線前必須完成**(`RUNBOOK-nas.md` §6.0)。NS-10 開工條件:主機 3 時間已同步。2026-12-15 14:07 前收到的測試區資料,`receivedAt` 比真實時間慢約 32 秒,關聯分析時留意 |
+| R11 | DSM 不記錄 SMB 登入失敗 | 本機帳號實測,AD 帳號未測。替代來源已決定(NQ17,2026-12-15):AD 帳號用 AD 4625 / 4771(以來源 IP 對應 NAS 存取),本機帳號用 DSM 自動封鎖事件。**現況(2026-12-16)**:AD 對應已實作但 `adCorrelationEnabled` 預設關閉,DC 端取樣尚未做;取樣時除 4625 / 4771 也要看 4776(以 IP 連線走 NTLM,DC 上可能只有 4776),確認來源欄位記的是用戶端還是 NAS 後才決定是否開啟。開啟前 NA-1 ~ NA-3 不涵蓋 AD 帳號的 SMB 登入失敗。自動封鎖樣本仍〔待實測〕,且要 5 分鐘 10 次才觸發,低速噴灑看不到 |
+| R12 | 主機 Windows 時間未同步(原「NAS 與主機 2 差 32 秒」) | **原因(2026-12-15 查明)**:主機 2、主機 3 的 Windows 時間來源都是 `Free-running System Clock`,沒有同步任何來源;主機 2 慢約 32 秒、主機 3 慢約 35 秒。NAS 的 NTP 是 `gsmc-dc3`,**NAS 時間是對的**。**主機 2 已處理**(需求方同意,Claude 執行,§2.5):`w32time` 改同步 `gsmc-dc3`,14:07 起與 DC 相差 0.0003 秒,NAS 訊息時間與主機 2 收到時間已一致。**主機 3 待處理**:上面有舊系統,需求方挑空檔另外安排,**NS-12 上線前必須完成**(`RUNBOOK-nas.md` §6.0)。NS-10 不再等主機 3(NQ27,2026-12-16);主機 3 校時是 NS-12 上正式區前的必要條件。2026-12-15 14:07 前收到的測試區資料,`receivedAt` 比真實時間慢約 32 秒,關聯分析時留意 |

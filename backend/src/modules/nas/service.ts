@@ -1,0 +1,1415 @@
+/**
+ * 群暉 NAS Syslog API 核心服務(NS-8;docs/NAS-SYSLOG-PLAN.md §5、§6.2、NQ5、NQ6、NQ8、NQ12、NQ17、D6、D20)。
+ * 不依賴 Fastify。所有 ClickHouse 失敗統一轉為 503 NETOPS_CLICKHOUSE_UNAVAILABLE(不回傳原始 SQL / 堆疊)。
+ */
+import { createHash } from 'node:crypto';
+import { AppError } from '../../errors.js';
+import { ClickHouseError } from '../../infra/clickhouse/index.js';
+import type {
+  NasChReader,
+  NasEventFilter,
+  NasEventRecord,
+  NasFileActivityFilter,
+  NasFileOpFilter,
+  NasFileOpRecord,
+  NasHeatRow,
+  NasRuleAdFailEvent,
+} from '../../infra/clickhouse/nas-reader.js';
+import { JobRunner, type JobView } from '../../infra/jobs/index.js';
+import type { NasStatusRedis } from '../../infra/redis/nas-status.js';
+import { toCsv } from '../../shared/csv.js';
+import { DAY_VIEW_RETENTION_DAYS, dayText, heatRange, isoTaipei, parseDay, quantileLevel, quantileThresholds, taipeiDayOf } from '../pa-heat/heat.js';
+import {
+  buildRuleCatalog,
+  evaluateNasRules,
+  isMaintenanceActive,
+  type NasFinding,
+  type NasFindingSeverity,
+  type NasRuleCatalogEntry,
+  type NasRuleCategory,
+} from './rules.js';
+import type { NasListStatusMap, NasSettingsActor, NasSettingsService, NasSettingsView } from './settings.js';
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const OFFSET_MS = 8 * HOUR_MS;
+
+export const NAS_HEAT_GRANULARITIES = ['year', 'month', 'day', 'week'] as const;
+export type NasHeatGranularity = (typeof NAS_HEAT_GRANULARITIES)[number];
+
+export const NAS_HEAT_METRICS = ['all', 'auth', 'file', 'config', 'backup', 'delete', 'rename'] as const;
+export type NasHeatMetric = (typeof NAS_HEAT_METRICS)[number];
+
+export const NAS_FINDINGS_DEFAULT_HOURS = 24;
+export const NAS_FINDINGS_MAX_HOURS = 168; // 最多 7 天(NQ6)
+export const NAS_FINDINGS_TIMEOUT_MS = 8_000; // 低於 Gateway 10 秒預設逾時(D6)
+const FINDINGS_FRESH_MS = 60_000;
+const FINDINGS_STALE_MAX_MS = 5 * 60_000;
+
+export const NAS_EXPORT_KIND = 'nas-export';
+export const NAS_EXPORT_SYNC_MS = 6_000;
+export const NAS_EXPORT_SYNC_MAX_ROWS = 5_000;
+export const NAS_EXPORT_MAX_ROWS = 50_000;
+export const NAS_WEEK_DEFAULT = 4;
+export const NAS_WEEK_MAX = 13;
+
+export interface NasServiceDeps {
+  reader: NasChReader | null;
+  status: NasStatusRedis | null;
+  settings: NasSettingsService;
+  eventsTtlDays: number;
+  fileOpsTtlDays: number;
+  log: { warn(o: object, m: string): void };
+  now?: () => number;
+  findingsTimeoutMs?: number;
+  exportSyncMs?: number;
+  exportSyncMaxRows?: number;
+}
+
+export interface NasExportJobResult {
+  csv: string;
+  filename: string;
+  rowCount: number;
+  dataset: 'events' | 'file-ops';
+}
+
+export interface NasStatusResponse {
+  generatedAt: string;
+  redisAvailable: boolean;
+  notice?: string;
+  maintenance: { active: boolean; until: string | null };
+  hosts: {
+    host: string;
+    lastReceivedAt: string | null;
+    silentMinutes: number | null;
+    silentAlert: boolean;
+    received: number;
+    receivedEvents: number;
+    receivedFiles: number;
+    truncated: number;
+    dropped: number;
+    rateLimited: number;
+    redisErrors: number;
+    connections: number;
+  }[];
+  globalDropped: {
+    unallowedHost: number;
+    malformed: number;
+    connLimit: number;
+    tlsError: number;
+    rateLimited: number;
+    redisError: number;
+    activeConnections: number;
+    lastDroppedAt: string | null;
+  };
+  mirror: {
+    configured: boolean;
+    sent: number;
+    failed: number;
+    dropped: number;
+    retried: number;
+    queuedItems: number;
+    queuedBytes: number;
+    updatedAt: string | null;
+  };
+  ingest: {
+    state: string;
+    lagAlert: boolean;
+    maxOldestAgeMs: number;
+    failing: number;
+    insertFailures: number;
+    lastInsertAt: string | null;
+    aliveAt: string | null;
+    heartbeatUpdatedAt: string | null;
+    streams: {
+      events: { pending: number; oldestAgeMs: number; inserted: number; parseErrors: number; gapCount: number; lagMs: number | null };
+      files: { pending: number; oldestAgeMs: number; inserted: number; readStageInserted: number; parseErrors: number; gapCount: number; lagMs: number | null };
+    };
+    recentGaps: { type: string; kind: string; from: string; to: string; missed: number | null; detectedAt: string }[];
+    archive: {
+      enabled: boolean;
+      state: string | null;
+      lastRunAt: string | null;
+      lastOkDay: string | null;
+      nasPending: number;
+      lastError: string | null;
+    };
+  };
+}
+
+export interface NasFindingsCacheEntry {
+  computedAt: number;
+  fromMs: number;
+  toMs: number;
+  findings: NasFinding[];
+  dataComplete: boolean;
+  incompleteReasons: string[];
+}
+
+function chUnavailable(details?: Record<string, unknown>) {
+  return new AppError(503, 'NETOPS_CLICKHOUSE_UNAVAILABLE', 'ClickHouse 查詢暫時無法使用，請稍後再試', details);
+}
+
+const badParam = (field: string, message: string) => new AppError(400, 'VALIDATION_FAILED', '參數驗證失敗', [{ field, message }]);
+
+const num = (v: unknown) => {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const optNum = (v: unknown): number | null => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+function parseTimeRange(fromStr: string | undefined, toStr: string | undefined, nowMs: number, defaultHours: number, maxDays: number): { fromMs: number; toMs: number } {
+  const toMs = toStr ? Date.parse(toStr) : nowMs;
+  if (Number.isNaN(toMs)) throw badParam('to', '結束時間格式不正確');
+  const fromMs = fromStr ? Date.parse(fromStr) : toMs - defaultHours * HOUR_MS;
+  if (Number.isNaN(fromMs)) throw badParam('from', '開始時間格式不正確');
+  if (toMs <= fromMs) throw badParam('to', '結束時間必須晚於開始時間');
+  if (toMs - fromMs > maxDays * DAY_MS) throw badParam('from', `查詢期間最長 ${maxDays} 天`);
+  return { fromMs, toMs };
+}
+
+function nasMetricOf(m: NasHeatMetric, r: NasHeatRow): number {
+  switch (m) {
+    case 'auth':
+      return r.failLogins + r.autoblocks + r.adminLogins;
+    case 'file':
+      return r.fileTotal;
+    case 'config':
+      return r.configChanges;
+    case 'backup':
+      return r.backupIssues;
+    case 'delete':
+      return r.fileDelete;
+    case 'rename':
+      return r.fileRename;
+    case 'all':
+    default:
+      return r.totalEvents + r.fileTotal;
+  }
+}
+
+/** 熱力圖格子提示(只含計數,不含帳號與 IP,符合 NQ8 viewer 權限邊界) */
+function nasTipOf(r: NasHeatRow | null) {
+  return {
+    totalEvents: r?.totalEvents ?? 0,
+    failLogins: r?.failLogins ?? 0,
+    autoblocks: r?.autoblocks ?? 0,
+    adminLogins: r?.adminLogins ?? 0,
+    configChanges: r?.configChanges ?? 0,
+    backupIssues: r?.backupIssues ?? 0,
+    fileTotal: r?.fileTotal ?? 0,
+    fileDelete: r?.fileDelete ?? 0,
+    fileRename: r?.fileRename ?? 0,
+    fileWrite: r?.fileWrite ?? 0,
+    fileRead: r?.fileRead ?? 0,
+  };
+}
+
+function buildNasHeatCells(cellsMs: number[], metric: NasHeatMetric, rows: NasHeatRow[], since: number | null) {
+  const byT = new Map(rows.map((r) => [r.t, r]));
+  const raw = cellsMs.map((t) => {
+    const r = byT.get(t) ?? null;
+    return { t, r, v: r ? nasMetricOf(metric, r) : since !== null && t >= since ? 0 : null };
+  });
+  const thresholds = quantileThresholds(raw.map((x) => x.v ?? 0));
+  return {
+    cells: raw.map(({ t, r, v }) => ({
+      t: isoTaipei(t),
+      v,
+      level: v === null ? 0 : quantileLevel(v, thresholds),
+      tip: nasTipOf(r),
+    })),
+    levels: { method: 'quantile' as const, thresholds },
+  };
+}
+
+function weekKeyOf(t: number): string {
+  const d = new Date(t + OFFSET_MS);
+  return `${(d.getUTCDay() + 6) % 7}:${d.getUTCHours()}`;
+}
+
+function buildNasWeekMatrix(rows: NasHeatRow[], metric: NasHeatMetric, fromMs: number, toMs: number, since: number | null, nowMs: number) {
+  const m = new Map<string, { v: number | null; n: number }>();
+  for (let t = fromMs; t < toMs && t <= nowMs; t += HOUR_MS) {
+    const k = weekKeyOf(t);
+    const cur = m.get(k) ?? { v: null, n: 0 };
+    if (since !== null && t >= since) {
+      cur.v = cur.v ?? 0;
+      cur.n++;
+    }
+    m.set(k, cur);
+  }
+  for (const r of rows) {
+    const cur = m.get(weekKeyOf(r.t));
+    if (cur) cur.v = (cur.v ?? 0) + nasMetricOf(metric, r);
+  }
+  const thresholds = quantileThresholds([...m.values()].map((x) => x.v ?? 0));
+  const cells: { dow: number; hour: number; v: number | null; level: number; hours: number }[] = [];
+  for (let dow = 0; dow < 7; dow++) {
+    for (let hour = 0; hour < 24; hour++) {
+      const c = m.get(`${dow}:${hour}`);
+      cells.push({ dow, hour, v: c?.v ?? null, level: c?.v ? quantileLevel(c.v, thresholds) : 0, hours: c?.n ?? 0 });
+    }
+  }
+  return { cells, levels: { method: 'quantile' as const, thresholds } };
+}
+
+function formatEventItem(r: NasEventRecord) {
+  return {
+    time: isoTaipei(r.eventTime),
+    receivedAt: new Date(r.receivedAt).toISOString(),
+    host: r.host,
+    app: r.app,
+    severity: r.severity,
+    category: r.category,
+    action: r.action,
+    protocol: r.protocol,
+    eventId: r.eventId,
+    seqId: r.seqId,
+    account: r.account,
+    accountType: r.accountType,
+    isAdmin: r.isAdmin,
+    srcIp: r.srcIp,
+    target: r.target,
+    result: r.result,
+    message: r.message,
+    // NS-10 關聯欄位預留(NS-8 不填值)
+    dataComplete: true,
+    incompleteReasons: [] as string[],
+  };
+}
+
+function formatFileOpItem(r: NasFileOpRecord) {
+  return {
+    time: isoTaipei(r.eventTime),
+    receivedAt: new Date(r.receivedAt).toISOString(),
+    host: r.host,
+    protocol: r.protocol,
+    action: r.action,
+    account: r.account,
+    accountType: r.accountType,
+    srcIp: r.srcIp,
+    share: r.share,
+    path: r.path,
+    pathTo: r.pathTo,
+    ext: r.ext,
+    extTo: r.extTo,
+    isDir: r.isDir,
+    fileSizeBytes: r.fileSizeBytes,
+    seqId: r.seqId,
+    sensitive: r.sensitive,
+    // NS-10 關聯欄位預留(NS-8 不填值)
+    dataComplete: true,
+    incompleteReasons: [] as string[],
+  };
+}
+
+function eventsToCsv(rows: readonly NasEventRecord[]): string {
+  const header = ['時間', '主機', '分類', '動作', '協定', '事件ID', '帳號', '帳號類型', '管理員', '來源IP', '對象', '結果', '訊息'];
+  const body = rows.map((r) => [
+    isoTaipei(r.eventTime),
+    r.host,
+    r.category,
+    r.action,
+    r.protocol,
+    r.eventId,
+    r.account,
+    r.accountType,
+    r.isAdmin ? '1' : '0',
+    r.srcIp,
+    r.target,
+    r.result,
+    r.message,
+  ]);
+  return toCsv(header, body);
+}
+
+function fileOpsToCsv(rows: readonly NasFileOpRecord[]): string {
+  const header = ['時間', '主機', '協定', '動作', '帳號', '帳號類型', '來源IP', '共用資料夾', '路徑', '目的路徑', '副檔名', '新副檔名', '資料夾', '大小(Bytes)', '敏感'];
+  const body = rows.map((r) => [
+    isoTaipei(r.eventTime),
+    r.host,
+    r.protocol,
+    r.action,
+    r.account,
+    r.accountType,
+    r.srcIp,
+    r.share,
+    r.path,
+    r.pathTo,
+    r.ext,
+    r.extTo,
+    r.isDir ? '1' : '0',
+    r.fileSizeBytes,
+    r.sensitive ? '1' : '0',
+  ]);
+  return toCsv(header, body);
+}
+
+export function createNasService(deps: NasServiceDeps) {
+  const now = deps.now ?? Date.now;
+  const findingsTimeoutMs = deps.findingsTimeoutMs ?? NAS_FINDINGS_TIMEOUT_MS;
+  const exportSyncMs = deps.exportSyncMs ?? NAS_EXPORT_SYNC_MS;
+  const exportSyncMaxRows = deps.exportSyncMaxRows ?? NAS_EXPORT_SYNC_MAX_ROWS;
+
+  const findingsCache = new Map<string, NasFindingsCacheEntry>();
+  /** M1: 同時間長度(分鐘) + 同設定版本的最近一次成功結果，供不同分鐘逾時時回退 stale */
+  const latestFindingsBySpan = new Map<string, NasFindingsCacheEntry>();
+  const exportJobs = new JobRunner(
+    { maxActivePerOwner: 2, maxActive: 6, concurrency: 2, retainMs: 30 * 60_000, maxRetained: 40, maxRetainedPerOwner: 5, now },
+    (kind, err) => deps.log.warn({ err, kind }, 'NAS 匯出工作發生非預期錯誤'),
+  );
+
+  const requireReader = () => {
+    if (!deps.reader) throw chUnavailable();
+    return deps.reader;
+  };
+
+  const viaCh = async <T>(run: () => Promise<T>, label: string): Promise<T> => {
+    try {
+      return await run();
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      if (err instanceof ClickHouseError) {
+        deps.log.warn({ code: err.code, status: err.status }, `ClickHouse NAS ${label}查詢失敗`);
+        throw chUnavailable({ code: err.code, status: err.status });
+      }
+      if ((err as Error)?.name === 'AbortError' || (err as Error)?.name === 'TimeoutError') {
+        deps.log.warn({ err: (err as Error).message }, `ClickHouse NAS ${label}查詢逾時`);
+        throw chUnavailable();
+      }
+      throw err;
+    }
+  };
+
+  function invalidateFindingsCache() {
+    findingsCache.clear();
+    latestFindingsBySpan.clear();
+  }
+
+  async function status(): Promise<NasStatusResponse> {
+    const t = now();
+    const settingsView = deps.settings.get();
+    const cfg = settingsView.config;
+    const maintenanceActive = isMaintenanceActive(cfg.maintenanceUntil, t);
+    const silentThresholdMin = cfg.thresholds['NB-7'] ?? 15;
+
+    const emptyIngest: NasStatusResponse['ingest'] = {
+      state: 'unknown',
+      lagAlert: false,
+      maxOldestAgeMs: 0,
+      failing: 0,
+      insertFailures: 0,
+      lastInsertAt: null,
+      aliveAt: null,
+      heartbeatUpdatedAt: null,
+      streams: {
+        events: { pending: 0, oldestAgeMs: 0, inserted: 0, parseErrors: 0, gapCount: 0, lagMs: null },
+        files: { pending: 0, oldestAgeMs: 0, inserted: 0, readStageInserted: 0, parseErrors: 0, gapCount: 0, lagMs: null },
+      },
+      recentGaps: [],
+      archive: { enabled: false, state: null, lastRunAt: null, lastOkDay: null, nasPending: 0, lastError: null },
+    };
+
+    if (!deps.status) {
+      return {
+        generatedAt: new Date(t).toISOString(),
+        redisAvailable: false,
+        notice: 'Redis 未設定，無法讀取即時接收狀態',
+        maintenance: { active: maintenanceActive, until: cfg.maintenanceUntil },
+        hosts: [],
+        globalDropped: { unallowedHost: 0, malformed: 0, connLimit: 0, tlsError: 0, rateLimited: 0, redisError: 0, activeConnections: 0, lastDroppedAt: null },
+        mirror: { configured: false, sent: 0, failed: 0, dropped: 0, retried: 0, queuedItems: 0, queuedBytes: 0, updatedAt: null },
+        ingest: emptyIngest,
+      };
+    }
+
+    try {
+      const snap = await deps.status.readStatus();
+      const hosts = snap.hosts.map(({ host, fields }) => {
+        const lastAt = strOrNull(fields.lastReceivedAt);
+        const lastMs = lastAt ? Date.parse(lastAt) : NaN;
+        const silentMinutes = Number.isFinite(lastMs) ? Math.max(0, Math.floor((t - lastMs) / 60_000)) : null;
+        return {
+          host,
+          lastReceivedAt: lastAt,
+          silentMinutes,
+          silentAlert: !maintenanceActive && silentMinutes !== null && silentMinutes >= silentThresholdMin,
+          received: num(fields.received),
+          receivedEvents: num(fields.receivedEvents),
+          receivedFiles: num(fields.receivedFiles),
+          truncated: num(fields.truncated),
+          dropped: num(fields.dropped),
+          rateLimited: num(fields.rateLimited),
+          redisErrors: num(fields.redisErrors),
+          connections: num(fields.connections),
+        };
+      });
+
+      const d = snap.dropped;
+      const m = snap.mirror;
+      const hb = snap.ingestHeartbeat;
+      const recentGaps: NasStatusResponse['ingest']['recentGaps'] = [];
+      for (const raw of snap.ingestGaps) {
+        try {
+          const g = JSON.parse(raw) as Record<string, unknown>;
+          if (g.type !== 'nas_events' && g.type !== 'nas_files') continue;
+          recentGaps.push({
+            type: String(g.type),
+            kind: String(g.kind ?? ''),
+            from: String(g.from ?? ''),
+            to: String(g.to ?? ''),
+            missed: optNum(g.missed),
+            detectedAt: String(g.detectedAt ?? ''),
+          });
+          if (recentGaps.length >= 20) break;
+        } catch {
+          // 忽略壞 JSON
+        }
+      }
+
+      return {
+        generatedAt: new Date(t).toISOString(),
+        redisAvailable: true,
+        maintenance: { active: maintenanceActive, until: cfg.maintenanceUntil },
+        hosts,
+        globalDropped: {
+          unallowedHost: num(d.unallowedHost),
+          malformed: num(d.malformed),
+          connLimit: num(d.connLimit),
+          tlsError: num(d.tlsError),
+          rateLimited: num(d.rateLimited),
+          redisError: num(d.redisError),
+          activeConnections: num(d.activeConnections),
+          lastDroppedAt: strOrNull(d.lastDroppedAt),
+        },
+        mirror: {
+          configured: Object.keys(m).length > 0,
+          sent: num(m.sent),
+          failed: num(m.failed),
+          dropped: num(m.dropped),
+          retried: num(m.retried),
+          queuedItems: num(m.queuedItems),
+          queuedBytes: num(m.queuedBytes),
+          updatedAt: strOrNull(m.updatedAt),
+        },
+        ingest: {
+          state: strOrNull(hb.nasState) ?? 'unknown',
+          lagAlert: hb.nasLagAlert === '1',
+          maxOldestAgeMs: num(hb.nasMaxOldestAgeMs),
+          failing: num(hb.nasFailing),
+          insertFailures: num(hb.nasInsertFailures),
+          lastInsertAt: strOrNull(hb.nasLastInsertAt),
+          aliveAt: strOrNull(hb.nasAliveAt),
+          heartbeatUpdatedAt: strOrNull(hb.updatedAt),
+          streams: {
+            events: {
+              pending: num(hb['pending:nas_events']),
+              oldestAgeMs: num(hb['oldestAgeMs:nas_events']),
+              inserted: num(hb['inserted:nas_events']),
+              parseErrors: num(hb['parseErrors:nas_events']),
+              gapCount: num(hb['gapCount:nas_events']),
+              lagMs: optNum(hb['lagMs:nas_events']),
+            },
+            files: {
+              pending: num(hb['pending:nas_files']),
+              oldestAgeMs: num(hb['oldestAgeMs:nas_files']),
+              inserted: num(hb['inserted:nas_files']),
+              readStageInserted: num(hb['readStageInserted:nas_files']),
+              parseErrors: num(hb['parseErrors:nas_files']),
+              gapCount: num(hb['gapCount:nas_files']),
+              lagMs: optNum(hb['lagMs:nas_files']),
+            },
+          },
+          recentGaps,
+          archive: {
+            enabled: hb.nasArchiveEnabled === '1',
+            state: strOrNull(hb.nasArchiveState),
+            lastRunAt: strOrNull(hb.nasArchiveLastRunAt),
+            lastOkDay: strOrNull(hb.nasArchiveLastOkDay),
+            nasPending: num(hb.nasArchiveNasPending),
+            lastError: strOrNull(hb.nasArchiveLastError),
+          },
+        },
+      };
+    } catch (err) {
+      deps.log.warn({ err: (err as Error)?.message ?? err }, 'Redis NAS 接收狀態讀取失敗');
+      return {
+        generatedAt: new Date(t).toISOString(),
+        redisAvailable: false,
+        notice: 'Redis 連線失敗，無法讀取即時接收狀態',
+        maintenance: { active: maintenanceActive, until: cfg.maintenanceUntil },
+        hosts: [],
+        globalDropped: { unallowedHost: 0, malformed: 0, connLimit: 0, tlsError: 0, rateLimited: 0, redisError: 0, activeConnections: 0, lastDroppedAt: null },
+        mirror: { configured: false, sent: 0, failed: 0, dropped: 0, retried: 0, queuedItems: 0, queuedBytes: 0, updatedAt: null },
+        ingest: emptyIngest,
+      };
+    }
+  }
+
+  /** 核心規則計算(具逾時保護與近期快取回退,D6) */
+  async function computeFindings(fromMs: number, toMs: number): Promise<{
+    findings: NasFinding[];
+    stale: boolean;
+    dataComplete: boolean;
+    incompleteReasons: string[];
+    computedAt: number;
+  }> {
+    const t = now();
+    const r = requireReader();
+    const settingsView = deps.settings.get();
+    const cfg = settingsView.config;
+    const cacheKey = `${Math.floor(fromMs / 60_000)}:${Math.floor(toMs / 60_000)}:v${settingsView.version}`;
+    const spanKey = `${Math.max(1, Math.round((toMs - fromMs) / 60_000))}:v${settingsView.version}`;
+    const cached = findingsCache.get(cacheKey);
+    if (cached && t - cached.computedAt < FINDINGS_FRESH_MS) {
+      return {
+        findings: cached.findings,
+        stale: false,
+        dataComplete: cached.dataComplete,
+        incompleteReasons: cached.incompleteReasons,
+        computedAt: cached.computedAt,
+      };
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error('NAS_FINDINGS_TIMEOUT')), findingsTimeoutMs);
+
+    try {
+      // M2: 互相獨立的規則輸入與 Redis 主機狀態改以 Promise.all 平行查詢
+      const [authRes, configRes, file5mRes, sensRes, heat5m, st] = await Promise.all([
+        r.ruleAuthEvents(fromMs, toMs, ctrl.signal),
+        r.ruleConfigEvents(fromMs, toMs, ctrl.signal),
+        r.ruleFile5m(fromMs, toMs, ctrl.signal),
+        cfg.sensitiveShares.length > 0
+          ? r.ruleSensitiveFileHours(fromMs, toMs, ctrl.signal)
+          : Promise.resolve({ rows: [] as { hour: number; account: string; shares: string[] }[], truncated: false }),
+        r.heatRows('5m', fromMs, toMs, ctrl.signal),
+        status(),
+      ]);
+
+      const authEvents = authRes.rows;
+      const configEvents = configRes.rows;
+      const file5m = file5mRes.rows;
+      const sensitiveFileHours = sensRes.rows;
+
+      // B1 / NQ17: 僅在 adCorrelationEnabled=true 時查詢 AD 4625/4771；關閉時不查 AD 且不將整體 dataComplete 設為 false
+      let adFailEvents: NasRuleAdFailEvent[] | null = [];
+      let adIncompleteReason: string | undefined;
+      let adTruncated = false;
+      if (cfg.adCorrelationEnabled) {
+        const nasActiveIps = new Set<string>();
+        for (const ev of authEvents) {
+          if ((ev.action === 'share_access' || ev.eventId === '0x0004') && ev.srcIp) nasActiveIps.add(ev.srcIp);
+        }
+        for (const f of file5m) {
+          if (f.srcIp) nasActiveIps.add(f.srcIp);
+        }
+        if (nasActiveIps.size > 0) {
+          const skewMs = cfg.clockSkewSec * 1000;
+          try {
+            const adRes = await r.ruleAdFailEvents(fromMs - skewMs, toMs + skewMs, [...nasActiveIps], ctrl.signal);
+            adFailEvents = adRes.rows;
+            adTruncated = adRes.truncated;
+          } catch (adErr) {
+            // 若整體逾時中斷則往外拋;否則降級標示「SMB 失敗資料不完整」
+            if (ctrl.signal.aborted) throw adErr;
+            deps.log.warn({ err: (adErr as Error)?.message ?? adErr }, 'NQ17 AD 4625/4771 查詢失敗，降級標示 SMB 失敗資料不完整');
+            adFailEvents = null;
+            adIncompleteReason = 'SMB 失敗資料不完整(AD 4625/4771 查詢失敗)';
+          }
+        }
+      }
+
+      // NB-7: 主機最後收到時間(來自 Redis status)
+      const hostLastReceived: { host: string; lastReceivedAtMs: number | null }[] = st.hosts.map((h) => ({
+        host: h.host,
+        lastReceivedAtMs: h.lastReceivedAt ? Date.parse(h.lastReceivedAt) : null,
+      }));
+
+      const evalOut = evaluateNasRules({
+        fromMs,
+        toMs,
+        nowMs: t,
+        config: cfg,
+        authEvents,
+        configEvents,
+        file5m,
+        sensitiveFileHours,
+        heat5m,
+        adFailEvents,
+        adIncompleteReason,
+        hostLastReceived,
+      });
+
+      // B2: 任一規則輸入查詢超過上限即標 dataComplete = false 並列出被截斷的資料集（較早時段截斷）
+      const truncatedReasons: string[] = [];
+      if (authRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（驗證事件，較早時段已截斷）');
+      if (configRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（組態異動事件，較早時段已截斷）');
+      if (file5mRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（5 分鐘檔案彙總，較早時段已截斷）');
+      if (sensRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（敏感檔案操作小時索引，較早時段已截斷）');
+      if (adTruncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（AD 4625/4771 登入失敗，較早時段已截斷）');
+
+      const dataComplete = evalOut.dataComplete && truncatedReasons.length === 0;
+      const incompleteReasons = [...new Set([...evalOut.incompleteReasons, ...truncatedReasons])];
+
+      const entry: NasFindingsCacheEntry = {
+        computedAt: t,
+        fromMs,
+        toMs,
+        findings: evalOut.findings,
+        dataComplete,
+        incompleteReasons,
+      };
+      if (findingsCache.size >= 30) findingsCache.delete(findingsCache.keys().next().value!);
+      findingsCache.set(cacheKey, entry);
+      if (latestFindingsBySpan.size >= 20) latestFindingsBySpan.delete(latestFindingsBySpan.keys().next().value!);
+      latestFindingsBySpan.set(spanKey, entry);
+
+      return {
+        findings: evalOut.findings,
+        stale: false,
+        dataComplete,
+        incompleteReasons,
+        computedAt: t,
+      };
+    } catch (err) {
+      const timedOut = ctrl.signal.aborted || (err as Error)?.name === 'AbortError' || (err as Error)?.name === 'TimeoutError';
+      // M1: 先查完全命中，再回退至「同時間長度 + 同設定版本」的最近一次結果
+      const fallback = cached ?? latestFindingsBySpan.get(spanKey);
+      if (timedOut && fallback && t - fallback.computedAt <= FINDINGS_STALE_MAX_MS) {
+        deps.log.warn({ cacheKey, spanKey, ageMs: t - fallback.computedAt }, 'NAS 規則計算逾時，改回傳最近一次快取結果');
+        return {
+          findings: fallback.findings,
+          stale: true,
+          dataComplete: false,
+          incompleteReasons: [...new Set([...fallback.incompleteReasons, '規則計算逾時，顯示最近一次快取結果'])],
+          computedAt: fallback.computedAt,
+        };
+      }
+      if (timedOut) {
+        deps.log.warn({ findingsTimeoutMs }, 'NAS 規則計算逾時且無快取可用');
+        throw chUnavailable({ reason: 'timeout' });
+      }
+      if (err instanceof ClickHouseError) {
+        deps.log.warn({ code: err.code, status: err.status }, 'ClickHouse NAS 規則查詢失敗');
+        throw chUnavailable({ code: err.code, status: err.status });
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function overview(q: { hours?: number } = {}) {
+    const t = now();
+    const hours = Math.min(Math.max(1, q.hours ?? 24), NAS_FINDINGS_MAX_HOURS);
+    const fromMs = t - hours * HOUR_MS;
+    const r = requireReader();
+
+    const [heatRows, earliest, categoryCounts, st] = await Promise.all([
+      viaCh(() => r.heatRows('1h', fromMs, t), '總覽趨勢'),
+      viaCh(() => r.heatEarliest('1h'), '總覽起點'),
+      viaCh(() => r.overviewCategoryCounts(fromMs, t), '總覽分類統計'),
+      status(),
+    ]);
+
+    const kpi = {
+      totalEvents: 0,
+      failLogins: 0,
+      autoblocks: 0,
+      adminLogins: 0,
+      configChanges: 0,
+      backupIssues: 0,
+      fileTotal: 0,
+      fileDelete: 0,
+      fileRename: 0,
+      fileWrite: 0,
+      fileRead: 0,
+    };
+    for (const row of heatRows) {
+      kpi.totalEvents += row.totalEvents;
+      kpi.failLogins += row.failLogins;
+      kpi.autoblocks += row.autoblocks;
+      kpi.adminLogins += row.adminLogins;
+      kpi.configChanges += row.configChanges;
+      kpi.backupIssues += row.backupIssues;
+      kpi.fileTotal += row.fileTotal;
+      kpi.fileDelete += row.fileDelete;
+      kpi.fileRename += row.fileRename;
+      kpi.fileWrite += row.fileWrite;
+      kpi.fileRead += row.fileRead;
+    }
+
+    // 總覽 Top 10 發現:僅回傳規則與嚴重度計數,絕不含帳號 / IP / 路徑(NQ8 viewer 可讀)
+    let topFindings: {
+      rule: string;
+      ruleId: string;
+      category: NasRuleCategory;
+      title: string;
+      severity: NasFindingSeverity;
+      count: number;
+      firstAt: string;
+      lastAt: string;
+    }[] = [];
+    let findingsComplete = true;
+    let incompleteReasons: string[] = [];
+    try {
+      const fRes = await computeFindings(fromMs, t);
+      findingsComplete = fRes.dataComplete && !fRes.stale;
+      incompleteReasons = fRes.incompleteReasons;
+      topFindings = fRes.findings.slice(0, 10).map((f) => ({
+        rule: f.rule,
+        ruleId: f.ruleId,
+        category: f.category,
+        title: f.title,
+        severity: f.severity,
+        count: f.count,
+        firstAt: f.firstAt,
+        lastAt: f.lastAt,
+      }));
+    } catch {
+      findingsComplete = false;
+      incompleteReasons = ['規則發現摘要暫時無法計算'];
+    }
+
+    const settingsView = deps.settings.get();
+    return {
+      generatedAt: new Date(t).toISOString(),
+      from: isoTaipei(fromMs),
+      to: isoTaipei(t),
+      hours,
+      kpi,
+      byCategory: {
+        auth: categoryCounts.auth ?? 0,
+        config: categoryCounts.config ?? 0,
+        backup: categoryCounts.backup ?? 0,
+        system: categoryCounts.system ?? 0,
+        other: categoryCounts.other ?? 0,
+      },
+      trend: heatRows.map((x) => ({
+        t: isoTaipei(x.t),
+        totalEvents: x.totalEvents,
+        failLogins: x.failLogins,
+        autoblocks: x.autoblocks,
+        adminLogins: x.adminLogins,
+        configChanges: x.configChanges,
+        backupIssues: x.backupIssues,
+        fileTotal: x.fileTotal,
+        fileDelete: x.fileDelete,
+        fileRename: x.fileRename,
+        fileWrite: x.fileWrite,
+        fileRead: x.fileRead,
+      })),
+      topFindings,
+      statusSummary: {
+        redisAvailable: st.redisAvailable,
+        ingestState: st.ingest.state,
+        lagAlert: st.ingest.lagAlert,
+        hostCount: st.hosts.length,
+        silentAlert: st.hosts.some((h) => h.silentAlert),
+        maintenanceActive: st.maintenance.active,
+      },
+      listStatus: settingsView.listStatus,
+      coverage: {
+        since: earliest === null ? null : isoTaipei(earliest),
+        eventsRetentionDays: deps.eventsTtlDays,
+        fileOpsRetentionDays: deps.fileOpsTtlDays,
+      },
+      dataComplete: findingsComplete,
+      incompleteReasons,
+    };
+  }
+
+  async function heatmap(q: { granularity: NasHeatGranularity; metric?: NasHeatMetric; date?: string; weeks?: number }) {
+    const metric: NasHeatMetric = q.metric ?? 'all';
+    const t = now();
+    const today = taipeiDayOf(t);
+    const dayMs = q.date ? parseDay(q.date) : today;
+    if (Number.isNaN(dayMs) || (q.date && dayText(dayMs) !== q.date)) throw badParam('date', '日期不正確');
+    if (dayMs > today) throw badParam('date', '日期不可晚於今天');
+    if (q.granularity === 'day' && dayMs < today - DAY_VIEW_RETENTION_DAYS * DAY_MS) {
+      const earliest = dayText(today - DAY_VIEW_RETENTION_DAYS * DAY_MS);
+      throw new AppError(422, 'NETOPS_HEATMAP_OUT_OF_RETENTION', `日視圖(每 5 分鐘)只保留 1 年，最早可查 ${earliest}`, { earliest });
+    }
+    if (dayMs < today - 5 * 365 * DAY_MS) throw badParam('date', '最早只能查 5 年內');
+
+    const r = requireReader();
+    const common = { granularity: q.granularity, metric, date: dayText(dayMs) };
+
+    if (q.granularity === 'week') {
+      const weeks = Math.min(Math.max(1, q.weeks ?? NAS_WEEK_DEFAULT), NAS_WEEK_MAX);
+      const fromMs = dayMs - (weeks * 7 - 1) * DAY_MS;
+      const toMs = dayMs + DAY_MS;
+      const rows = await viaCh(() => r.heatRows('1h', fromMs, toMs), '週熱力圖');
+      const since = await viaCh(() => r.heatEarliest('1h'), '週熱力圖起點');
+      const { cells, levels } = buildNasWeekMatrix(rows, metric, fromMs, toMs, since, t);
+      return {
+        ...common,
+        weeks,
+        from: isoTaipei(fromMs),
+        to: isoTaipei(toMs),
+        coverage: { since: since === null ? null : isoTaipei(since) },
+        levels,
+        cells,
+        generatedAt: new Date(t).toISOString(),
+      };
+    }
+
+    const range = heatRange(q.granularity, dayMs, t);
+    const rows = await viaCh(() => r.heatRows(range.grain, range.fromMs, range.toMs), '熱力圖');
+    const since = await viaCh(() => r.heatEarliest(range.grain), '熱力圖起點');
+    const { cells, levels } = buildNasHeatCells(range.cells, metric, rows, since);
+    return {
+      ...common,
+      from: isoTaipei(range.fromMs),
+      to: isoTaipei(range.toMs),
+      bucketSeconds: range.bucketMs / 1000,
+      coverage: { since: since === null ? null : isoTaipei(since) },
+      levels,
+      cells,
+      generatedAt: new Date(t).toISOString(),
+    };
+  }
+
+  async function listEvents(q: {
+    from?: string;
+    to?: string;
+    host?: string;
+    category?: string;
+    action?: string;
+    protocol?: string;
+    account?: string;
+    ip?: string;
+    target?: string;
+    result?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const t = now();
+    const { fromMs, toMs } = parseTimeRange(q.from, q.to, t, 24, Math.max(deps.eventsTtlDays, 90));
+    const page = Math.max(1, q.page ?? 1);
+    const pageSize = Math.min(Math.max(1, q.pageSize ?? 50), 100);
+    const offset = (page - 1) * pageSize;
+    const filter: NasEventFilter = {
+      fromMs,
+      toMs,
+      host: q.host,
+      category: q.category,
+      action: q.action,
+      protocol: q.protocol,
+      account: q.account,
+      ip: q.ip,
+      target: q.target,
+      result: q.result,
+      q: q.q,
+    };
+    const r = requireReader();
+    const res = await viaCh(() => r.searchEvents(filter, offset, pageSize), '事件明細');
+    return {
+      items: res.rows.map(formatEventItem),
+      total: res.total,
+      page,
+      pageSize,
+      from: isoTaipei(fromMs),
+      to: isoTaipei(toMs),
+      retentionDays: deps.eventsTtlDays,
+      dataComplete: true,
+      incompleteReasons: [] as string[],
+    };
+  }
+
+  async function listFileOps(q: {
+    from?: string;
+    to?: string;
+    host?: string;
+    action?: string;
+    account?: string;
+    ip?: string;
+    share?: string;
+    sensitive?: number;
+    ext?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const t = now();
+    const { fromMs, toMs } = parseTimeRange(q.from, q.to, t, 24, Math.max(deps.fileOpsTtlDays, 30));
+    const page = Math.max(1, q.page ?? 1);
+    const pageSize = Math.min(Math.max(1, q.pageSize ?? 50), 100);
+    const offset = (page - 1) * pageSize;
+    const filter: NasFileOpFilter = {
+      fromMs,
+      toMs,
+      host: q.host,
+      action: q.action,
+      account: q.account,
+      ip: q.ip,
+      share: q.share,
+      sensitive: q.sensitive === 0 || q.sensitive === 1 ? q.sensitive : undefined,
+      ext: q.ext,
+      q: q.q,
+    };
+    const r = requireReader();
+    const res = await viaCh(() => r.searchFileOps(filter, offset, pageSize), '檔案操作明細');
+    return {
+      items: res.rows.map(formatFileOpItem),
+      total: res.total,
+      page,
+      pageSize,
+      from: isoTaipei(fromMs),
+      to: isoTaipei(toMs),
+      retentionDays: deps.fileOpsTtlDays,
+      dataComplete: true,
+      incompleteReasons: [] as string[],
+    };
+  }
+
+  async function listFileActivities(q: {
+    from?: string;
+    to?: string;
+    host?: string;
+    account?: string;
+    ip?: string;
+    share?: string;
+    action?: string;
+    sort?: 'count' | 'uniqPaths' | 'extChanged';
+    page?: number;
+    pageSize?: number;
+  }) {
+    const t = now();
+    const { fromMs, toMs } = parseTimeRange(q.from, q.to, t, 24, 90);
+    const page = Math.max(1, q.page ?? 1);
+    const pageSize = Math.min(Math.max(1, q.pageSize ?? 50), 100);
+    const offset = (page - 1) * pageSize;
+    const filter: NasFileActivityFilter = {
+      fromMs,
+      toMs,
+      host: q.host,
+      account: q.account,
+      ip: q.ip,
+      share: q.share,
+      action: q.action,
+      sort: q.sort ?? 'count',
+    };
+    const r = requireReader();
+    const res = await viaCh(() => r.fileActivities(filter, offset, pageSize), '檔案彙總排行');
+    return {
+      items: res.rows.map((row) => ({
+        ...row,
+        dataComplete: true,
+        incompleteReasons: [] as string[],
+      })),
+      total: res.total,
+      page,
+      pageSize,
+      from: isoTaipei(fromMs),
+      to: isoTaipei(toMs),
+      dataComplete: true,
+      incompleteReasons: [] as string[],
+    };
+  }
+
+  /**
+   * CSV 匯出(D6):小量且在 syncMs 內完成直接回 200 CSV;超過筆數門檻或逾時自動轉背景工作(回 202,僅建立者可查)。
+   */
+  async function exportEvents(
+    owner: string,
+    q: {
+      dataset?: 'events' | 'file-ops';
+      from?: string;
+      to?: string;
+      host?: string;
+      category?: string;
+      action?: string;
+      protocol?: string;
+      account?: string;
+      ip?: string;
+      target?: string;
+      result?: string;
+      share?: string;
+      sensitive?: number;
+      ext?: string;
+      q?: string;
+    },
+    waitMs = exportSyncMs,
+  ): Promise<{ status: 200; result: NasExportJobResult } | { status: 202; job: JobView<NasExportJobResult> }> {
+    const t = now();
+    const dataset = q.dataset ?? 'events';
+    const maxDays = dataset === 'file-ops' ? Math.max(deps.fileOpsTtlDays, 30) : Math.max(deps.eventsTtlDays, 90);
+    const { fromMs, toMs } = parseTimeRange(q.from, q.to, t, 24, maxDays);
+    const r = requireReader();
+    const dayTag = dayText(t);
+
+    // 先快速查總筆數:超過硬上限回 422,超過同步門檻直接轉背景工作(D6)
+    let totalCount = 0;
+    if (dataset === 'events') {
+      totalCount = (
+        await viaCh(
+          () =>
+            r.searchEvents(
+              {
+                fromMs,
+                toMs,
+                host: q.host,
+                category: q.category,
+                action: q.action,
+                protocol: q.protocol,
+                account: q.account,
+                ip: q.ip,
+                target: q.target,
+                result: q.result,
+                q: q.q,
+              },
+              0,
+              0,
+            ),
+          '匯出筆數檢查',
+        )
+      ).total;
+    } else {
+      totalCount = (
+        await viaCh(
+          () =>
+            r.searchFileOps(
+              {
+                fromMs,
+                toMs,
+                host: q.host,
+                action: q.action,
+                account: q.account,
+                ip: q.ip,
+                share: q.share,
+                sensitive: q.sensitive === 0 || q.sensitive === 1 ? q.sensitive : undefined,
+                ext: q.ext,
+                q: q.q,
+              },
+              0,
+              0,
+            ),
+          '匯出筆數檢查',
+        )
+      ).total;
+    }
+
+    if (totalCount > NAS_EXPORT_MAX_ROWS) {
+      throw new AppError(422, 'NETOPS_EXPORT_TOO_LARGE', `符合條件共 ${totalCount} 筆，超過匯出上限 ${NAS_EXPORT_MAX_ROWS} 筆，請縮小查詢條件`, {
+        total: totalCount,
+        maxRows: NAS_EXPORT_MAX_ROWS,
+      });
+    }
+
+    const jobState: { hasErr: boolean; err: unknown } = { hasErr: false, err: null };
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+
+    const job = exportJobs.submit<NasExportJobResult>(
+      NAS_EXPORT_KIND,
+      owner,
+      async ({ signal }) => {
+        try {
+          if (dataset === 'events') {
+            const res = await viaCh(
+              () =>
+                r.exportEvents(
+                  {
+                    fromMs,
+                    toMs,
+                    host: q.host,
+                    category: q.category,
+                    action: q.action,
+                    protocol: q.protocol,
+                    account: q.account,
+                    ip: q.ip,
+                    target: q.target,
+                    result: q.result,
+                    q: q.q,
+                  },
+                  NAS_EXPORT_MAX_ROWS,
+                  signal,
+                ),
+              '事件匯出',
+            );
+            if (res.more) {
+              throw new AppError(422, 'NETOPS_EXPORT_TOO_LARGE', `超過匯出上限 ${NAS_EXPORT_MAX_ROWS} 筆，請縮小查詢條件`, {
+                maxRows: NAS_EXPORT_MAX_ROWS,
+              });
+            }
+            return {
+              csv: eventsToCsv(res.rows),
+              filename: `nas-events-${dayTag}.csv`,
+              rowCount: res.rows.length,
+              dataset,
+            };
+          } else {
+            const res = await viaCh(
+              () =>
+                r.exportFileOps(
+                  {
+                    fromMs,
+                    toMs,
+                    host: q.host,
+                    action: q.action,
+                    account: q.account,
+                    ip: q.ip,
+                    share: q.share,
+                    sensitive: q.sensitive === 0 || q.sensitive === 1 ? q.sensitive : undefined,
+                    ext: q.ext,
+                    q: q.q,
+                  },
+                  NAS_EXPORT_MAX_ROWS,
+                  signal,
+                ),
+              '檔案操作匯出',
+            );
+            if (res.more) {
+              throw new AppError(422, 'NETOPS_EXPORT_TOO_LARGE', `超過匯出上限 ${NAS_EXPORT_MAX_ROWS} 筆，請縮小查詢條件`, {
+                maxRows: NAS_EXPORT_MAX_ROWS,
+              });
+            }
+            return {
+              csv: fileOpsToCsv(res.rows),
+              filename: `nas-file-ops-${dayTag}.csv`,
+              rowCount: res.rows.length,
+              dataset,
+            };
+          }
+        } catch (err) {
+          jobState.hasErr = true;
+          jobState.err = err;
+          throw err;
+        } finally {
+          finish();
+        }
+      },
+      { timeoutMs: 60_000 },
+    );
+
+    // 超過同步筆數門檻直接回 202 工作模式(D6)
+    if (totalCount > exportSyncMaxRows) {
+      return { status: 202, job: exportJobs.get<NasExportJobResult>(job.id, owner, NAS_EXPORT_KIND) };
+    }
+
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const view = exportJobs.get<NasExportJobResult>(job.id, owner, NAS_EXPORT_KIND);
+      const left = deadline - Date.now();
+      if (view.status === 'done' || view.status === 'failed' || view.status === 'cancelled' || left <= 0) break;
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([done, new Promise<void>((res) => (timer = setTimeout(res, Math.min(left, 200))))]);
+      clearTimeout(timer);
+    }
+
+    const view = exportJobs.get<NasExportJobResult>(job.id, owner, NAS_EXPORT_KIND);
+    if (view.status === 'done' && view.result) return { status: 200, result: view.result };
+    if (view.status === 'failed' && jobState.hasErr) throw jobState.err;
+    return { status: 202, job: view };
+  }
+
+  function exportJob(id: string, owner: string) {
+    return exportJobs.get<NasExportJobResult>(id, owner, NAS_EXPORT_KIND);
+  }
+
+  function cancelExportJob(id: string, owner: string) {
+    try {
+      exportJobs.cancel(id, owner, NAS_EXPORT_KIND, { discard: true });
+    } catch (err) {
+      if (!(err instanceof AppError) || err.code !== 'NETOPS_JOB_NOT_FOUND') throw err;
+    }
+  }
+
+  async function listFindings(q: {
+    hours?: number;
+    from?: string;
+    to?: string;
+    severity?: NasFindingSeverity;
+    category?: NasRuleCategory;
+    rule?: string;
+    includeInfo?: boolean;
+  }) {
+    const t = now();
+    const { fromMs, toMs } =
+      q.from || q.to
+        ? parseTimeRange(q.from, q.to, t, NAS_FINDINGS_DEFAULT_HOURS, 7)
+        : { fromMs: t - Math.min(Math.max(1, q.hours ?? NAS_FINDINGS_DEFAULT_HOURS), NAS_FINDINGS_MAX_HOURS) * HOUR_MS, toMs: t };
+
+    const settingsView = deps.settings.get();
+    const ruleCatalog = buildRuleCatalog(settingsView.config);
+    const res = await computeFindings(fromMs, toMs);
+
+    let items = res.findings;
+    if (q.includeInfo === false) items = items.filter((x) => x.severity !== 'info');
+    if (q.severity) items = items.filter((x) => x.severity === q.severity);
+    if (q.category) items = items.filter((x) => x.category === q.category);
+    if (q.rule?.trim()) {
+      const target = q.rule.trim().toUpperCase();
+      items = items.filter((x) => x.rule.toUpperCase() === target || x.ruleId.toUpperCase() === target);
+    }
+
+    const bySeverity: Record<NasFindingSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+    for (const f of items) bySeverity[f.severity]++;
+
+    return {
+      generatedAt: new Date(res.computedAt).toISOString(),
+      from: isoTaipei(fromMs),
+      to: isoTaipei(toMs),
+      stale: res.stale,
+      dataComplete: res.dataComplete,
+      incompleteReasons: res.incompleteReasons,
+      summary: { total: items.length, bySeverity },
+      listStatus: settingsView.listStatus,
+      rules: ruleCatalog,
+      items,
+    };
+  }
+
+  async function getFinding(key: string, q: { hours?: number; from?: string; to?: string } = {}) {
+    const t = now();
+    const { fromMs, toMs } =
+      q.from || q.to
+        ? parseTimeRange(q.from, q.to, t, NAS_FINDINGS_DEFAULT_HOURS, 7)
+        : { fromMs: t - Math.min(Math.max(1, q.hours ?? NAS_FINDINGS_DEFAULT_HOURS), NAS_FINDINGS_MAX_HOURS) * HOUR_MS, toMs: t };
+
+    const res = await computeFindings(fromMs, toMs);
+    const finding = res.findings.find((f) => f.key === key);
+    if (!finding) {
+      throw new AppError(404, 'NETOPS_NAS_FINDING_NOT_FOUND', `找不到發現（時間窗可能已變動，請重新整理清單）：${key}`);
+    }
+
+    const r = requireReader();
+    const evFrom = Math.max(fromMs, Date.parse(finding.firstAt) - 5 * 60_000);
+    const evTo = Math.min(toMs, Date.parse(finding.lastAt) + 5 * 60_000);
+
+    // N2: 證據查詢改帳號完全比對（不動既有事件查詢頁的子字串行為）；多 IP 時不以單一 srcIp 過濾以免遺漏證據
+    const summaryIps = Array.isArray(finding.evidenceSummary.ips) ? finding.evidenceSummary.ips : [];
+    const distinctIps = typeof finding.evidenceSummary.distinctIps === 'number' ? finding.evidenceSummary.distinctIps : summaryIps.length;
+    const hasMultipleIps = distinctIps > 1 || summaryIps.length > 1;
+    const ipFilter = hasMultipleIps ? undefined : finding.srcIp || undefined;
+
+    let events: ReturnType<typeof formatEventItem>[] = [];
+    let fileOps: ReturnType<typeof formatFileOpItem>[] = [];
+    let activities: Awaited<ReturnType<NasChReader['fileActivities']>>['rows'] = [];
+
+    if (finding.category === 'file') {
+      const [actRes, opsRes] = await Promise.all([
+        viaCh(
+          () =>
+            r.fileActivities(
+              {
+                fromMs: evFrom,
+                toMs: evTo,
+                account: finding.account,
+                accountExact: Boolean(finding.account),
+                ip: ipFilter,
+                ipExact: Boolean(ipFilter),
+                host: finding.host || undefined,
+              },
+              0,
+              50,
+            ),
+          '發現彙總證據',
+        ),
+        viaCh(
+          () =>
+            r.searchFileOps(
+              {
+                fromMs: evFrom,
+                toMs: evTo,
+                account: finding.account,
+                accountExact: Boolean(finding.account),
+                ip: ipFilter,
+                ipExact: Boolean(ipFilter),
+                host: finding.host || undefined,
+              },
+              0,
+              100,
+            ),
+          '發現檔案證據',
+        ),
+      ]);
+      activities = actRes.rows;
+      fileOps = opsRes.rows.map(formatFileOpItem);
+    } else {
+      const evRes = await viaCh(
+        () =>
+          r.searchEvents(
+            {
+              fromMs: evFrom,
+              toMs: evTo,
+              category: finding.category === 'backup' ? undefined : finding.category,
+              account: finding.account,
+              accountExact: Boolean(finding.account),
+              ip: ipFilter,
+              ipExact: Boolean(ipFilter),
+              host: finding.host && finding.host !== 'AD(NQ17)' ? finding.host : undefined,
+            },
+            0,
+            100,
+          ),
+        '發現事件證據',
+      );
+      events = evRes.rows.map(formatEventItem);
+    }
+
+    return {
+      finding,
+      evidence: { events, fileOps, activities },
+      // NS-10 關聯欄位預留(NS-8 不填值)
+      dataComplete: finding.dataComplete && res.dataComplete,
+      incompleteReasons: [...new Set([...finding.incompleteReasons, ...res.incompleteReasons])],
+    };
+  }
+
+  function getSettings(): NasSettingsView & { ruleCatalog: NasRuleCatalogEntry[] } {
+    const view = deps.settings.get();
+    return {
+      ...view,
+      ruleCatalog: buildRuleCatalog(view.config),
+    };
+  }
+
+  function updateSettings(body: { version: number } & Record<string, unknown>, actor: NasSettingsActor): NasSettingsView & { ruleCatalog: NasRuleCatalogEntry[] } {
+    const view = deps.settings.save(body, actor);
+    invalidateFindingsCache();
+    return {
+      ...view,
+      ruleCatalog: buildRuleCatalog(view.config),
+    };
+  }
+
+  function close() {
+    exportJobs.close();
+  }
+
+  return {
+    status,
+    overview,
+    heatmap,
+    listEvents,
+    listFileOps,
+    listFileActivities,
+    exportEvents,
+    exportJob,
+    cancelExportJob,
+    listFindings,
+    getFinding,
+    getSettings,
+    updateSettings,
+    invalidateFindingsCache,
+    close,
+  };
+}
+
+export type NasService = ReturnType<typeof createNasService>;
+export type { NasListStatusMap };
+export { createHash };

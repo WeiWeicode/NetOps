@@ -117,6 +117,11 @@ import reportRoutes from './modules/report/routes.js';
 import { createReportService } from './modules/report/service.js';
 import { createLlm } from './infra/llm/index.js';
 import { createAdReportSource, createPaReportSource, createVpnReportSource, type ReportSource } from './modules/report/sources.js';
+import { createNasChReader, type NasChReader } from './infra/clickhouse/nas-reader.js';
+import { connectNasStatusRedis, type NasStatusRedis } from './infra/redis/nas-status.js';
+import { createNasSettingsService } from './modules/nas/settings.js';
+import { createNasService } from './modules/nas/service.js';
+import nasRoutes from './modules/nas/routes.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -236,6 +241,15 @@ export async function buildApp(
       schedule?: boolean;
       cooldownSec?: number;
       now?: () => number;
+    };
+    /** NS-8: 群暉 NAS Syslog API、偵測規則與設定(測試注入) */
+    nas?: {
+      reader?: NasChReader | null;
+      status?: NasStatusRedis | null;
+      now?: () => number;
+      findingsTimeoutMs?: number;
+      exportSyncMs?: number;
+      exportSyncMaxRows?: number;
     };
     /** 服務日誌的輸出(測試檢查日誌內容用;預設 stdout) */
     logStream?: { write(msg: string): void };
@@ -747,6 +761,24 @@ export async function buildApp(
     },
   });
   await app.register(incidentRoutes, { svc: incidentSvc });
+  // NS-8:群暉 NAS Syslog API、偵測規則(查詢時計算 NQ6)與設定(nas/config.json)
+  const nasReader = deps.nas?.reader !== undefined ? deps.nas.reader : config.clickhouse ? createNasChReader(config.clickhouse) : null;
+  const nasStatusRedis = deps.nas?.status !== undefined ? deps.nas.status : config.redisUrl ? connectNasStatusRedis(config.redisUrl) : null;
+  if (nasStatusRedis) app.addHook('onClose', async () => nasStatusRedis.close());
+  const nasSettingsSvc = createNasSettingsService({ store: app.store.nas, now: deps.nas?.now });
+  const nasSvc = createNasService({
+    reader: nasReader,
+    status: nasStatusRedis,
+    settings: nasSettingsSvc,
+    eventsTtlDays: config.nas.eventsTtlDays,
+    fileOpsTtlDays: config.nas.fileOpsTtlDays,
+    log: app.log,
+    now: deps.nas?.now,
+    findingsTimeoutMs: deps.nas?.findingsTimeoutMs,
+    exportSyncMs: deps.nas?.exportSyncMs,
+    exportSyncMaxRows: deps.nas?.exportSyncMaxRows,
+  });
+  await app.register(nasRoutes, { svc: nasSvc });
   // KB-1b:Windows 更新 KB 目錄(SmartIT 唯讀 + MSRC CVRF v3.0 + Release Health + SQL Server netops.kb_*)
   const kbCatalogStore = deps.kbCatalog?.store !== undefined ? deps.kbCatalog.store : dbClient ? createKbCatalogDbStore(dbClient) : null;
   let syncKbCatalogAfterMsrc: (() => Promise<void>) | null = null;

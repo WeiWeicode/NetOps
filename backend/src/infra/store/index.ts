@@ -33,7 +33,7 @@ export type { PaIndex, PaStore } from './pa.js';
 export type { IpNameStore, IpNamesFile } from './ip-names.js';
 export type { WarroomStore } from './warroom.js';
 export type { EndpointMarkStore, EndpointMarksFile } from './endpoints.js';
-export type { NasConfigFile, NasConfigReader, NasIngestLists, NasOffHoursConfig, NasStore } from './nas.js';
+export type { NasConfigFile, NasConfigHistoryItem, NasConfigReader, NasIngestLists, NasOffHoursConfig, NasStore } from './nas.js';
 export { createNasConfigReader, createNasStore, EMPTY_NAS_INGEST_LISTS, extractNasIngestLists } from './nas.js';
 export type { PaPolicyStore, PaPolicyVersionMeta } from './pa-policy.js';
 export type {

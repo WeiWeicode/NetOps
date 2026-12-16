@@ -49,6 +49,19 @@ export interface NasConfigFile {
   ransomNotePatterns?: string[];
   /** 維護中截止時間 ISO 8601(NS-8 NB-7;null = 未維護) */
   maintenanceUntil?: string | null;
+  /** 跨資料源(AD 4625/4771)比對容許時鐘誤差秒數(R12,預設 120) */
+  clockSkewSec?: number;
+  /** 是否啟用 AD 4625/4771 關聯納入 NA-1 ~ NA-3(預設 false;DC 端 src_ip_raw 待實測確認) */
+  adCorrelationEnabled?: boolean;
+  /** 是否啟用 NF-7 上班時段檔案日誌靜默偵測(預設 false;NQ26 只收 Move/Delete/Rename,30 分鐘無檔案日誌為常態) */
+  fileLogSilentEnabled?: boolean;
+}
+
+export interface NasConfigHistoryItem {
+  version: number;
+  updatedAt: string | null;
+  updatedBy: { emp: string; name: string } | null;
+  archivedAt: string;
 }
 
 /** netops-ingest 每次解析需要的正規化查表(由 nas/config.json 萃取) */
@@ -73,6 +86,8 @@ export interface NasStore {
   saveConfig(value: NasConfigFile, prevVersion: number, at?: Date): void;
   /** 歷史檔數量 */
   historyCount(): number;
+  /** 讀取歷史版本摘要(最新在前,不含實體路徑) */
+  readHistory(): NasConfigHistoryItem[];
 }
 
 export function createNasStore(root: string): NasStore {
@@ -108,6 +123,32 @@ export function createNasStore(root: string): NasStore {
       }
     },
     historyCount: () => histories().length,
+    readHistory(): NasConfigHistoryItem[] {
+      const names = histories().reverse();
+      const out: NasConfigHistoryItem[] = [];
+      for (const n of names) {
+        const m = /^config-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z-v(\d+)\.json$/.exec(n);
+        const archivedAt = m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z` : '';
+        const fallbackVer = m ? Number(m[8]) : 0;
+        try {
+          const parsed = readJson<Partial<NasConfigFile>>(path.join(historyDir, n));
+          const ver = typeof parsed?.version === 'number' && Number.isSafeInteger(parsed.version) ? parsed.version : fallbackVer;
+          const by =
+            parsed?.updatedBy && typeof parsed.updatedBy === 'object' && typeof parsed.updatedBy.emp === 'string'
+              ? { emp: parsed.updatedBy.emp, name: typeof parsed.updatedBy.name === 'string' ? parsed.updatedBy.name : parsed.updatedBy.emp }
+              : null;
+          out.push({
+            version: ver,
+            updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : null,
+            updatedBy: by,
+            archivedAt,
+          });
+        } catch {
+          out.push({ version: fallbackVer, updatedAt: null, updatedBy: null, archivedAt });
+        }
+      }
+      return out;
+    },
   };
 }
 

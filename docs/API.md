@@ -1635,10 +1635,12 @@ VPN 統計與個人明細分兩層權限(`netops.vpn.read` 與 `netops.vpn-sessi
 | DELETE | `/api/netops/nas/events/exports/{id}` | `netops.nas-log.read` | — | 取消匯出工作;不存在或已逾期亦回 204(冪等) |
 | GET | `/api/netops/nas/findings` | `netops.nas-log.read` | `meta` | 查詢時計算的發現與 30 條規則目錄(`rules`,含 `effectiveStatus`、`statusLabel`);`hours` 1–168(預設 24)或 `from` / `to`,可篩 `severity`、`category`、`rule`、`includeInfo` |
 | GET | `/api/netops/nas/findings/{key}` | `netops.nas-log.read` | `meta` | 單筆發現與最多 100 筆證據。**`key` 會隨時間窗滑動而改變**,找不到回 404 `NETOPS_NAS_FINDING_NOT_FOUND`,前端應提示重新整理清單 |
+| GET | `/api/netops/nas/insight` | `netops.nas-log.read` | `meta` | NAS 分析儀表板唯讀彙總:`hours` 1–168(預設 24)或自訂 `from` / `to`(最長 31 天),選填 `tab` = `all`(預設)/ `files` / `ransomware` / `access` / `quality`。含檔案操作趨勢與 Top 10 帳號 / 即時 AD 部門(D50 ① 不快取)/ 共用資料夾、勒索軟體改副檔名趨勢與 `.tmp` 互換區分、共用資料夾存取 / 來源 IP 對照 / 登入失敗 / 外部網域帳號、發現分布 / 每小時接收量 / 主機與全域累計丟棄狀態(無時間序列)。單區塊失敗僅該區塊標 `dataComplete: false`;超過保留期標示 `coverage.earliestAt` 與 `exceededRetention` 不補 0;單支 < 10 秒(D6)。**新路由部署後須至 GigaItApp 發佈 Gateway 草稿,否則測試區回 404** |
 | GET | `/api/netops/nas/settings` | `netops.nas-log.read` | — | `nas/config.json`、`version`、清單設定狀態、`ruleCatalog`、最近 20 份歷史;尚未建立時 `version: 0`、`source: "default"` |
 | PUT | `/api/netops/nas/settings` | `netops.nas-settings.write` | `body` | 整份更新,須帶目前 `version`;不符回 409 `NETOPS_NAS_SETTINGS_VERSION_CONFLICT`(`details.currentVersion`)。`clockSkewSec` 0–600(預設 120)、`adCorrelationEnabled` 與 `fileLogSilentEnabled` 預設 `false` |
 
 - **資料完整性**:以 `dataComplete === false` 判斷。規則輸入超過查詢上限時只計算較新的部分並設 `dataComplete: false`。AD 對應關閉時,NA-1 ~ NA-3 的發現仍是 `dataComplete: true`,但 `incompleteReasons` 會附一筆說明。
 - **`stale`**:規則計算逾時(8 秒)時,回同時間長度、同設定版本且 5 分鐘內的最近一次結果並標 `stale: true`、`dataComplete: false`;沒有可用結果回 503。
 - **規則狀態**:`effectiveStatus` 為 `active` / `degraded` / `disabled` / `disabled-unset` / `pending-sample` / `no-source`;顯示文字用 `statusLabel`(例如 NA-1 ~ NA-3 是 `active` 但標示「部分啟用(AD 對應待實測)」)。
+- **AI 摘要（`POST /api/netops/ai/explanations`）**：`kind: 'nas-insight'` 支援 `hours` 或自訂 `from` / `to` 範圍；`kind: 'nas-finding'` 針對單筆發現分析。兩者嚴格維持白名單（僅送彙總、共用資料夾名、副檔名與規則摘要，不送檔案路徑、檔名與日誌原文）。
 - **錯誤代碼**:403 `NETOPS_NAS_SETTINGS_AUTHOR_UNKNOWN`、404 `NETOPS_NAS_FINDING_NOT_FOUND` / `NETOPS_JOB_NOT_FOUND`、409 `NETOPS_NAS_SETTINGS_VERSION_CONFLICT`、422 `NETOPS_EXPORT_TOO_LARGE` / `NETOPS_HEATMAP_OUT_OF_RETENTION`、503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。

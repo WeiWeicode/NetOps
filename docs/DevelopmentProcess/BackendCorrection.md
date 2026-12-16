@@ -2,6 +2,16 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-16 群暉 NAS 分析儀表板唯讀彙總 API 與選單調整（敏感變更：gateway-rbac.yaml）
+- 工作項目:NAS 分析儀表板與選單調整（`feature/nas-insight`，目標 `develop`；`docs/GEMINI-PROMPT-NS-INSIGHT.md`）
+- 內容:
+  - **選單改名與排序（敏感變更，`deploy/gateway-rbac.yaml`）**：將「群暉 NAS」群組下 5 個選單節點移除「NAS 」前綴並將「分析儀表板」（`/nas/findings`）調為第 2 順位（`總覽` 10 → `分析儀表板` 20 → `熱力圖` 30 → `事件查詢` 40 → `設定` 50），按鈕 `netops.nas-settings.edit` 改名「編輯設定」；路由、權限代碼、`includes` 與角色綁定（`netops-admin` / `netops-viewer`）均未更動。
+  - **ClickHouse 唯讀彙總查詢（`infra/clickhouse/nas-reader.ts`）**：新增 14 支全數採常數表名 + `query_params` 之唯讀查詢（優先走 `nas_file_5m` / `nas_heat_*`，僅必要時查 `nas_file_ops` / `nas_events`），支援自動 5m/1h/1d 粒度、檔案操作趨勢與 Top 10 帳號／共用資料夾、勒索軟體改副檔名趨勢與 `.tmp` 暫存檔互換區分（`isTempFileSwap`）、共用資料夾存取／來源 IP／登入失敗與帳號彙總、保留期最早時間查詢；不新增資料庫 migration。
+  - **分析儀表板 API 與即時關聯（`modules/nas/{correlation,service,routes}.ts`）**：新增 `GET /v1/nas/insight`（`x-permission: netops.nas-log.read`、`x-audit-level: meta`、`x-gherkin`，viewer 不可取得），含 `files` / `ransomware` / `access` / `quality` 四區塊、8 秒單支逾時（< 10 秒 D6）、部分區塊失敗隔離（僅失敗區塊標 `dataComplete: false`）、保留期超限提示不補 0、AD 部門於回應當下即時對應（D50 ① 不快取，失敗標 `departmentsAvailable: false` 絕不當 0）、外部網域判斷沿用 `correlation.ts`、主機層級累計丟棄警告（`hasHostDropWarning`，僅呈現累計值與最後丟棄時間，不畫假趨勢線）；未更動 `rules.ts` 研判與門檻，未更動 `nas-receiver/`。
+  - **AI 摘要範圍擴充（`modules/ai/{routes,service}.ts`、`app.ts`）**：`POST /v1/ai/explanations` 的 `kind: 'nas-insight'` 支援自訂 `from` / `to` 區間，嚴格維持白名單（不送檔案路徑、檔名與 syslog 原文）。
+- 檔案:`deploy/gateway-rbac.yaml`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{correlation,service,routes}.ts`、`backend/src/modules/ai/{routes,service}.ts`、`backend/src/app.ts`、`backend/test/unit/nas-insight.test.ts`、`docs/API.md`、`docs/PROJECT-MAP.md`、`docs/test-reports/2026-12-16-nas-insight.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（1,139 通過 / 0 失敗 / 0 略過，292 suites）全數通過；整合測試交由 CI `check:ingest-int` 驗證。
+
 ## 2026-12-16 NS-10 群暉 NAS 跨資料源即時關聯、AI 摘要、NS-8 審查小修與 RP 每日統計 `nas` 指標
 - 工作項目:NS-10 + RUN §3.1 + §3.2(`feature/nas-correlation`,基於 `feature/nas-ui`,依賴 NS-9 MR `!338`;`docs/GEMINI-PROMPT-NS9-10-RUN.md`、`docs/GEMINI-PROMPT-NS10.md`、`docs/NAS-SYSLOG-PLAN.md` §5.5 / §6.2–§6.4 / NQ9 / NQ15 / NQ26 / NQ27 / D50 ①)
 - 內容:

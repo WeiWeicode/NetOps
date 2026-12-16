@@ -2,6 +2,20 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-16 群暉 NAS 分析儀表板 4 頁籤、選單調整與 NS-11 P2/P3 修正
+- 工作項目:NAS 分析儀表板與選單調整（`feature/nas-insight`；`docs/GEMINI-PROMPT-NS-INSIGHT.md`）+ 獨立 commit 處理 NS-11 P2/P3
+- 內容:
+  - **選單改名、排序與脫離群組標題（`router.ts`、`pages/nas/Overview.vue`）**：依需求將 5 個 NAS 路由重排並去掉「NAS 」前綴（`總覽` → `分析儀表板` → `熱力圖` → `事件查詢` → `設定`）；確認本系統無全域搜尋 / 最近使用元件，麵包屑已帶群組名，另調整 `router.afterEach` 使 `document.title` 帶上群組名稱（如 `群暉 NAS › 分析儀表板 - 資訊網通管理系統`）避免與 PA／AD 頁籤混淆。
+  - **API 型別與 4 頁籤分析儀表板（`api/{nas,ai}.ts`、`pages/nas/{Findings,NasInsightFilesTab,NasInsightRansomwareTab,NasInsightAccessTab}.vue`）**：
+    - 頁籤 A（預設）「檔案操作」：刪除／改名／搬移時間趨勢、Top 10 帳號（可切全部／刪除／改名／搬移）、Top 10 部門（AD 查詢失敗顯示警告不當 0）、Top 10 共用資料夾，支援點擊下鑽事件查詢頁。
+    - 頁籤 B「勒索軟體監看」：改副檔名趨勢疊加改名／搬移總數與比例、區分「其他改副檔名（預設）」與「暫存檔互換（`.tmp`）」、Top 10 目標副檔名／帳號、區間內 NF-1／NF-2 發現直開既有證據抽屜。
+    - 頁籤 C「存取與登入」：`share_access` 趨勢與 Top 10 共用資料夾／帳號、Top 10 來源 IP（帶電腦名稱／部門／電腦使用者對照）、登入失敗趨勢與 Top 來源／帳號、外部網域帳號；不畫未收集之讀取／寫入圖表。
+    - 頁籤 D「發現與接收品質」：100% 保留原發現頁全部功能（發現清單、30 條規則目錄、證據抽屜、AI 分析、開事件單、404 重整提示、`dataComplete`/`notes`/`stale`），並加入發現依嚴重度／規則分布、每小時接收量、主機層級累計丟棄警示（主機丟棄 > 0 即明確警告，僅呈現累計值與最後丟棄時間，不畫假趨勢線）。
+    - 共通：時間範圍選擇（24h／3d／7d／自訂起訖）且目前區間隨時可見並可一鍵清除、超過保留期提示最早有資料時間、頁首 AI 摘要支援自訂區間、四種主題與 `prefers-reduced-motion`、前端畫面文字零內部代號。
+  - **獨立 commit（`0deee3c`）NS-11 P2／P3 修正（`pages/nas/{Events,Overview,Settings}.vue`）**：事件查詢頁新增可見起訖時間輸入框、目前區間列與「清除區間」按鈕、監聽 `route.query` 自動重置殘留篩選並支援 `tab`/`share`/`ext` 下鑽參數；總覽頁補上主機丟棄警示並移除 `NQ26` 文案；設定頁補上 AD `4776` 並移除 `NQ5` 文案。
+- 檔案:`frontend/src/{router.ts,api/{nas,ai}.ts,pages/nas/{Findings,NasInsightFilesTab,NasInsightRansomwareTab,NasInsightAccessTab,Events,Overview,Settings}.vue}`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-16-nas-insight.md`
+- 驗證:`frontend` `npm run typecheck`、`npm test`（68 檔 / 546 通過 / 0 失敗 / 0 略過）、`npm run build` 全數通過。
+
 ## 2026-12-16 NS-9 群暉 NAS 前端 5 頁、熱力圖、證據抽屜與設定頁
 - 工作項目:NS-9(`feature/nas-ui`;`docs/NAS-SYSLOG-PLAN.md` §6.1、§6.3、§7、NQ8、NQ9、NQ26–NQ28、`docs/GEMINI-PROMPT-NS9.md`、`docs/GEMINI-PROMPT-NS9-ADDENDUM.md`、`docs/GEMINI-PROMPT-NS9-10-RUN.md`)
 - 內容:

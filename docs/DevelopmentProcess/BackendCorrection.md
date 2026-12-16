@@ -2,6 +2,33 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-16 NS-8 MR !335 第 1 輪審查修正
+- 工作項目:NS-8 MR `!335`(`feature/nas-api`,審查者 Claude,審查意見 note 2154 / 需求方決定 note 2156)
+- 內容:
+  - **合併 `origin/develop`**:先合併 `develop`(`0b85e87`),依 note 2156 處理 `docs/DevelopmentProcess/BackendCorrection.md` 衝突(兩邊紀錄都保留、依日期排序、新紀錄放最上方),基準測試 1,120 通過。
+  - **0(NQ26 規則狀態,`modules/nas/rules.ts`)**:新增 `no-source` 狀態(標籤「不收集（需求方決定不開）」),將 NF-3 / NF-4 / NF-5 改為 `no-source`(與 `pending-sample` 分開);NF-1 改 `ready` 移除待離峰說明;NF-6 改 `ready` 移除「`read` 待開啟」說明;NC-3 分開說明「檔案 ACL 變更不收集」與「共用資料夾權限設定待 DSM 系統事件樣本」。
+  - **B1(NQ17 時間比對與 AD 關聯開關,`infra/store/nas.ts`、`modules/nas/{settings,rules,service,routes}.ts`)**:時間比對移除 `Math.max(HOUR_MS, skewMs)` 改用嚴格 `±skewMs`(`0x0004` 用 `[t - skew, t + skew]`、`file5m` 5 分鐘桶用 `[bucket - skew, bucket + 5m + skew]`);新增設定欄位 `adCorrelationEnabled`(布林,預設 `false`,經 `PUT /v1/nas/settings` 可改),關閉時不查 `ruleAdFailEvents`、不計入 AD、不將整體 `dataComplete` 設為 `false`,規則目錄 NA-1 ~ NA-3 標「部分啟用（AD 對應待實測）」,開啟但 AD 查詢失敗維持「SMB 失敗資料不完整」。
+  - **B2(規則輸入截斷與固定排序,`infra/clickhouse/nas-reader.ts`、`modules/nas/service.ts`)**:5 支規則查詢(`ruleAuthEvents`、`ruleConfigEvents`、`ruleFile5m`、`ruleSensitiveFileHours`、`ruleAdFailEvents`)統一改查 `limit + 1` 筆並採固定時間由新到舊排序(`ruleSensitiveFileHours` 補 `ORDER BY h DESC, account ASC`),超限保留最新 `limit` 筆、截斷較早時段並回傳 `truncated: true`;`computeFindings` 收到任一 `truncated` 即設 `dataComplete = false` 並於 `incompleteReasons` 註明被截斷資料集。
+  - **B3(NF-7 預設停用,`infra/store/nas.ts`、`modules/nas/{settings,rules,routes}.ts`)**:新增設定欄位 `fileLogSilentEnabled`(布林,預設 `false`),預設不執行 NF-7、規則目錄標「停用」並說明原因(NQ26 30 分鐘無檔案日誌為常態,防禦規避由 NB-7、NC-7 偵測);開啟後沿用 `thresholds['NF-7']`。
+  - **M1(逾時回退同時間長度最近一次結果,`modules/nas/service.ts`)**:新增 `latestFindingsBySpan`(key 為時間長度分鐘數 + 設定版本,設定更新時清除),逾時且在 `FINDINGS_STALE_MAX_MS`(5 分鐘)內時即使跨分鐘亦回傳最近一次結果並標 `stale: true`、`dataComplete: false`。
+  - **M2(規則輸入平行查詢,`modules/nas/service.ts`)**:`computeFindings` 將 `ruleAuthEvents`、`ruleConfigEvents`、`ruleFile5m`、`ruleSensitiveFileHours`、`heatRows`、`status()` 改用 `Promise.all` 平行執行,`ruleAdFailEvents` 維持在後。
+  - **M3(TTL 下限改 2,`backend/src/ingest/config.ts`、`backend/src/config.ts`)**:`NETOPS_TTL_NAS_EVENTS_DAYS` 與 `NETOPS_TTL_NAS_FILE_OPS_DAYS` 下限由 1 改 2,設 1 時拋 `IngestConfigError` / `GatewayEnvError` 並寫明歸檔規則原因(不靜默改值),註解寫明須與 `deploy/clickhouse/apply-schema.sh` 的 `T_NAS_EV` / `T_NAS_FO` 一致(未改 `apply-schema.sh`)。
+  - **N1–N4**:NA-8 規則目錄改 `partial` 註明 VPN 位址池與已知網段比對在 NS-10;`getFinding` 證據查詢改用選填 `accountExact` 完全比對(不改事件頁子字串查詢)且多 IP 發現不限單一 IP;NC-2 移除未由解析端產生的 `user_add`;`findings/{key}` OpenAPI 說明 key 會隨時間窗滑動改變且 404 訊息提示重新整理清單。
+- 檔案:`backend/src/infra/store/nas.ts`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{settings,rules,service,routes}.ts`、`backend/src/ingest/config.ts`、`backend/src/config.ts`、`backend/test/unit/{nas-rules,nas-api,nas-ingest,config}.test.ts`、`docs/test-reports/2026-12-15-ns-8.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run build`、`npm test`(1,125 通過 / 0 失敗 / 0 略過)全數通過;`test:int` 本機未跑(Docker daemon 未啟動,待 CI `check:ingest-int` 執行)
+
+## 2026-12-15 NS-8 群暉 NAS API、偵測規則、設定與權限(敏感變更:gateway-rbac.yaml)
+- 工作項目:NS-8(`feature/nas-api`;`docs/NAS-SYSLOG-PLAN.md` §4.4、§5、§6、§8、NQ5–NQ8、NQ12、NQ14、NQ17、`docs/NAS-SYSLOG-PARSING.md` §6、`docs/GEMINI-PROMPT-NS8.md`)
+- 內容:
+  - **設定與歷史(`infra/store/nas.ts`、`modules/nas/settings.ts`)**:沿用 NS-7 `nas/config.json` 並補 `readHistory()`、`clockSkewSec`(預設 120 秒);五類清單預設空陣列(不內建真實名單)並回報 `listStatus`(已設定 / 未設定);實作完整格式驗證(共用資料夾、帳號 `DOMAIN\user` 或本機帳號、IPv4 / CIDR、套件、Hyper Backup 工作、非上班時段、門檻、維護截止時間)與 `version` 樂觀鎖 409 `NETOPS_NAS_SETTINGS_VERSION_CONFLICT`。
+  - **ClickHouse 唯讀查詢與 Redis 狀態(`infra/clickhouse/nas-reader.ts`、`infra/redis/nas-status.ts`)**:以 `netops_reader` + 常數表名 + `query_params` 實作熱力圖、總覽、事件/檔案明細、5 分鐘彙總排行、規則輸入查詢(含 S2 `nas_file_ops.sensitive=1` 與 NQ17 `ad_events` 4625/4771 來源 IP 對應);Redis 唯讀讀取主機狀態、丟棄數、轉送統計、ingest 心跳與 NAS 缺口(不暴露鍵名與實體路徑、不含帳號)。
+  - **偵測規則引擎(`modules/nas/rules.ts`,純函式不依賴 Fastify)**:登記全部 30 條規則;實作有樣本之 NA-1~3(含 NQ17 AD 4625/4771 與查不到標示「SMB 失敗資料不完整」)、NA-6(NQ5 空管理員清單不判斷、空 IT 網段不降級)、NA-8、NF-1(含改副檔名升級 critical)、NF-2、NF-6(含 S2 敏感資料夾升級 critical)、NF-7、NC-2、NC-8、NB-7(維護中略過);18 條無樣本規則標 `pending-sample`(待樣本)不猜格式;連續時間窗合併為 1 筆(NQ6);預留選填 `correlation`(本批不填值)、`dataComplete`、`incompleteReasons`。
+  - **API 路由與服務(`modules/nas/{service,routes}.ts`、`openapi.ts`、`config.ts`、`app.ts`)**:實作 §6.2 全部 11 支核心端點 + 匯出工作查詢/取消(共 13 支操作),含 OpenAPI 必填欄位、`x-audit-level`(`meta` / `body`)、CSV BOM 與公式注入防護(`shared/csv.ts`)、超過門檻轉工作模式(D6,僅建立者可查)、規則計算逾時保護與近期快取回退(不超過 10 秒)、ClickHouse 失敗統一 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。
+  - **事件單來源 `nas`(`modules/incident/sources.ts`)**:新增 `code: 'nas'`(`finding` / `events` / `file-activity`),`sanitize` 嚴格白名單並遞迴剔除完整路徑(`path`/`pathTo`/`fname`)與 `message` 原文;`keysOf` 抽出 `account`、`ip`、`host`(不自行新增 `IncidentKeyType`);確認 SQL Server schema 無需 migration。
+  - **權限設定(敏感變更,`deploy/gateway-rbac.yaml`)**:新增群組 `netops.group.nas`(圖示 `server`,已於 `icons.ts` 登記)與 9 個選單/按鈕節點;依 Gateway `BACKEND-GUIDE.md` §6.1(`menu` 只綁 `.read`)將 `netops.nas-settings.write` 掛於按鈕 `netops.nas-settings.edit`;`netops-admin` 全授、`netops-viewer` 只給 `netops.nas-overview.read` 與 `netops.nas-heatmap.read`(NQ8)。
+- 檔案:`backend/src/infra/store/{nas,index}.ts`、`backend/src/infra/redis/nas-status.ts`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{settings,rules,service,routes}.ts`、`backend/src/modules/incident/sources.ts`、`backend/src/{openapi,config,app}.ts`、`deploy/gateway-rbac.yaml`、`backend/test/unit/{nas-rules,nas-api}.test.ts`、`backend/test/integration/nas-api.int.test.ts`、`docs/test-reports/2026-12-15-ns-8.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run db:check-2012`、`npm test`(1,120 通過 / 0 失敗 / 0 略過)、`npm run build` 全數通過;`test:int` 本機未跑(Docker daemon 未啟動,待 CI `check:ingest-int` 執行)
+
 ## 2026-12-15 NS-5b 遮罩效能測試偶發失敗(量測方式)
 - 工作項目:NS-5b 後續(`fix/nas-mask-perf-test`)
 - 內容:develop pipeline 1781 `check:backend` 偶發失敗:`nas-receiver-mask.test.ts`「惡意輸入耗時」以 10 次中的**最大值**比較 8 KB 與 64 KB,CI 主機單次 GC / 排程停頓(巢狀 `[` `]` 64 KB 一次 14 ms、8 KB 0.19 ms)被誤判為非線性。改為每組量 21 次:**單次 < 50 ms 仍檢查最大值**;**線性成長改比較中位數**。門檻(50 ms、`max(8 KB × 20, 10 ms)`)不變,`maskNasRaw` 程式不變。

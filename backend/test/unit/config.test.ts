@@ -103,6 +103,21 @@ describe('FTP', () => {
     assert.throws(() => loadConfig({ ...dev, FTP_PATTERN: '(' }), /FTP_PATTERN 不是正確的正規表示式/);
     assert.throws(() => loadConfig({ ...base, GW_ENV: 'dev', PA_SEARCH_SECONDS: '9999' }), /PA_SEARCH_SECONDS 必須是 10–600/);
   });
+
+  it('M3: NETOPS_TTL_NAS_EVENTS_DAYS 與 NETOPS_TTL_NAS_FILE_OPS_DAYS 下限為 2（設 1 啟動失敗、設 2 通過）', () => {
+    const dev = { ...base, GW_ENV: 'dev' };
+    assert.throws(
+      () => loadConfig({ ...dev, NETOPS_TTL_NAS_EVENTS_DAYS: '1' }),
+      /NETOPS_TTL_NAS_EVENTS_DAYS.*保留天數 1 會永遠不歸檔/,
+    );
+    assert.throws(
+      () => loadConfig({ ...dev, NETOPS_TTL_NAS_FILE_OPS_DAYS: '1' }),
+      /NETOPS_TTL_NAS_FILE_OPS_DAYS.*保留天數 1 會永遠不歸檔/,
+    );
+    const ok = loadConfig({ ...dev, NETOPS_TTL_NAS_EVENTS_DAYS: '2', NETOPS_TTL_NAS_FILE_OPS_DAYS: '2' });
+    assert.equal(ok.nas.eventsTtlDays, 2);
+    assert.equal(ok.nas.fileOpsTtlDays, 2);
+  });
 });
 
 describe('AI(IMPL-PLAN A1)', () => {

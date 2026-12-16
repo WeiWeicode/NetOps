@@ -406,4 +406,22 @@ describe('NS-7: loadIngestConfig() NAS 設定驗證', () => {
       IngestConfigError,
     );
   });
+
+  it('M3: NETOPS_TTL_NAS_EVENTS_DAYS 與 NETOPS_TTL_NAS_FILE_OPS_DAYS 下限為 2（設 1 拋 IngestConfigError、設 2 通過）', () => {
+    assert.throws(
+      () => loadIngestConfig({ ...baseEnv, NETOPS_TTL_NAS_EVENTS_DAYS: '1' }),
+      (err: unknown) => err instanceof IngestConfigError && err.message.includes('保留天數 1 會永遠不歸檔'),
+    );
+    assert.throws(
+      () => loadIngestConfig({ ...baseEnv, NETOPS_TTL_NAS_FILE_OPS_DAYS: '1' }),
+      (err: unknown) => err instanceof IngestConfigError && err.message.includes('保留天數 1 會永遠不歸檔'),
+    );
+    const ok = loadIngestConfig({
+      ...baseEnv,
+      NETOPS_TTL_NAS_EVENTS_DAYS: '2',
+      NETOPS_TTL_NAS_FILE_OPS_DAYS: '2',
+    });
+    assert.equal(ok.nas.eventsTtlDays, 2);
+    assert.equal(ok.nas.fileOpsTtlDays, 2);
+  });
 });

@@ -32,8 +32,8 @@
  *   NAS_INGEST_BATCH_MAX            每條 Stream 一批最多筆數(100–5000,預設 1000)
  *   NAS_INGEST_LAG_WARN_SECONDS     最舊未處理年齡超過此秒數標示 lagging(預設 600 = 10 分鐘)
  *   NAS_INGEST_LAG_ALERT_SECONDS    最舊未處理年齡超過此秒數觸發告警(預設 1800 = 30 分鐘)
- *   NETOPS_TTL_NAS_EVENTS_DAYS      nas_events 保留天數(正式區 90、測試區 3,同 apply-schema.sh)
- *   NETOPS_TTL_NAS_FILE_OPS_DAYS    nas_file_ops 保留天數(正式區 30、測試區 2(需求方 2026-12-15 改 2 天,!333),同 apply-schema.sh)
+ *   NETOPS_TTL_NAS_EVENTS_DAYS      nas_events 保留天數(正式區 90、測試區 3,下限 2;必須和 deploy/clickhouse/apply-schema.sh 的 T_NAS_EV 一致)
+ *   NETOPS_TTL_NAS_FILE_OPS_DAYS    nas_file_ops 保留天數(正式區 30、測試區 2(需求方 2026-12-15 改 2 天,!333),下限 2;必須和 deploy/clickhouse/apply-schema.sh 的 T_NAS_FO 一致)
  *   NETOPS_NAS_ARCHIVE_ENABLED      NAS 雙份冷歸檔開關(0|1,預設 0 關閉;開啟時先寫本機主要一份再複製 NAS 副本)
  *   INGEST_NAS_ARCHIVE_LOCAL_DIR    本機主要歸檔目錄(預設 /archive-nas-local,掛載 /srv/giga-netops/{env}/nas-archive)
  *   INGEST_NAS_ARCHIVE_NAS_DIR      NAS 副本歸檔目錄(預設 /archive-nas,掛載 /mnt/nas-docker/giga-netops/{env}/nas-archive)
@@ -142,6 +142,19 @@ export function loadIngestConfig(env: NodeJS.ProcessEnv = process.env): IngestCo
   };
 }
 
+function nasTtlInt(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
+  const raw = str(env, key);
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n > 3650) throw new IngestConfigError(`${key} 必須是 2–3650 的整數:${raw}`);
+  if (n < 2) {
+    throw new IngestConfigError(
+      `${key} 下限為 2(目前 ${raw}):歸檔只處理 today −(保留天數 − 1)之前的日子,保留天數 1 會永遠不歸檔`,
+    );
+  }
+  return n;
+}
+
 function loadNasIngest(env: NodeJS.ProcessEnv, gwEnv: GwEnv): NasIngestConfig {
   const lagWarnSec = int(env, 'NAS_INGEST_LAG_WARN_SECONDS', 600, 10, 86400);
   const lagAlertSec = int(env, 'NAS_INGEST_LAG_ALERT_SECONDS', 1800, 10, 86400);
@@ -153,8 +166,9 @@ function loadNasIngest(env: NodeJS.ProcessEnv, gwEnv: GwEnv): NasIngestConfig {
     batchMax: int(env, 'NAS_INGEST_BATCH_MAX', 1000, 100, 5000),
     lagWarnMs: lagWarnSec * 1000,
     lagAlertMs: lagAlertSec * 1000,
-    eventsTtlDays: int(env, 'NETOPS_TTL_NAS_EVENTS_DAYS', gwEnv === 'prod' ? 90 : 3, 1, 3650),
-    fileOpsTtlDays: int(env, 'NETOPS_TTL_NAS_FILE_OPS_DAYS', gwEnv === 'prod' ? 30 : 2, 1, 3650),
+    // 必須和 deploy/clickhouse/apply-schema.sh 的 T_NAS_EV / T_NAS_FO 一致(下限 2,見 M3)
+    eventsTtlDays: nasTtlInt(env, 'NETOPS_TTL_NAS_EVENTS_DAYS', gwEnv === 'prod' ? 90 : 3),
+    fileOpsTtlDays: nasTtlInt(env, 'NETOPS_TTL_NAS_FILE_OPS_DAYS', gwEnv === 'prod' ? 30 : 2),
   };
 }
 

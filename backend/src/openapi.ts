@@ -77,6 +77,10 @@ export const PERMISSIONS = [
   // KB-1b:Windows 更新 KB 目錄與狀態標記(只給 admin;避開既有知識庫 netops.kb.*,docs/WINUPDATE-KB-PLAN.md §9)
   { code: 'netops.kb-catalog.read', name: 'NetOps Windows 更新 KB 目錄:查詢與匯出' },
   { code: 'netops.kb-catalog.write', name: 'NetOps Windows 更新 KB 目錄:標記狀態與更新目錄' },
+  // NS-8:群暉 NAS Syslog(docs/NAS-SYSLOG-PLAN.md §6.2、NQ8:viewer 只看總覽與熱力圖計數;明細、發現、設定、匯出只給 admin)
+  { code: 'netops.nas.read', name: 'NetOps 群暉 NAS 總覽與熱力圖:查詢' },
+  { code: 'netops.nas-log.read', name: 'NetOps 群暉 NAS 事件明細、發現與設定:查詢與匯出' },
+  { code: 'netops.nas-settings.write', name: 'NetOps 群暉 NAS 監控設定:編輯' },
 ];
 
 /** project:開發專案(package.json gateway.project,由 SDK loadGatewayEnv 讀取) */

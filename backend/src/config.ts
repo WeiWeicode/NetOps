@@ -204,6 +204,12 @@ export interface Config {
    */
   vpn: { gpTtlDays: number; keepDays: number };
   /**
+   * 群暉 NAS Syslog(NS-7 / NS-8;docs/NAS-SYSLOG-PLAN.md §4.3、!333 需求方決定、!335 M3):
+   *   eventsTtlDays:nas_events 保留天數(正式區 90、測試區 3,下限 2;必須和 apply-schema.sh 的 T_NAS_EV 一致)
+   *   fileOpsTtlDays:nas_file_ops 保留天數(正式區 30、測試區 2,下限 2;必須和 apply-schema.sh 的 T_NAS_FO 一致)
+   */
+  nas: { eventsTtlDays: number; fileOpsTtlDays: number };
+  /**
    * SmartIT / NaNa 比對(AV-1;AD-VIZ-PLAN §4.2):SMARTIT_DB_HOST 未設定時為 null(功能關閉,API 回 NETOPS_SMARTIT_DISABLED)。
    * 有主機但帳號或密碼(SMARTIT_DB_PASSWORD_FILE)缺少 / 讀不到時也關閉並寫啟動提醒,**不讓啟動失敗**(主機 3 尚未設定)。
    * syncHour:每天幾點(台灣時間)自動比對(SMARTIT_SYNC_HOUR,預設 7;-1 = 不自動,仍可手動)
@@ -492,6 +498,19 @@ function loadVpn(env: NodeJS.ProcessEnv, gwEnv: string): Config['vpn'] {
   return { gpTtlDays, keepDays };
 }
 
+function nasTtlDays(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
+  const raw = str(env, key);
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n > 3650) throw new GatewayEnvError(`${key} 必須是 2–3650 的整數:${raw}`);
+  if (n < 2) {
+    throw new GatewayEnvError(
+      `${key} 下限為 2(目前 ${raw}):歸檔只處理 today −(保留天數 − 1)之前的日子,保留天數 1 會永遠不歸檔`,
+    );
+  }
+  return n;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): Config {
   const gateway = loadGatewayEnv(env, cwd);
   // 服務代碼同時是內部 Token 的 aud;設錯會讓所有請求 401,啟動時就擋下
@@ -533,6 +552,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd?: string): 
     clickhouseCold: loadClickHouseCold(env, gateway.gwEnv),
     ad: loadAd(env, gateway.gwEnv, Boolean(clickhouse)),
     vpn: loadVpn(env, gateway.gwEnv),
+    nas: {
+      eventsTtlDays: nasTtlDays(env, 'NETOPS_TTL_NAS_EVENTS_DAYS', gateway.gwEnv === 'prod' ? 90 : 3),
+      fileOpsTtlDays: nasTtlDays(env, 'NETOPS_TTL_NAS_FILE_OPS_DAYS', gateway.gwEnv === 'prod' ? 30 : 2),
+    },
     smartit: loadSmartIt(env, gateway.gwEnv, startupWarnings),
     db: loadNetOpsDb(env, gateway.gwEnv, startupWarnings),
     endpoints: loadEndpointsConfig(env, startupWarnings),

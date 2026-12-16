@@ -22,6 +22,8 @@ permissions:
   - { code: netops.group.ad, name: AD 網域, kind: group, parent: netops.app.access, sort: 20, icon: gateway }
   # SI-4(docs/SMARTIT-PLAN.md):SmartIT 端點資訊群組,放在 AD 網域與事件與報告之間
   - { code: netops.group.smartit, name: SmartIT 端點資訊, kind: group, parent: netops.app.access, sort: 22, icon: monitor }
+  # NS-8(docs/NAS-SYSLOG-PLAN.md §6、NQ8):群暉 NAS Syslog 群組;帳號、來源 IP、檔案路徑屬個資 / 營業秘密,明細、發現、匯出、設定只給 netops-admin,viewer 只看總覽與熱力圖計數
+  - { code: netops.group.nas, name: 群暉 NAS, kind: group, parent: netops.app.access, sort: 23, icon: server }
   # IR-5(INCIDENT-REPORT-PLAN §5):事件與報告群組
   - { code: netops.group.ops, name: 事件與報告, kind: group, parent: netops.app.access, sort: 25, icon: ticket }
   # SG-1:群組改名「網通設定」(權限代碼不改,既有角色授權不失效;SEGMENT-SETTINGS-PLAN §6 Q2)。
@@ -100,6 +102,19 @@ permissions:
   - { code: netops.endpoint-page.read, name: 端點電腦, kind: menu, parent: netops.group.smartit, sort: 20, includes: [netops.endpoint.read] }
   # P7–P9 端點稽核(K1:獨立頁面與權限,只給 netops-admin,netops-viewer 不列)
   - { code: netops.endpoint-audit-page.read, name: 端點稽核, kind: menu, parent: netops.group.smartit, sort: 30, includes: [netops.endpoint-audit.read] }
+
+  # 群暉 NAS(NS-8;docs/NAS-SYSLOG-PLAN.md §6.3、NQ8):
+  #   帳號、IP、檔案路徑與檔名屬個資 / 營業秘密;事件查詢、發現、匯出、設定只給 netops-admin,netops-viewer 只看總覽與熱力圖計數。
+  #   依 Gateway BACKEND-GUIDE §6.1(bff/src/openapi.ts),menu 節點只能 includes .read API 權限,因此 netops.nas-settings.write 改由按鈕節點 netops.nas-settings.edit 綁定
+  - { code: netops.nas-overview.read, name: NAS 總覽, kind: menu, parent: netops.group.nas, sort: 10, includes: [netops.nas.read] }
+  - { code: netops.nas-overview.ai, name: AI 摘要, kind: button, parent: netops.nas-overview.read, sort: 10, includes: [netops.ai.use, netops.nas.read] }
+  - { code: netops.nas-heatmap.read, name: NAS 熱力圖, kind: menu, parent: netops.group.nas, sort: 20, includes: [netops.nas.read] }
+  - { code: netops.nas-events.read, name: NAS 事件查詢, kind: menu, parent: netops.group.nas, sort: 30, includes: [netops.nas.read, netops.nas-log.read] }
+  - { code: netops.nas-events.export, name: 匯出, kind: button, parent: netops.nas-events.read, sort: 10, includes: [netops.nas-log.read] }
+  - { code: netops.nas-findings.read, name: NAS 發現, kind: menu, parent: netops.group.nas, sort: 40, includes: [netops.nas.read, netops.nas-log.read] }
+  - { code: netops.nas-findings.incident, name: 開事件單, kind: button, parent: netops.nas-findings.read, sort: 10, includes: [netops.incident.write] }
+  - { code: netops.nas-settings.read, name: NAS 設定, kind: menu, parent: netops.group.nas, sort: 50, includes: [netops.nas-log.read] }
+  - { code: netops.nas-settings.edit, name: 編輯 NAS 設定, kind: button, parent: netops.nas-settings.read, sort: 10, includes: [netops.nas-settings.write] }
 
   # 網通設定(順序 網段設定 → IP 對照表 → 知識庫,§6 Q5)
   # SG-1 網段設定:戰情室內部網段,只給 netops-admin(§6 Q1);預覽讀即時流量統計,同在讀取權限
@@ -215,6 +230,16 @@ roles:
       - netops.ad-object-page.read
       - netops.ad-object.resync
       - netops.ad-vpn-group.write
+      # NS-8:群暉 NAS 全部畫面與操作(含明細、發現、匯出、設定編輯、AI 摘要與開事件單)
+      - netops.nas-overview.read
+      - netops.nas-overview.ai
+      - netops.nas-heatmap.read
+      - netops.nas-events.read
+      - netops.nas-events.export
+      - netops.nas-findings.read
+      - netops.nas-findings.incident
+      - netops.nas-settings.read
+      - netops.nas-settings.edit
   - code: netops-viewer
     name: 資訊網通管理系統檢視者
     description: 資訊網通管理系統全部畫面唯讀(不含 FTP 同步 / 分析與知識庫編輯;含 AI 分析與問答)
@@ -257,3 +282,6 @@ roles:
       - netops.report-page.read
       # VP-4:VPN 使用紀錄(只看總覽統計與去識別化失敗統計,不含個人明細與匯出)
       - netops.vpn-page.read
+      # NS-8:群暉 NAS(NQ8 只看總覽與熱力圖計數,不含事件明細、發現、匯出、設定與 AI)
+      - netops.nas-overview.read
+      - netops.nas-heatmap.read

@@ -52,8 +52,15 @@ export interface NasStreamWriteInput {
   nowMs?: number;
 }
 
-export type NasHostDropReason = 'rateLimited' | 'redisError';
+export type NasHostDropReason = 'rateLimited' | 'redisError' | 'backpressureTimeout';
 export type NasGlobalDropReason = 'unallowedHost' | 'malformed' | 'connLimit' | 'tlsError' | 'rateLimited' | 'redisError';
+
+export interface NasHostBackpressureDelta {
+  /** 目前該主機是否有任一連線處於背壓暫停中 */
+  paused: boolean;
+  /** 本次批次累加的背壓暫停毫秒數 */
+  pausedMsDelta: number;
+}
 
 export interface NasMirrorRedisStats {
   sent: number;
@@ -69,12 +76,13 @@ export interface NasReceiverRedis {
   /** 等待 Redis 連線進入 ready 狀態(避免 enableOfflineQueue: false 時啟動立刻 ping 失敗;M1) */
   waitReady(timeoutMs?: number): Promise<void>;
   writeMessage(input: NasStreamWriteInput): Promise<void>;
-  /** 批次寫入單一白名單主機的累計丟棄數與目前連線數(M2) */
+  /** 批次寫入單一白名單主機的累計丟棄數、目前連線數與背壓暫停狀態(M2 / A1) */
   flushHostStatus(
     allowedHost: string,
     deltas: Partial<Record<NasHostDropReason, number>>,
     lastDroppedAt: string | null,
     connections: number | null,
+    backpressure?: NasHostBackpressureDelta | null,
   ): Promise<void>;
   /** 批次寫入全域丟棄鍵(_dropped)與目前全域連線數(M2) */
   flushGlobalStatus(
@@ -184,7 +192,7 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
       );
     },
 
-    async flushHostStatus(allowedHost, deltas, lastDroppedAt, connections) {
+    async flushHostStatus(allowedHost, deltas, lastDroppedAt, connections, backpressure) {
       const key = NAS_KEYS.status(allowedHost);
       const m = r.multi();
       let hasOp = false;
@@ -202,6 +210,12 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
         totalDropped += redisError;
         hasOp = true;
       }
+      const bpTimeout = deltas.backpressureTimeout ?? 0;
+      if (bpTimeout > 0) {
+        m.hincrby(key, 'droppedBackpressureTimeout', bpTimeout);
+        totalDropped += bpTimeout;
+        hasOp = true;
+      }
       if (totalDropped > 0) {
         m.hincrby(key, 'dropped', totalDropped);
         if (lastDroppedAt) m.hset(key, 'lastDroppedAt', lastDroppedAt);
@@ -209,6 +223,14 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
       if (connections !== null) {
         m.hset(key, 'connections', String(Math.max(0, connections)));
         hasOp = true;
+      }
+      if (backpressure) {
+        m.hset(key, 'paused', backpressure.paused ? '1' : '0');
+        hasOp = true;
+        const ms = Math.max(0, Math.round(backpressure.pausedMsDelta));
+        if (ms > 0) {
+          m.hincrby(key, 'pausedMs', ms);
+        }
       }
       if (!hasOp) return;
       const res = await m.exec();

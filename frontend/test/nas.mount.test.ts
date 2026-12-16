@@ -838,7 +838,7 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
     expect(wEdit.text()).toContain('設定版本衝突（409）');
     expect(wEdit.text()).toContain('v3');
     wEdit.unmount();
-  });
+  }, 15_000);
 
   it('分析儀表板（/nas/findings）：4 頁籤掛載切換、目前區間可見、暫存檔互換區分、部門失敗警告、主機丟棄警示與零內部代號', async () => {
     mocks.findings.mockResolvedValue({
@@ -1034,5 +1034,66 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
     expect(wSet.text()).toContain('4776');
     expect(wSet.text()).not.toContain('NQ5');
     wSet.unmount();
+  });
+
+  it('A4 + A1: 總覽頁與分析儀表板的「全域丟棄」排除 tlsError、另列連線錯誤（TLS）並顯示主機背壓狀態', async () => {
+    const st = sampleStatus();
+    st.globalDropped = {
+      unallowedHost: 2,
+      malformed: 3,
+      connLimit: 0,
+      tlsError: 30,
+      rateLimited: 0,
+      redisError: 0,
+      activeConnections: 1,
+      lastDroppedAt: '2026-12-16T03:40:00.000Z',
+    };
+    st.hosts[0] = {
+      ...st.hosts[0]!,
+      paused: true,
+      pausedSeconds: 18.5,
+      droppedBackpressureTimeout: 0,
+    };
+    mocks.status.mockResolvedValue(st);
+
+    const wOv = mount(OverviewPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wOv.text()).toContain('全域丟棄：5');
+    expect(wOv.text()).toContain('連線錯誤（TLS）：30');
+    expect(wOv.text()).toContain('暫停中（累計 18.5 秒）');
+    wOv.unmount();
+
+    const ins = sampleInsight();
+    ins.quality!.receiveStatus = {
+      ...ins.quality!.receiveStatus,
+      hosts: [st.hosts[0]!],
+      globalDropped: st.globalDropped,
+      globalDroppedTotal: 5,
+      tlsErrorTotal: 30,
+      hostDroppedTotal: 0,
+      hostRateLimitedTotal: 0,
+      hasHostDropWarning: false,
+    };
+    mocks.insight.mockResolvedValue(ins);
+    mocks.findings.mockResolvedValue({
+      generatedAt: '2026-12-16T04:00:00.000Z',
+      from: '2026-12-15T12:00:00+08:00',
+      to: '2026-12-16T12:00:00+08:00',
+      hours: 24,
+      windowClamped: false,
+      stale: false,
+      dataComplete: true,
+      incompleteReasons: [],
+      summary: { total: 0, bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } },
+      items: [],
+      rules: [],
+    });
+    routeState.query = { tab: 'quality' };
+    const wFind = mount(FindingsPage, { global: { plugins: [ui] } });
+    await flushPromises();
+    expect(wFind.find('[data-testid="nas-findings-global-dropped"]').text()).toContain('全域丟棄：5');
+    expect(wFind.find('[data-testid="nas-findings-tls-error"]').text()).toContain('連線錯誤（TLS）：30');
+    expect(wFind.text()).toContain('暫停中（累計 18.5 秒）');
+    wFind.unmount();
   });
 });

@@ -19,6 +19,8 @@ import { isTempFileSwap, type NasChReader } from '../../src/infra/clickhouse/nas
 import type { AdDirectoryStore, AdObjectRow } from '../../src/infra/db/ad-directory.js';
 import type { NasStatusRedis } from '../../src/infra/redis/nas-status.js';
 import { createNasCorrelator } from '../../src/modules/nas/correlation.js';
+import { calcGlobalLogDropped } from '../../src/modules/nas/service.js';
+import type { NanaPeopleLookup } from '../../src/modules/ad-directory/core/nana-enrich.js';
 
 const NOW_MS = Date.parse('2026-12-16T12:00:00+08:00');
 const WORK_T = Date.parse('2026-12-16T10:00:00+08:00');
@@ -351,6 +353,148 @@ describe('NS-INSIGHT 暫存檔互換判定與分析儀表板 API', () => {
       assert.equal(body.files.trend.length, 2);
       // 其他正常區塊（quality）仍照常完整回傳
       assert.equal(body.quality.dataComplete, true);
+    } finally {
+      await app.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('A1 + A3 + A4: /v1/nas/status 暴露背壓欄位、主機最後丟棄落在查詢區間標示 dataComplete=false、NaNa 補齊 Top 10 部門、全域丟棄排除 tlsError', async () => {
+    // A4 純函式驗證：tlsError 不計入全域 log 丟棄
+    assert.equal(
+      calcGlobalLogDropped({
+        unallowedHost: 2,
+        malformed: 3,
+        connLimit: 1,
+        tlsError: 30,
+        rateLimited: 4,
+        redisError: 5,
+        activeConnections: 1,
+        lastDroppedAt: null,
+      }),
+      15,
+    );
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-nas-a134-'));
+    // AD 無部門，NaNa 有部門（工號格式：1–2 英文字母 + 6 位數）
+    const adDirStore = {
+      async listAllActiveObjects() {
+        return [
+          { ...makeAdUser('T000001', '', ''), displayName: null, department: null },
+        ];
+      },
+    } as unknown as AdDirectoryStore;
+    const nanaPeople: NanaPeopleLookup = {
+      async lookup() {
+        return new Map([
+          ['T000001', { name: '張測試', deptName: '製造工程部' }],
+        ]);
+      },
+    };
+    const readerWithEmpId: NasChReader = {
+      ...createFakeInsightReader(),
+      async insightFileAccounts() {
+        return [
+          { account: 'GSMCTW\\t000001', delete: 40, rename: 20, move: 10, total: 70 },
+          { account: 'GSMCTW\\unmapped01', delete: 10, rename: 35, move: 35, total: 80 },
+        ];
+      },
+    };
+    const dropAtIso = '2026-12-16T03:40:00.000Z'; // 台北時間 11:40，落在 [12:00-24h, 12:00] 查詢區間內
+    const statusWithDropAndBp: NasStatusRedis = {
+      async readStatus() {
+        return {
+          hosts: [
+            {
+              host: 'TEST-NAS',
+              fields: {
+                lastReceivedAt: new Date(NOW_MS - 15_000).toISOString(),
+                received: '10000',
+                receivedEvents: '1000',
+                receivedFiles: '9000',
+                truncated: '0',
+                dropped: '120',
+                rateLimited: '20',
+                droppedBackpressureTimeout: '100',
+                redisErrors: '0',
+                connections: '1',
+                paused: '1',
+                pausedMs: '45200',
+                lastDroppedAt: dropAtIso,
+              },
+            },
+          ],
+          dropped: {
+            unallowedHost: '2',
+            malformed: '0',
+            connLimit: '0',
+            tlsError: '30',
+            rateLimited: '0',
+            redisError: '0',
+            activeConnections: '1',
+            lastDroppedAt: dropAtIso,
+          },
+          mirror: {},
+          ingestHeartbeat: {
+            updatedAt: new Date(NOW_MS - 5_000).toISOString(),
+            nasState: 'ok',
+            nasLagAlert: '0',
+            nasMaxOldestAgeMs: '120',
+          },
+          ingestGaps: [],
+        };
+      },
+      async close() {},
+    };
+
+    const app = await buildApp(
+      loadConfig({ GW_ENV: 'dev', SERVICE_CODE: 'netops-api', GW_JWKS_URL: jwksUrl, LOG_LEVEL: 'silent', NETOPS_DATA_DIR: dir }),
+      {
+        adDirectory: { store: adDirStore, redis: null, worker: false },
+        nas: { reader: readerWithEmpId, status: statusWithDropAndBp, nanaPeople, now: () => NOW_MS },
+      },
+    );
+
+    try {
+      const token = await sign({ sub: '1', emp: 'A001', name: '網管' });
+      const headers = { 'x-internal-token': token };
+
+      // 1. /v1/nas/status 暴露主機 paused / pausedSeconds / droppedBackpressureTimeout / lastDroppedAt
+      const stRes = await app.inject({ url: '/v1/nas/status', headers });
+      assert.equal(stRes.statusCode, 200);
+      const stHost = stRes.json().hosts[0];
+      assert.equal(stHost.paused, true);
+      assert.equal(stHost.pausedSeconds, 45.2);
+      assert.equal(stHost.droppedBackpressureTimeout, 100);
+      assert.equal(stHost.lastDroppedAt, dropAtIso);
+
+      // 2. /v1/nas/insight：A3 Top 10 部門由 NaNa 補上「製造工程部」；A4 globalDroppedTotal 排除 tlsError(30) → 2；A1 涵蓋丟棄時段 → dataComplete=false + 台北時間 11:40 訊息
+      const insRes = await app.inject({ url: '/v1/nas/insight?hours=24&tab=all', headers });
+      assert.equal(insRes.statusCode, 200);
+      const ins = insRes.json();
+      assert.ok(ins.files.topDepartments.some((d: { department: string; total: number }) => d.department === '製造工程部' && d.total === 70));
+      assert.equal(ins.quality.receiveStatus.globalDroppedTotal, 2);
+      assert.equal(ins.quality.receiveStatus.tlsErrorTotal, 30);
+      assert.equal(ins.quality.receiveStatus.hostBackpressureTimeoutTotal, 100);
+      assert.equal(ins.dataComplete, false);
+      assert.ok(ins.incompleteReasons.some((r: string) => r.includes('接收端於 11:40–11:40 丟棄 120 筆')));
+
+      // 3. /v1/nas/findings、/v1/nas/events、/v1/nas/file-ops、/v1/nas/file-activities 涵蓋丟棄時段皆回 dataComplete=false
+      for (const url of [
+        '/v1/nas/findings?hours=24',
+        '/v1/nas/events?hours=24',
+        '/v1/nas/file-ops?hours=24',
+        '/v1/nas/file-activities?hours=24',
+      ]) {
+        const r = await app.inject({ url, headers });
+        assert.equal(r.statusCode, 200, `${url} status`);
+        const j = r.json();
+        assert.equal(j.dataComplete, false, `${url} 應標記 dataComplete=false`);
+        assert.ok(
+          j.incompleteReasons.some((x: string) => x.includes('接收端於 11:40–11:40 丟棄 120 筆')),
+          `${url} 應含接收端丟棄原因，實際=${JSON.stringify(j.incompleteReasons)}`,
+        );
+      }
     } finally {
       await app.close();
       fs.rmSync(dir, { recursive: true, force: true });

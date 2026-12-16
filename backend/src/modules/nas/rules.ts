@@ -112,7 +112,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'partial',
     requiredLists: [],
     optionalLists: [],
-    missingSampleNote: 'DSM 登入失敗(0x0015)與 AD 4625/4771(NQ17)已啟用;本機帳號 SMB 失敗待 NA-4 自動封鎖樣本',
+    missingSampleNote: 'DSM 登入失敗(0x0015)與 AD 4625/4771/4776 關聯已啟用；本機帳號 SMB 失敗待 NA-4 自動封鎖樣本',
   },
   {
     code: 'NA-2',
@@ -127,7 +127,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'partial',
     requiredLists: [],
     optionalLists: [],
-    missingSampleNote: 'DSM 登入失敗(0x0015)與 AD 4625/4771(NQ17)已啟用;本機帳號 SMB 失敗待 NA-4 樣本',
+    missingSampleNote: 'DSM 登入失敗(0x0015)與 AD 4625/4771/4776 關聯已啟用；本機帳號 SMB 失敗待 NA-4 樣本',
   },
   {
     code: 'NA-3',
@@ -142,7 +142,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'partial',
     requiredLists: [],
     optionalLists: [],
-    missingSampleNote: 'DSM 0x0015/0x0014 與 AD NQ17 + 0x0004 已啟用;本機 SMB 失敗待 NA-4 樣本',
+    missingSampleNote: 'DSM 0x0015/0x0014 與 AD 4625/4771/4776 + 0x0004 已啟用；本機 SMB 失敗待 NA-4 樣本',
   },
   {
     code: 'NA-4',
@@ -156,7 +156,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'pending-sample',
     requiredLists: [],
     optionalLists: [],
-    missingSampleNote: '待需求方與 Claude 於測試 IP 觸發 DSM 自動封鎖並取得 syslog 樣本',
+    missingSampleNote: '待於測試 IP 觸發 DSM 自動封鎖並取得 syslog 樣本',
   },
   {
     code: 'NA-5',
@@ -214,8 +214,8 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'partial',
     requiredLists: [],
     optionalLists: ['itAdminIps'],
-    missingSampleNote: '目前僅判斷非內網 / 非 IT 管理 IP；VPN 位址池與已知網段比對在 NS-10',
-    whenConfiguredNote: 'NS-8 先判斷非 RFC 1918 / 非 IT 管理 IP 來源；VPN 位址池與已知網段 / IP 對照表比對在 NS-10',
+    missingSampleNote: '判斷非內網 / 非 IT 管理 IP 來源，並結合 VPN 連線紀錄與 IP 對照表比對',
+    whenConfiguredNote: '判斷非內網 / 非 IT 管理 IP 來源，並結合 VPN 連線紀錄與已知網段 / IP 對照表比對',
   },
 
   // 類別 2:檔案傳輸與操作(NF-1 ~ NF-7)
@@ -232,7 +232,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'ready',
     requiredLists: [],
     optionalLists: ['serviceAccounts'],
-    whenConfiguredNote: 'rename 與 move 皆已啟用（NQ26）；填入服務帳號清單後，列入白名單的排程 / 同步帳號將排除於告警',
+    whenConfiguredNote: 'rename 與 move 皆已啟用；填入服務帳號清單後，列入白名單的排程 / 同步帳號將排除於告警',
   },
   {
     code: 'NF-2',
@@ -262,7 +262,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'no-source',
     requiredLists: [],
     optionalLists: ['serviceAccounts'],
-    missingSampleNote: '依 NQ26（2026-12-16 需求方決定），DSM SMB 傳輸日誌只收 Move / Delete / Rename，不收集 Write / Create',
+    missingSampleNote: '需求方決定不收集：DSM SMB 傳輸日誌目前只收 Move / Delete / Rename，不收集 Write / Create',
     whenConfiguredNote: '需求方已決定不收集 SMB Write / Create，本規則不執行',
   },
   {
@@ -278,7 +278,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'no-source',
     requiredLists: [],
     optionalLists: [],
-    missingSampleNote: '依 NQ26（2026-12-16 需求方決定），DSM SMB 傳輸日誌只收 Move / Delete / Rename，不收集 Create',
+    missingSampleNote: '需求方決定不收集：DSM SMB 傳輸日誌目前只收 Move / Delete / Rename，不收集 Create',
   },
   {
     code: 'NF-5',
@@ -293,7 +293,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'no-source',
     requiredLists: ['sensitiveShares'],
     optionalLists: ['serviceAccounts'],
-    missingSampleNote: '依 NQ26（2026-12-16 需求方決定），DSM SMB 傳輸日誌只收 Move / Delete / Rename，不收集 Read',
+    missingSampleNote: '需求方決定不收集：DSM SMB 傳輸日誌不收集 Read',
     whenConfiguredNote: '需求方已決定不收集 SMB Read，本規則不執行',
   },
   {
@@ -309,7 +309,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'ready',
     requiredLists: [],
     optionalLists: ['sensitiveShares', 'serviceAccounts'],
-    whenConfiguredNote: '涵蓋已收集之 delete / rename / move（NQ26 不收集 read）；填入敏感共用資料夾後命中敏感區（含 S2 移入敏感資料夾）升級為 critical；填入服務帳號後排除排程備份帳號',
+    whenConfiguredNote: '涵蓋已收集之刪除 / 改名 / 搬移（不收集讀取）；填入敏感共用資料夾後命中敏感區（含移入敏感資料夾）升級為 critical；填入服務帳號後排除排程備份帳號',
   },
   {
     code: 'NF-7',
@@ -324,7 +324,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'ready',
     requiredLists: [],
     optionalLists: [],
-    missingSampleNote: '檔案日誌只收 Move / Delete / Rename（NQ26），30 分鐘沒有檔案日誌是常態；防禦規避由 NB-7、NC-7 偵測',
+    missingSampleNote: '檔案日誌目前只收 Move / Delete / Rename，30 分鐘沒有檔案日誌是常態；防禦規避由 NB-7、NC-7 偵測',
   },
 
   // 類別 3:權限與組態異動(NC-1 ~ NC-8)
@@ -368,7 +368,7 @@ export const NAS_RULE_DEFINITIONS: readonly NasRuleDefinition[] = [
     sampleStatus: 'pending-sample',
     requiredLists: [],
     optionalLists: ['sensitiveShares'],
-    missingSampleNote: '檔案 ACL 變更（Permission change）依 NQ26 不收集；共用資料夾權限設定與建刪異動仍待 DSM 系統事件 syslog 樣本',
+    missingSampleNote: '檔案 ACL 變更（Permission change）需求方決定不收集；共用資料夾權限設定與建刪異動仍待 DSM 系統事件 syslog 樣本',
     whenConfiguredNote: '取得共用資料夾權限設定樣本後，填入敏感共用資料夾清單可對敏感區異動升級為 high',
   },
   {
@@ -614,7 +614,7 @@ export function buildRuleCatalog(cfg: NormalizedNasConfig): NasRuleCatalogEntry[
     } else if (def.code === 'NF-7' && !cfg.fileLogSilentEnabled) {
       effectiveStatus = 'disabled';
       statusLabel = '停用';
-      missingSampleNote = '檔案日誌只收 Move / Delete / Rename（NQ26），30 分鐘沒有檔案日誌是常態；防禦規避由 NB-7、NC-7 偵測';
+      missingSampleNote = '檔案日誌目前只收 Move / Delete / Rename，30 分鐘沒有檔案日誌是常態；防禦規避由 NB-7、NC-7 偵測';
     } else if (def.code === 'NF-7' && cfg.fileLogSilentEnabled) {
       effectiveStatus = 'active';
       statusLabel = '啟用';
@@ -624,8 +624,8 @@ export function buildRuleCatalog(cfg: NormalizedNasConfig): NasRuleCatalogEntry[
       statusLabel = '部分啟用（AD 對應待實測）';
       missingSampleNote =
         def.code === 'NA-3'
-          ? 'DSM 0x0015/0x0014 已啟用；AD 4625/4771 關聯預設關閉（DC 端欄位待實測，可由 adCorrelationEnabled 開啟）；本機 SMB 失敗待 NA-4 樣本'
-          : 'DSM 登入失敗(0x0015)已啟用；AD 4625/4771 關聯預設關閉（DC 端欄位待實測，可由 adCorrelationEnabled 開啟）；本機帳號 SMB 失敗待 NA-4 樣本';
+          ? 'DSM 0x0015/0x0014 已啟用；AD 4625/4771/4776 關聯預設關閉（DC 端欄位待實測，可由 adCorrelationEnabled 開啟）；本機 SMB 失敗待 NA-4 樣本'
+          : 'DSM 登入失敗(0x0015)已啟用；AD 4625/4771/4776 關聯預設關閉（DC 端欄位待實測，可由 adCorrelationEnabled 開啟）；本機帳號 SMB 失敗待 NA-4 樣本';
     } else if (missingRequired.length > 0) {
       effectiveStatus = 'disabled-unset';
       statusLabel = '未設定（不執行）';
@@ -795,7 +795,7 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
       const acc = adEv.account || '(unknown)';
       failEvents.push({
         eventTime: adEv.eventTime,
-        host: 'AD(NQ17)',
+        host: 'AD',
         account: acc,
         accountKey: normSamKey(acc),
         srcIp: adEv.srcIp,
@@ -808,7 +808,7 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
   const authAvailable = !adFailed;
   const authIncomplete = adFailed ? [adIncompleteMsg] : [];
   const authNotes = !adEnabled
-    ? ['AD 4625/4771 對應預設關閉（DC 端欄位待實測，僅計入 DSM 驗證事件）']
+    ? ['AD 4625/4771 對應預設關閉（含 NTLM 4776，DC 端欄位待實測，僅計入 DSM 驗證事件）']
     : [];
 
   // ===== NA-1: 單一帳號 5 分鐘登入失敗 ≥ 門檻 =====

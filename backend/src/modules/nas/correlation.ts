@@ -16,6 +16,7 @@
 import type { NasChReader } from '../../infra/clickhouse/nas-reader.js';
 import { decodeAdFlags, type AdDirectoryStore } from '../../infra/db/ad-directory.js';
 import type { VpnSessionQueryStore, VpnSessionRow } from '../../infra/db/vpn-sessions.js';
+import { enrichWithNana, type NanaPeopleLookup } from '../ad-directory/core/nana-enrich.js';
 import type { SmartItCrossRefEndpoint, SmartItCrossRefSnapshot } from '../endpoints/service.js';
 import type { IpNameService } from '../ip-names/service.js';
 import { taipeiDateString } from '../report/rollup.js';
@@ -70,6 +71,8 @@ export interface NasCorrelation {
 export interface NasCorrelatorDeps {
   reader?: NasChReader | null;
   adDirectory?: Pick<AdDirectoryStore, 'listAllActiveObjects'> | null;
+  /** A3 / P2: NaNa 姓名與部門即時補值(共用 ad-directory/core/nana-enrich.ts 的 enrichWithNana;D50 ① 不快取姓名) */
+  nanaPeople?: NanaPeopleLookup | null;
   ipNames?: Pick<IpNameService, 'lookup'> | null;
   smartItCrossRef?: (() => Promise<SmartItCrossRefSnapshot>) | null;
   vpnStore?: Pick<VpnSessionQueryStore, 'readSessions'> | null;
@@ -216,20 +219,47 @@ export function createNasCorrelator(deps: NasCorrelatorDeps) {
   const timeoutMs = deps.sourceTimeoutMs ?? DEFAULT_SOURCE_TIMEOUT_MS;
   const managedSet = new Set((deps.managedDomains ?? ['gsmctw', 'gsmc.com.tw']).map((d) => d.trim().toLowerCase()).filter(Boolean));
 
-  async function loadAdDirectory(failed: string[]): Promise<Map<string, AdUserSnap> | null> {
+  async function loadAdDirectory(
+    failed: string[],
+    targetSams?: ReadonlySet<string>,
+  ): Promise<Map<string, AdUserSnap> | null> {
     if (!deps.adDirectory) return null;
     try {
       const objs = await withTimeout(() => deps.adDirectory!.listAllActiveObjects(), timeoutMs, 'ad-directory');
+      const userObjs = objs.filter((o) => {
+        if (o.objectClass !== 'user' || !o.sam) return false;
+        if (targetSams && !targetSams.has(o.sam.trim().toUpperCase())) return false;
+        return true;
+      });
+      // A3 / P2: 與 AD 網域物件 API 共用同一支 enrichWithNana，即時補值不快取姓名(D50 ①)；NaNa 失敗降級不回 5xx
+      let nanaFailed = false;
+      const trackedNana: NanaPeopleLookup | null = deps.nanaPeople
+        ? {
+            async lookup(ids) {
+              try {
+                return await withTimeout(() => deps.nanaPeople!.lookup(ids), timeoutMs, 'nana');
+              } catch (err) {
+                nanaFailed = true;
+                deps.log?.warn({ err: (err as Error)?.message ?? err }, 'NAS 關聯：NaNa 人員補值失敗或逾時，降級為 AD 原值');
+                return new Map();
+              }
+            },
+          }
+        : null;
+      const enrichedObjs = await enrichWithNana(userObjs, trackedNana);
+      if (nanaFailed) {
+        failed.push('NaNa 人員部門補值失敗或逾時（nana-unavailable），姓名 / 部門已降級為 AD 原值');
+      }
       const map = new Map<string, AdUserSnap>();
-      for (const o of objs) {
+      for (const o of enrichedObjs) {
         if (o.objectClass !== 'user' || !o.sam) continue;
         const sam = o.sam.trim().toUpperCase();
         const flags = decodeAdFlags(o.flags);
-        // 僅保留非敏感姓名/部門/OU/停用旗標，絕不複製 mail / phone / dn
+        // 僅保留非敏感姓名/部門/OU/停用旗標，絕不複製 mail / phone / dn（AD 缺姓名且 NaNa 補值失敗時降級為工號/帳號）
         map.set(sam, {
           domain: o.domain,
           sam,
-          displayName: o.displayName?.trim() || undefined,
+          displayName: o.displayName?.trim() || sam,
           department: o.department?.trim() || undefined,
           ouPath: o.ouPath?.trim() || undefined,
           disabled: flags.disabled,
@@ -415,7 +445,7 @@ export function createNasCorrelator(deps: NasCorrelatorDeps) {
     };
 
     const [adDirMap, smartItMap, vpnSessions, adLockoutsMap, adFailsList, paTrafficMap, paThreatsMap] = await Promise.all([
-      loadAdDirectory(failed),
+      allSams.size > 0 ? loadAdDirectory(failed, allSams) : Promise.resolve(null),
       loadSmartIt(failed),
       loadVpnSessions(minMs - skewMs, maxMs + skewMs, ipList.length > 0, failed),
       loadAdLockouts(),
@@ -630,15 +660,20 @@ export function createNasCorrelator(deps: NasCorrelatorDeps) {
 
     const skewMs = cfg.clockSkewSec * 1000;
     const ipSet = new Set<string>();
+    const rowSams = new Set<string>();
     for (const r of rows) {
       if (r.srcIp) ipSet.add(r.srcIp);
+      if (r.account) {
+        const parsed = parseAccountDomain(r.account, managedSet);
+        if (parsed.sam && !parsed.externalDomain) rowSams.add(parsed.sam);
+      }
     }
     const ipList = [...ipSet];
     const failed: string[] = [];
     const ipNameMap = lookupIpNames(ipList, failed);
 
     const [adDirMap, smartItMap, vpnSessions] = await Promise.all([
-      loadAdDirectory(failed),
+      rowSams.size > 0 ? loadAdDirectory(failed, rowSams) : Promise.resolve(null),
       loadSmartIt(failed),
       loadVpnSessions(fromMs - skewMs, toMs + skewMs, ipList.length > 0, failed),
     ]);
@@ -728,23 +763,30 @@ export function createNasCorrelator(deps: NasCorrelatorDeps) {
     };
   }
 
-  /** D50 ① 即時解析帳號對應的 AD 目錄姓名 / 部門 / 外部網域（絕不快取；AD 查詢失敗回 available=false） */
+  /** D50 ① 即時解析帳號對應的 AD 目錄 + NaNa 補值姓名 / 部門 / 外部網域（絕不快取；AD 查詢失敗回 available=false） */
   async function resolveAccounts(accounts: readonly string[]): Promise<{
     available: boolean;
     reason?: string;
+    incompleteReasons: string[];
     byAccount: Map<
       string,
       { domain?: string; externalDomain: boolean; displayName?: string; department?: string; disabled?: boolean }
     >;
   }> {
     const failed: string[] = [];
-    const adDirMap = await loadAdDirectory(failed);
+    const targetSams = new Set<string>();
+    for (const raw of accounts) {
+      const parsed = parseAccountDomain(raw, managedSet);
+      if (parsed.sam && !parsed.externalDomain) targetSams.add(parsed.sam);
+    }
+    const adDirMap = await loadAdDirectory(failed, targetSams.size > 0 ? targetSams : undefined);
     const byAccount = new Map<
       string,
       { domain?: string; externalDomain: boolean; displayName?: string; department?: string; disabled?: boolean }
     >();
-    const available = deps.adDirectory ? failed.length === 0 : false;
-    const reason = failed[0] ?? (deps.adDirectory ? undefined : 'AD 目錄未啟用，無法對應部門');
+    // 僅當 AD 目錄本身未設定或失敗時 available=false；NaNa 補值失敗時仍回 AD 原值並以 incompleteReasons 標示
+    const available = Boolean(deps.adDirectory && adDirMap !== null);
+    const reason = available ? undefined : failed[0] ?? 'AD 目錄未啟用，無法對應部門';
 
     for (const raw of accounts) {
       const key = raw.trim();
@@ -763,7 +805,7 @@ export function createNasCorrelator(deps: NasCorrelatorDeps) {
         });
       }
     }
-    return { available, reason, byAccount };
+    return { available, reason, incompleteReasons: [...new Set(failed)], byAccount };
   }
 
   /** 即時解析來源 IP 的電腦名稱 / 部門 / 持有者（IP 對照表 + SmartIT，絕不快取） */

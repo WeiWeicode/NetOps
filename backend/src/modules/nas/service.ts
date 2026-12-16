@@ -95,8 +95,12 @@ export interface NasStatusResponse {
     truncated: number;
     dropped: number;
     rateLimited: number;
+    droppedBackpressureTimeout: number;
     redisErrors: number;
     connections: number;
+    lastDroppedAt: string | null;
+    paused: boolean;
+    pausedSeconds: number;
   }[];
   globalDropped: {
     unallowedHost: number;
@@ -171,6 +175,38 @@ const optNum = (v: unknown): number | null => {
 };
 
 const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+/**
+ * A4 / P4: 統一「全域 log 丟棄」計算函式（不含 tlsError；TLS 握手失敗屬連線錯誤，另列顯示）。
+ */
+export function calcGlobalLogDropped(g: NasStatusResponse['globalDropped']): number {
+  return g.unallowedHost + g.malformed + g.connLimit + g.rateLimited + g.redisError;
+}
+
+function taipeiHHmm(ms: number): string {
+  const d = new Date(ms + OFFSET_MS);
+  const p = (v: number) => String(v).padStart(2, '0');
+  return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+
+/**
+ * A1: 檢查白名單主機是否有「最後丟棄時間落在查詢區間 [fromMs, toMs] 內」的丟棄紀錄。
+ * 因 Redis 僅存主機累計丟棄數與最後丟棄時間，以 lastDroppedAt 判斷涵蓋時段。
+ */
+export function receiverDropIncompleteReasons(st: NasStatusResponse, fromMs: number, toMs: number): string[] {
+  const out: string[] = [];
+  if (!st.redisAvailable) return out;
+  for (const h of st.hosts) {
+    if (h.dropped <= 0 || !h.lastDroppedAt) continue;
+    const dropMs = Date.parse(h.lastDroppedAt);
+    if (!Number.isFinite(dropMs)) continue;
+    if (dropMs >= fromMs && dropMs <= toMs) {
+      const hhmm = taipeiHHmm(dropMs);
+      out.push(`接收端於 ${hhmm}–${hhmm} 丟棄 ${h.dropped} 筆（${h.host}）`);
+    }
+  }
+  return out;
+}
 
 function parseTimeRange(fromStr: string | undefined, toStr: string | undefined, nowMs: number, defaultHours: number, maxDays: number): { fromMs: number; toMs: number } {
   const toMs = toStr ? Date.parse(toStr) : nowMs;
@@ -444,6 +480,8 @@ export function createNasService(deps: NasServiceDeps) {
         const lastAt = strOrNull(fields.lastReceivedAt);
         const lastMs = lastAt ? Date.parse(lastAt) : NaN;
         const silentMinutes = Number.isFinite(lastMs) ? Math.max(0, Math.floor((t - lastMs) / 60_000)) : null;
+        const pausedMs = num(fields.pausedMs);
+        const pausedSeconds = pausedMs > 0 ? Math.round((pausedMs / 1000) * 10) / 10 : num(fields.pausedSeconds);
         return {
           host,
           lastReceivedAt: lastAt,
@@ -455,8 +493,12 @@ export function createNasService(deps: NasServiceDeps) {
           truncated: num(fields.truncated),
           dropped: num(fields.dropped),
           rateLimited: num(fields.rateLimited),
+          droppedBackpressureTimeout: num(fields.droppedBackpressureTimeout),
           redisErrors: num(fields.redisErrors),
           connections: num(fields.connections),
+          lastDroppedAt: strOrNull(fields.lastDroppedAt),
+          paused: fields.paused === '1',
+          pausedSeconds,
         };
       });
 
@@ -666,8 +708,9 @@ export function createNasService(deps: NasServiceDeps) {
       if (sensRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（敏感檔案操作小時索引，較早時段已截斷）');
       if (adTruncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（AD 4625/4771 登入失敗，較早時段已截斷）');
 
-      const dataComplete = evalOut.dataComplete && truncatedReasons.length === 0;
-      const incompleteReasons = [...new Set([...evalOut.incompleteReasons, ...truncatedReasons])];
+      const dropReasons = receiverDropIncompleteReasons(st, fromMs, toMs);
+      const dataComplete = evalOut.dataComplete && truncatedReasons.length === 0 && dropReasons.length === 0;
+      const incompleteReasons = [...new Set([...evalOut.incompleteReasons, ...truncatedReasons, ...dropReasons])];
       const notes = [...evalOut.notes];
 
       const entry: NasFindingsCacheEntry = {
@@ -931,11 +974,15 @@ export function createNasService(deps: NasServiceDeps) {
       q: q.q,
     };
     const r = requireReader();
-    const res = await viaCh(() => r.searchEvents(filter, offset, pageSize), '事件明細');
+    const [res, st] = await Promise.all([
+      viaCh(() => r.searchEvents(filter, offset, pageSize), '事件明細'),
+      status(),
+    ]);
     const formatted = res.rows.map(formatEventItem);
     const enriched = deps.correlator
       ? await deps.correlator.enrichRows(formatted, deps.settings.get().config, fromMs, toMs)
       : { items: formatted, dataComplete: true, incompleteReasons: [] as string[] };
+    const dropReasons = receiverDropIncompleteReasons(st, fromMs, toMs);
     return {
       items: enriched.items,
       total: res.total,
@@ -944,8 +991,8 @@ export function createNasService(deps: NasServiceDeps) {
       from: isoTaipei(fromMs),
       to: isoTaipei(toMs),
       retentionDays: deps.eventsTtlDays,
-      dataComplete: enriched.dataComplete,
-      incompleteReasons: enriched.incompleteReasons,
+      dataComplete: enriched.dataComplete && dropReasons.length === 0,
+      incompleteReasons: [...new Set([...enriched.incompleteReasons, ...dropReasons])],
     };
   }
 
@@ -981,11 +1028,15 @@ export function createNasService(deps: NasServiceDeps) {
       q: q.q,
     };
     const r = requireReader();
-    const res = await viaCh(() => r.searchFileOps(filter, offset, pageSize), '檔案操作明細');
+    const [res, st] = await Promise.all([
+      viaCh(() => r.searchFileOps(filter, offset, pageSize), '檔案操作明細'),
+      status(),
+    ]);
     const formatted = res.rows.map(formatFileOpItem);
     const enriched = deps.correlator
       ? await deps.correlator.enrichRows(formatted, deps.settings.get().config, fromMs, toMs)
       : { items: formatted, dataComplete: true, incompleteReasons: [] as string[] };
+    const dropReasons = receiverDropIncompleteReasons(st, fromMs, toMs);
     return {
       items: enriched.items,
       total: res.total,
@@ -994,8 +1045,8 @@ export function createNasService(deps: NasServiceDeps) {
       from: isoTaipei(fromMs),
       to: isoTaipei(toMs),
       retentionDays: deps.fileOpsTtlDays,
-      dataComplete: enriched.dataComplete,
-      incompleteReasons: enriched.incompleteReasons,
+      dataComplete: enriched.dataComplete && dropReasons.length === 0,
+      incompleteReasons: [...new Set([...enriched.incompleteReasons, ...dropReasons])],
     };
   }
 
@@ -1027,7 +1078,10 @@ export function createNasService(deps: NasServiceDeps) {
       sort: q.sort ?? 'count',
     };
     const r = requireReader();
-    const res = await viaCh(() => r.fileActivities(filter, offset, pageSize), '檔案彙總排行');
+    const [res, st] = await Promise.all([
+      viaCh(() => r.fileActivities(filter, offset, pageSize), '檔案彙總排行'),
+      status(),
+    ]);
     const baseItems = res.rows.map((row) => ({
       ...row,
       dataComplete: true,
@@ -1036,6 +1090,7 @@ export function createNasService(deps: NasServiceDeps) {
     const enriched = deps.correlator
       ? await deps.correlator.enrichRows(baseItems, deps.settings.get().config, fromMs, toMs)
       : { items: baseItems, dataComplete: true, incompleteReasons: [] as string[] };
+    const dropReasons = receiverDropIncompleteReasons(st, fromMs, toMs);
     return {
       items: enriched.items,
       total: res.total,
@@ -1043,8 +1098,8 @@ export function createNasService(deps: NasServiceDeps) {
       pageSize,
       from: isoTaipei(fromMs),
       to: isoTaipei(toMs),
-      dataComplete: enriched.dataComplete,
-      incompleteReasons: enriched.incompleteReasons,
+      dataComplete: enriched.dataComplete && dropReasons.length === 0,
+      incompleteReasons: [...new Set([...enriched.incompleteReasons, ...dropReasons])],
     };
   }
 
@@ -1396,7 +1451,7 @@ export function createNasService(deps: NasServiceDeps) {
               accountExact: Boolean(finding.account),
               ip: ipFilter,
               ipExact: Boolean(ipFilter),
-              host: finding.host && finding.host !== 'AD(NQ17)' ? finding.host : undefined,
+              host: finding.host && finding.host !== 'AD' && finding.host !== 'AD(NQ17)' ? finding.host : undefined,
             },
             0,
             100,
@@ -1470,10 +1525,13 @@ export function createNasService(deps: NasServiceDeps) {
         const accounts = accountsRaw ?? [];
         const accLookup = deps.correlator
           ? await deps.correlator.resolveAccounts(accounts.map((a) => a.account))
-          : { available: false, reason: 'AD 目錄未啟用，無法對應部門', byAccount: new Map() };
+          : { available: false, reason: 'AD 目錄未啟用，無法對應部門', incompleteReasons: ['AD 目錄未啟用，無法對應部門'], byAccount: new Map() };
 
         if (!accLookup.available && accLookup.reason) {
           reasons.push(accLookup.reason);
+        }
+        for (const ir of accLookup.incompleteReasons ?? []) {
+          if (!reasons.includes(ir)) reasons.push(ir);
         }
 
         const enrichAcc = (a: (typeof accounts)[number]) => {
@@ -1765,14 +1823,12 @@ export function createNasService(deps: NasServiceDeps) {
 
         const hostDroppedTotal = st.hosts.reduce((s, h) => s + h.dropped, 0);
         const hostRateLimitedTotal = st.hosts.reduce((s, h) => s + h.rateLimited, 0);
+        const hostBackpressureTimeoutTotal = st.hosts.reduce((s, h) => s + h.droppedBackpressureTimeout, 0);
         const hostTruncatedTotal = st.hosts.reduce((s, h) => s + h.truncated, 0);
-        const globalDroppedTotal =
-          st.globalDropped.unallowedHost +
-          st.globalDropped.malformed +
-          st.globalDropped.connLimit +
-          st.globalDropped.tlsError +
-          st.globalDropped.rateLimited +
-          st.globalDropped.redisError;
+        // A4 / P4: 全域 log 丟棄不含 tlsError（TLS 握手失敗另列連線錯誤）
+        const globalDroppedTotal = calcGlobalLogDropped(st.globalDropped);
+        const tlsErrorTotal = st.globalDropped.tlsError;
+        const dropReasons = receiverDropIncompleteReasons(st, fromMs, toMs);
 
         return {
           hourlyVolume: (heat1hRaw ?? []).map((x) => ({
@@ -1790,26 +1846,30 @@ export function createNasService(deps: NasServiceDeps) {
             ...st,
             hostDroppedTotal,
             hostRateLimitedTotal,
+            hostBackpressureTimeoutTotal,
             hostTruncatedTotal,
             globalDroppedTotal,
-            hasHostDropWarning: hostDroppedTotal > 0 || hostRateLimitedTotal > 0,
+            tlsErrorTotal,
+            hasHostDropWarning: hostDroppedTotal > 0 || hostRateLimitedTotal > 0 || hostBackpressureTimeoutTotal > 0,
           },
-          dataComplete: reasons.length === 0 && st.redisAvailable,
-          incompleteReasons: [...new Set([...reasons, ...(!st.redisAvailable && st.notice ? [st.notice] : [])])],
+          dataComplete: reasons.length === 0 && dropReasons.length === 0 && st.redisAvailable,
+          incompleteReasons: [...new Set([...reasons, ...dropReasons, ...(!st.redisAvailable && st.notice ? [st.notice] : [])])],
           ...(notes.length ? { notes: [...new Set(notes)] } : {}),
         };
       };
 
-      const [files, ransomware, access, quality] = await Promise.all([
+      const [files, ransomware, access, quality, stForDrops] = await Promise.all([
         wantFiles ? buildFiles() : Promise.resolve(undefined),
         wantRansom ? buildRansomware() : Promise.resolve(undefined),
         wantAccess ? buildAccess() : Promise.resolve(undefined),
         wantQuality ? buildQuality() : Promise.resolve(undefined),
+        wantQuality ? Promise.resolve(null) : status(),
       ]);
 
+      const topDropReasons = stForDrops ? receiverDropIncompleteReasons(stForDrops, fromMs, toMs) : [];
       const blocks = [files, ransomware, access, quality].filter((b): b is NonNullable<typeof b> => Boolean(b));
-      const allIncomplete = [...new Set(blocks.flatMap((b) => b.incompleteReasons))];
-      const allComplete = blocks.every((b) => b.dataComplete);
+      const allIncomplete = [...new Set([...blocks.flatMap((b) => b.incompleteReasons), ...topDropReasons])];
+      const allComplete = blocks.every((b) => b.dataComplete) && topDropReasons.length === 0;
 
       return {
         generatedAt: new Date(t).toISOString(),

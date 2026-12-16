@@ -80,6 +80,7 @@ describe('NS-5 NasReceiverRedis 與 main.ts 真 Redis 整合測試', () => {
         filesMaxLen: 15_000,
         redisBudgetBytes: 256 * 1024 * 1024,
         redisMaxInflight: 64,
+        backpressureMaxPauseMs: 30_000,
         mirror: null,
       },
       port: 0,

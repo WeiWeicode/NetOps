@@ -158,8 +158,12 @@ export interface NasHostStatus {
   truncated: number;
   dropped: number;
   rateLimited: number;
+  droppedBackpressureTimeout?: number;
   redisErrors: number;
   connections: number;
+  lastDroppedAt?: string | null;
+  paused?: boolean;
+  pausedSeconds?: number;
 }
 
 export interface NasStatusResponse {
@@ -654,8 +658,10 @@ export interface NasInsightQualityBlock {
   receiveStatus: NasStatusResponse & {
     hostDroppedTotal: number;
     hostRateLimitedTotal: number;
+    hostBackpressureTimeoutTotal?: number;
     hostTruncatedTotal: number;
     globalDroppedTotal: number;
+    tlsErrorTotal?: number;
     hasHostDropWarning: boolean;
   };
   dataComplete: boolean;
@@ -727,6 +733,14 @@ export function formatStaleClock(iso: string | null | undefined): string {
   if (Number.isNaN(ms)) return '--:--';
   const d = new Date(ms + 8 * 3_600_000);
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * A4 / P4: 統一「全域 log 丟棄」計算函式（總覽與分析儀表板共用，不含 tlsError；TLS 握手失敗另列連線錯誤）。
+ */
+export function sumNasGlobalLogDropped(g: NasStatusResponse['globalDropped'] | null | undefined): number {
+  if (!g) return 0;
+  return (g.unallowedHost || 0) + (g.malformed || 0) + (g.connLimit || 0) + (g.rateLimited || 0) + (g.redisError || 0);
 }
 
 /**

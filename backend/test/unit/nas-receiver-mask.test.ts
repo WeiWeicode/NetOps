@@ -290,6 +290,7 @@ describe('maskNasRaw 接收端 DSM 登入權杖遮罩(NS-5b)', () => {
       filesMaxLen: 15_000,
       redisBudgetBytes: 256 * 1024 * 1024,
       redisMaxInflight: 64,
+      backpressureMaxPauseMs: 30_000,
       mirror: null,
     };
 

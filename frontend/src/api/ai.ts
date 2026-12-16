@@ -188,8 +188,8 @@ export type ExplainInput =
   | { kind: 'ad-slice'; params: AdSliceQuery }
   /** VP-6:VPN 登入失敗撞密碼研判(只送統計、來源 IP 失敗次數、嘗試帳號數、是否曾成功與地區,不含帳號與原始 log) */
   | { kind: 'vpn'; params: { from: string; to: string; region?: string } }
-  /** NS-10:群暉 NAS 總覽 AI 摘要(只送彙總 KPI、發現統計、資料夾與副檔名分布與帳號/姓名,不含完整路徑與原文) */
-  | { kind: 'nas-insight'; params: { hours?: number } }
+  /** NS-10 / NS-INSIGHT:群暉 NAS 活動 AI 摘要(只送彙總 KPI、發現統計、資料夾與副檔名分布與帳號/姓名,不含完整路徑與原文) */
+  | { kind: 'nas-insight'; params: { hours?: number; from?: string; to?: string } }
   /** NS-10:群暉 NAS 單筆發現 AI 分析(只送規則結果、彙總與關聯資訊,不含完整路徑、檔名與原文) */
   | { kind: 'nas-finding'; params: { key: string; hours?: number; from?: string; to?: string } };
 

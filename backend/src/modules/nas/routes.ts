@@ -24,10 +24,12 @@ import {
   NAS_FINDINGS_MAX_HOURS,
   NAS_HEAT_GRANULARITIES,
   NAS_HEAT_METRICS,
+  NAS_INSIGHT_TABS,
   NAS_WEEK_DEFAULT,
   NAS_WEEK_MAX,
   type NasHeatGranularity,
   type NasHeatMetric,
+  type NasInsightTab,
   type NasService,
 } from './service.js';
 
@@ -537,6 +539,49 @@ const nasRoutes: FastifyPluginAsync<{ svc: NasService }> = async (app, { svc }) 
       },
     },
     async (req) => svc.getFinding(req.params.key, req.query),
+  );
+
+  app.get<{ Querystring: { hours?: number; from?: string; to?: string; tab?: NasInsightTab } }>(
+    '/v1/nas/insight',
+    {
+      schema: {
+        operationId: 'netops.nas-insight.get',
+        summary: '查詢群暉 NAS 分析儀表板彙總資料',
+        description:
+          '提供分析儀表板四個頁籤的唯讀彙總資料：files（刪除 / 改名 / 搬移趨勢、Top 10 帳號 / 部門 / 共用資料夾）、ransomware（改副檔名趨勢與比例、區分 Office 暫存檔互換與其他改副檔名之 Top 10 副檔名 / 帳號）、access（共用資料夾存取與登入失敗趨勢 / 排行、來源 IP 對照、外部網域帳號；不收集 Read/Write/Create）、quality（發現依規則 / 嚴重度分布、每小時接收量、主機與全域丟棄累計狀態）。含帳號、姓名與來源 IP 個資，僅限 netops.nas-log.read（同 /v1/nas/findings），稽核 meta；單一來源或區塊查詢失敗時於該區塊標示 dataComplete=false 與原因。',
+        tags: TAGS,
+        'x-permission': 'netops.nas-log.read',
+        'x-audit-level': 'meta',
+        'x-gherkin': [
+          '場景: 網管查詢 NAS 分析儀表板檔案操作頁籤',
+          '  假如 使用者擁有 netops.nas-log.read',
+          '  當 呼叫 GET /api/netops/nas/insight?hours=24&tab=files',
+          '  那麼 回應 200',
+          '  而且 回應含 files.trend、files.topAccounts、files.topDepartments、files.topShares 與 dataComplete',
+          '',
+          '場景: AD 目錄無法連線時部門區塊標示不完整',
+          '  假如 AD 目錄查詢失敗',
+          '  當 呼叫 GET /api/netops/nas/insight?tab=files',
+          '  那麼 files.departmentsAvailable 為 false 且 files.dataComplete 為 false',
+          '',
+          '場景: 自訂區間格式錯誤',
+          '  當 呼叫 GET /api/netops/nas/insight 帶 to 早於 from',
+          '  那麼 回應 400 VALIDATION_FAILED',
+        ].join('\n'),
+        querystring: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            hours: { type: 'integer', minimum: 1, maximum: NAS_FINDINGS_MAX_HOURS, default: 24 },
+            from: TIME,
+            to: TIME,
+            tab: { type: 'string', enum: [...NAS_INSIGHT_TABS], default: 'all' },
+          },
+        },
+        response: { 200: looseObject('{ generatedAt, from, to, granularity, tab, retention, dataComplete, incompleteReasons, files?, ransomware?, access?, quality? }') },
+      },
+    },
+    async (req) => svc.insight(req.query),
   );
 
   app.get(

@@ -28,7 +28,7 @@ import {
   type NasRuleCatalogEntry,
   type NasRuleCategory,
 } from './rules.js';
-import type { NasCorrelator, NasCorrelation } from './correlation.js';
+import { parseAccountDomain, type NasCorrelator, type NasCorrelation } from './correlation.js';
 import type { NasFindingForAi, NasInsightForAi } from '../ai/core/nas-explain.js';
 import type { NasListStatusMap, NasSettingsActor, NasSettingsService, NasSettingsView } from './settings.js';
 
@@ -44,6 +44,9 @@ export type NasHeatMetric = (typeof NAS_HEAT_METRICS)[number];
 
 export const NAS_FINDINGS_DEFAULT_HOURS = 24;
 export const NAS_FINDINGS_MAX_HOURS = 168; // 最多 7 天(NQ6)
+export const NAS_INSIGHT_MAX_DAYS = 31; // 分析儀表板自訂區間最長 31 天
+export const NAS_INSIGHT_TABS = ['all', 'files', 'ransomware', 'access', 'quality'] as const;
+export type NasInsightTab = (typeof NAS_INSIGHT_TABS)[number];
 export const NAS_FINDINGS_TIMEOUT_MS = 8_000; // 低於 Gateway 10 秒預設逾時(D6)
 const FINDINGS_FRESH_MS = 60_000;
 const FINDINGS_STALE_MAX_MS = 5 * 60_000;
@@ -1415,42 +1418,482 @@ export function createNasService(deps: NasServiceDeps) {
   }
 
   /**
+   * NS-INSIGHT 群暉 NAS 分析儀表板唯讀彙總 API(GET /v1/nas/insight):
+   *   - 四個頁籤區塊(files / ransomware / access / quality),支援 tab 指定單塊或 all
+   *   - 單支查詢受 findingsTimeoutMs(8s < 10s D6)保護;任一區塊或外部對照失敗時僅該區塊標示 dataComplete=false
+   *   - 部門、姓名與端點對照皆於回應當下即時解析(D50 ① 不快取);AD 目錄失敗時標示 unavailable 絕不補 0
+   *   - 超過資料保留起點時標示 coverage.outOfRetention=true 與 earliest,絕不補 0
+   */
+  async function insight(q: { hours?: number; from?: string; to?: string; tab?: NasInsightTab } = {}) {
+    const t = now();
+    const { fromMs, toMs } =
+      q.from || q.to
+        ? parseTimeRange(q.from, q.to, t, NAS_FINDINGS_DEFAULT_HOURS, NAS_INSIGHT_MAX_DAYS)
+        : { fromMs: t - Math.min(Math.max(1, q.hours ?? NAS_FINDINGS_DEFAULT_HOURS), NAS_FINDINGS_MAX_HOURS) * HOUR_MS, toMs: t };
+
+    const tab: NasInsightTab = q.tab && NAS_INSIGHT_TABS.includes(q.tab) ? q.tab : 'all';
+    const r = requireReader();
+    const spanMs = toMs - fromMs;
+    const grain: '5m' | '1h' | '1d' = spanMs <= 24 * HOUR_MS ? '5m' : spanMs <= 7 * DAY_MS ? '1h' : '1d';
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error('NAS_INSIGHT_TIMEOUT')), findingsTimeoutMs);
+
+    const runSub = async <T>(fn: (() => Promise<T>) | undefined, label: string, reasons: string[]): Promise<T | null> => {
+      if (!fn) return null;
+      try {
+        return await fn();
+      } catch (err) {
+        deps.log.warn({ err: (err as Error)?.message ?? err }, `NAS 分析儀表板「${label}」查詢失敗`);
+        reasons.push(`${label}查詢失敗或逾時`);
+        return null;
+      }
+    };
+
+    const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
+
+    try {
+      const wantFiles = tab === 'all' || tab === 'files';
+      const wantRansom = tab === 'all' || tab === 'ransomware';
+      const wantAccess = tab === 'all' || tab === 'access';
+      const wantQuality = tab === 'all' || tab === 'quality';
+
+      const buildFiles = async () => {
+        const reasons: string[] = [];
+        const [trendRaw, accountsRaw, sharesRaw, earliestRaw] = await Promise.all([
+          runSub(r.insightFileTrend ? () => r.insightFileTrend!(grain, fromMs, toMs, ctrl.signal) : undefined, '檔案操作趨勢', reasons),
+          runSub(r.insightFileAccounts ? () => r.insightFileAccounts!(fromMs, toMs, 500, ctrl.signal) : undefined, '檔案操作帳號排行', reasons),
+          runSub(r.insightFileTopShares ? () => r.insightFileTopShares!(fromMs, toMs, 10, ctrl.signal) : undefined, '檔案操作共用資料夾排行', reasons),
+          runSub(r.file5mEarliest ? () => r.file5mEarliest!(ctrl.signal) : () => r.heatEarliest('1d', ctrl.signal), '檔案彙總保留起點', reasons),
+        ]);
+
+        const accounts = accountsRaw ?? [];
+        const accLookup = deps.correlator
+          ? await deps.correlator.resolveAccounts(accounts.map((a) => a.account))
+          : { available: false, reason: 'AD 目錄未啟用，無法對應部門', byAccount: new Map() };
+
+        if (!accLookup.available && accLookup.reason) {
+          reasons.push(accLookup.reason);
+        }
+
+        const enrichAcc = (a: (typeof accounts)[number]) => {
+          const hit = accLookup.byAccount.get(a.account);
+          return {
+            account: a.account,
+            displayName: hit?.displayName,
+            department: hit?.department,
+            externalDomain: hit?.externalDomain ?? parseAccountDomain(a.account).externalDomain,
+            delete: a.delete,
+            rename: a.rename,
+            move: a.move,
+            total: a.total,
+          };
+        };
+
+        const topAccounts = {
+          all: [...accounts].sort((a, b) => b.total - a.total || a.account.localeCompare(b.account)).slice(0, 10).map(enrichAcc),
+          delete: [...accounts].filter((a) => a.delete > 0).sort((a, b) => b.delete - a.delete || a.account.localeCompare(b.account)).slice(0, 10).map(enrichAcc),
+          rename: [...accounts].filter((a) => a.rename > 0).sort((a, b) => b.rename - a.rename || a.account.localeCompare(b.account)).slice(0, 10).map(enrichAcc),
+          move: [...accounts].filter((a) => a.move > 0).sort((a, b) => b.move - a.move || a.account.localeCompare(b.account)).slice(0, 10).map(enrichAcc),
+        };
+
+        // Top 10 部門(D50 ① 即時對應;AD 查詢失敗時標 departmentsAvailable=false,絕不當 0)
+        const topDepartments: { department: string; delete: number; rename: number; move: number; total: number; accountCount: number }[] = [];
+        if (accLookup.available) {
+          const deptMap = new Map<string, { department: string; delete: number; rename: number; move: number; total: number; accountCount: number }>();
+          for (const a of accounts) {
+            const hit = accLookup.byAccount.get(a.account);
+            const dept = hit?.department?.trim() || '未對應';
+            const cur = deptMap.get(dept) ?? { department: dept, delete: 0, rename: 0, move: 0, total: 0, accountCount: 0 };
+            cur.delete += a.delete;
+            cur.rename += a.rename;
+            cur.move += a.move;
+            cur.total += a.total;
+            cur.accountCount += 1;
+            deptMap.set(dept, cur);
+          }
+          topDepartments.push(
+            ...[...deptMap.values()]
+              .sort((a, b) => b.total - a.total || a.department.localeCompare(b.department))
+              .slice(0, 10),
+          );
+        }
+
+        const trend = (trendRaw ?? []).map((x) => ({
+          t: isoTaipei(x.t),
+          delete: x.delete,
+          rename: x.rename,
+          move: x.move,
+          total: x.delete + x.rename + x.move,
+        }));
+        const totals = trend.reduce(
+          (acc, x) => ({
+            delete: acc.delete + x.delete,
+            rename: acc.rename + x.rename,
+            move: acc.move + x.move,
+            total: acc.total + x.total,
+          }),
+          { delete: 0, rename: 0, move: 0, total: 0 },
+        );
+
+        return {
+          granularity: grain,
+          totals,
+          trend,
+          topAccounts,
+          departmentsAvailable: accLookup.available,
+          departmentsNotice: accLookup.available ? null : accLookup.reason ?? 'AD 目錄無法連線，暫無法對應部門',
+          topDepartments,
+          topShares: sharesRaw ?? [],
+          coverage: {
+            earliest: earliestRaw === null ? null : isoTaipei(earliestRaw),
+            outOfRetention: earliestRaw !== null && fromMs < earliestRaw,
+          },
+          dataComplete: reasons.length === 0,
+          incompleteReasons: [...new Set(reasons)],
+        };
+      };
+
+      const buildRansomware = async () => {
+        const reasons: string[] = [];
+        const [trendRaw, extOther, extTmp, accOther, accTmp, earliestRaw] = await Promise.all([
+          runSub(r.insightRansomwareTrend ? () => r.insightRansomwareTrend!(grain, fromMs, toMs, ctrl.signal) : undefined, '改副檔名趨勢', reasons),
+          runSub(r.insightRansomwareTopExtTo ? () => r.insightRansomwareTopExtTo!(fromMs, toMs, 'other', 10, ctrl.signal) : undefined, '改名後副檔名排行', reasons),
+          runSub(r.insightRansomwareTopExtTo ? () => r.insightRansomwareTopExtTo!(fromMs, toMs, 'tmpSwap', 10, ctrl.signal) : undefined, '暫存檔互換副檔名排行', reasons),
+          runSub(r.insightRansomwareTopAccounts ? () => r.insightRansomwareTopAccounts!(fromMs, toMs, 'other', 10, ctrl.signal) : undefined, '改副檔名帳號排行', reasons),
+          runSub(r.insightRansomwareTopAccounts ? () => r.insightRansomwareTopAccounts!(fromMs, toMs, 'tmpSwap', 10, ctrl.signal) : undefined, '暫存檔互換帳號排行', reasons),
+          runSub(r.fileOpsEarliest ? () => r.fileOpsEarliest!(ctrl.signal) : undefined, '檔案操作明細保留起點', reasons),
+        ]);
+
+        const allAccNames = [...new Set([...(accOther ?? []), ...(accTmp ?? [])].map((x) => x.account))];
+        const accLookup =
+          deps.correlator && allAccNames.length
+            ? await deps.correlator.resolveAccounts(allAccNames)
+            : { available: true, reason: undefined as string | undefined, byAccount: new Map() };
+        if (deps.correlator && allAccNames.length && !accLookup.available && accLookup.reason) {
+          reasons.push(accLookup.reason);
+        }
+
+        const mapAcc = (x: { account: string; extChanged: number; totalRenameMove: number; firstAt: number; lastAt: number }) => {
+          const hit = accLookup.byAccount.get(x.account);
+          return {
+            account: x.account,
+            displayName: hit?.displayName,
+            department: hit?.department,
+            extChanged: x.extChanged,
+            totalRenameMove: x.totalRenameMove,
+            ratioPct: pct(x.extChanged, x.totalRenameMove),
+            firstAt: x.firstAt > 0 ? new Date(x.firstAt).toISOString() : null,
+            lastAt: x.lastAt > 0 ? new Date(x.lastAt).toISOString() : null,
+          };
+        };
+
+        const trend = (trendRaw ?? []).map((x) => {
+          const allChanged = x.extChangedOther + x.extChangedTmpSwap;
+          return {
+            t: isoTaipei(x.t),
+            totalRenameMove: x.totalRenameMove,
+            extChangedOther: x.extChangedOther,
+            extChangedTmpSwap: x.extChangedTmpSwap,
+            otherRatioPct: pct(x.extChangedOther, x.totalRenameMove),
+            allRatioPct: pct(allChanged, x.totalRenameMove),
+          };
+        });
+        const totalRenameMove = trend.reduce((s, x) => s + x.totalRenameMove, 0);
+        const extChangedOther = trend.reduce((s, x) => s + x.extChangedOther, 0);
+        const extChangedTmpSwap = trend.reduce((s, x) => s + x.extChangedTmpSwap, 0);
+
+        return {
+          granularity: grain,
+          totals: {
+            totalRenameMove,
+            extChangedOther,
+            extChangedTmpSwap,
+            otherRatioPct: pct(extChangedOther, totalRenameMove),
+            allRatioPct: pct(extChangedOther + extChangedTmpSwap, totalRenameMove),
+          },
+          trend,
+          topExtTo: {
+            other: extOther ?? [],
+            tmpSwap: extTmp ?? [],
+          },
+          topAccounts: {
+            other: (accOther ?? []).map(mapAcc),
+            tmpSwap: (accTmp ?? []).map(mapAcc),
+          },
+          coverage: {
+            earliest: earliestRaw === null ? null : isoTaipei(earliestRaw),
+            outOfRetention: earliestRaw !== null && fromMs < earliestRaw,
+            retentionDays: deps.fileOpsTtlDays,
+          },
+          dataComplete: reasons.length === 0,
+          incompleteReasons: [...new Set(reasons)],
+        };
+      };
+
+      const buildAccess = async () => {
+        const reasons: string[] = [];
+        const [trendRaw, topSharesRaw, topShareAccRaw, topIpsRaw, failIpsRaw, failAccRaw, allAccRaw, earliestRaw] = await Promise.all([
+          runSub(r.insightAccessTrend ? () => r.insightAccessTrend!(grain, fromMs, toMs, ctrl.signal) : undefined, '存取與登入趨勢', reasons),
+          runSub(r.insightAccessTopShares ? () => r.insightAccessTopShares!(fromMs, toMs, 10, ctrl.signal) : undefined, '共用資料夾存取排行', reasons),
+          runSub(r.insightAccessTopAccounts ? () => r.insightAccessTopAccounts!(fromMs, toMs, 'share_access', 10, ctrl.signal) : undefined, '存取帳號排行', reasons),
+          runSub(r.insightAccessTopIps ? () => r.insightAccessTopIps!(fromMs, toMs, 'all', 10, ctrl.signal) : undefined, '來源 IP 排行', reasons),
+          runSub(r.insightAccessTopIps ? () => r.insightAccessTopIps!(fromMs, toMs, 'login_fail', 10, ctrl.signal) : undefined, '登入失敗來源 IP 排行', reasons),
+          runSub(r.insightAccessTopAccounts ? () => r.insightAccessTopAccounts!(fromMs, toMs, 'login_fail', 10, ctrl.signal) : undefined, '登入失敗帳號排行', reasons),
+          runSub(r.insightAccessAccountsSummary ? () => r.insightAccessAccountsSummary!(fromMs, toMs, 200, ctrl.signal) : undefined, '外部網域帳號彙總', reasons),
+          runSub(r.eventsEarliest ? () => r.eventsEarliest!(ctrl.signal) : undefined, '事件明細保留起點', reasons),
+        ]);
+
+        const ips = [...new Set([...(topIpsRaw ?? []), ...(failIpsRaw ?? [])].map((x) => x.srcIp))];
+        const accs = [...new Set([...(topShareAccRaw ?? []), ...(failAccRaw ?? [])].map((x) => x.account))];
+        const [epLookup, accLookup] = await Promise.all([
+          deps.correlator && ips.length ? deps.correlator.resolveEndpoints(ips) : Promise.resolve({ incompleteReasons: [] as string[], byIp: new Map() }),
+          deps.correlator && accs.length ? deps.correlator.resolveAccounts(accs) : Promise.resolve({ available: true, reason: undefined as string | undefined, byAccount: new Map() }),
+        ]);
+        for (const msg of epLookup.incompleteReasons) reasons.push(msg);
+        if (deps.correlator && accs.length && !accLookup.available && accLookup.reason) {
+          reasons.push(accLookup.reason);
+        }
+
+        const parseAcc = deps.correlator?.parseAccount ?? ((raw: string) => parseAccountDomain(raw));
+        const enrichIp = (x: { srcIp: string; total: number; shareAccess: number; loginOk: number; loginFail: number }) => {
+          const hit = epLookup.byIp.get(x.srcIp);
+          return {
+            ...x,
+            ipName: hit?.ipName,
+            computerName: hit?.computerName,
+            department: hit?.department,
+            deviceUser: hit?.deviceUser,
+          };
+        };
+        const enrichAcc = (x: { account: string; count: number; distinctIps: number }) => {
+          const hit = accLookup.byAccount.get(x.account);
+          return {
+            ...x,
+            displayName: hit?.displayName,
+            department: hit?.department,
+            externalDomain: hit?.externalDomain ?? parseAcc(x.account).externalDomain,
+          };
+        };
+
+        // NQ15 外部網域帳號：沿用 correlation.ts 的 parseAccountDomain 判定，不另寫一份規則
+        const externalDomainAccounts = (allAccRaw ?? [])
+          .map((a) => ({ row: a, parsed: parseAcc(a.account) }))
+          .filter((x) => x.parsed.externalDomain)
+          .slice(0, 50)
+          .map(({ row, parsed }) => ({
+            account: row.account,
+            domain: parsed.domain ?? '',
+            total: row.total,
+            shareAccess: row.shareAccess,
+            loginOk: row.loginOk,
+            loginFail: row.loginFail,
+            lastAt: row.lastAt > 0 ? new Date(row.lastAt).toISOString() : null,
+          }));
+
+        const trend = (trendRaw ?? []).map((x) => ({
+          t: isoTaipei(x.t),
+          shareAccess: x.shareAccess,
+          loginOk: x.loginOk,
+          loginFail: x.loginFail,
+        }));
+        const totals = trend.reduce(
+          (acc, x) => ({
+            shareAccess: acc.shareAccess + x.shareAccess,
+            loginOk: acc.loginOk + x.loginOk,
+            loginFail: acc.loginFail + x.loginFail,
+          }),
+          { shareAccess: 0, loginOk: 0, loginFail: 0 },
+        );
+
+        return {
+          granularity: grain,
+          totals,
+          trend,
+          topShares: topSharesRaw ?? [],
+          topShareAccounts: (topShareAccRaw ?? []).map(enrichAcc),
+          topSourceIps: (topIpsRaw ?? []).map(enrichIp),
+          loginFail: {
+            total: totals.loginFail,
+            topIps: (failIpsRaw ?? []).map(enrichIp),
+            topAccounts: (failAccRaw ?? []).map(enrichAcc),
+          },
+          externalDomainAccounts,
+          coverage: {
+            earliest: earliestRaw === null ? null : isoTaipei(earliestRaw),
+            outOfRetention: earliestRaw !== null && fromMs < earliestRaw,
+            retentionDays: deps.eventsTtlDays,
+          },
+          dataComplete: reasons.length === 0,
+          incompleteReasons: [...new Set(reasons)],
+        };
+      };
+
+      const buildQuality = async () => {
+        const reasons: string[] = [];
+        const notes: string[] = [];
+        const findingsWindowClamped = spanMs > 7 * DAY_MS;
+        const findingsFromMs = findingsWindowClamped ? toMs - 7 * DAY_MS : fromMs;
+        if (findingsWindowClamped) {
+          notes.push('偵測發現計算範圍最長 7 天，已顯示區間內最近 7 天之發現分布');
+        }
+
+        const [heat1hRaw, st, fRes] = await Promise.all([
+          runSub(() => r.heatRows('1h', fromMs, toMs, ctrl.signal), '每小時接收量趨勢', reasons),
+          status(),
+          runSub(
+            () => listFindings({ from: new Date(findingsFromMs).toISOString(), to: new Date(toMs).toISOString(), includeInfo: true }),
+            '偵測發現分布',
+            reasons,
+          ),
+        ]);
+
+        const byRuleMap = new Map<string, { rule: string; ruleId: string; title: string; severity: NasFindingSeverity; count: number }>();
+        const bySeverity: Record<NasFindingSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+        if (fRes) {
+          for (const f of fRes.items) {
+            bySeverity[f.severity]++;
+            const cur = byRuleMap.get(f.rule) ?? { rule: f.rule, ruleId: f.ruleId, title: f.title, severity: f.severity, count: 0 };
+            cur.count += 1;
+            byRuleMap.set(f.rule, cur);
+          }
+          if (!fRes.dataComplete) {
+            for (const msg of fRes.incompleteReasons) reasons.push(msg);
+          }
+          for (const n of fRes.notes ?? []) notes.push(n);
+        }
+
+        const hostDroppedTotal = st.hosts.reduce((s, h) => s + h.dropped, 0);
+        const hostRateLimitedTotal = st.hosts.reduce((s, h) => s + h.rateLimited, 0);
+        const hostTruncatedTotal = st.hosts.reduce((s, h) => s + h.truncated, 0);
+        const globalDroppedTotal =
+          st.globalDropped.unallowedHost +
+          st.globalDropped.malformed +
+          st.globalDropped.connLimit +
+          st.globalDropped.tlsError +
+          st.globalDropped.rateLimited +
+          st.globalDropped.redisError;
+
+        return {
+          hourlyVolume: (heat1hRaw ?? []).map((x) => ({
+            t: isoTaipei(x.t),
+            totalEvents: x.totalEvents,
+            fileTotal: x.fileTotal,
+          })),
+          findingsSummary: {
+            total: fRes?.items.length ?? 0,
+            bySeverity,
+            byRule: [...byRuleMap.values()].sort((a, b) => b.count - a.count || a.rule.localeCompare(b.rule)),
+            windowClamped: findingsWindowClamped,
+          },
+          receiveStatus: {
+            ...st,
+            hostDroppedTotal,
+            hostRateLimitedTotal,
+            hostTruncatedTotal,
+            globalDroppedTotal,
+            hasHostDropWarning: hostDroppedTotal > 0 || hostRateLimitedTotal > 0,
+          },
+          dataComplete: reasons.length === 0 && st.redisAvailable,
+          incompleteReasons: [...new Set([...reasons, ...(!st.redisAvailable && st.notice ? [st.notice] : [])])],
+          ...(notes.length ? { notes: [...new Set(notes)] } : {}),
+        };
+      };
+
+      const [files, ransomware, access, quality] = await Promise.all([
+        wantFiles ? buildFiles() : Promise.resolve(undefined),
+        wantRansom ? buildRansomware() : Promise.resolve(undefined),
+        wantAccess ? buildAccess() : Promise.resolve(undefined),
+        wantQuality ? buildQuality() : Promise.resolve(undefined),
+      ]);
+
+      const blocks = [files, ransomware, access, quality].filter((b): b is NonNullable<typeof b> => Boolean(b));
+      const allIncomplete = [...new Set(blocks.flatMap((b) => b.incompleteReasons))];
+      const allComplete = blocks.every((b) => b.dataComplete);
+
+      return {
+        generatedAt: new Date(t).toISOString(),
+        from: isoTaipei(fromMs),
+        to: isoTaipei(toMs),
+        granularity: grain,
+        tab,
+        retention: {
+          eventsDays: deps.eventsTtlDays,
+          fileOpsDays: deps.fileOpsTtlDays,
+        },
+        dataComplete: allComplete,
+        incompleteReasons: allIncomplete,
+        ...(files ? { files } : {}),
+        ...(ransomware ? { ransomware } : {}),
+        ...(access ? { access } : {}),
+        ...(quality ? { quality } : {}),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * NS-10 AI 單一出口資料準備(kind: 'nas-insight'):
    * 僅回傳白名單摘要(KPI、時段趨勢、共用資料夾與副檔名統計、發現摘要與關聯標記),絕不讀 nas_file_ops 或送任何路徑 / message 原文。
    */
-  async function forAiInsight(q: { hours?: number } = {}): Promise<NasInsightForAi> {
+  async function forAiInsight(q: { hours?: number; from?: string; to?: string } = {}): Promise<NasInsightForAi> {
     const t = now();
-    const hours = Math.min(Math.max(1, q.hours ?? NAS_FINDINGS_DEFAULT_HOURS), NAS_FINDINGS_MAX_HOURS);
-    const fromMs = t - hours * HOUR_MS;
+    const { fromMs, toMs } =
+      q.from || q.to
+        ? parseTimeRange(q.from, q.to, t, NAS_FINDINGS_DEFAULT_HOURS, 7)
+        : { fromMs: t - Math.min(Math.max(1, q.hours ?? NAS_FINDINGS_DEFAULT_HOURS), NAS_FINDINGS_MAX_HOURS) * HOUR_MS, toMs: t };
+    const hours = Math.max(1, Math.min(NAS_FINDINGS_MAX_HOURS, Math.round((toMs - fromMs) / HOUR_MS)));
     const r = requireReader();
 
-    const [ov, fRes, actRes] = await Promise.all([
-      overview({ hours }),
-      listFindings({ hours, includeInfo: true }),
-      viaCh(() => r.fileActivities({ fromMs, toMs: t, sort: 'count' }, 0, 20), 'AI 共用資料夾摘要'),
+    const [heatRows, fRes, actRes, st] = await Promise.all([
+      viaCh(() => r.heatRows('1h', fromMs, toMs), 'AI 趨勢彙總'),
+      listFindings(q.from || q.to ? { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), includeInfo: true } : { hours, includeInfo: true }),
+      viaCh(() => r.fileActivities({ fromMs, toMs, sort: 'count' }, 0, 20), 'AI 共用資料夾摘要'),
+      status(),
     ]);
 
+    const kpi = {
+      totalEvents: 0,
+      failLogins: 0,
+      autoblocks: 0,
+      adminLogins: 0,
+      configChanges: 0,
+      backupIssues: 0,
+      fileTotal: 0,
+      fileDelete: 0,
+      fileRename: 0,
+    };
+    for (const row of heatRows) {
+      kpi.totalEvents += row.totalEvents;
+      kpi.failLogins += row.failLogins;
+      kpi.autoblocks += row.autoblocks;
+      kpi.adminLogins += row.adminLogins;
+      kpi.configChanges += row.configChanges;
+      kpi.backupIssues += row.backupIssues;
+      kpi.fileTotal += row.fileTotal;
+      kpi.fileDelete += row.fileDelete;
+      kpi.fileRename += row.fileRename;
+    }
+
     return {
-      from: ov.from,
-      to: ov.to,
+      from: isoTaipei(fromMs),
+      to: isoTaipei(toMs),
       hours,
-      dataComplete: ov.dataComplete && fRes.dataComplete,
-      incompleteReasons: [...new Set([...ov.incompleteReasons, ...fRes.incompleteReasons])],
-      notes: [...new Set([...(ov.notes ?? []), ...(fRes.notes ?? [])])],
-      kpi: {
-        totalEvents: ov.kpi.totalEvents,
-        failLogins: ov.kpi.failLogins,
-        autoblocks: ov.kpi.autoblocks,
-        adminLogins: ov.kpi.adminLogins,
-        configChanges: ov.kpi.configChanges,
-        backupIssues: ov.kpi.backupIssues,
-        fileTotal: ov.kpi.fileTotal,
-        fileDelete: ov.kpi.fileDelete,
-        fileRename: ov.kpi.fileRename,
+      dataComplete: fRes.dataComplete && !fRes.stale,
+      incompleteReasons: fRes.incompleteReasons,
+      notes: fRes.notes ?? [],
+      kpi,
+      statusSummary: {
+        redisAvailable: st.redisAvailable,
+        ingestState: st.ingest.state,
+        lagAlert: st.ingest.lagAlert,
+        hostCount: st.hosts.length,
+        silentAlert: st.hosts.some((h) => h.silentAlert),
+        maintenanceActive: st.maintenance.active,
       },
-      statusSummary: ov.statusSummary,
-      hourlyTrend: ov.trend.map((pt) => ({
-        t: pt.t,
+      hourlyTrend: heatRows.map((pt) => ({
+        t: isoTaipei(pt.t),
         failLogins: pt.failLogins,
         configChanges: pt.configChanges,
         fileDelete: pt.fileDelete,
@@ -1588,6 +2031,7 @@ export function createNasService(deps: NasServiceDeps) {
     cancelExportJob,
     listFindings,
     getFinding,
+    insight,
     forAiInsight,
     forAiFinding,
     getSettings,

@@ -77,6 +77,12 @@ vi.mock('vue-router', () => ({
   useRoute: () => routeState,
 }));
 vi.mock('@/ui/charts/echarts', () => mocks.echartsLib);
+// 防禦 Vitest 5 並行執行時動態 import('./echarts') 偶發繞過別名 mock 而載入真實 echarts/core
+vi.mock('echarts/core', () => ({
+  ...mocks.echartsLib.echarts,
+  use: () => undefined,
+  registerMap: () => undefined,
+}));
 vi.mock('@/api/gateway', async (orig) => ({
   ...(await orig<typeof import('@/api/gateway')>()),
   can: (code: string) => mocks.perms.has(code),

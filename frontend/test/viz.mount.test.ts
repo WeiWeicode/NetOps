@@ -95,6 +95,12 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/ui/charts/echarts', () => mocks.echartsLib);
+// 防禦 Vitest 5 並行執行時動態 import('./echarts') 偶發繞過別名 mock 而載入真實 echarts/core（happy-dom 0×0 版面會導致 GeoCreator matrixInvert 回 null）
+vi.mock('echarts/core', () => ({
+  ...mocks.echartsLib.echarts,
+  use: () => undefined,
+  registerMap: () => undefined,
+}));
 vi.mock('@/api/heatmap', () => ({ heatmap: { get: mocks.heatmapGet } }));
 vi.mock('@/api/slice', () => ({ slice: { get: mocks.sliceGet, job: mocks.sliceJob, cancel: mocks.sliceCancel } }));
 vi.mock('@/api/insight', () => ({ insight: { traffic: mocks.traffic, threat: mocks.threat } }));

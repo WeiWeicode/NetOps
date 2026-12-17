@@ -2,6 +2,12 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-17 MR-B 審查修正:方向控制字元顯示跳脫範圍擴大(Claude)
+- 工作項目:NAS「建立」檔案 log MR-B(!345);審查紀錄 `docs/reviews/2026-12-17-nas-file-create.md` #6
+- 內容:`escapeBidiChars` 改為跳脫全部 Bidi_Control(U+061C、U+200E、U+200F、U+202A–U+202E、U+2066–U+2069);套用到發現清單摘要、證據抽屜摘要、事件查詢共用資料夾欄。偵測端(NF-8 判 high)維持規格的 6 個字元。
+- 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Findings,Events}.vue`、`frontend/test/nas.mount.test.ts`
+- 驗證:`frontend` `npm run typecheck`、`npm test`(548 / 548)、`npm run build` 通過。
+
 ## 2026-12-17 群暉 NAS「建立」檔案 log、危險 / 程式檔圖表、方向控制字元防反轉與分組設定頁（MR-B）
 - 工作項目:NAS「建立」檔案 log 與危險檔案提示 MR-B（`feature/nas-file-create`，依賴 MR-A `!344`）
 - 內容:

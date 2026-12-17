@@ -2,6 +2,15 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-17 MR-B 審查修正:建立 log 規則改在 ClickHouse 預先篩選 / 彙總、NF-3/NF-8/NF-9 修正(Claude)
+- 工作項目:NAS「建立」檔案 log MR-B(`feature/nas-file-create`,!345);審查紀錄 `docs/reviews/2026-12-17-nas-file-create.md`
+- 內容:
+  - `infra/clickhouse/nas-reader.ts`:`ruleCreateFileOps` 改為只取 NF-4 / NF-8 候選(風險副檔名、方向控制字元、勒索信樣式;樣式、套件目錄標記、regex 都以獨立參數傳遞);新增 `ruleCreateCodeBuckets`(NF-9 在 SQL 依 15 分鐘 × 帳號 × 副檔名 × 共用資料夾彙總,不取路徑)。原本取全部建立明細、上限 5 萬筆,測試區 24 小時約 200 萬筆,只看得到最近約 30 分鐘。`ext` 欄截 16 字,比對清單同步截斷、儀表板還原完整名稱。
+  - `modules/nas/rules.ts`:NF-3 同帳號觸發窗間隔 30 分鐘內合併(大量建立帳號整天 → 1 筆;門檻與白名單不變,需求方決定保留異常);NF-9 嚴重度改依單一 15 分鐘窗;檔名非副檔名格式的片段不進摘要;雙副檔名處理空白、隱藏檔,套件目錄內 `.js` 不算偽裝。
+  - `modules/nas/service.ts`:傳入候選篩選條件與程式檔彙總;危險 / 程式檔分布依風險類別排序。`modules/ai/core/nas-explain.ts`:提示詞改為含 Create。
+- 檔案:`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{rules,service}.ts`、`backend/src/modules/ai/core/nas-explain.ts`、`backend/test/unit/{nas-rules,nas-api}.test.ts`、`backend/test/integration/nas-api.int.test.ts`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1,160 / 1,160 通過);新 SQL 由 CI `check:ingest-int` 真 ClickHouse 整合測試驗證。
+
 ## 2026-12-17 群暉 NAS「建立」檔案 log、NF-3/NF-4 恢復、NF-8 危險檔案與 NF-9 程式套件檔（MR-B，待真實樣本驗證）
 - 工作項目:NAS「建立」檔案 log 與危險檔案提示 MR-B（`feature/nas-file-create`，基於 `fix/nas-acceptance-2`，依賴 MR-A `!344`，目標 `develop`）
 - 內容:

@@ -88,3 +88,45 @@
 1. **待真實樣本驗證（B0）**：待測試區 NAS 於 2026-12-17 開啟「建立」日誌後，請查驗 `GET /api/netops/nas/file-ops?action=create` 樣本格式，並量測每日與尖峰 5 分鐘 `create` 筆數確認容量。
 2. **合併順序**：本 MR 依賴 MR-A（`!344`），請先合併 MR-A 再合併 MR-B。
 3. **文件更新（交由 Claude 統一維護）**：詳見回報清單（`API.md`、`NAS-SYSLOG-PLAN.md`、`PROJECT-MAP.md` 等）。
+
+---
+
+## 2026-12-17 Claude 修正
+
+需求方指定由 Claude 修正;審查(`code-reviewer`、`security-auditor` 子代理)與處理見 `docs/reviews/2026-12-17-nas-file-create.md`。
+
+### 1. 環境
+
+- 分支:`feature/nas-file-create`,修正 commit `49e8787`,並合併 `fix/nas-acceptance-2`(`df04266`)
+- 部署區:本機(未寫入測試區);指令由 test-runner 子代理依序執行:`backend` `npm run typecheck`、`npm run build`、`npm test`;`frontend` `npm run typecheck`、`npm test`、`npm run build`
+
+### 2. 結果
+
+| 目錄 | 指令 | 結果 |
+| --- | --- | --- |
+| backend | typecheck、build | 通過 |
+| backend | `npm test` | 1160 / 1160 通過(0 失敗、0 略過,約 128 秒) |
+| frontend | typecheck、build | 通過 |
+| frontend | `npm test` | 548 / 548 通過 |
+
+本機沒有 Docker,`test:int`(含新增的真 ClickHouse 候選 / 彙總查詢案例)由 MR pipeline `check:ingest-int` 執行。
+
+### 3. 失敗項目
+
+無。
+
+### 4. 修正與新增測試
+
+- **大量資料(note 2182,測試區每 5 分鐘 7–9 千筆 create、幾乎同一帳號)**:規則原本取全部建立明細,上限 5 萬筆,24 小時只看得到最近約 30 分鐘。改為 ClickHouse 只回 NF-4 / NF-8 候選、NF-9 在 SQL 彙總。測試:`nas-api.test.ts`(SQL 與參數)、`nas-api.int.test.ts`(真 ClickHouse:7 種建立樣本只回 5 筆候選、程式檔彙總 21 筆)。
+- **NF-3 重複發現**:照需求方決定不加白名單、不調門檻。同帳號 24 小時每 5 分鐘 8,000 筆 → 1 筆;每小時 20 分鐘低於門檻 → 1 筆;中午停 1 小時 → 2 筆。
+- **NF-9**:連續 11 窗各 500 筆(合計 5,500)→ info;單窗 5,000 或單窗跨 3 個共用資料夾 → medium;SQL 彙總輸入與明細自行彙總結果一致。
+- **檔名邊界**:`invoice.pdf .exe`、`.hidden.pdf.exe` 判雙副檔名;方向控制字元檔名的非副檔名文字不進摘要;套件目錄內 `logo.png.js` 不提示、目錄外 high。
+- **前端**:全部 Bidi_Control 顯示為 `[U+XXXX]`。
+
+### 5. 可能問題與建議
+
+1. **查詢耗時未實測**:24 小時 findings 仍要掃約 200 萬筆的 `path` 欄,預期秒級以內(另有 8 秒逾時與快取回退)。第三次驗收時在測試區量測。
+2. **`ruleFile5m` 上限**:加入 create 後 5 分鐘彙總列數增加,上限 5 萬列;超限會標 `dataComplete: false`。驗收時確認 24 小時列數。
+3. **預設勒索信樣式誤判**:`*README*.txt`、`*RESTORE*` 會命中一般文件,3 個資料夾即 critical;驗收時觀察。
+4. **偶發**:frontend 測試 stderr 有約 20 筆 `ECONNREFUSED localhost:3000`(既有現象,不影響結果);echarts chunk 969 kB 警告。
+5. **待需求方決定**:NF-8 偵測的方向控制字元範圍是否擴大;事件查詢頁顯示完整路徑是否在允許範圍(見審查紀錄)。

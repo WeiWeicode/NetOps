@@ -25,11 +25,38 @@
  * GlobalProtect 逐筆(VP-1,docs/VPN-REPORT-PLAN.md §4):Stream netops:pa:log:globalprotect 由另一個 Writer 寫 netops.pa_globalprotect(一律執行);
  *   有設定 FTP 時每小時從 FTP_GLOBALPROTECT_DIR 自動補漏(ingest/gp-backfill.ts)。
  *   NETOPS_TTL_GP_DAYS              pa_globalprotect 保留天數(補漏範圍;正式區預設 365、其他 3,同 apply-schema.sh 的 TTL_GP)
+ * 群暉 NAS Syslog(NS-7,docs/NAS-SYSLOG-PLAN.md §3.4、§4.2–§4.3、NQ4、NQ10):
+ *   Stream netops:nas:log:{events,files} 由 NasWriter 即時讀寫 netops.{nas_events,nas_file_ops,nas_file_read_stage}(一律執行);
+ *   NETOPS_DATA_DIR                 唯讀掛載 /data,讀取 nas/config.json 的敏感共用資料夾與管理員清單(缺漏或空 = 無敏感資料夾)
+ *   NAS_INGEST_BATCH_MS             一批最長等待毫秒(200–5000,預設 1000,即時消化 files Stream)
+ *   NAS_INGEST_BATCH_MAX            每條 Stream 一批最多筆數(100–5000,預設 1000)
+ *   NAS_INGEST_LAG_WARN_SECONDS     最舊未處理年齡超過此秒數標示 lagging(預設 600 = 10 分鐘)
+ *   NAS_INGEST_LAG_ALERT_SECONDS    最舊未處理年齡超過此秒數觸發告警(預設 1800 = 30 分鐘)
+ *   NETOPS_TTL_NAS_EVENTS_DAYS      nas_events 保留天數(正式區 90、測試區 3,下限 2;必須和 deploy/clickhouse/apply-schema.sh 的 T_NAS_EV 一致)
+ *   NETOPS_TTL_NAS_FILE_OPS_DAYS    nas_file_ops 保留天數(正式區 30、測試區 2(需求方 2026-12-15 改 2 天,!333),下限 2;必須和 deploy/clickhouse/apply-schema.sh 的 T_NAS_FO 一致)
+ *   NETOPS_NAS_ARCHIVE_ENABLED      NAS 雙份冷歸檔開關(0|1,預設 0 關閉;開啟時先寫本機主要一份再複製 NAS 副本)
+ *   INGEST_NAS_ARCHIVE_LOCAL_DIR    本機主要歸檔目錄(預設 /archive-nas-local,掛載 /srv/giga-netops/{env}/nas-archive)
+ *   INGEST_NAS_ARCHIVE_NAS_DIR      NAS 副本歸檔目錄(預設 /archive-nas,掛載 /mnt/nas-docker/giga-netops/{env}/nas-archive)
+ *   INGEST_NAS_ARCHIVE_KEEP_DAYS    NAS 歸檔保留天數(測試區預設 14、正式區預設 0 不刪或至少 366)
+ *   INGEST_NAS_ARCHIVE_ALERT_DAYS   NAS 歸檔逾期告警天數(預設 min(25, nas_events 保留天數 − 1))
  */
+import path from 'node:path';
 import type { GwEnv } from '@giganexus/backend-sdk';
 import { archiveEnabled, loadFtp, loadPaTtlDays, readSecret, type FtpConfig } from '../config.js';
-import type { RawKind, WindowKind } from '../infra/clickhouse/archive.js';
+import { parseNasTtlDays } from '../shared/nas-ttl.js';
+import type { NasArchiveKind, RawKind } from '../infra/clickhouse/archive.js';
 import { defaultAlertDays } from './archive.js';
+import type { NasArchiveOptions } from './nas-archive.js';
+import type { NasWriterOptions } from './nas-writer.js';
+
+export interface NasIngestConfig extends Pick<NasWriterOptions, 'batchMs' | 'batchMax' | 'lagWarnMs' | 'lagAlertMs'> {
+  eventsTtlDays: number;
+  fileOpsTtlDays: number;
+}
+
+export interface NasArchiveConfig extends NasArchiveOptions {
+  cold: { url: string; user: string; password: string };
+}
 
 export interface IngestConfig {
   gwEnv: GwEnv;
@@ -38,14 +65,20 @@ export interface IngestConfig {
   batchMs: number;
   batchMax: number;
   release: string;
+  /** 唯讀資料目錄(NS-7 讀 nas/config.json;未設為 null = 空清單) */
+  dataDir: string | null;
   /** FTP 補漏(C3);null = 不執行補漏 */
   ftp: FtpConfig | null;
   /** ad_events 保留天數(AD-3 FTP 補漏只補保留期內的日子;NETOPS_TTL_AD_DAYS,正式區 90、其他 14) */
   adTtlDays: number;
   /** pa_globalprotect 保留天數(VP-1 FTP 補漏只補保留期內的列;NETOPS_TTL_GP_DAYS,正式區 365、其他 3) */
   gpTtlDays: number;
+  /** 群暉 NAS Syslog 寫入與落後告警設定(NS-7) */
+  nas: NasIngestConfig;
   /** 冷歸檔(C4);null = 不執行 */
   archive: ArchiveConfig | null;
+  /** 群暉 NAS 雙份冷歸檔(NS-7,NQ10;預設關閉 null) */
+  nasArchive: NasArchiveConfig | null;
 }
 
 export interface ArchiveConfig {
@@ -55,7 +88,7 @@ export interface ArchiveConfig {
   staging: string;
   keepDays: number;
   alertDays: number;
-  ttlDays: Record<RawKind, number> & Record<WindowKind, number>;
+  ttlDays: Record<RawKind | 'ad', number>;
   maxBytes: number;
   cold: { url: string; user: string; password: string };
 }
@@ -88,6 +121,11 @@ export function loadIngestConfig(env: NodeJS.ProcessEnv = process.env): IngestCo
     throw new IngestConfigError((e as Error).message);
   }
   if (!password) throw new IngestConfigError('缺少 CLICKHOUSE_PASSWORD_FILE');
+  const dataDirRaw = str(env, 'NETOPS_DATA_DIR');
+  if (dataDirRaw && (!path.isAbsolute(dataDirRaw) || dataDirRaw.split(/[\\/]/).includes('..'))) {
+    throw new IngestConfigError(`NETOPS_DATA_DIR 必須是絕對路徑且不可含 ..:${dataDirRaw}`);
+  }
+  const nas = loadNasIngest(env, gwEnv);
   return {
     gwEnv,
     redisUrl,
@@ -95,10 +133,73 @@ export function loadIngestConfig(env: NodeJS.ProcessEnv = process.env): IngestCo
     batchMs: int(env, 'INGEST_BATCH_SECONDS', 5, 3, 5) * 1000,
     batchMax: int(env, 'INGEST_BATCH_MAX', 5000, 100, 5000),
     release: str(env, 'RELEASE_SHA').slice(0, 40) || 'dev',
+    dataDir: dataDirRaw || null,
     ftp: loadIngestFtp(env, gwEnv),
     adTtlDays: int(env, 'NETOPS_TTL_AD_DAYS', gwEnv === 'prod' ? 90 : 14, 1, 3650),
     gpTtlDays: int(env, 'NETOPS_TTL_GP_DAYS', gwEnv === 'prod' ? 365 : 3, 1, 3650),
+    nas,
     archive: loadArchive(env, gwEnv, url),
+    nasArchive: loadNasArchive(env, gwEnv, url, nas),
+  };
+}
+
+function nasTtlInt(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
+  return parseNasTtlDays(env, key, fallback, (msg) => new IngestConfigError(msg));
+}
+
+function loadNasIngest(env: NodeJS.ProcessEnv, gwEnv: GwEnv): NasIngestConfig {
+  const lagWarnSec = int(env, 'NAS_INGEST_LAG_WARN_SECONDS', 600, 10, 86400);
+  const lagAlertSec = int(env, 'NAS_INGEST_LAG_ALERT_SECONDS', 1800, 10, 86400);
+  if (lagAlertSec < lagWarnSec) {
+    throw new IngestConfigError(`NAS_INGEST_LAG_ALERT_SECONDS(${lagAlertSec}) 不可小於 NAS_INGEST_LAG_WARN_SECONDS(${lagWarnSec})`);
+  }
+  return {
+    batchMs: int(env, 'NAS_INGEST_BATCH_MS', 1000, 200, 5000),
+    batchMax: int(env, 'NAS_INGEST_BATCH_MAX', 1000, 100, 5000),
+    lagWarnMs: lagWarnSec * 1000,
+    lagAlertMs: lagAlertSec * 1000,
+    // 必須和 deploy/clickhouse/apply-schema.sh 的 T_NAS_EV / T_NAS_FO 一致(下限 2,見 M3)
+    eventsTtlDays: nasTtlInt(env, 'NETOPS_TTL_NAS_EVENTS_DAYS', gwEnv === 'prod' ? 90 : 3),
+    fileOpsTtlDays: nasTtlInt(env, 'NETOPS_TTL_NAS_FILE_OPS_DAYS', gwEnv === 'prod' ? 30 : 2),
+  };
+}
+
+function loadNasArchive(env: NodeJS.ProcessEnv, gwEnv: GwEnv, chUrl: string, nas: NasIngestConfig): NasArchiveConfig | null {
+  const raw = str(env, 'NETOPS_NAS_ARCHIVE_ENABLED');
+  if (!raw || raw === '0') return null;
+  if (raw !== '1') throw new IngestConfigError(`NETOPS_NAS_ARCHIVE_ENABLED 只能是 0 或 1:${raw}`);
+
+  const keepDays = int(env, 'INGEST_NAS_ARCHIVE_KEEP_DAYS', gwEnv === 'prod' ? 0 : 14, 0, 3650);
+  if (gwEnv === 'prod' && keepDays > 0 && keepDays < 366) {
+    throw new IngestConfigError(`正式區 INGEST_NAS_ARCHIVE_KEEP_DAYS 只能是 0(不刪)或至少 366(NQ1):${keepDays}`);
+  }
+  const maxTtl = Math.max(nas.eventsTtlDays, nas.fileOpsTtlDays);
+  if (keepDays > 0 && keepDays < maxTtl) {
+    throw new IngestConfigError(`INGEST_NAS_ARCHIVE_KEEP_DAYS 不能少於 NAS 原始表保留天數 ${maxTtl}:${keepDays}`);
+  }
+  let password: string;
+  try {
+    password = readSecret(env, 'CLICKHOUSE_COLD_PASSWORD', gwEnv);
+  } catch (e) {
+    throw new IngestConfigError((e as Error).message);
+  }
+  if (!password) throw new IngestConfigError('NETOPS_NAS_ARCHIVE_ENABLED=1 時必須設定 CLICKHOUSE_COLD_PASSWORD_FILE');
+  const user = str(env, 'CLICKHOUSE_COLD_USER') || 'netops_cold';
+  if (!/^[\w-]{1,64}$/.test(user)) throw new IngestConfigError('CLICKHOUSE_COLD_USER 只能是英數、底線、-');
+
+  const ttlDays: Record<NasArchiveKind, number> = {
+    nas_events: nas.eventsTtlDays,
+    nas_file_ops: nas.fileOpsTtlDays,
+  };
+  return {
+    localDir: absDir(env, 'INGEST_NAS_ARCHIVE_LOCAL_DIR', '/archive-nas-local'),
+    nasDir: absDir(env, 'INGEST_NAS_ARCHIVE_NAS_DIR', '/archive-nas'),
+    staging: absDir(env, 'INGEST_ARCHIVE_STAGING', '/var/lib/netops-ingest/staging'),
+    keepDays,
+    alertDays: int(env, 'INGEST_NAS_ARCHIVE_ALERT_DAYS', defaultAlertDays(nas.eventsTtlDays), 1, 3650),
+    ttlDays,
+    maxBytes: int(env, 'INGEST_ARCHIVE_MAX_MB', 4096, 64, 20480) * 1024 * 1024,
+    cold: { url: chUrl, user, password },
   };
 }
 

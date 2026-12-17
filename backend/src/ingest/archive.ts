@@ -595,12 +595,18 @@ export function archiveHeartbeatFields(a: Archiver | null, prefix = 'archive'): 
   return f;
 }
 
+/** archiveLoop 可接受的排程器介面(Archiver 與雙份 NasArchiver 共用同一排程迴圈) */
+export interface ArchiveRunner {
+  cleanStaging(): Promise<void>;
+  tick(signal: AbortSignal): Promise<void>;
+}
+
 /**
- * 排程迴圈:啟動時清暫存、先跑一輪,之後每 10 分鐘。多個 Archiver(PA、AD;AD-1)在同一個迴圈依序執行:
+ * 排程迴圈:啟動時清暫存、先跑一輪,之後每 10 分鐘。多個 Archiver(PA、AD、NAS)在同一個迴圈依序執行:
  * 共用暫存目錄與冷查詢鎖,不同時匯出(暫存只在開始時清一次,不會刪到另一個正在寫的檔)
  */
-export async function archiveLoop(archivers: Archiver | readonly Archiver[], signal: AbortSignal, log: ArchiveDeps['log'], tickMs = ARCHIVE_TICK_MS): Promise<void> {
-  const list: readonly Archiver[] = archivers instanceof Archiver ? [archivers] : archivers;
+export async function archiveLoop(archivers: ArchiveRunner | readonly ArchiveRunner[], signal: AbortSignal, log: ArchiveDeps['log'], tickMs = ARCHIVE_TICK_MS): Promise<void> {
+  const list: readonly ArchiveRunner[] = Array.isArray(archivers) ? archivers : [archivers as ArchiveRunner];
   for (const a of list)
     try {
       await a.cleanStaging();

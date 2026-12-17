@@ -17,10 +17,12 @@ import { buildApp } from '../../src/app.js';
 import { loadConfig } from '../../src/config.js';
 import type { AdChartReader } from '../../src/infra/clickhouse/ad-charts.js';
 import type { HeatReader } from '../../src/infra/clickhouse/heat.js';
+import type { NasChReader } from '../../src/infra/clickhouse/nas-reader.js';
 import type { DailyMetricRow, DailyMetricStore, DailyRollupStatusRow, DailyTopRow } from '../../src/infra/db/daily-metrics.js';
 import { JobRunner } from '../../src/infra/jobs/index.js';
+import { defaultNasConfig } from '../../src/modules/nas/settings.js';
 import { createDailyRollupService } from '../../src/modules/report/rollup.js';
-import { AD_METRICS, createAdReportSource, createPaReportSource, PA_METRICS, RollupNoDataError, TOP_DIMENSIONS } from '../../src/modules/report/sources.js';
+import { AD_METRICS, createAdReportSource, createNasReportSource, createPaReportSource, NAS_METRICS, PA_METRICS, RollupNoDataError, TOP_DIMENSIONS } from '../../src/modules/report/sources.js';
 
 function createMemoryDailyStore(): DailyMetricStore {
   const metrics = new Map<string, DailyMetricRow>();
@@ -317,5 +319,142 @@ describe('RP-1 API 路由(/v1/reports/rollups/*)', () => {
     const noDb = await appNoDb.inject({ method: 'GET', url: '/v1/reports/rollups/status', headers });
     assert.equal(noDb.statusCode, 424);
     assert.equal(noDb.json().code, 'NETOPS_DB_UNAVAILABLE');
+  });
+
+  it('NS-10 §3.2: NAS 每日統計只存純計數(登入失敗、各嚴重度發現、delete/rename/move),早於起點丟 RollupNoDataError 且支援 sources:["nas"] 回補', async () => {
+    const dayMs = Date.parse('2026-12-15T02:00:00Z'); // 2026-12-15 10:00+08
+    const fakeNasReader = {
+      async heatEarliest() {
+        return Date.parse('2026-12-14T16:00:00Z'); // 2026-12-15 00:00+08
+      },
+      async heatRows(grain: string) {
+        if (grain === '1d') {
+          return [{ t: Date.parse('2026-12-14T16:00:00Z'), totalEvents: 35, failLogins: 14, autoblocks: 0, adminLogins: 0, configChanges: 1, backupIssues: 0, fileTotal: 620, fileDelete: 510, fileRename: 110, fileWrite: 0, fileRead: 0 }];
+        }
+        return [];
+      },
+      async ruleAuthEvents() {
+        // 10 次同帳號登入失敗 → NA-1 (high) + 5 個不同帳號同 IP → NA-2 (critical)
+        return {
+          rows: [
+            ...Array.from({ length: 10 }, (_, i) => ({
+              eventTime: dayMs + i * 1000,
+              host: 'TEST-NAS',
+              action: 'login_fail',
+              protocol: 'dsm',
+              eventId: '0x0015',
+              account: 'DEMO\\secretuser',
+              accountType: 'ad',
+              isAdmin: false,
+              srcIp: '192.0.2.50',
+              target: 'DSM',
+              result: 'failure',
+            })),
+            ...Array.from({ length: 5 }, (_, i) => ({
+              eventTime: dayMs + 600_000 + i * 1000,
+              host: 'TEST-NAS',
+              action: 'login_fail',
+              protocol: 'dsm',
+              eventId: '0x0015',
+              account: `spray${i}`,
+              accountType: 'local',
+              isAdmin: false,
+              srcIp: '198.51.100.77',
+              target: 'DSM',
+              result: 'failure',
+            })),
+          ],
+          truncated: false,
+        };
+      },
+      async ruleConfigEvents() {
+        // 1 筆 user_modify → NC-2 (medium)
+        return {
+          rows: [
+            {
+              eventTime: dayMs + 30_000,
+              host: 'TEST-NAS',
+              action: 'user_modify',
+              account: 'admin01',
+              srcIp: '192.0.2.10',
+              target: 'target01',
+              result: 'success',
+            },
+          ],
+          truncated: false,
+        };
+      },
+      async ruleFile5m() {
+        return { rows: [], truncated: false };
+      },
+      async ruleSensitiveFileHours() {
+        return { rows: [], truncated: false };
+      },
+      async ruleAdFailEvents() {
+        return { rows: [], truncated: false };
+      },
+      async dailyFileActionCounts() {
+        return { delete: 510, rename: 75, move: 35 };
+      },
+    } as unknown as NasChReader;
+
+    const fakeSettings = { get: () => ({ config: defaultNasConfig() }) } as unknown as { get(): { config: ReturnType<typeof defaultNasConfig> } };
+    const src = createNasReportSource(fakeNasReader, fakeSettings as never, 90);
+
+    // 1. 正常日子：計數正確，不含任何帳號 / IP / 路徑
+    const payload = await src.rollupDay('2026-12-15');
+    assert.equal(payload.metrics[NAS_METRICS.loginFail], 14);
+    assert.equal(payload.metrics[NAS_METRICS.findingsTotal], 3);
+    assert.equal(payload.metrics[NAS_METRICS.findingsCritical], 1);
+    assert.equal(payload.metrics[NAS_METRICS.findingsHigh], 1);
+    assert.equal(payload.metrics[NAS_METRICS.findingsMedium], 1);
+    assert.equal(payload.metrics[NAS_METRICS.findingsLow], 0);
+    assert.equal(payload.metrics[NAS_METRICS.findingsInfo], 0);
+    assert.equal(payload.metrics[NAS_METRICS.fileDelete], 510);
+    assert.equal(payload.metrics[NAS_METRICS.fileRename], 75);
+    assert.equal(payload.metrics[NAS_METRICS.fileMove], 35);
+    assert.deepEqual(payload.tops, {});
+    const json = JSON.stringify(payload);
+    assert.equal(json.includes('secretuser'), false);
+    assert.equal(json.includes('192.0.2.50'), false);
+    assert.equal(json.includes('198.51.100.77'), false);
+
+    // 2. 早於 heatEarliest('1d') → 丟 RollupNoDataError（不寫 0）
+    await assert.rejects(() => src.rollupDay('2026-12-14'), RollupNoDataError);
+
+    // 3. 透過 buildApp 自動登記 nas 來源，並可指定 sources: ['nas'] 回補
+    const memStore = createMemoryDailyStore();
+    const nasAppDir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-rp-nas-'));
+    const cfg = loadConfig({
+      GW_ENV: 'dev',
+      SERVICE_CODE: 'netops-api',
+      GW_JWKS_URL: `http://127.0.0.1:${(jwks.address() as AddressInfo).port}/.well-known/jwks.json`,
+      LOG_LEVEL: 'silent',
+      NETOPS_DATA_DIR: nasAppDir,
+    });
+    const nasApp = await buildApp(cfg, {
+      dailyMetricStore: memStore,
+      nas: { reader: fakeNasReader, status: null },
+      reportSchedule: false,
+    });
+    try {
+      const token = await sign({ sub: '1', emp: 'S112009', name: '王網管' });
+      const headers = { 'x-internal-token': token };
+      const st = await nasApp.inject({ method: 'GET', url: '/v1/reports/rollups/status', headers });
+      assert.equal(st.statusCode, 200);
+      assert.ok((st.json().sources as string[]).includes('nas'));
+
+      const bf = await nasApp.inject({
+        method: 'POST',
+        url: '/v1/reports/rollups/backfill',
+        headers,
+        payload: { from: '2026-12-15', to: '2026-12-15', sources: ['nas'] },
+      });
+      assert.equal(bf.statusCode, 202);
+      assert.ok(bf.json().jobId);
+    } finally {
+      await nasApp.close();
+      fs.rmSync(nasAppDir, { recursive: true, force: true });
+    }
   });
 });

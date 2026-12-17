@@ -1,6 +1,6 @@
 # NetOps AD / AV 正式區上架紀錄(主機 3)
 
-- 依據:`docs/PROD-RELEASE-AV.md`(origin/develop `3366ffb`)
+- 依據:`docs/archive/PROD-RELEASE-AV.md`(origin/develop `3366ffb`)
 - 本檔不提交。機密一律遮罩。
 
 ## 進度

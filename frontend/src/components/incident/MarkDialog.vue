@@ -70,13 +70,15 @@ const modeOptions = computed(() => [
   { value: 'new', label: '另開新事件單' },
 ]);
 
-/** 防禦性移除 AD 證據中的 message 欄位,以及 AD 物件證據中的 description 欄位(防外洩) */
+/** 防禦性移除 AD 證據中的 message、AD 物件的 description，以及 NAS 證據中的完整路徑與 message 原文 */
 function cleanDraftData(source: string, data: Record<string, unknown>): Record<string, unknown> {
-  if (source !== 'ad' && source !== 'ad-object') return data;
+  if (source !== 'ad' && source !== 'ad-object' && source !== 'nas') return data;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) {
     const kl = k.toLowerCase();
-    if (kl === 'message' || (source === 'ad-object' && kl === 'description')) continue;
+    if (kl === 'message' || kl === 'raw') continue;
+    if (source === 'ad-object' && kl === 'description') continue;
+    if (source === 'nas' && (kl === 'path' || kl === 'pathto' || kl === 'fname' || kl === 'rawmessage')) continue;
     out[k] = v;
   }
   return out;

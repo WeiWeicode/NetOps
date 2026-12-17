@@ -1,7 +1,7 @@
 /**
  * PA 即時監控 API(R1,docs/API.md §3.2;PA-LIVE-PLAN §8):/v1/pa-live/*,權限 netops.pa-realtime.read。
  * 只做驗證、權限宣告與格式轉換;讀取與研判在 service.ts。
- * SSE 照 S0 的寫法(docs/test-reports/2026-11-05-s0-sse.md §3.6、routes.ts 的 stream-test):
+ * SSE 照 S0 的寫法(docs/archive/test-reports/2026-11-05-s0-sse.md §3.6、routes.ts 的 stream-test):
  *   x-timeout-ms 60000、立即送第一個事件、心跳 15 秒、X-Accel-Buffering: no、名額滿回 429、preClose 結束串流;
  *   單一連線最長 5 分鐘(需求方 2026-11-05 決定;重連時 BFF 重新檢查權限),即時 log 是原始明細 → x-audit-level: meta。
  */

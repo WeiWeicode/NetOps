@@ -657,7 +657,7 @@ describe('AO-6 HTTP API 整合測試(權限、days 上限 422、ClickHouse 逾�
 });
 
 /**
- * P1(2026-12-11 驗收 docs/test-reports/2026-12-11-ao-3-7-uat.md §4):
+ * P1(2026-12-11 驗收 docs/archive/test-reports/2026-12-11-ao-3-7-uat.md §4):
  * 測試區 PA 規則 sourceUsers 是完整 DN(例 "cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw"),
  * 原本 parsePolicySourceUser 不認 DN → 26 個群組 paRules 全空、V6 檢查 0 個群組、V7 誤報 no-pa-rule。
  */

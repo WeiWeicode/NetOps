@@ -2,8 +2,201 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-17 MR-B 審查修正:建立 log 規則改在 ClickHouse 預先篩選 / 彙總、NF-3/NF-8/NF-9 修正(Claude)
+- 工作項目:NAS「建立」檔案 log MR-B(`feature/nas-file-create`,!345);審查紀錄 `docs/reviews/2026-12-17-nas-file-create.md`
+- 內容:
+  - `infra/clickhouse/nas-reader.ts`:`ruleCreateFileOps` 改為只取 NF-4 / NF-8 候選(風險副檔名、方向控制字元、勒索信樣式;樣式、套件目錄標記、regex 都以獨立參數傳遞);新增 `ruleCreateCodeBuckets`(NF-9 在 SQL 依 15 分鐘 × 帳號 × 副檔名 × 共用資料夾彙總,不取路徑)。原本取全部建立明細、上限 5 萬筆,測試區 24 小時約 200 萬筆,只看得到最近約 30 分鐘。`ext` 欄截 16 字,比對清單同步截斷、儀表板還原完整名稱。
+  - `modules/nas/rules.ts`:NF-3 同帳號觸發窗間隔 30 分鐘內合併(大量建立帳號整天 → 1 筆;門檻與白名單不變,需求方決定保留異常);NF-9 嚴重度改依單一 15 分鐘窗;檔名非副檔名格式的片段不進摘要;雙副檔名處理空白、隱藏檔,套件目錄內 `.js` 不算偽裝。
+  - `modules/nas/service.ts`:傳入候選篩選條件與程式檔彙總;危險 / 程式檔分布依風險類別排序。`modules/ai/core/nas-explain.ts`:提示詞改為含 Create。
+- 檔案:`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{rules,service}.ts`、`backend/src/modules/ai/core/nas-explain.ts`、`backend/test/unit/{nas-rules,nas-api}.test.ts`、`backend/test/integration/nas-api.int.test.ts`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1,160 / 1,160 通過);新 SQL 由 CI `check:ingest-int` 真 ClickHouse 整合測試驗證。
+
+## 2026-12-17 群暉 NAS「建立」檔案 log、NF-3/NF-4 恢復、NF-8 危險檔案與 NF-9 程式套件檔（MR-B，待真實樣本驗證）
+- 工作項目:NAS「建立」檔案 log 與危險檔案提示 MR-B（`feature/nas-file-create`，基於 `fix/nas-acceptance-2`，依賴 MR-A `!344`，目標 `develop`）
+- 內容:
+  - **B0 Schema 與解析確認**：確認 `ingest/nas-rows.ts` 與 `008-ns7-nas-syslog.sql` 已支援 `action = 'create'`，未修改資料庫 schema 或解析邏輯；MR 標記「待真實樣本驗證」。
+  - **B1 恢復 NF-3 / NF-4 與獨立統計 create（`modules/nas/{rules,service}.ts`、`infra/clickhouse/nas-reader.ts`）**：恢復 `NF-3`（僅計 `create`、標題改「短時間跨多資料夾大量建立檔案」）、`NF-4`（多資料夾勒索信檔名特徵比對）為 `ready`，`NF-6` 納入 `create`；總覽 KPI 與分析儀表板頁籤 A 將刪除／改名／搬移／建立四者分開計算。
+  - **B2 新規則 NF-8 建立危險類型檔案（`modules/nas/rules.ts`、`infra/clickhouse/nas-reader.ts`、`modules/nas/service.ts`）**：支援 `dangerousExtensions`（預設 42 種，`js` 僅計套件目錄外）、`hashLeakExtensions`（單筆即 `high` 且不豁免）、`countOnlyExtensions`（`lnk` ≥ 20 → `medium`）、`dangerousAllowShares` 豁免、雙副檔名（`報價單.pdf.exe`）與 Unicode 方向控制字元（`U+202E`/`U+202D`/`U+2066`–`U+2069`）單筆即 `high`；證據摘要與 AI 白名單均不帶路徑與檔名，完整路徑僅於 admin 證據抽屜呈現。
+  - **B3 新規則 NF-9 大量建立程式 / 套件檔與分布查詢（`modules/nas/rules.ts`、`infra/clickhouse/nas-reader.ts`、`modules/nas/service.ts`）**：15m 建立 ≥ 500 → `info`（疑似安裝套件或複製專案到 NAS）、≥ 5,000 或跨 ≥ 3 共用資料夾 → `medium`，支援 `codeBurstEnabled` 停用；新增 `insightCreatedRiskFiles` 提供「建立的危險 / 程式檔」圖表資料。
+  - **B4 設定驗證與 32 條規則目錄（`infra/store/nas.ts`、`modules/nas/{settings,routes,rules}.ts`）**：新增全部清單、開關與 `NF-8` / `NF-9` 門檻預設值與正規化驗證（小寫、去前導點、去重、單清單上限 200、409 樂觀鎖）；規則目錄共 32 條且零內部代號。
+- 檔案:`backend/src/infra/store/nas.ts`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{settings,rules,service,routes}.ts`、`backend/test/unit/{nas-rules,nas-insight}.test.ts`、`docs/test-reports/2026-12-17-nas-file-create.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（1,149 通過 / 0 失敗 / 0 略過，292 suites）全數通過；整合測試待 CI `check:ingest-int` 驗證。
+
+## 2026-12-17 MR-A 審查修正:丟棄原因改白話、接收端啟動重設背壓 paused 旗標(Claude)
+- 工作項目:NAS 第二次驗收修正 MR-A(`fix/nas-acceptance-2`,!344 主串審查 note 2181)
+- 內容:
+  - `modules/nas/service.ts` `receiverDropIncompleteReasons`:Redis 只有主機累計丟棄數與最後丟棄時間,舊文字「接收端於 HH:mm–HH:mm 丟棄 N 筆」看起來像精確時段;改為「接收端最後一次丟棄在 HH:mm(台北時間;主機 X 累計丟棄 N 筆,無法精確對應時段)」。
+  - `infra/redis/nas-receiver.ts` 新增 `resetPausedFlags()`(Lua:狀態 Hash 存在才寫 `paused=0`);`nas-receiver/main.ts` 在 `waitReady → ping` 後、開始收 log 前呼叫,修正接收端於背壓暫停中被停止後 `paused=1` 殘留、狀態頁一直顯示暫停中;失敗只記警告不阻擋啟動。
+- 檔案:`backend/src/modules/nas/service.ts`、`backend/src/infra/redis/nas-receiver.ts`、`backend/src/nas-receiver/main.ts`、`backend/test/unit/{nas-insight,nas-receiver,nas-receiver-mask}.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1,147 / 1,147 通過);`frontend` `npm run typecheck`、`npm test`(547 / 547)、`npm run build` 通過;真 Redis 整合測試由 CI `check:ingest-int` 執行。
+
+## 2026-12-17 群暉 NAS 第二次驗收修正 MR-A（A1 接收端背壓【敏感變更】、A2 AI 台北時間、A3 NaNa 部門補值、A4 全域丟棄與規則白話化）
+- 工作項目:NAS 第二次驗收修正 MR-A（`fix/nas-acceptance-2`，目標 `develop`；依據 `2026-12-16-nas-insight-acceptance.md` §4–§5 與 `2026-12-16-ns-11-acceptance.md` §3 P1）
+- 內容:
+  - **A1 接收端白名單主機背壓（敏感變更，`nas-receiver/{config,server}.ts`、`infra/redis/nas-receiver.ts`、`modules/nas/service.ts`）**：新增 `NAS_BACKPRESSURE_MAX_PAUSE_MS`（預設 30s）；白名單主機超過單連線／全域限速或 `inflightRedis` 硬上限時改以 `socket.pause()` 暫停讀取並排隊待恢復，不丟棄訊息（非白名單維持立即丟棄）；單次連續暫停超過上限才退回丟棄並記 `droppedBackpressureTimeout`；`/v1/nas/status` 主機新增 `paused`、`pausedSeconds`、`droppedBackpressureTimeout`、`lastDroppedAt`；查詢區間涵蓋主機 `lastDroppedAt` 時，`findings`、`insight`、`events`、`file-ops`、`file-activities` 標記 `dataComplete: false` 與台北時間丟棄原因。
+  - **A2 AI 提示詞統一台北時間（`modules/ai/core/nas-explain.ts`）**：`buildNasInsightContext` 與 `buildNasFindingContext` 所有時間改轉台北時間 `YYYY-MM-DD HH:mm`，移除 UTC `Z` 字串並於提示開頭宣告台北時間。
+  - **A3 Top 10 部門與人名徽章接上 NaNa（`modules/nas/correlation.ts`、`app.ts`、`modules/nas/service.ts`）**：`loadAdDirectory` 共用 `ad-directory/core/nana-enrich.ts` 的 `enrichWithNana` 即時補值（D50 ① 不快取姓名／部門），失敗降級為 AD 原值／工號並於 `incompleteReasons` 標 `nana-unavailable`，不回 5xx。
+  - **A4 全域丟棄排除 TLS 與規則目錄去內部代號（`modules/nas/{service,rules}.ts`）**：新增 `calcGlobalLogDropped()` 排除 `tlsError` 並另回 `tlsErrorTotal`；移除規則目錄對外文字中的所有 `NQ*`、`D*`、`NS-*` 內部代號並加正則驗證測試。
+- 檔案:`backend/src/nas-receiver/{config,server}.ts`、`backend/src/infra/redis/nas-receiver.ts`、`backend/src/modules/ai/core/nas-explain.ts`、`backend/src/modules/nas/{correlation,rules,service}.ts`、`backend/src/app.ts`、`backend/test/unit/{nas-receiver,nas-receiver-mask,nas-rules,nas-correlation-ai,nas-insight}.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`、`docs/test-reports/2026-12-17-nas-fix-2.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（1,145 通過 / 0 失敗 / 0 略過，292 suites）全數通過；整合測試待 CI `check:ingest-int` 驗證。
+
+## 2026-12-16 群暉 NAS 分析儀表板唯讀彙總 API 與選單調整（敏感變更：gateway-rbac.yaml）
+- 工作項目:NAS 分析儀表板與選單調整（`feature/nas-insight`，目標 `develop`；`docs/GEMINI-PROMPT-NS-INSIGHT.md`）
+- 內容:
+  - **選單改名與排序（敏感變更，`deploy/gateway-rbac.yaml`）**：將「群暉 NAS」群組下 5 個選單節點移除「NAS 」前綴並將「分析儀表板」（`/nas/findings`）調為第 2 順位（`總覽` 10 → `分析儀表板` 20 → `熱力圖` 30 → `事件查詢` 40 → `設定` 50），按鈕 `netops.nas-settings.edit` 改名「編輯設定」；路由、權限代碼、`includes` 與角色綁定（`netops-admin` / `netops-viewer`）均未更動。
+  - **ClickHouse 唯讀彙總查詢（`infra/clickhouse/nas-reader.ts`）**：新增 14 支全數採常數表名 + `query_params` 之唯讀查詢（優先走 `nas_file_5m` / `nas_heat_*`，僅必要時查 `nas_file_ops` / `nas_events`），支援自動 5m/1h/1d 粒度、檔案操作趨勢與 Top 10 帳號／共用資料夾、勒索軟體改副檔名趨勢與 `.tmp` 暫存檔互換區分（`isTempFileSwap`）、共用資料夾存取／來源 IP／登入失敗與帳號彙總、保留期最早時間查詢；不新增資料庫 migration。
+  - **分析儀表板 API 與即時關聯（`modules/nas/{correlation,service,routes}.ts`）**：新增 `GET /v1/nas/insight`（`x-permission: netops.nas-log.read`、`x-audit-level: meta`、`x-gherkin`，viewer 不可取得），含 `files` / `ransomware` / `access` / `quality` 四區塊、8 秒單支逾時（< 10 秒 D6）、部分區塊失敗隔離（僅失敗區塊標 `dataComplete: false`）、保留期超限提示不補 0、AD 部門於回應當下即時對應（D50 ① 不快取，失敗標 `departmentsAvailable: false` 絕不當 0）、外部網域判斷沿用 `correlation.ts`、主機層級累計丟棄警告（`hasHostDropWarning`，僅呈現累計值與最後丟棄時間，不畫假趨勢線）；未更動 `rules.ts` 研判與門檻，未更動 `nas-receiver/`。
+  - **AI 摘要範圍擴充（`modules/ai/{routes,service}.ts`、`app.ts`）**：`POST /v1/ai/explanations` 的 `kind: 'nas-insight'` 支援自訂 `from` / `to` 區間，嚴格維持白名單（不送檔案路徑、檔名與 syslog 原文）。
+- 檔案:`deploy/gateway-rbac.yaml`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{correlation,service,routes}.ts`、`backend/src/modules/ai/{routes,service}.ts`、`backend/src/app.ts`、`backend/test/unit/nas-insight.test.ts`、`docs/API.md`、`docs/PROJECT-MAP.md`、`docs/test-reports/2026-12-16-nas-insight.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（1,139 通過 / 0 失敗 / 0 略過，292 suites）全數通過；整合測試交由 CI `check:ingest-int` 驗證。
+
+## 2026-12-16 NS-10 群暉 NAS 跨資料源即時關聯、AI 摘要、NS-8 審查小修與 RP 每日統計 `nas` 指標
+- 工作項目:NS-10 + RUN §3.1 + §3.2(`feature/nas-correlation`,基於 `feature/nas-ui`,依賴 NS-9 MR `!338`;`docs/GEMINI-PROMPT-NS9-10-RUN.md`、`docs/GEMINI-PROMPT-NS10.md`、`docs/NAS-SYSLOG-PLAN.md` §5.5 / §6.2–§6.4 / NQ9 / NQ15 / NQ26 / NQ27 / D50 ①)
+- 內容:
+  - **§3.1 NS-8 審查小修(`e55fa40`)**:將 `adCorrelationEnabled: false` 提示由 `incompleteReasons` 移至選填 `notes?: string[]`(`modules/nas/{rules,service}.ts`);`computeFindings` `Promise.all` 任一失敗時在 `catch` 主動呼叫 `ctrl.abort(err)` 中止其餘查詢;抽出 `backend/src/shared/nas-ttl.ts` 共用 NAS TTL 下限驗證(`config.ts`、`ingest/config.ts`)。
+  - **§3.2 RP 每日統計新增 `nas` 指標(`eca5af4`)**:確認 `daily_*` 表 `source` 為 `varchar(20)` 無 CHECK 約束(無需 migration);新增 `NAS_METRICS` 與 `createNasReportSource`(`modules/report/sources.ts`、`infra/clickhouse/nas-reader.ts`、`app.ts`),僅存純計數(登入失敗、各嚴重度發現數、`delete`/`rename`/`move` 分開筆數,不含帳號 / IP / 路徑),支援 `sources: ['nas']` 回補;依規範未改動管理報告版面。
+  - **NS-10 ClickHouse 唯讀查詢(`infra/clickhouse/nas-reader.ts`)**:AD 失敗查詢納入 NTLM `4776`(`4625, 4771, 4776`),新增 `adLockoutsByAccounts`(4740)、`adFailSummaryByIpOrAccount`、`paTrafficBySrcIps`、`paThreatsBySrcIps`(全數常數表名 + `query_params`)。
+  - **NS-10 跨資料源即時關聯(`modules/nas/correlation.ts`、`modules/nas/service.ts`、`app.ts`)**:遵循 D50 ①(快取不存姓名,每次回應前即時關聯);整合 AD 目錄(外部網域 NQ15、已停用帳號仍登入升級 `critical`)、AD 4740 鎖定(一律執行)與 4625/4771/4776(受 `adCorrelationEnabled` 控制,關閉標「AD 對應未啟用」不標不完整)、IP 對照 + SmartIT(帳號與電腦使用者不符)、VPN(±`clockSkewSec`、帳號不符升級 NA-8→`high` / NA-3→`critical`、本人降級 NA-8→`info`)、PA 流量(僅 NF-6,0 bytes 標「PA 看不到（同網段或未經 PA）」)與 PA 威脅(NF-1 / NF-2);各來源獨立 2 秒逾時與錯誤隔離(`dataComplete: false` + 來源碼)。
+  - **NS-10 AI 單一出口白名單與事件單 sanitize(`modules/ai/core/nas-explain.ts`、`modules/ai/{service,routes}.ts`、`modules/incident/sources.ts`)**:`POST /v1/ai/explanations` 新增 `nas-insight` 與 `nas-finding`,嚴格只送白名單統計、共用資料夾名、副檔名與時段分布、發現摘要與關聯結果(NQ9 含帳號 / 姓名),絕不送完整路徑 / 檔名 / `message` 原文;事件單 `nas` `sanitize` 支援 `correlation` 並剔除路徑、原文與 `mail`/`phone`/`dn`。
+- 檔案:`backend/src/shared/nas-ttl.ts`、`backend/src/{config,app}.ts`、`backend/src/ingest/config.ts`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{rules,service,correlation}.ts`、`backend/src/modules/report/{sources,routes}.ts`、`backend/src/modules/ai/{service,routes}.ts`、`backend/src/modules/ai/core/nas-explain.ts`、`backend/src/modules/incident/sources.ts`、`backend/test/unit/{nas-rules,nas-api,rollup,nas-correlation-ai}.test.ts`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-16-ns-10.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run build`、`npm run db:check-2012`、`npm test`(1,136 通過 / 0 失敗 / 0 略過)全數通過;`frontend` `npm run typecheck`、`npm test`(68 檔 / 543 通過 / 0 失敗 / 0 略過)、`npm run build` 全數通過;`test:int` 待 CI `check:ingest-int` 執行
+
+## 2026-12-16 NS-8 MR !335 第 1 輪審查修正
+- 工作項目:NS-8 MR `!335`(`feature/nas-api`,審查者 Claude,審查意見 note 2154 / 需求方決定 note 2156)
+- 內容:
+  - **合併 `origin/develop`**:先合併 `develop`(`0b85e87`),依 note 2156 處理 `docs/DevelopmentProcess/BackendCorrection.md` 衝突(兩邊紀錄都保留、依日期排序、新紀錄放最上方),基準測試 1,120 通過。
+  - **0(NQ26 規則狀態,`modules/nas/rules.ts`)**:新增 `no-source` 狀態(標籤「不收集（需求方決定不開）」),將 NF-3 / NF-4 / NF-5 改為 `no-source`(與 `pending-sample` 分開);NF-1 改 `ready` 移除待離峰說明;NF-6 改 `ready` 移除「`read` 待開啟」說明;NC-3 分開說明「檔案 ACL 變更不收集」與「共用資料夾權限設定待 DSM 系統事件樣本」。
+  - **B1(NQ17 時間比對與 AD 關聯開關,`infra/store/nas.ts`、`modules/nas/{settings,rules,service,routes}.ts`)**:時間比對移除 `Math.max(HOUR_MS, skewMs)` 改用嚴格 `±skewMs`(`0x0004` 用 `[t - skew, t + skew]`、`file5m` 5 分鐘桶用 `[bucket - skew, bucket + 5m + skew]`);新增設定欄位 `adCorrelationEnabled`(布林,預設 `false`,經 `PUT /v1/nas/settings` 可改),關閉時不查 `ruleAdFailEvents`、不計入 AD、不將整體 `dataComplete` 設為 `false`,規則目錄 NA-1 ~ NA-3 標「部分啟用（AD 對應待實測）」,開啟但 AD 查詢失敗維持「SMB 失敗資料不完整」。
+  - **B2(規則輸入截斷與固定排序,`infra/clickhouse/nas-reader.ts`、`modules/nas/service.ts`)**:5 支規則查詢(`ruleAuthEvents`、`ruleConfigEvents`、`ruleFile5m`、`ruleSensitiveFileHours`、`ruleAdFailEvents`)統一改查 `limit + 1` 筆並採固定時間由新到舊排序(`ruleSensitiveFileHours` 補 `ORDER BY h DESC, account ASC`),超限保留最新 `limit` 筆、截斷較早時段並回傳 `truncated: true`;`computeFindings` 收到任一 `truncated` 即設 `dataComplete = false` 並於 `incompleteReasons` 註明被截斷資料集。
+  - **B3(NF-7 預設停用,`infra/store/nas.ts`、`modules/nas/{settings,rules,routes}.ts`)**:新增設定欄位 `fileLogSilentEnabled`(布林,預設 `false`),預設不執行 NF-7、規則目錄標「停用」並說明原因(NQ26 30 分鐘無檔案日誌為常態,防禦規避由 NB-7、NC-7 偵測);開啟後沿用 `thresholds['NF-7']`。
+  - **M1(逾時回退同時間長度最近一次結果,`modules/nas/service.ts`)**:新增 `latestFindingsBySpan`(key 為時間長度分鐘數 + 設定版本,設定更新時清除),逾時且在 `FINDINGS_STALE_MAX_MS`(5 分鐘)內時即使跨分鐘亦回傳最近一次結果並標 `stale: true`、`dataComplete: false`。
+  - **M2(規則輸入平行查詢,`modules/nas/service.ts`)**:`computeFindings` 將 `ruleAuthEvents`、`ruleConfigEvents`、`ruleFile5m`、`ruleSensitiveFileHours`、`heatRows`、`status()` 改用 `Promise.all` 平行執行,`ruleAdFailEvents` 維持在後。
+  - **M3(TTL 下限改 2,`backend/src/ingest/config.ts`、`backend/src/config.ts`)**:`NETOPS_TTL_NAS_EVENTS_DAYS` 與 `NETOPS_TTL_NAS_FILE_OPS_DAYS` 下限由 1 改 2,設 1 時拋 `IngestConfigError` / `GatewayEnvError` 並寫明歸檔規則原因(不靜默改值),註解寫明須與 `deploy/clickhouse/apply-schema.sh` 的 `T_NAS_EV` / `T_NAS_FO` 一致(未改 `apply-schema.sh`)。
+  - **N1–N4**:NA-8 規則目錄改 `partial` 註明 VPN 位址池與已知網段比對在 NS-10;`getFinding` 證據查詢改用選填 `accountExact` 完全比對(不改事件頁子字串查詢)且多 IP 發現不限單一 IP;NC-2 移除未由解析端產生的 `user_add`;`findings/{key}` OpenAPI 說明 key 會隨時間窗滑動改變且 404 訊息提示重新整理清單。
+- 檔案:`backend/src/infra/store/nas.ts`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{settings,rules,service,routes}.ts`、`backend/src/ingest/config.ts`、`backend/src/config.ts`、`backend/test/unit/{nas-rules,nas-api,nas-ingest,config}.test.ts`、`docs/test-reports/2026-12-15-ns-8.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run build`、`npm test`(1,125 通過 / 0 失敗 / 0 略過)全數通過;`test:int` 本機未跑(Docker daemon 未啟動,待 CI `check:ingest-int` 執行)
+
+## 2026-12-15 NS-8 群暉 NAS API、偵測規則、設定與權限(敏感變更:gateway-rbac.yaml)
+- 工作項目:NS-8(`feature/nas-api`;`docs/NAS-SYSLOG-PLAN.md` §4.4、§5、§6、§8、NQ5–NQ8、NQ12、NQ14、NQ17、`docs/NAS-SYSLOG-PARSING.md` §6、`docs/GEMINI-PROMPT-NS8.md`)
+- 內容:
+  - **設定與歷史(`infra/store/nas.ts`、`modules/nas/settings.ts`)**:沿用 NS-7 `nas/config.json` 並補 `readHistory()`、`clockSkewSec`(預設 120 秒);五類清單預設空陣列(不內建真實名單)並回報 `listStatus`(已設定 / 未設定);實作完整格式驗證(共用資料夾、帳號 `DOMAIN\user` 或本機帳號、IPv4 / CIDR、套件、Hyper Backup 工作、非上班時段、門檻、維護截止時間)與 `version` 樂觀鎖 409 `NETOPS_NAS_SETTINGS_VERSION_CONFLICT`。
+  - **ClickHouse 唯讀查詢與 Redis 狀態(`infra/clickhouse/nas-reader.ts`、`infra/redis/nas-status.ts`)**:以 `netops_reader` + 常數表名 + `query_params` 實作熱力圖、總覽、事件/檔案明細、5 分鐘彙總排行、規則輸入查詢(含 S2 `nas_file_ops.sensitive=1` 與 NQ17 `ad_events` 4625/4771 來源 IP 對應);Redis 唯讀讀取主機狀態、丟棄數、轉送統計、ingest 心跳與 NAS 缺口(不暴露鍵名與實體路徑、不含帳號)。
+  - **偵測規則引擎(`modules/nas/rules.ts`,純函式不依賴 Fastify)**:登記全部 30 條規則;實作有樣本之 NA-1~3(含 NQ17 AD 4625/4771 與查不到標示「SMB 失敗資料不完整」)、NA-6(NQ5 空管理員清單不判斷、空 IT 網段不降級)、NA-8、NF-1(含改副檔名升級 critical)、NF-2、NF-6(含 S2 敏感資料夾升級 critical)、NF-7、NC-2、NC-8、NB-7(維護中略過);18 條無樣本規則標 `pending-sample`(待樣本)不猜格式;連續時間窗合併為 1 筆(NQ6);預留選填 `correlation`(本批不填值)、`dataComplete`、`incompleteReasons`。
+  - **API 路由與服務(`modules/nas/{service,routes}.ts`、`openapi.ts`、`config.ts`、`app.ts`)**:實作 §6.2 全部 11 支核心端點 + 匯出工作查詢/取消(共 13 支操作),含 OpenAPI 必填欄位、`x-audit-level`(`meta` / `body`)、CSV BOM 與公式注入防護(`shared/csv.ts`)、超過門檻轉工作模式(D6,僅建立者可查)、規則計算逾時保護與近期快取回退(不超過 10 秒)、ClickHouse 失敗統一 503 `NETOPS_CLICKHOUSE_UNAVAILABLE`。
+  - **事件單來源 `nas`(`modules/incident/sources.ts`)**:新增 `code: 'nas'`(`finding` / `events` / `file-activity`),`sanitize` 嚴格白名單並遞迴剔除完整路徑(`path`/`pathTo`/`fname`)與 `message` 原文;`keysOf` 抽出 `account`、`ip`、`host`(不自行新增 `IncidentKeyType`);確認 SQL Server schema 無需 migration。
+  - **權限設定(敏感變更,`deploy/gateway-rbac.yaml`)**:新增群組 `netops.group.nas`(圖示 `server`,已於 `icons.ts` 登記)與 9 個選單/按鈕節點;依 Gateway `BACKEND-GUIDE.md` §6.1(`menu` 只綁 `.read`)將 `netops.nas-settings.write` 掛於按鈕 `netops.nas-settings.edit`;`netops-admin` 全授、`netops-viewer` 只給 `netops.nas-overview.read` 與 `netops.nas-heatmap.read`(NQ8)。
+- 檔案:`backend/src/infra/store/{nas,index}.ts`、`backend/src/infra/redis/nas-status.ts`、`backend/src/infra/clickhouse/nas-reader.ts`、`backend/src/modules/nas/{settings,rules,service,routes}.ts`、`backend/src/modules/incident/sources.ts`、`backend/src/{openapi,config,app}.ts`、`deploy/gateway-rbac.yaml`、`backend/test/unit/{nas-rules,nas-api}.test.ts`、`backend/test/integration/nas-api.int.test.ts`、`docs/test-reports/2026-12-15-ns-8.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run db:check-2012`、`npm test`(1,120 通過 / 0 失敗 / 0 略過)、`npm run build` 全數通過;`test:int` 本機未跑(Docker daemon 未啟動,待 CI `check:ingest-int` 執行)
+
+## 2026-12-15 NS-5b 遮罩效能測試偶發失敗(量測方式)
+- 工作項目:NS-5b 後續(`fix/nas-mask-perf-test`)
+- 內容:develop pipeline 1781 `check:backend` 偶發失敗:`nas-receiver-mask.test.ts`「惡意輸入耗時」以 10 次中的**最大值**比較 8 KB 與 64 KB,CI 主機單次 GC / 排程停頓(巢狀 `[` `]` 64 KB 一次 14 ms、8 KB 0.19 ms)被誤判為非線性。改為每組量 21 次:**單次 < 50 ms 仍檢查最大值**;**線性成長改比較中位數**。門檻(50 ms、`max(8 KB × 20, 10 ms)`)不變,`maskNasRaw` 程式不變。
+- 檔案:`backend/test/unit/nas-receiver-mask.test.ts`
+- 驗證:該測試連續執行 30 次全部通過;`npm test` 1095 通過 / 0 失敗;`tsc --noEmit` 通過;另以刻意 O(n²) 的函式套同一量測方式,中位數 64 KB 543 ms > 上限 227 ms,仍會被抓到。
+
+## 2026-12-15 NS-7 MR !333 第 2 輪審查修正(B2、測試區 `nas_file_ops` TTL 改 2 天)
+- 工作項目:NS-7 MR `!333`(`feature/nas-ingest`,審查意見 note 2139 / 需求方決定 note 2141,審查者 Claude)
+- 內容:
+  - **測試區 `nas_file_ops` TTL 改為 2 天**(取代 NQ1 測試區 1 天,正式區 30 天不變;避免 `ttl_only_drop_parts=1` 以 part 為單位提前刪除導致 02:30 歸檔昨日資料不完整):同步修改 `deploy/clickhouse/apply-schema.sh`(`T_NAS_FO='2 DAY'`)、`deploy/clickhouse/test-upgrade.sh`(`toIntervalDay(2)`)、`deploy/clickhouse/migrations/008-ns7-nas-syslog.sql` 註解、`backend/src/ingest/config.ts`(`NETOPS_TTL_NAS_FILE_OPS_DAYS` 測試區預設 2)、`deploy/test.env.example` 與 `docs/NAS-SYSLOG-PLAN.md` §4.3。
+  - **B2 `nas-archive.ts` 註解與 `primaryOldest` 修正**:移除「`ttl_only_drop_parts=1` 仍保留昨日整天分區直到今天結束」之錯誤註解,恢復 `primaryOldest = addDays(today, -(ttl - 1))`(與 `archive.ts` 一致,註明須 `ttl >= 2` 才涵蓋完整昨日)。
+  - **B2 整合測試與執行時段無關**:`nas.int.test.ts` 已改用今日最近 1 分鐘內時間(不受任何時段與 TTL 影響)並補 S2 移入敏感資料夾斷言。
+- 檔案:`deploy/clickhouse/{apply-schema.sh,test-upgrade.sh,migrations/008-ns7-nas-syslog.sql}`、`deploy/test.env.example`、`backend/src/ingest/{config,nas-archive}.ts`、`backend/test/unit/{nas-archive,nas-ingest}.test.ts`、`backend/test/integration/nas.int.test.ts`、`docs/NAS-SYSLOG-PLAN.md`、`docs/test-reports/2026-12-15-ns-7.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run build`、NS-7 單元測試(32/32);GitLab CI pipeline `#1787`(`16c0273`)全綠(`check:backend` `#6458` 1,095 通過 / 0 失敗、`check:frontend` `#6459`、`check:pa-collector` `#6460`、`check:ingest-int` `#6461`:`test-upgrade.sh` 含 `nas_file_ops` `toIntervalDay(2)` + `apply-schema.sh` 兩次冪等 + `test:int` 67 通過 / 0 失敗 + `dedupe-day.sh`)
+
+## 2026-12-15 NS-7 MR !333 Claude 審查修正(B1、S1–S5)
+- 工作項目:NS-7 MR `!333`(`feature/nas-ingest`,審查意見 note 2134 / 需求方決定 note 2135,審查者 Claude)
+- 內容:
+  - **B1(`008-ns7-nas-syslog.sql`)**:將 `nas_file_read_stage` 的 `PARTITION BY toYYYYMMDDHH(event_time)` 修正為 ClickHouse 26.3 支援的 `PARTITION BY toStartOfHour(event_time)`(修正 CI `check:ingest-int` `Code: 46 Unknown function toYYYYMMDDHH`)。
+  - **S1(`nas-writer.ts`、`nas-ingest.test.ts`)**:新增 `chunkReadStageByHour()`,當單批 `nas_file_read_stage` 列跨越超過 50 個小時分區時依排序小時確定性拆批(附 `:p0`/`:p1` 去重子 token),避免觸發 ClickHouse `max_partitions_per_insert_block` 造成 `files` Stream 卡死;補單元測試。
+  - **S2(需求方決定照建議,`nas-rows.ts`、`nas-rows.test.ts`、`NAS-SYSLOG-PARSING.md`)**:`WinFileService` `rename`/`move` 只要來源(`share`)或目的(`destShare`,跨共用資料夾時取 `path_to` 第一段)任一方命中敏感共用資料夾清單即標記 `sensitive = 1`;補齊 4 類單元測試(移入、移出、同資料夾內改名、跨兩非敏感資料夾)並同步解析文件。
+  - **S3(`nas-archive.ts`、`nas-archive.test.ts`)**:`NasArchiver.tick()` 掃描 NAS 副本待重試清單的範圍由 ClickHouse 短 TTL 改依歸檔保留天數(`keepDays`,0=不刪時最多回溯 366 天),即使已超過測試區 `nas_file_ops` 1 天 TTL 仍可由本機主要檔補複製至 NAS;補單元測試。
+  - **S4(需求方決定不搬移,`docs/test-reports/2026-12-15-ns-7.md`)**:維持本機歸檔路徑 `/srv/giga-netops/{env}/nas-archive`,於測試報告 §5 列為已知風險。
+  - **S5(`docs/test-reports/2026-12-15-ns-7.md`、MR 描述)**:更新 migration 套用說明為「合併後由 CI 部署自動套用(`deploy-api-test` / `deploy-prod` 皆自動執行 `apply-schema.sh`);回滾步驟照檔頭」。
+- 檔案:`deploy/clickhouse/migrations/008-ns7-nas-syslog.sql`、`backend/src/ingest/{nas-rows,nas-writer,nas-archive}.ts`、`backend/test/unit/{nas-rows,nas-ingest,nas-archive}.test.ts`、`backend/test/integration/nas.int.test.ts`、`docs/NAS-SYSLOG-PARSING.md`、`docs/test-reports/2026-12-15-ns-7.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run build`、`npm test`(1,095 通過 / 0 失敗 / 0 略過);GitLab CI pipeline `#1785`(`4af0457`)全綠(`check:backend` `#6450`、`check:frontend` `#6451`、`check:pa-collector` `#6452`、`check:ingest-int` `#6453`:`test-upgrade.sh` + `apply-schema.sh` 兩次冪等 + `test:int` 67 通過 / 0 失敗 + `dedupe-day.sh`)
+
+## 2026-12-15 NS-7 群暉 NAS Syslog ClickHouse 資料表、ingest 即時寫入與每日雙份 Parquet 冷歸檔
+- 工作項目:NS-7(`feature/nas-ingest`;`docs/NAS-SYSLOG-PLAN.md` §3.4、§4.2–§4.3、§7、§8、NQ1、NQ4、NQ10、NQ19、NQ21、`docs/NAS-SYSLOG-PARSING.md`、`docs/GEMINI-PROMPT-NS7.md`)
+- 內容:
+  - **ClickHouse migration(敏感變更,只寫不套)**:新增 `deploy/clickhouse/migrations/008-ns7-nas-syslog.sql`,建立 `nas_events`(依 PARSING §5 新增 `event_id`、`seq_id`,action 新增 `share_access`、`user_modify`)、`nas_file_ops`(新增 `received_at`、`account_type`、`is_dir`、`file_size_bytes`、`seq_id`)、非敏感 Read 短 TTL 暫存表 `nas_file_read_stage`(1 小時分區 TTL,確保 NQ4 非敏感 Read 不進 `nas_file_ops` 但由 MV 精確彙總且去重)、`nas_file_5m`(含 `uniq_dirs`、`top_ext_to`)、`nas_heat_{5m,1h,1d}` 與 11 個物化檢視;更新 `apply-schema.sh`(代入 `{{TTL_NAS_EVENTS}}`、`{{TTL_NAS_FILE_OPS}}`、`{{TTL_NAS_FILE_5M}}` 與 `modify`)與 `test-upgrade.sh`(MV 數 11 → 22 與 NAS 表 TTL 檢查)。
+  - **設定讀取(`backend/src/infra/store/nas.ts`)**:定義 `NasConfigFile`、`createNasStore()` 與依 `mtime` 熱更新的 `createNasConfigReader()`,可供 `netops-ingest` 唯讀掛載 `/data:ro` 讀取 `nas/config.json`(缺檔或空清單 = 空集合,不編造預設值)並供 NS-8 沿用。
+  - **解析純函式(`backend/src/ingest/nas-rows.ts`)**:實作線性狀態機 `parseNasSyslog()`(O(n) 無回溯正則),支援 RFC 5424 跳脫、UTF-8 BOM、`Connection`(`0x0015`/`0x0014`/`0x0004`/未知)、`System`、`WinFileService`(`delete`/`rename` 與假設格式 `write`/`create`/`move`/`read`)、帳號正規化、`fname` 切分、`fsize`、NQ4 `storeDetail` 過濾、NQ19/NQ21 縱深防禦丟棄 `0x0014` `arg_5` 權杖、解析失敗進 `other` 不丟棄且不含 SD 原文。
+  - **即時寫入與落後告警(`backend/src/infra/redis/nas-ingest.ts`、`backend/src/ingest/nas-writer.ts`、`main.ts`、`config.ts`)**:`NasWriter` 以 consumer group `ch-writer` 即時消化兩條 Stream(預設 1 秒 / 1,000 筆),寫入 ClickHouse 成功才 `XACK`,去重 token `nas:{events|files}:{firstId}_{lastId}`;心跳記錄待處理筆數、最舊未處理年齡、`nasState`(`ok`/`lagging`/`gap`/…)、`nasLagAlert`(預設 10 分鐘 `lagging`、30 分鐘告警)與遺漏區間(寫入 `netops:ingest:gaps`)。
+  - **每日雙份 Parquet 冷歸檔(NQ10,`backend/src/ingest/nas-archive.ts`、`backend/src/infra/clickhouse/archive.ts`)**:`NasArchiver` 先寫本機主要一份(`/archive-nas-local`,完成雜湊與 `netops_cold` 列數核對)再複製 NAS 副本(`/archive-nas`,核對雜湊);NAS 標記檔缺失回 `nas-missing`、NAS 失敗記 `nasCopy: failed` 並每小時重試,絕不影響或刪除本機那份;`nas_file_ops` 僅歸檔 `sensitive = 1`(0 筆時不建檔仍記 manifest `ok`);`nas_events` 匯出 SQL 防禦性替換 `0x0014` `arg_5`。
+  - **部署與腳本(敏感變更)**:`deploy/host2-setup-pa-archive.sh` 新增 `nas` 參數建立本機主要 + NAS 副本目錄與標記檔;`deploy/docker-compose.yml` 掛載 `/data:ro` 與雙份 `nas-archive`(預設 `NETOPS_NAS_ARCHIVE_ENABLED=0`,缺目錄不擋部署);更新 `deploy/{test,netops-prod}.env.example` 與 `.gitlab-ci.yml`(`check:ingest-int` 掛載與 `unset` 清單)。
+  - **測試**:新增 `nas-rows.test.ts`、`nas-ingest.test.ts`、`nas-archive.test.ts`(29 項單元測試)與 `nas.int.test.ts`(真 Redis + 真 ClickHouse 整合測試),並撰寫測試報告 `docs/test-reports/2026-12-15-ns-7.md`。
+- 檔案:`deploy/clickhouse/{migrations/008-ns7-nas-syslog.sql,apply-schema.sh,test-upgrade.sh}`、`deploy/{docker-compose.yml,host2-setup-pa-archive.sh,test.env.example,netops-prod.env.example}`、`.gitlab-ci.yml`、`backend/src/infra/store/{nas,index}.ts`、`backend/src/infra/clickhouse/{index,archive}.ts`、`backend/src/infra/redis/nas-ingest.ts`、`backend/src/ingest/{nas-rows,nas-writer,nas-archive,archive,config,main}.ts`、`backend/test/fixtures/fake-ingest.ts`、`backend/test/unit/{nas-rows,nas-ingest,nas-archive}.test.ts`、`backend/test/integration/nas.int.test.ts`、`docs/test-reports/2026-12-15-ns-7.md`
+- 驗證:`backend` `npm run typecheck`、`npm run db:check-2012`、`npm test`(1,092 通過 / 0 失敗 / 0 略過)、`npm run build` 全數通過;`test:int` 本機未跑(Docker daemon 未啟動,待 CI `check:ingest-int` 執行)
+
+## 2026-12-15 NS-5b MR !331 Claude 審查修正(M1)
+- 工作項目:NS-5b MR `!331`(`feature/nas-mask-token`,審查意見 note 2124,審查者 Claude;需求方指示由 Claude 直接修正)
+- 內容:
+  - M1:`maskNasRaw()` 的 fail-closed 原本只在同一段已讀到 `event_id="0x0014"` 時生效;`arg_5` 排在 `event_id` 之前且值未正常結尾(含未跳脫 `]` 或被截斷)時會整段放行。改為 `arg_5` 未閉合時,除非已先讀到 `event_id` 且不是 `0x0014`,一律自 `arg_5="` 起遮至結尾(新增 `eventIdSeen` 旗標)。
+  - `nas-receiver-mask.test.ts` fail-closed 案例補 3 項斷言:`arg_5` 在前且含未跳脫 `]`、`arg_5` 在前且截斷、已讀到 `0x0004` 時未閉合 `arg_5` 不誤遮。
+  - S1(MSGID 與 SD 間多空白)、S2(`event_id` 值含空白)為非 DSM 格式、僅偽造來源可觸發,列為已知限制,本次不改。
+- 檔案:`backend/src/nas-receiver/mask.ts`、`backend/test/unit/nas-receiver-mask.test.ts`、`docs/test-reports/2026-12-15-ns-5b.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1063 通過 / 0 失敗)
+
+## 2026-12-15 NS-5b 接收端 DSM 登入權杖遮罩
+- 工作項目:NS-5b(`feature/nas-mask-token`;`docs/NAS-SYSLOG-PLAN.md` §8、§10 NQ19、`docs/NAS-SYSLOG-PARSING.md` §2、`docs/GEMINI-PROMPT-NS5b.md`)
+- 內容:
+  - 新增 `backend/src/nas-receiver/mask.ts` 純函式 `maskNasRaw(raw)`:嚴格 O(n) 線性狀態機掃描 RFC 5424 STRUCTURED-DATA,僅替換 `[synolog@6574 ...]` 且同一段含 `event_id="0x0014"` 的 `arg_5` 值為 `<redacted>`,其餘位元組(含鍵名、其他參數、`[meta ...]`、BOM 與 MSG)原樣保留;非目標事件(含 `0x0004` `arg_5="CIFS"`、`0x0015`、`System`、`WinFileService`、BSD 格式、無 `arg_5`)原樣回傳;正確處理 `\"` / `\\` / `\]` 跳脫與偽造 `arg_5="` 字樣;值未閉合或格式損毀時採 fail-closed 自 `arg_5="` 起整段遮罩。
+  - 更新 `backend/src/nas-receiver/server.ts`:在 `onFrame` 寫入 Redis 與放入 `mirror.enqueue` 之前呼叫 `maskNasRaw(raw)`,確保 Redis 與正式區轉送測試區共用同一份已遮罩內容,並於記憶體 `NasReceiverCounters` 新增 `masked` 計數(不新增 Redis 鍵、日誌絕不印訊息內容)。
+  - 新增 `backend/test/unit/nas-receiver-mask.test.ts`(6 項單元與接收流程整合測試:遮罩前後逐字比對、非目標不動、跳脫與偽造、fail-closed 截斷/壞格式、8 KB / 64 KB 惡意輸入線性耗時 < 50 ms、整合 `createNasReceiverServer` + 假 Redis + 假 mirror 含超長截斷落於權杖中間驗證)。
+- 檔案:`backend/src/nas-receiver/mask.ts`、`backend/src/nas-receiver/server.ts`、`backend/test/unit/nas-receiver-mask.test.ts`、`docs/test-reports/2026-12-15-ns-5b.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1063 通過 / 0 失敗);`test:int` 沒有跑(未改動 `infra/redis/nas-receiver.ts` 與啟動流程,詳見 `docs/test-reports/2026-12-15-ns-5b.md`)
+
+## 2026-12-15 NS-2 MR !329 Claude 審查修正(M1–M3、S1–S7)
+- 工作項目:NS-2 MR `!329`(`feature/nas-parsing`,審查意見 note 2113,審查者 Claude)
+- 內容:
+  - **M1 + S7(`docs/NAS-SYSLOG-PLAN.md` §3.4)**:區分測試區初測 1,300 筆/2 小時(近全天平均)與上班尖峰 30 筆/分 ≈ 3,600 筆/2 小時,改以 3,600 筆/2 小時重算加開 Write / Create / Move 後的 3 倍 / 10 倍 / 30 倍情境(10,800 / 36,000 / 108,000 筆/2 小時),明寫中度(10 倍)起即超過 `NAS_FILES_MAXLEN=15,000`,現況表補上尖峰 Redis 2.9 MB 並放回主機 2 WSL 記憶體吃緊說明。
+  - **M2(`docs/NAS-SYSLOG-PARSING.md` §2、§7、`docs/test-reports/2026-12-15-ns-2.md`)**:補上正式區寫 Redis 後原文轉送測試區的權杖外流路徑,記錄需求方 2026-12-15 決定改由接收端寫 Redis 與轉送前遮罩 `0x0014` `arg_5`(另開 NS-5b 實作,不在本 MR),測試區與正式區 NS-7 亦維持防禦性丟棄與 Parquet 遮罩。
+  - **M3 + S6(`docs/NAS-SYSLOG-PARSING.md`、`backend/test/unit/nas-receiver.test.ts`)**:樣本中的隨機副檔名與檔名已全數改為假值(`report01.abcxyz` 等)並全文複查無樣本原值;範例與測試假 IP 改用 RFC 5737 文件位址(`192.0.2.10`–`12`)。
+  - **S1 / S2 / S3 / S4 / S5(`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`)**:非空未知 `APP-NAME` 一律保守進 `events`(僅 `APP-NAME` 為 `-` 時才看 `synotype`);SD 參數格式不符直接回傳 `''`;修正 `SD_PARAM_SCAN_LIMIT` 與測試檔頭註解;補上 S1/S2/S5 邊界測試與 64 KB(`NAS_MAX_MESSAGE_BYTES` 上限)惡意 SD 輸入 ReDoS 測試(< 50 ms)。
+- 檔案:`docs/NAS-SYSLOG-PLAN.md`、`docs/NAS-SYSLOG-PARSING.md`、`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-2.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1057 通過 / 0 失敗,含 `nas-receiver.test.ts` 26/26 通過)
+
+## 2026-12-15 NS-2 群暉 NAS Syslog 解析對照表、容量重算與接收端分流修正
+- 工作項目:NS-2(`feature/nas-parsing`;`docs/NAS-SYSLOG-PLAN.md` §3.4、§8、`docs/GEMINI-PROMPT-NS2.md`)
+- 內容:
+  - 新增 `docs/NAS-SYSLOG-PARSING.md`,依 2026-12-15 實收 12 筆遮罩樣本(全數以假值重寫,不進原始樣本)寫明 RFC 5424 共通格式、跳脫與 BOM 規則、`0x0014` `arg_5` 權杖丟棄與 Parquet 遮罩規定、`Connection` / `System` / `WinFileService` 欄位對照、AD / 本機帳號正規化、`fname` 改名拆分、`fsize` 解析、與 §4.2 DDL 差異建議、四大類 30 條規則覆蓋度對照(有 4 / 部分 8 / 未實測 18,其中 NA-1~3 SMB 登入失敗為 DSM 不記錄)及兩項待決事項。
+  - 重算 `docs/NAS-SYSLOG-PLAN.md` §3.4 容量(現況實測與加開 Write / Create / Move 假設估算分開呈現),並移除已實測確認的〔待實測〕標記。
+  - 修正 `backend/src/nas-receiver/syslog.ts`(依需求方 2026-12-15 決定方案 1):線性掃描前 2 KB 取出 `[synolog@6574 ...]` 的 `synotype` 並剝除 MSG 開頭 UTF-8 BOM;`Connection` / `System` 一律進 `events`,僅 `WinFileService`(APP-NAME 或 `synotype`)進 `files`,移除其餘推測 APP-NAME 與 `hasFileTransferFeature()` 內文比對,消除系統訊息誤分進短保留 `files` 的風險;補齊實測格式單元測試並移除對應 `TODO(NS-2)`。
+- 檔案:`docs/NAS-SYSLOG-PARSING.md`、`docs/NAS-SYSLOG-PLAN.md`、`backend/src/nas-receiver/syslog.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-2.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1055 通過 / 0 失敗);`test:int` 未執行(未改動 Redis 寫入與啟動流程),詳見 `docs/test-reports/2026-12-15-ns-2.md`
+
+## 2026-12-15 NS-5 MR !327 第 2 輪 Claude 審查修正(N1、B1–B3)
+- 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2102,審查者 Claude)
+- 內容:
+  - **N1(`nas-receiver/server.ts`)**:將 TLS 握手逾時雙保險由 `rawSocket.setTimeout` 改為 `WeakMap<net.Socket, Timeout>` + `setTimeout`,並於 `handleSocket`(`secureConnection`)透過 `_parent` 與 `rawSocket` `close` 清除計時器,修正已握手連線安靜超過 `tlsHandshakeTimeoutMs`(10 秒)被誤切並記 `tlsErrors` 的問題;補上 N1 單元測試(握手後安靜 260 ms > 120 ms 且 < 1000 ms 不斷線、`tlsErrors === 0`)。
+  - **B3(`nas-receiver/server.ts`)**:於 `onFrame` 與 `onMalformed` 開頭加 `if (socket.destroyed) return;`,防止同一個 chunk 觸發斷線後仍將剩餘 frame 寫入 Redis。
+  - **B2(`nas-receiver/framer.ts`)**:於 `detect` 數字開頭分支補上取捨註解(RFC 5424 / 3164 均以 `<PRI>` 開頭)。
+  - **B1(`docs/test-reports/2026-12-15-ns-5.md`)**:補上 `bad71cce` 與 CI `#1763` 全綠結果、新增 N1 原因與修法。
+- 檔案:`backend/src/nas-receiver/{server,framer}.ts`、`backend/test/unit/nas-receiver.test.ts`、`docs/test-reports/2026-12-15-ns-5.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npx tsx --test test/unit/nas-receiver.test.ts`(23 通過 / 0 失敗)
+
+## 2026-12-15 NS-5 MR !327 Claude 審查修正(M1–M4、建議 1–11;敏感變更)
+- 工作項目:NS-5 MR `!327`(`feature/nas-receiver`,審查意見 note 2099,審查者 Claude)
+- 內容:
+  - **M1(`infra/redis/nas-receiver.ts`、`nas-receiver/main.ts`)**:新增 `waitReady(timeoutMs)` 等待 ioredis `ready` 後才 `ping()`,修正 `enableOfflineQueue: false` 啟動立刻 reject 造成重啟迴圈;抽出可測試的 `startNasReceiver()`、加上 `stop()` 防重入與 `clientCaConfigured` 啟動日誌。
+  - **M2(`infra/redis/nas-receiver.ts`、`nas-receiver/server.ts`)**:移除丟棄與連線數路徑的逐筆即時 Redis 寫入,改在記憶體累加並由計時器每 2 秒批次 `flushGlobalStatus` / `flushHostStatus`(含背壓硬上限丟棄),且單一連線異常比例過高時主動 `destroy` 斷線。
+  - **M3 / 建議 4(`nas-receiver/syslog.ts`)**:移除 `FILE_TRANSFER_MSG_RE` 連續 `.*` 改為前 2 KB 線性 `indexOf` 消除 ReDoS(8 KB 惡意輸入實測 < 1 ms);移出 `smbd` / `smb` / `ftpd` / `afpd` / `webdav` 推測值,確保登入事件保守進 `events`。
+  - **M4(`infra/redis/nas-receiver.ts`、`nas-receiver/config.ts`、`deploy/{docker-compose.yml,test.env.example,netops-prod.env.example,RUNBOOK-nas.md}`)**:預設 `MAXLEN` 調降為 `events 15,000 / files 15,000`,新增 `NAS_REDIS_BUDGET_BYTES`(預設 256 MiB)啟動時強制驗證最壞情況容量不超標,RUNBOOK 補上 `memory usage` 與 `info memory`。
+  - **建議 1–3、5–11**:`framer.ts` octet 長度前綴錯誤回報 `fatal: true` 直接關閉連線;`server.ts` 改為單連線(`NAS_MAX_MESSAGES_PER_CONN_PER_SEC=800`) + 全域兩層速率限制、閒置計時改以「未產生完整訊息」防慢速 1-byte 佔位、TLS `tlsClientError` / `connection` 雙保險確保握手逾時關閉連線、定時寫入轉送統計至 `netops:nas:status:_mirror`;`.gitlab-ci.yml` 兩區補齊所有 NAS 變數 `unset`;`host2-nas-pki.sh` 補 `--force` 備份、`-checkip` SAN 檢查與無 pipefail 管線修正;`host3-nas-pki.sh` 補目錄 root 權限防 TOCTOU 與註解修正;`RUNBOOK-nas.md` 補工作目錄、主機 2 防火牆檢查、`XRANGE` 起點時間、只關閉轉送與憑證到期更新章節;補強單元與整合測試(22 項單元測試、4 項整合測試)並更新測試報告。
+- 檔案:`backend/src/infra/redis/nas-receiver.ts`、`backend/src/nas-receiver/{config,framer,syslog,server,main}.ts`、`backend/test/unit/nas-receiver.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`、`deploy/{docker-compose.yml,test.env.example,netops-prod.env.example,host2-nas-pki.sh,host3-nas-pki.sh,RUNBOOK-nas.md}`、`.gitlab-ci.yml`、`docs/test-reports/2026-12-15-ns-5.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1053 通過 / 0 失敗)、`bash -n deploy/host{2,3}-nas-pki.sh` 通過;本機未啟動 Docker daemon 故 `test:int` 待新 CI pipeline `check:ingest-int` 驗證
+
+## 2026-12-15 NS-5 群暉 NAS Syslog 接收容器與 NS-6 上架手冊(敏感變更)
+- 工作項目:NS-5(`netops-nas-receiver`)、NS-6(`deploy/RUNBOOK-nas.md`)
+- 內容:
+  - **Redis 存取層(`backend/src/infra/redis/nas-receiver.ts`)**:新增 `netops:nas:log:events`(MINID ~ 2 天 + MAXLEN ~ 上限)、`netops:nas:log:files`(MINID ~ 2 小時 + MAXLEN ~ 上限)、`netops:nas:status:{host}`、`netops:nas:hosts` 與固定鍵 `netops:nas:status:_dropped`(非白名單主機不組鍵)之 Lua 原子寫入與狀態更新函式。
+  - **接收程式(`backend/src/nas-receiver/{config,framer,syslog,mirror,server,main}.ts`)**:實作 TCP / TLS(:51296,`test` / `prod` 強制 TLS、支援可選雙向 TLS)、RFC 6587 octet-counting 與換行分框(含跨封包分段、黏包、8 KB 超長截斷對齊、錯誤前綴復原)、RFC 5424 / 3164 `HOSTNAME` 解析與分流純函式(標明 NS-2 回來校對)、白名單 / 連線數 / 每秒筆數 / 閒置逾時 / Redis 並發上限防護、不印訊息內容日誌、存活檔健康檢查(不多開埠),以及正式區(`GW_ENV=prod` 限定)背景 TLS 轉送測試區模組(佇列筆數與位元組上限、5 秒逾時、最多重試 1 次、防轉送迴圈)。
+  - **部署與機密腳本(敏感變更)**:`deploy/docker-compose.yml` 新增 `netops-nas-receiver` 與 `nas-ingress` 網路(目錄掛載 `/run/nas-tls:ro`,缺憑證不影響既有服務部署);`.gitlab-ci.yml` 的 `check:ingest-int` 加入 `backend/src/nas-receiver/**/*`,於 `deploy-api-test` 與 `deploy-prod` 加入 `NETOPS_NAS_RECEIVER=0|1` 開關(預設 `0`,開啟時以 `--no-deps --wait --force-recreate` 獨立啟動並防掛載 `ca.key`);補齊 `deploy/{test.env.example,netops-prod.env.example}`;新增 `deploy/{host2,host3}-nas-pki.sh` TLS CA / 伺服器憑證與轉送 CA 匯入腳本;撰寫 `deploy/RUNBOOK-nas.md`。
+- 檔案:`backend/src/infra/redis/nas-receiver.ts`、`backend/src/nas-receiver/*.ts`、`backend/test/unit/nas-receiver.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`、`deploy/{docker-compose.yml,test.env.example,netops-prod.env.example,host2-nas-pki.sh,host3-nas-pki.sh,RUNBOOK-nas.md}`、`.gitlab-ci.yml`、`docs/test-reports/2026-12-15-ns-5.md`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1044 通過 / 0 失敗)、`bash -n deploy/host{2,3}-nas-pki.sh` 通過;本機未啟動 Docker daemon,未於本機執行 `test:int`(待 GitLab CI `check:ingest-int` 驗證);詳見 `docs/test-reports/2026-12-15-ns-5.md`
+
 ## 2026-12-14 KB-1 測試區驗收修正(B1–B6、B8;無 migration / 無部署變更)
-- 工作項目:KB-1 測試區驗收修正(`docs/test-reports/2026-12-14-kb-1-uat.md` §4 B1–B8;分支 `fix/kb-1-uat-findings`,待 Claude 審查)
+- 工作項目:KB-1 測試區驗收修正(`docs/archive/test-reports/2026-12-14-kb-1-uat.md` §4 B1–B8;分支 `fix/kb-1-uat-findings`,待 Claude 審查)
 - 內容:
   - **B1(`infra/ms-update-catalog.ts`)**:`mergeMsrcItems` 跨月合併改取最早出現月份的 `publishedAt`、`releaseId`、`title`,CVE 與產品清單照常合併;下次同步 `upsertItems` 自動覆寫改正舊 `kb_item`。
   - **B2(`infra/ms-update-catalog.ts`)**:`DEFAULT_MSRC_MAX_BYTES` 調高至 64 MB、`DEFAULT_MSRC_TIMEOUT_MS` 調高至 45 秒(程式預設值調整,不新增必填環境變數;逐月串行抓取與解析)。
@@ -13,7 +206,7 @@
   - **B8(`infra/db/kb-catalog.ts`、`modules/endpoints/kb-catalog-service.ts`)**:`SetKbStatusInput` 新增 `recordHistory` / `fromStatusOverride`,並新增只做 INSERT 的 `appendHistory`;「儲存 + 建立事件單」保留先鎖樂觀鎖不留孤兒單(!316 S5)且改為僅寫入單筆狀態歷程(含 `fromStatus` 與 `incidentId`)。
   - **MR !319 第 2 輪審查 M1(`infra/db/kb-catalog.ts`、`modules/endpoints/kb-catalog.ts`)**:`upsertItems` SQL UPDATE 與 `mergeCatalogSources` 改為已存 `published_at` 嚴格較早時保留原本的 `title`、`published_at`、`release_id`,避免 4 個月視窗滾動後 B1 復發;`category`、`is_lcu`、`products`、`cves` 等欄位照舊覆寫。
 - 檔案:`backend/src/{infra/{ms-update-catalog.ts,db/kb-catalog.ts},modules/endpoints/{kb-catalog,kb-catalog-service}.ts}`、`backend/test/unit/{kb-catalog-infra,kb-catalog}.test.ts`、`docs/API.md`
-- 驗證:`backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(1031 通過 / 0 失敗);詳見 `docs/test-reports/2026-12-14-kb-1-uat-fix.md`
+- 驗證:`backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`(1031 通過 / 0 失敗);詳見 `docs/archive/test-reports/2026-12-14-kb-1-uat-fix.md`
 
 ## 2026-12-14 KB-1b MR !316 Claude 審查修正(M1、M2、S1、S3–S11;敏感變更)
 - 工作項目:KB-1b MR !316(`feature/kb-1b-catalog-api`;Claude 2026-12-14 審查 note 2030 / 2035;含需求方 Q1/Q2 決定確認)
@@ -50,7 +243,7 @@
 - 驗證:`backend` `npm run db:check-2012`、`npm run typecheck`、`npm run build`、`npm test` 全數通過
 
 ## 2026-12-14 AO 測試區驗收修正(P1–P4 與需求方 12-11 決定三項)
-- 工作項目:驗收報告 `docs/test-reports/2026-12-11-ao-3-7-uat.md` §3–§4 的 P1(高)、P2–P4(低)與觀察項;規格 `docs/GEMINI-PROMPT-AO-UAT-FIX.md`(需求方 2026-12-14 改交 Claude;分支 `fix/ao-uat-findings`)
+- 工作項目:驗收報告 `docs/archive/test-reports/2026-12-11-ao-3-7-uat.md` §3–§4 的 P1(高)、P2–P4(低)與觀察項;規格 `docs/archive/GEMINI-PROMPT-AO-UAT-FIX.md`(需求方 2026-12-14 改交 Claude;分支 `fix/ao-uat-findings`)
 - 內容:
   - **P1(`ad-directory/core/{dn,vpn-groups}.ts`、`vpn/core/usage-consistency.ts`)**:測試區 PA 規則 `sourceUsers` 與 Group Mapping `includeGroups` 都是完整 DN(`cn=vpn-gsmc-bpm,ou=vpn group,dc=gsmc,dc=com,dc=tw`)。DN 解析集中到 `core/dn.ts`(`splitDnRdns` 支援 `\,` 跳脫、`normalizeDn`、`looksLikeDn`、`extractDomainFromDn`、`extractCnFromDn`;原 `usage-consistency.ts` 私有函式移除),`vpn-groups.ts` 再匯出。`parsePolicySourceUser` 遇到 DN 回傳 `{ domain, netbios: null, sam: CN 大寫, dn }`;新增 `buildAdGroupIndex` + `matchParsedSourceUserGroups`(DN 先比 `ad_object.dn`,再比 (網域, sam),sam 找不到才比 (網域, name)),`resolveVpnGroups`、`computeVpnConsistencyCheck`(停用規則)、`matchGroupMappingEntry` 三處共用。V6 `authorizedGroupsChecked = 0` 時前端不再顯示「全部有使用」。
   - **P2(`ad-directory/core/mask.ts`、`config.ts`、`app.ts`、`ad-directory/{service,core/health,core/vpn-groups}.ts`)**:Windows 內建群組(Builtin 名單只在 `CN=Builtin`、Users 名單只在 `CN=Users`,name 與 sam 都等於預設名稱)的說明只放過微軟預設片語(`密碼編譯`、`密碼複寫`、`password replication` 等),其餘文字照常判斷;清單 `config.ad.dirBuiltinGroups`(選填 `NETOPS_AD_BUILTIN_GROUPS`,只能縮小)。物件清單 / 明細 / CSV / 異動(逐筆)/ VPN 群組 / 健康檢查改用 `maskObjectDescription`、`objectHasSuspectedPassword`、`maskObjectAttributeDiff`。依 security-auditor M1 收緊(不整欄豁免、防冒名)。
@@ -58,7 +251,7 @@
   - **NaNa 補姓名部門(`infra/mssql/smartit.ts`、`ad-directory/core/nana-enrich.ts`、`ad-directory/service.ts`、`app.ts`、`infra/db/ad-directory.ts`、`vpn/core/{ad-linkage,usage-consistency}.ts`)**:`createNanaPeopleSource` 重用 `fetchNanaPeople`;AD 部門空白或姓名空白 / 等於帳號、且帳號是工號時補 NaNa 姓名與主要部門(多部門取代號最小),快取 1 小時、失敗冷卻 5 分鐘、並行查詢共用一次連線;只在讀取路徑(`loadDirectoryDataset`、`getObject`)補值,同步與 diff 不經過;`AdObjectRow.personSource`(不寫資料庫)帶到清單、明細、成員、VPN 群組成員、權限盤點、V6 名單。日誌只記錯誤分類與筆數。
   - **權限盤點 ⑥(`vpn/core/ad-linkage.ts`)**:`isMobileVpnOs`(iOS / iPadOS / Android)另列 `mobileVpnMachines`、`summary.mobileVpnMachines`,不計入 `unmanagedVpnMachines`、`totalAnomalies`。
 - 檔案:`backend/src/{app.ts,config.ts,infra/db/ad-directory.ts,infra/mssql/smartit.ts,modules/ad-directory/{service.ts,core/{dn,mask,health,nana-enrich,vpn-groups}.ts},modules/incident/{service,sources}.ts,modules/vpn/core/{ad-linkage,usage-consistency}.ts}`、`backend/test/unit/{ao6-vpn-usage-consistency,ao7-smartit-linkage,ao-uat-p2-builtin-mask,ao-uat-p4-taipei-range,ao-uat-nana-enrich}.test.ts`、`docs/API.md`
-- 驗證:見 `docs/test-reports/2026-12-14-ao-uat-fixes.md`。
+- 驗證:見 `docs/archive/test-reports/2026-12-14-ao-uat-fixes.md`。
 
 ## 2026-12-11 AO-6 / AO-7 / N6–N13 MR !301 Claude 審查修正(M1、M2、S1–S4、S6)
 - 工作項目:MR !301(`feature/ao-6-7-n-fixes`)Claude 2026-12-11 審查意見 M1、M2、S1–S4、S6
@@ -70,7 +263,7 @@
   - **S3(`backend/src/modules/ad-directory/writer.ts`、`docs/API.md`)**:`failRun` 區分重試上限與逾時門檻訊息,且 `kind === 'incremental'` 時於 `ad_sync_run.message` 明註「增量異動將由下次每日完整快照補齊」;註解補記 `failCount` 僅存於記憶體(重啟歸零);補 `segmentTimeoutMs` 逾時失敗分支單元測試。
   - **S4(`backend/src/modules/ad-directory/routes.ts`、`docs/API.md`)**:於 OpenAPI 說明與 `docs/API.md` §6.7 明文紀錄 S2 刻意沿用呼叫端 `staleDays`(預設 90、下限 30),使 `staleComputers`(> `staleDays`)與 S2(≤ `staleDays`)互補不重疊不漏網。
   - **S6(`backend/test/integration/ad.int.test.ts`)**:新增真 Redis 整合測試驗證 `ACCEPT_LUA` 回傳精確 `acceptedEvents`(含單批次內重複、跨批次混合與全重複),並對齊 N12 更新鏡像整合測試斷言(`sent === 3` + 測試端直連重複去重)。
-- 檔案:`pa-collector/{netops_pa/policies.py,tests/test_policies.py}`、`backend/src/{ad-receiver/config.ts,infra/clickhouse/reader.ts,modules/pa-policy/core.ts,modules/ad-directory/{writer,routes}.ts,modules/vpn/{query-service,core/usage-consistency}.ts}`、`backend/test/{unit/{ao6-vpn-usage-consistency,ad-directory-writer,ad-receiver-mirror}.test.ts,integration/ad.int.test.ts}`、`docs/{API.md,test-reports/2026-12-11-ao-6-7-n-fixes.md}`
+- 檔案:`pa-collector/{netops_pa/policies.py,tests/test_policies.py}`、`backend/src/{ad-receiver/config.ts,infra/clickhouse/reader.ts,modules/pa-policy/core.ts,modules/ad-directory/{writer,routes}.ts,modules/vpn/{query-service,core/usage-consistency}.ts}`、`backend/test/{unit/{ao6-vpn-usage-consistency,ad-directory-writer,ad-receiver-mirror}.test.ts,integration/ad.int.test.ts}`、`docs/{API.md,archive/test-reports/2026-12-11-ao-6-7-n-fixes.md}`
 - 驗證:`pa-collector` `py -m pytest -q`(133 通過);`backend` `typecheck`、`db:check-2012`(3 檔)、`build`、`npm test`(987 通過 / 256 suites / 0 失敗 / 0 略過)、`npm run openapi` 全過。
 
 ## 2026-12-11 AO-6(V6/V7 + PA Group Mapping)、AO-7(SmartIT S1–S3)與審查建議 N6–N13(含敏感變更)
@@ -79,7 +272,7 @@
   - **AO-6(PA Group Mapping + V6 / V7)**:`pa-collector/netops_pa/policies.py` 白名單新增 `GROUP_MAPPING_CMD = config_cmd("group-mapping")` 與 `parse_group_mappings`（唯讀，不改 `content_hash`）；`backend/src/modules/pa-policy/core.ts` `parseSnapshot` 向下相容解析 `groupMappings`；`backend/src/infra/clickhouse/reader.ts` 新增 `vpnTrafficByUserRule`（查 `pa_traffic_logs` `from_zone='sslvpn'`，帶 `query_params`、`max_execution_time ≤ 25s`、`LIMIT 50000`）；新增 `modules/vpn/core/usage-consistency.ts`、`GET /v1/vpn/usage-audit`（`netops.ad-object.read`、`meta`、`x-timeout-ms: 30000`、>30 天回 422、ClickHouse 錯誤/逾時回 503）與 `GET /v1/vpn/consistency`。
   - **AO-7(SmartIT S1–S3)**:`modules/endpoints/service.ts` 新增 `normalizeComputerName` 與非拋錯 `crossReference()`（重用 15 分鐘快取）；`modules/vpn/{core/ad-linkage,query-service,routes}.ts` 擴充 `/sessions`（`smartItManaged`/`smartItSerial`/`smartItAvailable`）與 `/permission-review`（⑥ `unmanagedVpnMachines`）；`modules/ad-directory/{core/health,service}.ts` 擴充 `/health-checks`（S2 `adComputersNotInSmartIt`/`adServersNotInSmartIt` 排除 DC，S3 `smartItDisabledUsers`）；`modules/incident/sources.ts` `ad-object` 白名單補安全欄位與 `computerName`/`serial` key。
   - **N6 / N7 / N9 / N11 / N12 / N13**:`modules/ad-directory/writer.ts` 新增 `extractSafeErrorInfo`（N7 絕不記 `err.message`）與 `failRun`（N6 達 `maxApplyRetries` 或 `segmentTimeoutMs` 寫 `status='failed'` 並 XACK）；`modules/ad-directory/service.ts` `requestResync` 拒絕未知網域回 400（N9）；`infra/redis/ad-receiver.ts` `ACCEPT_LUA` 回傳實際接受索引、`ad-receiver/app.ts` 僅轉送實際接受事件（N12）並於 `/healthz` 附 mirror 數字統計（N11）；`ad-receiver/config.ts`、`deploy/docker-compose.yml`、`deploy/{netops-prod,test}.env.example` 新增 `NETOPS_AD_MIRROR_SELF_HOSTS`（N13，預設 `10.10.130.122`）。
-- 檔案:`pa-collector/{netops_pa/policies.py,tests/test_policies.py}`、`backend/src/{app.ts,infra/clickhouse/reader.ts,infra/redis/ad-receiver.ts,ad-receiver/{app,config}.ts,modules/pa-policy/core.ts,modules/endpoints/service.ts,modules/incident/sources.ts,modules/ad-directory/{writer,service,core/{health,vpn-groups}}.ts,modules/vpn/{query-service,routes,core/{ad-linkage,usage-consistency}}.ts}`、`backend/test/{fixtures/fake-ad-receiver.ts,unit/{ao6-vpn-usage-consistency,ao7-smartit-linkage,ad-directory-writer,ad-receiver-mirror}.test.ts}`、`deploy/{docker-compose.yml,netops-prod.env.example,test.env.example}`、`docs/{API.md,PROJECT-MAP.md,test-reports/2026-12-11-ao-6-7-n-fixes.md}`
+- 檔案:`pa-collector/{netops_pa/policies.py,tests/test_policies.py}`、`backend/src/{app.ts,infra/clickhouse/reader.ts,infra/redis/ad-receiver.ts,ad-receiver/{app,config}.ts,modules/pa-policy/core.ts,modules/endpoints/service.ts,modules/incident/sources.ts,modules/ad-directory/{writer,service,core/{health,vpn-groups}}.ts,modules/vpn/{query-service,routes,core/{ad-linkage,usage-consistency}}.ts}`、`backend/test/{fixtures/fake-ad-receiver.ts,unit/{ao6-vpn-usage-consistency,ao7-smartit-linkage,ad-directory-writer,ad-receiver-mirror}.test.ts}`、`deploy/{docker-compose.yml,netops-prod.env.example,test.env.example}`、`docs/{API.md,PROJECT-MAP.md,archive/test-reports/2026-12-11-ao-6-7-n-fixes.md}`
 - 驗證:`pa-collector` `py -m pytest -q`(132 通過)；`backend` `typecheck`、`db:check-2012`(3 檔)、`build`、`npm test`(985 通過 / 0 失敗 / 0 略過)、`npm run openapi` 全過。
 
 ## 2026-12-11 AO-3 / AO-4 Claude 審查修正(M1–M5、S1–S3、S5–S7)
@@ -92,7 +285,7 @@
   - **M5(`config.ts`、`ad-directory/core/vpn-groups.ts`、`app.ts`)**:移除規則名稱 `base` 比對與 `ms-ds-smb`,改依可設定目的清單 `NETOPS_AD_VPN_BASE_DESTINATIONS`(預設 GSMC DC 與 SmartIT)+ DNS/Kerberos/LDAP/KMS/SmartIT 協定判斷 base 規則;群組須為已知基本群組(`NETOPS_AD_VPN_BASE_GROUPS`)或其對應規則**全部**為 base 才判為 `base`(混合群組判 `access`)。
   - **S1 / S2 / S3 / S5 / S7 與健康檢查修正**:`loadLastLoginAndHistory` 的 `sinceDay` 改用 `-inactiveDays`(S1);`computeVpnPermissionReview` ③④⑤ 排除 `endReason === 'unknown'`(S2);`AdDirectoryService` 加 60 秒記憶體快取並以 `ad_sync_run.finished_at` + `runId` 當失效鍵(S3);`incident/sources.ts` `ad-object` 來源對 `query` / `stats` 補子鍵白名單(S5);`isResignedOu` 改為 OU 層級完全相等比對(S7);`health.ts` 同步納入 `expired` / `resignedOu` 帳號於 `disabledInGroups`。
   - **S6 評估**:Gateway `X-Internal-Token` 不含個別權限清單且每條路由只支援單一 `x-permission`(見 `BACKEND-GUIDE.md` §2.1 / §4.3 / §6.1),無法於 `/vpn/sessions` / `/vpn/timeline` 單一路由強制 `netops.vpn-session.read AND netops.ad-object.read`;目前因 `netops.vpn-session.read` 僅授 `netops-admin`(與 `netops.ad-object.read` 同步綁定)無越權風險,已記錄於註解、`docs/API.md` 與 MR 描述供需求方確認。
-- 檔案:`backend/src/{config.ts,app.ts,infra/db/{ad-directory,vpn-sessions}.ts,modules/ad-directory/{core/{mask,vpn-groups,health},service,routes}.ts,modules/vpn/{core/ad-linkage,query-service,routes}.ts,modules/incident/sources.ts}`、`backend/test/unit/{ad-directory-writer,ao3-ad-objects,ao4-vpn-ad-linkage}.test.ts`、`docs/{API.md,HANDOFF.md,test-reports/2026-12-11-ao-3-4-objects-vpn.md}`
+- 檔案:`backend/src/{config.ts,app.ts,infra/db/{ad-directory,vpn-sessions}.ts,modules/ad-directory/{core/{mask,vpn-groups,health},service,routes}.ts,modules/vpn/{core/ad-linkage,query-service,routes}.ts,modules/incident/sources.ts}`、`backend/test/unit/{ad-directory-writer,ao3-ad-objects,ao4-vpn-ad-linkage}.test.ts`、`docs/{API.md,HANDOFF.md,archive/test-reports/2026-12-11-ao-3-4-objects-vpn.md}`
 - 驗證:`backend/` `typecheck`、`db:check-2012`(3 檔)、`build`、`npm test`(972 通過 / 0 失敗 / 0 略過)、`npm run openapi` 全過。
 
 ## 2026-12-11 AO-3 AD 網域物件 API 與 AO-4 VPN 群組連動 V1–V5(含敏感變更 `deploy/gateway-rbac.yaml`)
@@ -271,73 +464,73 @@
 - 驗證:見 `docs/archive/test-reports/2026-12-08-smartit-si.md`
 
 ## 2026-12-07 IR / RP 正式區上線後改善(P3 / P4):每日統計新增 nodata 狀態、R5 排除私有網段 IP 範圍
-- 工作項目:IR / RP 正式區上線後改善(P3、P4,`docs/test-reports/2026-12-07-ir-rp-prod-verify.md` §3–§4)
+- 工作項目:IR / RP 正式區上線後改善(P3、P4,`docs/archive/test-reports/2026-12-07-ir-rp-prod-verify.md` §3–§4)
 - 內容:
   - P3:`deploy/db/02-netops-tables.sql` 確認 `netops.daily_rollup_status.status` 為 `VARCHAR(10)` 且無 CHECK 約束,僅更新註解為 `ok / failed / nodata`(不新增 migration);`daily-metrics.ts` 新增 `recordNoData` 與 `nodata` 狀態讀取;`sources.ts` 新增 `RollupNoDataError` 供 AD 超過保留期或早於最早資料時拋出;`rollup.ts` 將保留期外與 `RollupNoDataError` 改記 `nodata`(不計入 `failedCount`、不寫進 `lastError`、每小時重試略過,但報告缺漏仍只認 `ok`),狀態 API 回應新增 `failedCount`、`nodataCount`、`nodataDays`;補齊 `rollup.test.ts` 與 `report.test.ts` 測試。
   - P4:`composer.ts` 新增 `isIpRangeCountry`,於組合 R5 Top 5 外部來源國家時先排除 RFC1918、loopback、link-local、CGNAT、CIDR、IPv6 等 IP 範圍字串後再取 Top 5(AI 擬稿輸入同步受惠),不需改動資料庫既有每日統計;補齊 `report.test.ts` 單元測試。
-- 檔案:`deploy/db/02-netops-tables.sql`、`backend/src/infra/db/daily-metrics.ts`、`backend/src/modules/report/{sources.ts,rollup.ts,composer.ts}`、`backend/test/unit/{rollup.test.ts,report.test.ts}`、`docs/test-reports/2026-12-07-ir-rp-prod-polish.md`
-- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(754 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-prod-polish.md`
+- 檔案:`deploy/db/02-netops-tables.sql`、`backend/src/infra/db/daily-metrics.ts`、`backend/src/modules/report/{sources.ts,rollup.ts,composer.ts}`、`backend/test/unit/{rollup.test.ts,report.test.ts}`、`docs/archive/test-reports/2026-12-07-ir-rp-prod-polish.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(754 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/archive/test-reports/2026-12-07-ir-rp-prod-polish.md`
 
 
 ## 2026-12-07 IR / RP 測試區驗收第二輪修正(B6、B8 後端部分):報告缺漏依來源判定、AD 彙總超過保留期記 failed
-- 工作項目:IR / RP 驗收修正(B6,NetOps !235,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 工作項目:IR / RP 驗收修正(B6,NetOps !235,`docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
 - 內容:`backend/src/modules/report/composer.ts` PA / AD 各自判定缺漏,缺漏只讓對應來源的 KPI 與區塊顯示資料不足;`meta.missingDays` 為兩來源聯集,新增 `meta.missingBySource` / `prevMissingBySource`;缺值不以 0 補;AI 擬稿提示詞依來源列出缺漏日期。`service.ts` 只採用每日統計狀態為 `ok` 的日子。`sources.ts` AD 來源在 `ad_heat_1d` 最早格子晚於當天開始時丟錯,由排程記 `failed`(不寫 0)。
-- 檔案:`backend/src/modules/report/{composer,service,sources}.ts`、`backend/test/unit/{report,rollup}.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
-- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(752 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+- 檔案:`backend/src/modules/report/{composer,service,sources}.ts`、`backend/test/unit/{report,rollup}.test.ts`、`docs/archive/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(752 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/archive/test-reports/2026-12-07-ir-rp-acceptance-fix-2.md`
 
 ## 2026-12-07 IR / RP 測試區驗收修正(B3):日曆未結案事件單的處理中只算到今天(台灣時間)
-- 工作項目:IR / RP 驗收修正(B3,NetOps !234,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
-- 內容:`backend/src/infra/db/incidents.ts` 日曆彙總中,未結案事件單的「處理中」天數截止於今天(台灣時間),今天以後的日子不再算處理中;新增 `backend/test/unit/incident-calendar.test.ts`。B5(`netops.report-page.manage` 綁定 `netops.report.write`)沒有程式修改,屬 Gateway 權限綁定,處理方式見 `docs/PROD-RELEASE-IR-RP.md` §3 步驟 6。
-- 檔案:`backend/src/infra/db/incidents.ts`、`backend/test/unit/incident-calendar.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
-- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(739 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+- 工作項目:IR / RP 驗收修正(B3,NetOps !234,`docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 內容:`backend/src/infra/db/incidents.ts` 日曆彙總中,未結案事件單的「處理中」天數截止於今天(台灣時間),今天以後的日子不再算處理中;新增 `backend/test/unit/incident-calendar.test.ts`。B5(`netops.report-page.manage` 綁定 `netops.report.write`)沒有程式修改,屬 Gateway 權限綁定,處理方式見 `docs/archive/PROD-RELEASE-IR-RP.md` §3 步驟 6。
+- 檔案:`backend/src/infra/db/incidents.ts`、`backend/test/unit/incident-calendar.test.ts`、`docs/archive/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`npm test`(739 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/archive/test-reports/2026-12-07-ir-rp-acceptance-fix.md`
 
 ## 2026-12-07 IR / RP 測試區驗收剩餘修正(N2):月報與季報趨勢圖 x 軸以本期長度為準
-- 工作項目:IR / RP 驗收修正(N2,`docs/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
+- 工作項目:IR / RP 驗收修正(N2,`docs/archive/test-reports/2026-12-07-ir-rp-test-acceptance.md`)
 - 內容:`backend/src/modules/report/composer.ts` 的 `buildTrend` 改以本期天數(`curDays.length`)與本期週數(`c.length`)為 x 軸長度,上期依序對齊、超出本期長度的點捨去,修正 30 天月份(如 2026-11)對比 31 天上月時多出 `Day 31` 格的問題;於 `backend/test/unit/report.test.ts` 補上本期 30 天對上期 31 天、本期 31 天對上期 30 天與季報 13 週對 14 週的單元測試。
-- 檔案:`backend/src/modules/report/composer.ts`、`backend/test/unit/report.test.ts`、`docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
-- 驗證:`backend/` `npm run typecheck`、`npm test`(753 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
+- 檔案:`backend/src/modules/report/composer.ts`、`backend/test/unit/report.test.ts`、`docs/archive/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
+- 驗證:`backend/` `npm run typecheck`、`npm test`(753 通過 / 0 失敗 / 0 略過)、`npm run build` 通過,詳見 `docs/archive/test-reports/2026-12-07-ir-rp-acceptance-fix-3.md`
 
 ## 2026-12-04 管理報告 RP-2:週 / 月 / 季報告組合、CRUD / 發布 / 撤回歷史、R8 AI 擬稿與 04:00 排程
 - 工作項目:RP-2(`docs/INCIDENT-REPORT-PLAN.md` §4.2、§4.3、§4.5、§4.6、§6)
 - 內容:新增 `backend/src/infra/db/reports.ts`(SQL Server 2012 `netops.report` / `report_history` 存取、`ROWVERSION` 樂觀鎖、撤回歸檔保留最近 5 版)、`backend/src/modules/report/{period,composer,service}.ts`(跨年週 / 閏年 / 季邊界、R1–R7 組合與缺資料 `insufficient` 標記、R7 精簡甘特圖最多 10 筆、R8 AI 擬稿只送統計數字、viewer 看不到草稿、04:00 自動產出草稿排程),並於 `routes.ts` 補齊 7 支 `/v1/reports*` API;新增 `test/unit/report.test.ts`。
-- 檔案:`backend/src/infra/db/{reports,index}.ts`、`backend/src/modules/report/{period,composer,service,routes}.ts`、`backend/src/app.ts`、`backend/test/unit/report.test.ts`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-rp-2-report-api.md`
-- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`report.test.ts` + `rollup.test.ts` + `openapi.test.ts`、`npm run build`,詳見 `docs/test-reports/2026-12-04-rp-2-report-api.md`
+- 檔案:`backend/src/infra/db/{reports,index}.ts`、`backend/src/modules/report/{period,composer,service,routes}.ts`、`backend/src/app.ts`、`backend/test/unit/report.test.ts`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/archive/test-reports/2026-12-04-rp-2-report-api.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`report.test.ts` + `rollup.test.ts` + `openapi.test.ts`、`npm run build`,詳見 `docs/archive/test-reports/2026-12-04-rp-2-report-api.md`
 
 ## 2026-12-04 管理報告 RP-1:每日統計排程、PA / AD 來源與回補工作 API
 - 工作項目:RP-1(`docs/INCIDENT-REPORT-PLAN.md` §4.4、§4.6、§4.7、§6)
 - 內容:新增 `backend/src/infra/db/daily-metrics.ts`(SQL Server 2012 同交易冪等取代 `daily_metric` / `daily_top` 與更新 `daily_rollup_status`)、`backend/src/modules/report/{sources,rollup,routes}.ts`(`ReportSource` 擴充介面,PA / AD 重用 `HeatReader` / `AdChartReader` 確保與儀表板一致、AD 只計 `repeat_lockout_accounts` 數量不存帳號、03:30 每日排程與每小時失敗重試、`POST /v1/reports/rollups/backfill` 202 續跑工作、`GET /v1/reports/rollups/status`);`openapi.ts` 新增 `netops.report.read/write`;新增 `test/unit/rollup.test.ts`。
-- 檔案:`backend/src/infra/db/{daily-metrics,index}.ts`、`backend/src/modules/report/{sources,rollup,routes}.ts`、`backend/src/{openapi,app}.ts`、`backend/test/unit/rollup.test.ts`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-rp-1-daily-metrics.md`
-- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`rollup.test.ts` + `openapi.test.ts`、`npm run build`,詳見 `docs/test-reports/2026-12-04-rp-1-daily-metrics.md`
+- 檔案:`backend/src/infra/db/{daily-metrics,index}.ts`、`backend/src/modules/report/{sources,rollup,routes}.ts`、`backend/src/{openapi,app}.ts`、`backend/test/unit/rollup.test.ts`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/archive/test-reports/2026-12-04-rp-1-daily-metrics.md`
+- 驗證:`backend/` `npm run typecheck`、`npm run db:check-2012`、`rollup.test.ts` + `openapi.test.ts`、`npm run build`,詳見 `docs/archive/test-reports/2026-12-04-rp-1-daily-metrics.md`
 
 ## 2026-12-04 事件處理紀錄與管理報告 IR-5:權限節點與角色登記(`deploy/gateway-rbac.yaml`)
 - 工作項目:IR-5(`docs/INCIDENT-REPORT-PLAN.md` §5、§6,K3;敏感變更:RBAC)
 - 內容:`deploy/gateway-rbac.yaml` 新增 `netops.group.ops`(事件與報告,`icon: ticket`)、`netops.incident-page.read`、`netops.incident-page.write`、`netops.report-page.read`、`netops.report-page.manage`;`netops-admin` 納入全部 4 個節點,`netops-viewer` 僅納入兩個 `.read` 節點(主管直接指派 `netops-viewer`,不另開角色,且不指派成員)。
-- 檔案:`deploy/gateway-rbac.yaml`、`docs/{HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-5-rbac.md`
-- 驗證:靜態 YAML 與權限代碼一致性檢查,詳見 `docs/test-reports/2026-12-04-ir-5-rbac.md`
+- 檔案:`deploy/gateway-rbac.yaml`、`docs/{HANDOFF,IMPL-PLAN}.md`、`docs/archive/test-reports/2026-12-04-ir-5-rbac.md`
+- 驗證:靜態 YAML 與權限代碼一致性檢查,詳見 `docs/archive/test-reports/2026-12-04-ir-5-rbac.md`
 
 ## 2026-12-04 事件處理紀錄 IR-3(MR !226 建議 1):事件單詳情附帶後端實際保留天數 retentionDays
 - 工作項目:IR-3(MR !226 建議 1)
 - 內容:`backend/src/modules/incident/service.ts` 與 `backend/src/app.ts` 將 `config.paTtlDays` 與 `config.ad.ttlDays` 注入 `createIncidentService`,於事件單詳情回應(`GET / POST / PATCH / entries / evidence`)附加 `retentionDays: { paTraffic, paThreat, ad }`,讓前端依各環境實際保留天數(如測試區 3/3/14 天、正式區 30/90/90 天)判斷「回原頁查詢」連結是否過期,不再寫死 30/90 天;補 `backend/test/unit/incident.test.ts` 斷言並更新 `docs/API.md` §15。
 - 檔案:`backend/src/modules/incident/service.ts`、`backend/src/app.ts`、`backend/test/unit/incident.test.ts`、`docs/API.md`
-- 驗證:`backend/` `npm run typecheck`、`npm test`(728 通過 / 0 失敗 / 0 略過)、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-3-timeline-calendar.md`
+- 驗證:`backend/` `npm run typecheck`、`npm test`(728 通過 / 0 失敗 / 0 略過)、`npm run build`,詳見 `docs/archive/test-reports/2026-12-04-ir-3-timeline-calendar.md`
 
 ## 2026-12-04 事件處理紀錄與管理報告 IR-1:事件單後端 API、來源擴充介面與 SQL Server 儲存層(含 MR !225 審查修正)
-- 工作項目:IR-1(`docs/INCIDENT-REPORT-PLAN.md` §3.3–§3.8、§6;`docs/API.md` §15;審查紀錄 `docs/reviews/2026-12-04-ir-1-incident-api.md`)
+- 工作項目:IR-1(`docs/INCIDENT-REPORT-PLAN.md` §3.3–§3.8、§6;`docs/API.md` §15;審查紀錄 `docs/archive/reviews/2026-12-04-ir-1-incident-api.md`)
 - 內容:新增 `backend/src/infra/db/incidents.ts`(事件單全部 SQL / 交易封裝於 `infra/db/`,含 `UPDLOCK + HOLDLOCK` 年度取號、`ROWVERSION` 樂觀鎖、`addEvidence` 交易內 `WITH (UPDLOCK)` 鎖列合併 `sources` / 發生期間 S1、`q` 搜尋跳脫 LIKE 萬用字元、日曆 `daily_metric` 缺資料回 `null`)、`backend/src/modules/incident/{sources,service,routes}.ts`(PA / AD `IncidentSource` 擴充介面、M2 遞迴清理 `query`/`stats` 與列基本型別防 AD `message` 巢狀繞過、M1 證據 `link` 僅限站內單一 `/` 路徑、S2 `eventFrom/eventTo` / `assignee` / `actor` / `source` 篩選驗證與移除前端 `entries.meta`、PA `keysOf` 排除內網 `dstIp`、log 上限 200 筆、單筆上限 256 KB 回 413、狀態機轉換與 10 支 `/v1/incidents*` API);`openapi.ts` 宣告 `netops.incident.read` / `netops.incident.write`;新增單元測試 `test/unit/incident.test.ts` 與整合測試 `test/integration/incident.int.test.ts`(只允許 `giganexus_gw_poc_test`)。另配合開啟 Gateway MR !40(已審過)。
-- 檔案:`backend/src/infra/db/{incidents,index}.ts`、`backend/src/modules/incident/{sources,service,routes}.ts`、`backend/src/{openapi,app}.ts`、`backend/package.json`、`backend/test/{unit/incident.test.ts,integration/incident.int.test.ts}`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/test-reports/2026-12-04-ir-1-incident-api.md`
-- 驗證:`npm run typecheck`、`npm run db:check-2012`、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-ir-1-incident-api.md`
+- 檔案:`backend/src/infra/db/{incidents,index}.ts`、`backend/src/modules/incident/{sources,service,routes}.ts`、`backend/src/{openapi,app}.ts`、`backend/package.json`、`backend/test/{unit/incident.test.ts,integration/incident.int.test.ts}`、`docs/{API,PROJECT-MAP,HANDOFF,IMPL-PLAN}.md`、`docs/archive/test-reports/2026-12-04-ir-1-incident-api.md`
+- 驗證:`npm run typecheck`、`npm run db:check-2012`、`npm test`、`npm run build`,詳見 `docs/archive/test-reports/2026-12-04-ir-1-incident-api.md`
 
 ## 2026-12-04 事件處理紀錄與管理報告 DB-1:Drizzle 資料庫存取層、baseline migration 與 Compose 接線(含 MR !224 審查修正)
-- 工作項目:DB-1(`docs/INCIDENT-REPORT-PLAN.md` §3.6、§6;ARCHITECTURE D51;`docs/DATABASE.md`;審查紀錄 `docs/reviews/2026-12-04-db-1-drizzle-layer.md`)
+- 工作項目:DB-1(`docs/INCIDENT-REPORT-PLAN.md` §3.6、§6;ARCHITECTURE D51;`docs/DATABASE.md`;審查紀錄 `docs/archive/reviews/2026-12-04-db-1-drizzle-layer.md`)
 - 內容:引入 `drizzle-orm@1.0.0-rc.4`、`drizzle-kit@1.0.0-rc.4` 並將 `mssql` / `@types/mssql` 對齊 Gateway(`11.0.2` / `9.1.11`,SmartIT 比對改跑 `tedious` 18.6.2,合併上測試區後須驗「立即比對」通過前不可合併至 `main`);新增 `backend/src/infra/db/`(`schema.ts` 對齊 `deploy/db/02-netops-tables.sql` 10 張表、`client.ts` 連線逾時 ≤ 5s 且斷線前 `log.warn` 記錯誤代碼後轉 424 `NETOPS_DB_UNAVAILABLE`、`sql2012-guard.ts` 含 2012 語法與 schema 越界檢查、`migrate.ts` 開發機手動執行且紀錄表在 `netops.__netops_migrations`,不接 CI);產生並強化冪等 baseline migration(`20261204023759_init`,含 `DATABASE_PRINCIPAL_ID(N'netops_app_role')` 檢查與 `DENY UPDATE, DELETE`);`config.ts`(`test` / `prod` 設主機缺密碼或必填欄啟動失敗)/ `app.ts` / `deploy/docker-compose.yml` 接上 `NETOPS_DB_*` 與 `netops_db_password`;`.gitlab-ci.yml` `check:backend` 加入 `npm run db:check-2012`,部署階段補 `unset NETOPS_DB_*` 與正式區密碼檔保護;新增單元與整合測試(`test/unit/db.test.ts`、`test/integration/db.int.test.ts` 白名單只允許 `giganexus_gw_poc_test`)與 `docs/DATABASE.md`(註明業務表 10 張)。
-- 檔案:`backend/package.json`、`backend/package-lock.json`、`backend/drizzle.config.ts`、`backend/src/infra/db/*`、`backend/db/migrations/20261204023759_init/*`、`backend/scripts/check-sql2012.ts`、`backend/src/{config,app}.ts`、`backend/test/{unit/db.test.ts,integration/db.int.test.ts}`、`deploy/docker-compose.yml`、`.gitlab-ci.yml`、`docs/DATABASE.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`docs/IMPL-PLAN.md`、`docs/test-reports/2026-12-04-db-1-drizzle-layer.md`
-- 驗證:`npm run typecheck`、`npm run db:check-2012`、`npm run db:generate`(無差異)、`npm test`、`npm run build`,詳見 `docs/test-reports/2026-12-04-db-1-drizzle-layer.md`
+- 檔案:`backend/package.json`、`backend/package-lock.json`、`backend/drizzle.config.ts`、`backend/src/infra/db/*`、`backend/db/migrations/20261204023759_init/*`、`backend/scripts/check-sql2012.ts`、`backend/src/{config,app}.ts`、`backend/test/{unit/db.test.ts,integration/db.int.test.ts}`、`deploy/docker-compose.yml`、`.gitlab-ci.yml`、`docs/DATABASE.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`docs/IMPL-PLAN.md`、`docs/archive/test-reports/2026-12-04-db-1-drizzle-layer.md`
+- 驗證:`npm run typecheck`、`npm run db:check-2012`、`npm run db:generate`(無差異)、`npm test`、`npm run build`,詳見 `docs/archive/test-reports/2026-12-04-db-1-drizzle-layer.md`
 
 ## 2026-12-04 事件處理紀錄與管理報告 DB-0:SQL Server schema 與帳號初始化腳本(含 MR !222 審查修正)
-- 工作項目:DB-0(`docs/INCIDENT-REPORT-PLAN.md` §3.6、§6;ARCHITECTURE D51;審查紀錄 `docs/reviews/2026-12-04-db-0-netops-schema.md`)
+- 工作項目:DB-0(`docs/INCIDENT-REPORT-PLAN.md` §3.6、§6;ARCHITECTURE D51;審查紀錄 `docs/archive/reviews/2026-12-04-db-0-netops-schema.md`)
 - 內容:新增 `deploy/db/01-netops-schema.sql`(建立 schema `netops`、強制隔離測試庫 `netops_app` / `netops_migrate` 與正式庫 `netops_prod_app` / `netops_prod_migrate`、跨庫 SID 隔離檢查 M1、既有 USER SID 核對 S1、`CHECK_EXPIRATION = OFF`、`ALTER ROLE ... ADD MEMBER`、只授權 `netops` schema;對 `incident_entry` / `incident_evidence` 採 schema 層級授權 + 條件式 `DENY UPDATE, DELETE` + DB-1 migration 補下 `DENY`;支援 `giganexus_gw` / `giganexus_gw_test` / `giganexus_gw_poc_test`、`sqlcmd` 變數不寫密碼、可重複執行、僅用 SQL Server 2012 語法)與 `deploy/db/README.md`(需求方分區執行步驟、`msdb.dbo.backupset` 備份查詢、負向權限驗證清單與 `netops_prod_migrate` 保管規則),並同步更新企劃 §3.6 帳號欄。
-- 檔案:`deploy/db/01-netops-schema.sql`、`deploy/db/README.md`、`docs/INCIDENT-REPORT-PLAN.md`、`docs/reviews/2026-12-04-db-0-netops-schema.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`docs/IMPL-PLAN.md`、`docs/test-reports/2026-12-04-db-0-netops-schema.md`
-- 驗證:SQL Server 2012 靜態語法檢查(`sql2012-guard` 0 違規,M1/S1 修正後重跑通過)與 `backend` `npm test`,詳見 `docs/test-reports/2026-12-04-db-0-netops-schema.md`
+- 檔案:`deploy/db/01-netops-schema.sql`、`deploy/db/README.md`、`docs/INCIDENT-REPORT-PLAN.md`、`docs/archive/reviews/2026-12-04-db-0-netops-schema.md`、`docs/PROJECT-MAP.md`、`docs/HANDOFF.md`、`docs/IMPL-PLAN.md`、`docs/archive/test-reports/2026-12-04-db-0-netops-schema.md`
+- 驗證:SQL Server 2012 靜態語法檢查(`sql2012-guard` 0 違規,M1/S1 修正後重跑通過)與 `backend` `npm test`,詳見 `docs/archive/test-reports/2026-12-04-db-0-netops-schema.md`
 
 ## 2026-12-02 AV 驗收後端修正(AC-01 / 02 / 03 / 06 / 08 / 09 / 11、CR-07)
 - 工作項目:AD-VIZ-PLAN AV 驗收(`docs/reviews/2026-12-02-av-acceptance.md`、`docs/reviews/2026-12-02-av-4-code-review.md` CR-07)

@@ -158,10 +158,24 @@ export interface CreateIncidentPayload {
   note?: string | null;
 }
 
-/** 各頁共用「標記為事件單」按鈕與對話框的證據草稿(IR-4 / MR !246 L3) */
+/** 各頁共用「標記為事件單」按鈕與對話框的證據草稿(IR-4 / MR !246 L3 / NS-9) */
 export interface MarkEvidenceDraft {
-  source: 'pa' | 'ad' | 'endpoint' | 'ad-object' | 'winupdate';
-  kind: 'log' | 'threat' | 'ip' | 'account' | 'slice' | 'stat' | 'endpoint' | 'winupdate' | 'group' | 'vpn-review' | 'health-check';
+  source: 'pa' | 'ad' | 'endpoint' | 'ad-object' | 'winupdate' | 'nas';
+  kind:
+    | 'log'
+    | 'threat'
+    | 'ip'
+    | 'account'
+    | 'slice'
+    | 'stat'
+    | 'endpoint'
+    | 'winupdate'
+    | 'group'
+    | 'vpn-review'
+    | 'health-check'
+    | 'finding'
+    | 'events'
+    | 'file-activity';
   summary: string;
   data: Record<string, unknown>;
   eventFrom?: string | null;
@@ -236,6 +250,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   endpoint: 'SmartIT 端點電腦',
   'ad-object': 'AD 網域物件 / VPN 權限',
   winupdate: 'Windows 更新',
+  nas: '群暉 NAS',
 };
 
 const TAIPEI_FMT = new Intl.DateTimeFormat('zh-TW', {
@@ -289,9 +304,11 @@ export function isEvidenceLinkExpired(
   const days =
     ev.source === 'ad'
       ? (retention?.ad ?? 90)
-      : ev.source === 'pa' && ev.kind !== 'threat'
-        ? (retention?.paTraffic ?? 30)
-        : (retention?.paThreat ?? 90);
+      : ev.source === 'nas'
+        ? (ev.kind === 'events' ? 90 : 30)
+        : ev.source === 'pa' && ev.kind !== 'threat'
+          ? (retention?.paTraffic ?? 30)
+          : (retention?.paThreat ?? 90);
   return nowMs - refMs > days * 86_400_000;
 }
 
@@ -380,6 +397,21 @@ export function evidenceDigest(
       ['knownIssueCount', '已知問題數'],
     ];
     conditions = wuFields
+      .filter(([k]) => data[k] !== null && data[k] !== undefined && data[k] !== '')
+      .map(([k, label]) => ({ key: label, value: digestValue(data[k]) }));
+  } else if (!conditions.length && ev.source === 'nas') {
+    const nasFields: [string, string][] = [
+      ['rule', '規則'],
+      ['title', '標題'],
+      ['severity', '嚴重度'],
+      ['host', '主機'],
+      ['account', '帳號'],
+      ['srcIp', '來源 IP'],
+      ['share', '共用資料夾'],
+      ['action', '動作'],
+      ['count', '筆數'],
+    ];
+    conditions = nasFields
       .filter(([k]) => data[k] !== null && data[k] !== undefined && data[k] !== '')
       .map(([k, label]) => ({ key: label, value: digestValue(data[k]) }));
   }

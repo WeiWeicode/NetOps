@@ -88,6 +88,10 @@ export function explainNotices(m: ExplainMeta | null): { tone: 'warning' | 'info
     if (m.totalFailures === 0) out.push({ tone: 'info', text: '這段期間沒有 VPN 登入失敗紀錄' });
     return [...out, ...common(m)];
   }
+  if (m.kind === 'nas-insight' || m.kind === 'nas-finding') {
+    if (m.partial || m.dataComplete === false) out.push({ tone: 'warning', text: '資料不完整，AI 看到的統計可能涵蓋部分時段或缺少部分關聯來源' });
+    return [...out, ...common(m)];
+  }
   if (m.partial) out.push({ tone: 'warning', text: '資料落在已知缺口內(FTP 對帳發現少資料),AI 看到的數量可能少於實際' });
   else if (m.gapsKnown === false) out.push({ tone: 'info', text: '這段資料尚未完成每日 FTP 對帳檢查' });
   if (m.kind === 'insight' && m.prev === false) out.push({ tone: 'info', text: '前一期資料不足,這次不和前一期比較' });
@@ -162,10 +166,14 @@ export const AI_FLAG_LABELS: Record<AiFlag['kind'], string> = {
 };
 
 /** AI 解讀錯誤訊息(400 / 404 NETOPS_AD_NO_DATA / 409 NETOPS_AI_DISABLED / 429 Retry-After / 503 一律附 requestId) */
-export function describeExplainError(err: unknown): string {
+export function describeExplainError(err: unknown, kind?: ExplainInput['kind']): string {
   if (err instanceof AiStreamError) return err.message;
   if (err instanceof ApiError) {
     const reqId = err.requestId ? `(requestId ${err.requestId.slice(0, 12)})` : '';
+    // NS-9 單獨部署尚未含 NS-10 AI 後端時，POST /ai/explanations 對 nas-* kind 回 400 VALIDATION_FAILED 或 404 ROUTE_NOT_FOUND
+    if ((kind === 'nas-insight' || kind === 'nas-finding') && ((err.status === 400 && err.code === 'VALIDATION_FAILED') || err.code === 'ROUTE_NOT_FOUND' || err.status === 501)) {
+      return `AI 功能尚未提供${reqId}`;
+    }
     if (err.code === 'NETOPS_AD_NO_DATA') return `這段期間沒有登入失敗或鎖定${reqId}`;
     if (err.code === 'NETOPS_AI_DISABLED') return `${err.message || '尚未設定 AI 服務,無法使用 AI 功能'}${reqId}`;
     if (err.status === 429 || err.code === 'NETOPS_INSIGHT_BUSY' || err.code === 'NETOPS_STREAM_BUSY') {
@@ -272,7 +280,7 @@ export function useAiExplain() {
         // 連線中斷(沒有收到 done)時保留已收到的內容,並標示不完整
         if (text.value) truncated.value = true;
         phase.value = 'error';
-        error.value = describeExplainError(err);
+        error.value = describeExplainError(err, input.kind);
       }
     } finally {
       if (live()) {

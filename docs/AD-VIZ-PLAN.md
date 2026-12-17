@@ -1,6 +1,6 @@
 # NetOps AD 圖表、AI 解析與 IP 對照表自動匯入企劃(AV-0 ~ AV-6)
 
-> 狀態:AV-0 ~ AV-5 完成,2026-12-03 測試區複驗(`docs/reviews/2026-12-03-av-reacceptance.md`);AV-6 正式區上架步驟在 [PROD-RELEASE-AV.md](PROD-RELEASE-AV.md),尚未執行。
+> 狀態:AV-0 ~ AV-5 完成,2026-12-03 測試區複驗(`docs/reviews/2026-12-03-av-reacceptance.md`);AV-6 正式區上架步驟在 [PROD-RELEASE-AV.md](archive/PROD-RELEASE-AV.md),尚未執行。
 > 分工(需求方 2026-12-01):**Claude 負責邏輯**(後端 API、ClickHouse 查詢、同步程式、AI 提示與測試);**Gemini 負責前端**(頁面、圖表、互動)。本企劃取代 `AD-AGENT-PLAN.md` §8 AD-4「Gemini 實作」的分工。
 > 上線(需求方 2026-12-01):**圖表與 IP 對照表都完成、測試區驗收通過後**,一起上正式區。
 

@@ -594,12 +594,143 @@ const winupdateSource: IncidentSource = {
   },
 };
 
+// ===== 群暉 NAS Syslog 白名單(NS-8 / NS-10;docs/NAS-SYSLOG-PLAN.md §6.4:絕不存完整路徑 path / pathTo / fname、message 原文與非姓名個資 mail / phone / dn,含巢狀物件)=====
+const NAS_FORBIDDEN_NESTED_KEY = /(?:^|_)message$|^raw(?:message)?$|^fullmessage$|^xml$|^path(?:_?to)?$|^fname$|^fullpath$|^filepath$|^mail$|^email$|^phone$|^mobile$|^telephone$|^dn$|^distinguishedname$/i;
+
+function sanitizeNasNested(val: unknown, depth = 0): unknown {
+  if (isPrimitive(val)) return val;
+  if (depth >= MAX_NESTED_DEPTH) return undefined;
+  if (Array.isArray(val)) {
+    const out: unknown[] = [];
+    for (const item of val.slice(0, 50)) {
+      const cleaned = sanitizeNasNested(item, depth + 1);
+      if (cleaned !== undefined) out.push(cleaned);
+    }
+    return out;
+  }
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (NAS_FORBIDDEN_NESTED_KEY.test(k) || v === undefined) continue;
+      const cleaned = sanitizeNasNested(v, depth + 1);
+      if (cleaned !== undefined) out[k] = cleaned;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+const NAS_ROW_FIELDS = new Set([
+  'time',
+  'host',
+  'category',
+  'action',
+  'protocol',
+  'eventId',
+  'account',
+  'accountType',
+  'isAdmin',
+  'srcIp',
+  'ip',
+  'share',
+  'target',
+  'result',
+  'ext',
+  'extTo',
+  'isDir',
+  'sensitive',
+  'count',
+  'opCount',
+  'uniqPaths',
+  'uniqDirs',
+  'extChanged',
+]);
+
+const NAS_TOP_FIELDS = new Set([
+  ...NAS_ROW_FIELDS,
+  'key',
+  'rule',
+  'ruleId',
+  'title',
+  'severity',
+  'subjectType',
+  'subject',
+  'threshold',
+  'window',
+  'summary',
+  'firstAt',
+  'lastAt',
+  'from',
+  'to',
+  'totalCount',
+  'truncated',
+  'dataComplete',
+]);
+
+const nasSource: IncidentSource = {
+  code: 'nas',
+  label: '群暉 NAS',
+  kinds: ['finding', 'events', 'file-activity'],
+  sanitize(_kind, data) {
+    const raw = asObj(data);
+    const out = pickAllowedPrimitives(raw, NAS_TOP_FIELDS);
+    for (const nk of ['query', 'stats', 'evidenceSummary', 'correlation'] as const) {
+      if (raw[nk] !== undefined && raw[nk] !== null && typeof raw[nk] === 'object') {
+        const cleaned = sanitizeNasNested(raw[nk], 0);
+        if (cleaned !== undefined) out[nk] = cleaned;
+      }
+    }
+    const listKey = Array.isArray(raw.events) ? 'events' : Array.isArray(raw.activities) ? 'activities' : null;
+    if (listKey) {
+      const arr = raw[listKey] as unknown[];
+      const totalCount = typeof raw.totalCount === 'number' && raw.totalCount >= arr.length ? raw.totalCount : arr.length;
+      const truncated = arr.length > MAX_LOG_SNAPSHOT_ROWS || raw.truncated === true;
+      out[listKey] = arr.slice(0, MAX_LOG_SNAPSHOT_ROWS).map((row) => pickAllowedPrimitives(asObj(row), NAS_ROW_FIELDS));
+      out.totalCount = totalCount;
+      if (truncated) out.truncated = true;
+    }
+    return out;
+  },
+  keysOf(_kind, data) {
+    const o = asObj(data);
+    const rows = Array.isArray(o.events)
+      ? o.events.map(asObj)
+      : Array.isArray(o.activities)
+        ? o.activities.map(asObj)
+        : [];
+    const all = [o, ...rows];
+    const keys: IncidentKeyItem[] = [];
+    for (const r of all) {
+      const acc = strVal(r.account);
+      if (acc) keys.push({ type: 'account', value: acc });
+      for (const f of ['srcIp', 'ip'] as const) {
+        const v = strVal(r[f]);
+        if (v) keys.push({ type: 'ip', value: v });
+      }
+      const host = strVal(r.host);
+      if (host && host !== 'AD(NQ17)') keys.push({ type: 'host', value: host });
+    }
+    // 備註:共用資料夾(share)保留在 sanitizedData 中;因現有 INCIDENT_KEY_TYPES 無 'share' 型別,依 NS-8 指示不自行新增型別
+    return dedupeKeys(keys);
+  },
+  eventRange(_kind, data) {
+    const o = asObj(data);
+    const rows = Array.isArray(o.events)
+      ? o.events.map(asObj)
+      : Array.isArray(o.activities)
+        ? o.activities.map(asObj)
+        : [];
+    return collectRangeFromObjects([o, ...rows], ['from', 'to', 'firstAt', 'lastAt', 'time']);
+  },
+};
+
 const SOURCES = new Map<string, IncidentSource>([
   [paSource.code, paSource],
   [adSource.code, adSource],
   [endpointSource.code, endpointSource],
   [adObjectSource.code, adObjectSource],
   [winupdateSource.code, winupdateSource],
+  [nasSource.code, nasSource],
 ]);
 
 export function getIncidentSource(code: string): IncidentSource {

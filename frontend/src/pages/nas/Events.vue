@@ -537,7 +537,7 @@ onBeforeUnmount(() => {
         <template #cell-time="{ row }"><span class="mono">{{ fmtTime(row.time) }}</span></template>
         <template #cell-account="{ row }"><span class="mono">{{ row.account || '—' }}</span></template>
         <template #cell-share="{ row }">
-          <span>{{ row.share || '—' }}</span>
+          <span>{{ escapeBidiChars(row.share) || '—' }}</span>
           <GBadge v-if="row.sensitive" tone="danger">敏感</GBadge>
         </template>
         <template #cell-path="{ row }">

@@ -15,6 +15,7 @@ import type {
   NasRuleAdFailEvent,
   NasRuleAuthEvent,
   NasRuleConfigEvent,
+  NasRuleCreateCodeBucket,
   NasRuleCreateFileOp,
   NasRuleFile5mRow,
 } from '../../infra/clickhouse/nas-reader.js';
@@ -700,6 +701,11 @@ export interface NasRuleEvalInput {
   sensitiveFileHours?: readonly { hour: number; account: string; shares: string[] }[];
   /** 期間內 nas_file_ops 中 action = 'create' 且 is_dir = 0 的檔案建立明細（供 NF-4 / NF-8 / NF-9 使用） */
   createFileOps?: readonly NasRuleCreateFileOp[];
+  /**
+   * NF-9 用:程式 / 套件檔建立筆數(SQL 依 15 分鐘 × 帳號 × 副檔名 × 共用資料夾彙總)。
+   * 未提供時改由 createFileOps 自行彙總(單元測試與舊讀取器)。
+   */
+  createCodeBuckets?: readonly NasRuleCreateCodeBucket[];
   heat5m: readonly NasHeatRow[];
   /** NQ17:AD 4625 / 4771 登入失敗(null 表示 AD 查詢失敗或未啟用,須標示不完整) */
   adFailEvents: readonly NasRuleAdFailEvent[] | null;
@@ -716,6 +722,14 @@ export interface NasRuleEvalOutput {
 }
 
 const FIFTEEN_MIN_MS = 15 * 60_000;
+/**
+ * NF-3 合併間隔:同帳號觸發的 5 分鐘窗,間隔 30 分鐘內併成同一筆發現。
+ * 測試區建立 log 每 5 分鐘 7–9 千筆、幾乎都來自同一帳號(note 2182),若只合併相鄰窗,
+ * 量稍微掉到門檻下一次就會多出一筆,一天可達數十筆重複發現。
+ */
+const NF3_MERGE_GAP_MS = 30 * 60_000;
+/** 與設定頁副檔名驗證(settings.ts EXT_RE)同格式 */
+const EXT_FORMAT_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const BIDI_CONTROL_CHAR_RE = /[\u202D\u202E\u2066-\u2069]/;
 const BIDI_CONTROL_CHAR_GLOBAL_RE = /[\u202D\u202E\u2066-\u2069]/g;
 const COMMON_DOCUMENT_EXTS = new Set([
@@ -780,16 +794,53 @@ export function inspectCreatedFilePath(filePath: string, fallbackExt = ''): {
   const parts = cleanBase.split('.');
   let finalExt = '';
   let penultimateExt = '';
-  if (parts.length >= 2 && parts[parts.length - 1]) {
-    finalExt = parts[parts.length - 1]!.toLowerCase();
+  // 去掉前後空白(「invoice.pdf .exe」的倒數第二段是 'pdf ')
+  // 只接受符合副檔名格式的片段:檔名可任意取,最後一個「.」之後的文字不能帶進發現摘要(證據只放副檔名分布)
+  const seg = (i: number) => {
+    const v = (parts[i] ?? '').trim().toLowerCase();
+    return EXT_FORMAT_RE.test(v) ? v : '';
+  };
+  if (parts.length >= 2 && seg(parts.length - 1)) {
+    finalExt = seg(parts.length - 1);
   }
   if (!finalExt && fallbackExt) {
-    finalExt = fallbackExt.trim().replace(/^\.+/, '').toLowerCase();
+    const fb = fallbackExt.trim().replace(/^\.+/, '').toLowerCase();
+    if (EXT_FORMAT_RE.test(fb)) finalExt = fb;
   }
-  if (parts.length >= 3 && parts[0] && parts[parts.length - 2]) {
-    penultimateExt = parts[parts.length - 2]!.toLowerCase();
+  // 不要求 parts[0] 非空:「.hidden.pdf.exe」也要判斷雙副檔名
+  if (parts.length >= 3 && seg(parts.length - 2)) {
+    penultimateExt = seg(parts.length - 2);
   }
   return { baseName, parentDir, hasBidiControl, finalExt, penultimateExt };
+}
+
+/**
+ * NF-9 輔助:把建立檔案明細彙總成 15 分鐘 × 帳號 × 副檔名 × 共用資料夾(與 ruleCreateCodeBuckets 的 SQL 同義)。
+ */
+export function aggregateCodeCreateOps(
+  ops: readonly NasRuleCreateFileOp[],
+  cfg: Pick<NormalizedNasConfig, 'codeFileExtensions' | 'packageDirMarkers'>,
+): NasRuleCreateCodeBucket[] {
+  const codeExtSet = new Set(cfg.codeFileExtensions.map((e) => e.toLowerCase()));
+  const out = new Map<string, NasRuleCreateCodeBucket & { ipSet: Set<string> }>();
+  for (const op of ops) {
+    if (!op.account) continue;
+    const ext = inspectCreatedFilePath(op.path, op.ext).finalExt;
+    const isCode = (ext !== '' && codeExtSet.has(ext)) || isPathInPackageDir(op.path, cfg.packageDirMarkers);
+    if (!isCode) continue;
+    const bucket = Math.floor(op.eventTime / FIFTEEN_MIN_MS) * FIFTEEN_MIN_MS;
+    const k = `${normAccKey(op.account)}\0${bucket}\0${ext}\0${op.share}`;
+    let cur = out.get(k);
+    if (!cur) {
+      cur = { bucket, account: op.account, host: op.host, ext, share: op.share, ips: [], ipSet: new Set(), count: 0, minT: op.eventTime, maxT: op.eventTime };
+      out.set(k, cur);
+    }
+    cur.count++;
+    if (op.srcIp) cur.ipSet.add(op.srcIp);
+    if (op.eventTime < cur.minT) cur.minT = op.eventTime;
+    if (op.eventTime > cur.maxT) cur.maxT = op.eventTime;
+  }
+  return [...out.values()].map(({ ipSet, ...r }) => ({ ...r, ips: [...ipSet].slice(0, 5) }));
 }
 
 const FIVE_MIN_MS = 5 * 60_000;
@@ -1390,7 +1441,7 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
       triggered.set(ak, arr);
     }
     for (const entries of triggered.values()) {
-      for (const grp of mergeConsecutiveBuckets(entries, FIVE_MIN_MS)) {
+      for (const grp of mergeConsecutiveBuckets(entries, NF3_MERGE_GAP_MS)) {
         const total = grp.reduce((s, x) => s + x.opCount, 0);
         const maxDirs = Math.max(...grp.map((x) => x.uniqDirs));
         const ips = [...new Set(grp.flatMap((x) => [...x.ips]))];
@@ -1696,12 +1747,13 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
       const isAllowShare = shareLower !== '' && allowShareSet.has(shareLower);
 
       const isBidi = info.hasBidiControl;
+      const isHashLeak = ext !== '' && hashLeakSet.has(ext);
+      // js 只在套件目錄以外才算危險(雙副檔名判斷也一致,否則套件內的 x.png.js 會被當偽裝檔)
+      const isJsInPkg = ext === 'js' && isPathInPackageDir(op.path, pkgMarkers);
       const isDoubleExt =
         info.penultimateExt !== '' &&
         COMMON_DOCUMENT_EXTS.has(info.penultimateExt) &&
-        (dangerousSet.has(ext) || hashLeakSet.has(ext));
-      const isHashLeak = ext !== '' && hashLeakSet.has(ext);
-      const isJsInPkg = ext === 'js' && isPathInPackageDir(op.path, pkgMarkers);
+        ((dangerousSet.has(ext) && !isJsInPkg) || hashLeakSet.has(ext));
       const isDangerous = !isAllowShare && ext !== '' && dangerousSet.has(ext) && !isJsInPkg;
       const isCountOnly = !isAllowShare && ext !== '' && countOnlySet.has(ext);
 
@@ -1876,63 +1928,48 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
   }
 
   // ===== NF-9: 15 分鐘大量建立程式 / 套件檔（預設 info 提示，可由 codeBurstEnabled 停用） =====
-  if (config.codeBurstEnabled && (input.createFileOps?.length ?? 0) > 0) {
+  if (config.codeBurstEnabled && ((input.createCodeBuckets?.length ?? 0) > 0 || (input.createFileOps?.length ?? 0) > 0)) {
     const infoLimit = th('NF-9');
     const medCountLimit = th('NF-9_HIGH');
     const medSharesLimit = th('NF-9_SHARES');
-    const codeExtSet = new Set(config.codeFileExtensions.map((e) => e.toLowerCase()));
-    const pkgMarkers = config.packageDirMarkers;
+    const codeRows = input.createCodeBuckets ?? aggregateCodeCreateOps(input.createFileOps ?? [], config);
 
-    const byAccBucket = new Map<
-      string,
-      {
-        bucket: number;
-        account: string;
-        host: string;
-        ips: Set<string>;
-        shares: Set<string>;
-        count: number;
-        extCounts: Map<string, number>;
-        minT: number;
-        maxT: number;
-      }
-    >();
-
-    for (const op of input.createFileOps!) {
-      if (!op.account) continue;
-      const info = inspectCreatedFilePath(op.path, op.ext);
-      const ext = info.finalExt;
-      const isCode = (ext !== '' && codeExtSet.has(ext)) || isPathInPackageDir(op.path, pkgMarkers);
-      if (!isCode) continue;
-
-      const bucket = Math.floor(op.eventTime / FIFTEEN_MIN_MS) * FIFTEEN_MIN_MS;
-      const ak = normAccKey(op.account);
+    interface Nf9Bucket {
+      bucket: number;
+      account: string;
+      host: string;
+      ips: Set<string>;
+      shares: Set<string>;
+      count: number;
+      extCounts: Map<string, number>;
+      minT: number;
+      maxT: number;
+    }
+    const byAccBucket = new Map<string, Nf9Bucket>();
+    for (const row of codeRows) {
+      if (!row.account || row.count <= 0) continue;
+      const bucket = Math.floor(row.bucket / FIFTEEN_MIN_MS) * FIFTEEN_MIN_MS;
+      const ak = normAccKey(row.account);
       const k = `${ak}\0${bucket}`;
       let cur = byAccBucket.get(k);
       if (!cur) {
-        cur = {
-          bucket,
-          account: op.account,
-          host: op.host,
-          ips: new Set(),
-          shares: new Set(),
-          count: 0,
-          extCounts: new Map(),
-          minT: op.eventTime,
-          maxT: op.eventTime,
-        };
+        cur = { bucket, account: row.account, host: row.host, ips: new Set(), shares: new Set(), count: 0, extCounts: new Map(), minT: row.minT, maxT: row.maxT };
         byAccBucket.set(k, cur);
       }
-      cur.count++;
-      const extKey = ext || '(package)';
-      cur.extCounts.set(extKey, (cur.extCounts.get(extKey) ?? 0) + 1);
-      if (op.share) cur.shares.add(op.share);
-      if (op.srcIp) cur.ips.add(op.srcIp);
-      if (op.eventTime < cur.minT) cur.minT = op.eventTime;
-      if (op.eventTime > cur.maxT) cur.maxT = op.eventTime;
+      cur.count += row.count;
+      const extKey = row.ext || '(package)';
+      cur.extCounts.set(extKey, (cur.extCounts.get(extKey) ?? 0) + row.count);
+      if (row.share) cur.shares.add(row.share);
+      for (const ip of row.ips) if (ip) cur.ips.add(ip);
+      if (row.minT < cur.minT) cur.minT = row.minT;
+      if (row.maxT > cur.maxT) cur.maxT = row.maxT;
     }
 
-    const triggered = new Map<string, typeof byAccBucket extends Map<string, infer V> ? V[] : never>();
+    // 嚴重度依單一 15 分鐘窗判斷(規格:每個帳號 15 分鐘 ≥ 5,000 或跨 ≥ 3 個共用資料夾 → medium),
+    // 不用合併後的總數,避免一整天持續的小量建立累加成 medium
+    const bucketSev = (e: Nf9Bucket): NasFindingSeverity => (e.count >= medCountLimit || e.shares.size >= medSharesLimit ? 'medium' : 'info');
+
+    const triggered = new Map<string, Nf9Bucket[]>();
     for (const e of byAccBucket.values()) {
       if (e.count < infoLimit) continue;
       const ak = normAccKey(e.account);
@@ -1943,10 +1980,11 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
 
     for (const entries of triggered.values()) {
       for (const grp of mergeConsecutiveBuckets(entries, FIFTEEN_MIN_MS)) {
-        const total = grp.reduce((s, x) => s + x.count, 0);
+        const total = grp.reduce((sum, x) => sum + x.count, 0);
         const shares = [...new Set(grp.flatMap((x) => [...x.shares]))];
         const ips = [...new Set(grp.flatMap((x) => [...x.ips]))];
-        const sev: NasFindingSeverity = total >= medCountLimit || shares.length >= medSharesLimit ? 'medium' : 'info';
+        const sev: NasFindingSeverity = grp.some((x) => bucketSev(x) === 'medium') ? 'medium' : 'info';
+        const peak = Math.max(...grp.map((x) => x.count));
         const mergedExtCounts = new Map<string, number>();
         for (const g of grp) {
           for (const [k, v] of g.extCounts.entries()) {
@@ -1954,7 +1992,7 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
           }
         }
         const extSummary = Object.fromEntries(
-          [...mergedExtCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 10),
+          [...mergedExtCounts.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 10),
         );
         const firstMs = Math.min(...grp.map((x) => x.minT));
         const lastMs = Math.max(...grp.map((x) => x.maxT));
@@ -1977,9 +2015,10 @@ export function evaluateNasRules(input: NasRuleEvalInput): NasRuleEvalOutput {
           window: '15m',
           firstAt: new Date(firstMs).toISOString(),
           lastAt: new Date(lastMs).toISOString(),
-          summary: `帳號 ${acc} 建立 ${total} 筆程式 / 套件檔（跨 ${shares.length} 個共用資料夾，疑似安裝套件或複製專案到 NAS，門檻 ≥ ${infoLimit}）`,
+          summary: `帳號 ${acc} 建立 ${total} 筆程式 / 套件檔（單一 15 分鐘最多 ${peak} 筆，跨 ${shares.length} 個共用資料夾，疑似安裝套件或複製專案到 NAS，門檻 ≥ ${infoLimit}）`,
           evidenceSummary: {
             count: total,
+            peakPerWindow: peak,
             shares: shares.slice(0, 10),
             extCounts: extSummary,
             ips: ips.slice(0, 5),

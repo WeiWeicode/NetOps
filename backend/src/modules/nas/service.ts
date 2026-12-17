@@ -636,7 +636,15 @@ export function createNasService(deps: NasServiceDeps) {
 
     try {
       // M2: 互相獨立的規則輸入與 Redis 主機狀態改以 Promise.all 平行查詢
-      const [authRes, configRes, file5mRes, sensRes, createRes, heat5m, st] = await Promise.all([
+      // 建立 log 量大(一天可達數百萬筆):NF-4 / NF-8 只取 SQL 預先篩選的候選明細,NF-9 只取 SQL 彙總計數
+      const createFilter = {
+        riskExts: [...cfg.dangerousExtensions, ...cfg.hashLeakExtensions, ...cfg.countOnlyExtensions],
+        packageDirMarkers: cfg.packageDirMarkers,
+        excludeJsInPackageDir:
+          cfg.dangerousExtensions.includes('js') && !cfg.hashLeakExtensions.includes('js') && !cfg.countOnlyExtensions.includes('js'),
+        ransomNotePatterns: cfg.ransomNotePatterns,
+      };
+      const [authRes, configRes, file5mRes, sensRes, createRes, codeRes, heat5m, st] = await Promise.all([
         r.ruleAuthEvents(fromMs, toMs, ctrl.signal),
         r.ruleConfigEvents(fromMs, toMs, ctrl.signal),
         r.ruleFile5m(fromMs, toMs, ctrl.signal),
@@ -644,8 +652,11 @@ export function createNasService(deps: NasServiceDeps) {
           ? r.ruleSensitiveFileHours(fromMs, toMs, ctrl.signal)
           : Promise.resolve({ rows: [] as { hour: number; account: string; shares: string[] }[], truncated: false }),
         r.ruleCreateFileOps
-          ? r.ruleCreateFileOps(fromMs, toMs, ctrl.signal)
+          ? r.ruleCreateFileOps(fromMs, toMs, createFilter, ctrl.signal)
           : Promise.resolve({ rows: [], truncated: false }),
+        cfg.codeBurstEnabled && r.ruleCreateCodeBuckets
+          ? r.ruleCreateCodeBuckets(fromMs, toMs, { codeExts: cfg.codeFileExtensions, packageDirMarkers: cfg.packageDirMarkers }, ctrl.signal)
+          : Promise.resolve(null),
         r.heatRows('5m', fromMs, toMs, ctrl.signal),
         status(),
       ]);
@@ -655,6 +666,7 @@ export function createNasService(deps: NasServiceDeps) {
       const file5m = file5mRes.rows;
       const sensitiveFileHours = sensRes.rows;
       const createFileOps = createRes.rows;
+      const createCodeBuckets = codeRes?.rows;
 
       // B1 / NQ17: 僅在 adCorrelationEnabled=true 時查詢 AD 4625/4771；關閉時不查 AD 且不將整體 dataComplete 設為 false
       let adFailEvents: NasRuleAdFailEvent[] | null = [];
@@ -700,6 +712,7 @@ export function createNasService(deps: NasServiceDeps) {
         file5m,
         sensitiveFileHours,
         createFileOps,
+        createCodeBuckets,
         heat5m,
         adFailEvents,
         adIncompleteReason,
@@ -712,7 +725,8 @@ export function createNasService(deps: NasServiceDeps) {
       if (configRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（組態異動事件，較早時段已截斷）');
       if (file5mRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（5 分鐘檔案彙總，較早時段已截斷）');
       if (sensRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（敏感檔案操作小時索引，較早時段已截斷）');
-      if (createRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（建立檔案明細，較早時段已截斷）');
+      if (createRes.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（建立危險 / 勒索信候選檔案明細，較早時段已截斷）');
+      if (codeRes?.truncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（建立程式 / 套件檔彙總，較早時段已截斷）');
       if (adTruncated) truncatedReasons.push('規則輸入超過上限，只計算部分資料（AD 4625/4771 登入失敗，較早時段已截斷）');
 
       const dropReasons = receiverDropIncompleteReasons(st, fromMs, toMs);
@@ -1649,6 +1663,7 @@ export function createNasService(deps: NasServiceDeps) {
           { delete: 0, rename: 0, move: 0, create: 0, total: 0 },
         );
 
+        const RISK_KIND_ORDER = { hashLeak: 0, dangerous: 1, countOnly: 2, code: 3 } as const;
         const classifyRiskExt = (ext: string): 'hashLeak' | 'dangerous' | 'countOnly' | 'code' => {
           const k = ext.toLowerCase();
           if (hashLeakSet.has(k)) return 'hashLeak';
@@ -1658,10 +1673,12 @@ export function createNasService(deps: NasServiceDeps) {
         };
 
         const createdRiskFiles = {
-          byExt: (riskRaw?.byExt ?? []).map((x) => ({
-            ...x,
-            kind: classifyRiskExt(x.ext),
-          })),
+          // 先依風險類別(雜湊外洩 > 危險 > 計數型 > 程式)再依筆數排序取前 20,
+          // 避免數量大的程式檔把 .scf / .exe 擠出圖表
+          byExt: (riskRaw?.byExt ?? [])
+            .map((x) => ({ ...x, kind: classifyRiskExt(x.ext) }))
+            .sort((a, b) => RISK_KIND_ORDER[a.kind] - RISK_KIND_ORDER[b.kind] || b.count - a.count || a.ext.localeCompare(b.ext))
+            .slice(0, 20),
           topAccounts: (riskRaw?.topAccounts ?? []).map((x) => {
             const hit = accLookup.byAccount.get(x.account);
             return {

@@ -4,8 +4,17 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { NasHeatRow, NasRuleAdFailEvent, NasRuleAuthEvent, NasRuleConfigEvent, NasRuleCreateFileOp, NasRuleFile5mRow } from '../../src/infra/clickhouse/nas-reader.js';
+import type {
+  NasHeatRow,
+  NasRuleAdFailEvent,
+  NasRuleAuthEvent,
+  NasRuleConfigEvent,
+  NasRuleCreateCodeBucket,
+  NasRuleCreateFileOp,
+  NasRuleFile5mRow,
+} from '../../src/infra/clickhouse/nas-reader.js';
 import {
+  aggregateCodeCreateOps,
   buildRuleCatalog,
   evaluateNasRules,
   inspectCreatedFilePath,
@@ -861,5 +870,144 @@ describe('NAS 偵測規則判斷(門檻邊界、白名單、NQ5 降級、NQ17 AD
     assert.ok(tooMany.errors.some((e) => e.field === 'dangerousExtensions'));
     assert.ok(tooMany.errors.some((e) => e.field === 'packageDirMarkers[0]'));
     assert.ok(tooMany.errors.some((e) => e.field === 'codeBurstEnabled'));
+  });
+});
+
+describe('2026-12-17 Claude 修正:建立 log 大量資料、NF-9 嚴重度與檔名邊界', () => {
+  const FIVE_MIN = 5 * 60_000;
+  const FIFTEEN_MIN = 15 * 60_000;
+  const busyRow = (bucket: number, account = 'DEMO\\busy01'): NasRuleFile5mRow => ({
+    bucket,
+    host: 'TEST-NAS',
+    account,
+    srcIp: '192.0.2.30',
+    share: 'Dept-Test',
+    action: 'create',
+    opCount: 8000,
+    uniqPaths: 8000,
+    uniqDirs: 1000,
+    extChanged: 0,
+    topExtTo: [],
+  });
+  const dayInput = (file5m: NasRuleFile5mRow[]) =>
+    baseInput({ fromMs: WORK_T - 12 * 3600_000, toMs: WORK_T + 12 * 3600_000, nowMs: WORK_T + 12 * 3600_000, file5m });
+
+  it('NF-3:同帳號 24 小時每 5 分鐘 8,000 筆仍照常觸發(不加白名單、不調門檻),但只合併成 1 筆', () => {
+    const rows = Array.from({ length: 288 }, (_, i) => busyRow(WORK_T - 12 * 3600_000 + i * FIVE_MIN));
+    const nf3 = evaluateNasRules(dayInput(rows)).findings.filter((f) => f.rule === 'NF-3');
+    assert.equal(nf3.length, 1);
+    assert.equal(nf3[0]!.count, 288 * 8000);
+    assert.equal((nf3[0]!.evidenceSummary as { windowsMerged: number }).windowsMerged, 288);
+  });
+
+  it('NF-3:量偶爾掉到門檻下(間隔 ≤ 30 分鐘)仍併成同一筆;間隔超過 30 分鐘才另起一筆', () => {
+    // 每小時有 20 分鐘低於門檻 → 仍 1 筆
+    const dips = Array.from({ length: 12 * 12 }, (_, i) => WORK_T - 6 * 3600_000 + i * FIVE_MIN)
+      .filter((_, i) => i % 12 < 8)
+      .map((b) => busyRow(b));
+    assert.equal(evaluateNasRules(dayInput(dips)).findings.filter((f) => f.rule === 'NF-3').length, 1);
+
+    // 中午停 1 小時 → 2 筆
+    const morning = Array.from({ length: 24 }, (_, i) => busyRow(WORK_T + i * FIVE_MIN));
+    const afternoon = Array.from({ length: 24 }, (_, i) => busyRow(WORK_T + 3 * 3600_000 + i * FIVE_MIN));
+    assert.equal(evaluateNasRules(dayInput([...morning, ...afternoon])).findings.filter((f) => f.rule === 'NF-3').length, 2);
+
+    // 不同帳號各自一筆
+    const two = [busyRow(WORK_T), busyRow(WORK_T, 'DEMO\\busy02')];
+    assert.equal(evaluateNasRules(dayInput(two)).findings.filter((f) => f.rule === 'NF-3').length, 2);
+  });
+
+  const codeBucket = (bucket: number, count: number, share = 'Dev-Test', ext = 'py'): NasRuleCreateCodeBucket => ({
+    bucket,
+    account: 'DEMO\\dev01',
+    host: 'TEST-NAS',
+    ext,
+    share,
+    ips: ['192.0.2.40'],
+    count,
+    minT: bucket,
+    maxT: bucket + 60_000,
+  });
+
+  it('NF-9:嚴重度依單一 15 分鐘窗判斷,連續 11 窗各 500 筆合計 5,500 仍是 info;單窗 5,000 才 medium', () => {
+    const steady = Array.from({ length: 11 }, (_, i) => codeBucket(WORK_T + i * FIFTEEN_MIN, 500));
+    const s1 = evaluateNasRules(baseInput({ createCodeBuckets: steady })).findings.filter((f) => f.rule === 'NF-9');
+    assert.equal(s1.length, 1);
+    assert.equal(s1[0]!.count, 5500);
+    assert.equal(s1[0]!.severity, 'info');
+
+    const peak = [codeBucket(WORK_T, 500), codeBucket(WORK_T + FIFTEEN_MIN, 5000)];
+    const s2 = evaluateNasRules(baseInput({ createCodeBuckets: peak })).findings.filter((f) => f.rule === 'NF-9');
+    assert.equal(s2[0]!.severity, 'medium');
+    assert.equal((s2[0]!.evidenceSummary as { peakPerWindow: number }).peakPerWindow, 5000);
+
+    // 兩個窗各碰 2 個共用資料夾、合計 3 個 → 仍 info;同一窗 3 個 → medium
+    const spread = [
+      codeBucket(WORK_T, 300, 'S1'),
+      codeBucket(WORK_T, 300, 'S2'),
+      codeBucket(WORK_T + FIFTEEN_MIN, 300, 'S2'),
+      codeBucket(WORK_T + FIFTEEN_MIN, 300, 'S3'),
+    ];
+    assert.equal(evaluateNasRules(baseInput({ createCodeBuckets: spread })).findings.find((f) => f.rule === 'NF-9')?.severity, 'info');
+    const oneWindow = [codeBucket(WORK_T, 200, 'S1'), codeBucket(WORK_T, 200, 'S2'), codeBucket(WORK_T, 200, 'S3')];
+    assert.equal(evaluateNasRules(baseInput({ createCodeBuckets: oneWindow })).findings.find((f) => f.rule === 'NF-9')?.severity, 'medium');
+
+    // codeBurstEnabled=false 時彙總輸入也不產生
+    const off = defaultNasConfig();
+    off.codeBurstEnabled = false;
+    assert.equal(evaluateNasRules(baseInput({ config: off, createCodeBuckets: steady })).findings.filter((f) => f.rule === 'NF-9').length, 0);
+  });
+
+  it('NF-9:SQL 彙總輸入與明細自行彙總(aggregateCodeCreateOps)結果一致', () => {
+    const ops: NasRuleCreateFileOp[] = Array.from({ length: 600 }, (_, i) => ({
+      eventTime: WORK_T + i * 1000,
+      host: 'TEST-NAS',
+      account: 'DEMO\\dev01',
+      srcIp: '192.0.2.40',
+      share: i % 2 ? 'Dev-A' : 'Dev-B',
+      path: i % 3 ? `proj/src/m${i}.py` : `proj/node_modules/pkg/f${i}.d`,
+      ext: i % 3 ? 'py' : 'd',
+    }));
+    const buckets = aggregateCodeCreateOps(ops, defaultNasConfig());
+    assert.equal(buckets.reduce((sum, b) => sum + b.count, 0), 600);
+    const viaOps = evaluateNasRules(baseInput({ createFileOps: ops })).findings.filter((f) => f.rule === 'NF-9');
+    const viaBuckets = evaluateNasRules(baseInput({ createCodeBuckets: buckets })).findings.filter((f) => f.rule === 'NF-9');
+    assert.equal(viaOps.length, 1);
+    assert.deepEqual(
+      viaBuckets.map((f) => [f.count, f.severity, f.firstAt, f.lastAt]),
+      viaOps.map((f) => [f.count, f.severity, f.firstAt, f.lastAt]),
+    );
+  });
+
+  it('檔名邊界:倒數第二段有空白、隱藏檔開頭的雙副檔名都判斷;非副檔名格式的文字不進摘要', () => {
+    assert.equal(inspectCreatedFilePath('a/invoice.pdf .exe').penultimateExt, 'pdf');
+    assert.equal(inspectCreatedFilePath('a/.hidden.pdf.exe').penultimateExt, 'pdf');
+    const odd = inspectCreatedFilePath('a/x\u202E.機密專案名稱-某人薪資', '機密專案名稱-某人薪資');
+    assert.equal(odd.hasBidiControl, true);
+    assert.equal(odd.finalExt, '');
+
+    const mk = (p: string, share = 'Sales-Test'): NasRuleCreateFileOp => ({
+      eventTime: WORK_T,
+      host: 'TEST-NAS',
+      account: 'DEMO\\emp09',
+      srcIp: '192.0.2.50',
+      share,
+      path: p,
+      ext: '',
+    });
+    const spaced = evaluateNasRules(baseInput({ createFileOps: [mk('q/invoice.pdf .exe')] })).findings.filter((f) => f.rule === 'NF-8');
+    assert.equal(spaced[0]?.severity, 'high');
+    assert.ok((spaced[0]!.evidenceSummary as { reasons: string[] }).reasons.includes('雙副檔名'));
+
+    const leak = evaluateNasRules(baseInput({ createFileOps: [mk('q/x\u202E.機密專案名稱-某人薪資')] })).findings.filter((f) => f.rule === 'NF-8');
+    assert.equal(leak[0]?.severity, 'high');
+    assert.equal(JSON.stringify(leak[0]).includes('機密專案'), false, '摘要與證據摘要不可帶出檔名片段');
+
+    // 套件目錄內的 x.png.js 不是偽裝檔(js 在套件目錄內不算危險,雙副檔名判斷一致)
+    const pkg = evaluateNasRules(baseInput({ createFileOps: [mk('proj/node_modules/icons/logo.png.js')] })).findings.filter((f) => f.rule === 'NF-8');
+    assert.equal(pkg.length, 0);
+    // 套件目錄外仍是雙副檔名 high
+    const outPkg = evaluateNasRules(baseInput({ createFileOps: [mk('share/logo.png.js')] })).findings.filter((f) => f.rule === 'NF-8');
+    assert.equal(outPkg[0]?.severity, 'high');
   });
 });

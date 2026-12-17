@@ -752,7 +752,8 @@ export function formatNasFileSize(bytes: number | null | undefined): string {
   return fmtSize(bytes);
 }
 
-const BIDI_CONTROL_RE = /[\u202D\u202E\u2066-\u2069]/g;
+/** 顯示用:全部 Unicode Bidi_Control(U+061C、U+200E、U+200F、U+202A–U+202E、U+2066–U+2069) */
+const BIDI_CONTROL_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 /** B2: 將 Unicode 方向控制字元（U+202E RLO、U+202D LRO、U+2066–U+2069）轉成可見標記 [U+XXXX]，防止檔名視覺偽裝反轉 */
 export function escapeBidiChars(text: string | null | undefined): string {

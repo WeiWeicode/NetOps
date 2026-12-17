@@ -801,7 +801,7 @@ onBeforeUnmount(() => {
           </template>
           <template #cell-title="{ row }">
             <div class="find-title">{{ row.title }}</div>
-            <div class="xs muted">{{ row.summary }}</div>
+            <div class="xs muted">{{ escapeBidiChars(row.summary) }}</div>
           </template>
           <template #cell-subject="{ row }"><span class="mono break-all">{{ row.subject }}</span></template>
           <template #cell-count="{ row }">
@@ -888,7 +888,7 @@ onBeforeUnmount(() => {
 
       <template v-if="selectedFinding && !drawerWindowChanged">
         <div class="drawer-block">
-          <div class="drawer-summary">{{ selectedFinding.summary }}</div>
+          <div class="drawer-summary">{{ escapeBidiChars(selectedFinding.summary) }}</div>
           <NasCorrelationBadges :correlation="detail?.finding.correlation ?? selectedFinding.correlation" />
 
           <GAlert v-if="detailNotices.incomplete" tone="warning" title="資料不完整">

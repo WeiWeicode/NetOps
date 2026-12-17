@@ -1101,6 +1101,8 @@ describe('NS-9 頁面掛載、XSS 防護、Addendum #1–#6、四種主題與 re
   it('MR-B (B1–B4): Unicode 方向控制字元轉可見 [U+202E] 防反轉、總覽/儀表板顯示建立與危險程式檔圖表、設定頁分組編輯', async () => {
     // 1. B2 方向控制字元跳脫純函式
     expect(escapeBidiChars('報價單\u202efdp.exe')).toBe('報價單[U+202E]fdp.exe');
+    // 2026-12-17:顯示時跳脫全部 Bidi_Control(嵌入 / 標記字元也會改變排列)
+    expect(escapeBidiChars('a\u202Bb\u202Cc\u200Ed\u200Fe\u061Cf\u202Ag')).toBe('a[U+202B]b[U+202C]c[U+200E]d[U+200F]e[U+061C]f[U+202A]g');
     expect(formatNasMovePath('/Finance/a\u202e.exe', '/Finance/b\u2066.pdf')).toBe('/Finance/a[U+202E].exe → /Finance/b[U+2066].pdf');
 
     // 2. B1 總覽頁獨立顯示「檔案建立」KPI

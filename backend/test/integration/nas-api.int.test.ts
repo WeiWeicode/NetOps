@@ -183,6 +183,59 @@ describe('NS-8 整合測試:NAS API(真 ClickHouse netops_reader + 真 Redis)', 
     assert.ok(findings.json().items.some((f: { rule: string; account: string; count: number }) => f.rule === 'NA-1' && f.account === 'int-user01' && f.count >= 12));
   });
 
+  it('2026-12-17:建立 log 候選明細與程式檔彙總查詢在真 ClickHouse 可執行且只回候選', async () => {
+    const writer = createClickHouseWriter(writerCfg);
+    const acc = `DEMO\\int-create-${randomBytes(3).toString('hex')}`;
+    const mkRow = (i: number, p: string, ext: string) => ({
+      event_time: taipeiStr(BASE_MS + i * 1000),
+      received_at: new Date(NOW_MS).toISOString(),
+      host: HOST,
+      protocol: 'smb',
+      action: 'create',
+      account: acc,
+      account_type: 'ad',
+      src_ip: '::ffff:192.0.2.89',
+      share: 'INT-CREATE',
+      path: p,
+      path_to: '',
+      ext,
+      ext_to: '',
+      is_dir: 0,
+      file_size_bytes: 10,
+      seq_id: 5000 + i,
+      sensitive: 0,
+      parse_ver: 1,
+    });
+    const rows = [
+      mkRow(0, 'a/clickme.scf', 'scf'),
+      mkRow(1, 'a/invoice\u202Efdp.txt', 'txt'),
+      mkRow(2, 'b/HOW_TO_DECRYPT.html', 'html'),
+      mkRow(3, 'proj/node_modules/x/index.js', 'js'),
+      mkRow(4, 'tools/payload.js', 'js'),
+      mkRow(5, 'docs/plain.txt', 'txt'),
+      mkRow(6, 'c/q.searchconnector-ms', 'searchconnector-'),
+      ...Array.from({ length: 20 }, (_, i) => mkRow(10 + i, `src/m${i}.py`, 'py')),
+    ];
+    await writer.insert('nas_file_ops', rows, `ns-create-int-${randomBytes(4).toString('hex')}`);
+
+    const reader = createNasChReader(readerCfg);
+    const from = BASE_MS - 60_000;
+    const to = BASE_MS + 3_600_000;
+    const cand = await reader.ruleCreateFileOps!(from, to, {
+      riskExts: ['exe', 'js', 'scf', 'searchconnector-ms'],
+      packageDirMarkers: ['node_modules/'],
+      excludeJsInPackageDir: true,
+      ransomNotePatterns: ['HOW_TO_*'],
+    });
+    const mine = cand.rows.filter((r) => r.account === acc).map((r) => r.path).sort();
+    assert.deepEqual(mine, ['a/clickme.scf', 'a/invoice\u202Efdp.txt', 'b/HOW_TO_DECRYPT.html', 'c/q.searchconnector-ms', 'tools/payload.js']);
+
+    const code = await reader.ruleCreateCodeBuckets!(from, to, { codeExts: ['py'], packageDirMarkers: ['node_modules/'] });
+    const mineCode = code.rows.filter((r) => r.account === acc);
+    assert.equal(mineCode.reduce((sum, r) => sum + r.count, 0), 21);
+    assert.equal(mineCode.find((r) => r.ext === 'py')?.count, 20);
+  });
+
   it('唯讀帳號 netops_reader 無法寫入 ClickHouse', async () => {
     const badWriter = createClickHouseWriter(readerCfg);
     await assert.rejects(

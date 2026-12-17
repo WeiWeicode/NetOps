@@ -3,7 +3,7 @@
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
 ## 2026-12-17 MR-B 審查修正:方向控制字元顯示跳脫範圍擴大(Claude)
-- 工作項目:NAS「建立」檔案 log MR-B(!345);審查紀錄 `docs/reviews/2026-12-17-nas-file-create.md` #6
+- 工作項目:NAS「建立」檔案 log MR-B(!345);審查紀錄 `docs/archive/reviews/2026-12-17-nas-file-create.md` #6
 - 內容:`escapeBidiChars` 改為跳脫全部 Bidi_Control(U+061C、U+200E、U+200F、U+202A–U+202E、U+2066–U+2069);套用到發現清單摘要、證據抽屜摘要、事件查詢共用資料夾欄。偵測端(NF-8 判 high)維持規格的 6 個字元。
 - 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Findings,Events}.vue`、`frontend/test/nas.mount.test.ts`
 - 驗證:`frontend` `npm run typecheck`、`npm test`(548 / 548)、`npm run build` 通過。
@@ -15,7 +15,7 @@
   - **B2 Unicode 方向控制字元防反轉顯示（`api/nas.ts`、`pages/nas/{Findings,Events}.vue`）**：新增 `escapeBidiChars()` 並套用於 `formatNasMovePath()` 與事件 `target`，將 `U+202E`/`U+202D`/`U+2066`–`U+2069` 轉成可見 `[U+XXXX]` 標記避免檔名顯示方向遭反轉。
   - **B3「建立的危險 / 程式檔」圖表（`pages/nas/NasInsightFilesTab.vue`）**：於檔案操作頁籤新增依副檔名分組長條圖與 Top 10 帳號表，支援點擊帳號下鑽 `action=create`。
   - **B4 設定頁分組呈現與 32 條規則目錄（`pages/nas/{Settings,Findings}.vue`）**：設定頁新增 `NF-9` 開關、危險檔案／勒索信／程式套件檔分組清單編輯與白話用途說明、新增門檻中文標籤；分析儀表板頁籤 D 更新為 32 條規則狀態目錄。
-- 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Overview,NasInsightFilesTab,Findings,Events,Settings}.vue`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-17-nas-file-create.md`
+- 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Overview,NasInsightFilesTab,Findings,Events,Settings}.vue`、`frontend/test/nas.mount.test.ts`、`docs/archive/test-reports/2026-12-17-nas-file-create.md`
 - 驗證:`frontend` `npm run typecheck`、`npm test`（68 檔 / 548 通過 / 0 失敗 / 0 略過）、`npm run build` 全數通過。
 
 ## 2026-12-17 群暉 NAS 第二次驗收修正 MR-A（A4 全域丟棄一致／TLS 連線錯誤另列、A1 背壓狀態與資料不完整提示）
@@ -23,11 +23,11 @@
 - 內容:
   - **A4 全域丟棄計算一致（`api/nas.ts`、`pages/nas/{Overview,Findings}.vue`）**：抽出共用 `sumNasGlobalLogDropped()`，總覽頁與分析儀表板頁籤 D 的「全域丟棄」皆排除 `tlsError`，並將 TLS 握手失敗另列「`連線錯誤（TLS）`」徽章。
   - **A1 主機背壓狀態與丟棄不完整警示（`api/nas.ts`、`pages/nas/{Overview,Findings}.vue`）**：主機狀態表新增「`背壓狀態`」欄（顯示暫停中與累計背壓秒數）、警告橫幅補列背壓逾時丟棄數，並於分析儀表板頂部呈現 `insight.dataComplete === false` 的接收端丟棄提示。
-- 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Overview,Findings}.vue`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-17-nas-fix-2.md`
+- 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Overview,Findings}.vue`、`frontend/test/nas.mount.test.ts`、`docs/archive/test-reports/2026-12-17-nas-fix-2.md`
 - 驗證:`frontend` `npm run typecheck`、`npm test`（68 檔 / 547 通過 / 0 失敗 / 0 略過）、`npm run build` 全數通過。
 
 ## 2026-12-16 群暉 NAS 分析儀表板 4 頁籤、選單調整與 NS-11 P2/P3 修正
-- 工作項目:NAS 分析儀表板與選單調整（`feature/nas-insight`；`docs/GEMINI-PROMPT-NS-INSIGHT.md`）+ 獨立 commit 處理 NS-11 P2/P3
+- 工作項目:NAS 分析儀表板與選單調整（`feature/nas-insight`；`docs/archive/GEMINI-PROMPT-NS-INSIGHT.md`）+ 獨立 commit 處理 NS-11 P2/P3
 - 內容:
   - **選單改名、排序與脫離群組標題（`router.ts`、`pages/nas/Overview.vue`）**：依需求將 5 個 NAS 路由重排並去掉「NAS 」前綴（`總覽` → `分析儀表板` → `熱力圖` → `事件查詢` → `設定`）；確認本系統無全域搜尋 / 最近使用元件，麵包屑已帶群組名，另調整 `router.afterEach` 使 `document.title` 帶上群組名稱（如 `群暉 NAS › 分析儀表板 - 資訊網通管理系統`）避免與 PA／AD 頁籤混淆。
   - **API 型別與 4 頁籤分析儀表板（`api/{nas,ai}.ts`、`pages/nas/{Findings,NasInsightFilesTab,NasInsightRansomwareTab,NasInsightAccessTab}.vue`）**：
@@ -37,11 +37,11 @@
     - 頁籤 D「發現與接收品質」：100% 保留原發現頁全部功能（發現清單、30 條規則目錄、證據抽屜、AI 分析、開事件單、404 重整提示、`dataComplete`/`notes`/`stale`），並加入發現依嚴重度／規則分布、每小時接收量、主機層級累計丟棄警示（主機丟棄 > 0 即明確警告，僅呈現累計值與最後丟棄時間，不畫假趨勢線）。
     - 共通：時間範圍選擇（24h／3d／7d／自訂起訖）且目前區間隨時可見並可一鍵清除、超過保留期提示最早有資料時間、頁首 AI 摘要支援自訂區間、四種主題與 `prefers-reduced-motion`、前端畫面文字零內部代號。
   - **獨立 commit（`0deee3c`）NS-11 P2／P3 修正（`pages/nas/{Events,Overview,Settings}.vue`）**：事件查詢頁新增可見起訖時間輸入框、目前區間列與「清除區間」按鈕、監聽 `route.query` 自動重置殘留篩選並支援 `tab`/`share`/`ext` 下鑽參數；總覽頁補上主機丟棄警示並移除 `NQ26` 文案；設定頁補上 AD `4776` 並移除 `NQ5` 文案。
-- 檔案:`frontend/src/{router.ts,api/{nas,ai}.ts,pages/nas/{Findings,NasInsightFilesTab,NasInsightRansomwareTab,NasInsightAccessTab,Events,Overview,Settings}.vue}`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-16-nas-insight.md`
+- 檔案:`frontend/src/{router.ts,api/{nas,ai}.ts,pages/nas/{Findings,NasInsightFilesTab,NasInsightRansomwareTab,NasInsightAccessTab,Events,Overview,Settings}.vue}`、`frontend/test/nas.mount.test.ts`、`docs/archive/test-reports/2026-12-16-nas-insight.md`
 - 驗證:`frontend` `npm run typecheck`、`npm test`（68 檔 / 546 通過 / 0 失敗 / 0 略過）、`npm run build` 全數通過。
 
 ## 2026-12-16 NS-9 群暉 NAS 前端 5 頁、熱力圖、證據抽屜與設定頁
-- 工作項目:NS-9(`feature/nas-ui`;`docs/NAS-SYSLOG-PLAN.md` §6.1、§6.3、§7、NQ8、NQ9、NQ26–NQ28、`docs/GEMINI-PROMPT-NS9.md`、`docs/GEMINI-PROMPT-NS9-ADDENDUM.md`、`docs/GEMINI-PROMPT-NS9-10-RUN.md`)
+- 工作項目:NS-9(`feature/nas-ui`;`docs/NAS-SYSLOG-PLAN.md` §6.1、§6.3、§7、NQ8、NQ9、NQ26–NQ28、`docs/archive/GEMINI-PROMPT-NS9.md`、`docs/archive/GEMINI-PROMPT-NS9-ADDENDUM.md`、`docs/archive/GEMINI-PROMPT-NS9-10-RUN.md`)
 - 內容:
   - **權限、路由與 API 層(`api/{perms,nas,ai,incident}.ts`、`router.ts`、`composables/useAiExplain.ts`、`components/incident/MarkDialog.vue`)**:新增群組 `netops.group.nas`(圖示 `server`)與 5 個 NAS 路由(`/nas/{overview,heatmap,events,findings,settings}`),依 `gateway-rbac.yaml` 綁定選單 / 按鈕 / API 權限(viewer 只看總覽與熱力圖計數);建立 `api/nas.ts` 對齊 NS-8 OpenAPI 與 NS-10 共用 `NasCorrelation` 型別,並實作 Addendum #1–#6 輔助函式(六種規則狀態樣式、`dataComplete === false` 分流、`stale` `HH:mm`、負數大小「未知」、Move/Rename「原路徑 → 新路徑」、同步 200 / 非同步 202 CSV 匯出);預接 `POST /api/netops/ai/explanations`(`nas-insight` / `nas-finding`,後端未提供時顯示「AI 功能尚未提供」);擴充 `MarkDialog` / `incident.ts` 支援 `source: 'nas'` 並防禦性移除路徑與原文。
   - **5 個頁面與共用元件(`pages/nas/{Overview,Heatmap,Events,Findings,Settings,NasHeatmapGrid,NasCorrelationBadges}.vue`)**:
@@ -50,8 +50,8 @@
     - 事件查詢頁(admin):驗證/系統事件、檔案操作明細、5 分鐘彙總排行三種檢視、分頁篩選、純文字防 XSS、關聯標籤與 CSV 匯出(含 202 背景工作與取消)。
     - 發現頁(admin):依嚴重度排序、30 條規則完整狀態目錄(一律以 `statusLabel` 顯示,`no-source` 與 `pending-sample` 不同樣式)、`stale` 時間提示、證據抽屜(404 顯示「時間窗已變動,請重新整理清單」+ 重整鈕)、開事件單 / 併入事件單與單筆發現 AI 分析。
     - 設定頁(admin):無 `netops.nas-settings.edit` 時全頁唯讀;六類空白清單搭配 `listStatus`、兩個開關(`adCorrelationEnabled` / `fileLogSilentEnabled`,說明取自 API `ruleCatalog`)、非上班時段、門檻、維護中開關、歷史版本與 409 版本衝突處理。
-  - **測試**:新增 `frontend/test/nas.mount.test.ts`(7 項完整單元與掛載測試,涵蓋 XSS 純文字、viewer/admin 權限與 `/403`、Addendum #1–#6、四種主題、`prefers-reduced-motion`、AI 未提供提示、409 版本衝突與不存 Token)與測試報告 `docs/test-reports/2026-12-16-ns-9.md`。
-- 檔案:`frontend/src/{api/{nas,perms,ai,incident}.ts,composables/useAiExplain.ts,components/incident/MarkDialog.vue,router.ts,pages/nas/{Overview,Heatmap,Events,Findings,Settings,NasHeatmapGrid,NasCorrelationBadges}.vue}`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-16-ns-9.md`
+  - **測試**:新增 `frontend/test/nas.mount.test.ts`(7 項完整單元與掛載測試,涵蓋 XSS 純文字、viewer/admin 權限與 `/403`、Addendum #1–#6、四種主題、`prefers-reduced-motion`、AI 未提供提示、409 版本衝突與不存 Token)與測試報告 `docs/archive/test-reports/2026-12-16-ns-9.md`。
+- 檔案:`frontend/src/{api/{nas,perms,ai,incident}.ts,composables/useAiExplain.ts,components/incident/MarkDialog.vue,router.ts,pages/nas/{Overview,Heatmap,Events,Findings,Settings,NasHeatmapGrid,NasCorrelationBadges}.vue}`、`frontend/test/nas.mount.test.ts`、`docs/archive/test-reports/2026-12-16-ns-9.md`
 - 驗證:`frontend` `npm run typecheck`、`npm test`(68 檔 / 543 通過 / 0 失敗 / 0 略過)、`npm run build` 通過
 
 ## 2026-12-14 KB-1 測試區驗收修正(B4–B7)

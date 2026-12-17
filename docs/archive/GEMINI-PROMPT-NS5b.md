@@ -23,7 +23,7 @@ DSM 網頁登入成功(`APP-NAME=Connection`、`event_id="0x0014"`)的 SD 參數
 2. `docs/NAS-SYSLOG-PARSING.md` §1(格式與跳脫規則)、**§2(機密與敏感欄位處理)**
 3. `docs/NAS-SYSLOG-PLAN.md` §2.4、§3.2、§3.3、§7(第 3–5 項)、§10「NQ19」
 4. `backend/src/nas-receiver/{server,syslog,framer,mirror,config}.ts`、`backend/test/unit/nas-receiver.test.ts`(先用 `codegraph explore "<問題>"`)
-5. 格式範本:`docs/GEMINI-PROMPT-NS5.md`、`docs/GEMINI-PROMPT-NS2.md`
+5. 格式範本:`docs/archive/GEMINI-PROMPT-NS5.md`、`docs/archive/GEMINI-PROMPT-NS2.md`
 
 ### 需求方決定(照做,不要重新討論)
 - **NQ16**(需求方 2026-12-15):「NS-5b 到 NS-10 一次寫完」(提示詞)。意思是提示詞一次備齊、你依序做完;**每批各自一個 MR,上一批合併 `develop` 後才開下一批**,不合併成一個 MR。

@@ -36,7 +36,7 @@
    - 權限:`deploy/gateway-rbac.yaml`(AD 區段)、`frontend/src/ui/icons.ts`(圖示須是已登記的名稱)
    - OpenAPI 檢查:`backend/src/openapi.ts`、`backend/test/` 內檢查 `operationId` / `x-permission` / `x-gherkin` 的測試
 6. `../giga-api-gateway-bff/docs/BACKEND-GUIDE.md`(路由、權限代碼規則)、`../giga-api-gateway-bff/AGENT.md` §10.4(**新增 API 前先查 Gateway 既有路由**;現在規劃書寫「未查詢」,你要查並把結果寫進報告)
-7. 格式範本:`docs/GEMINI-PROMPT-NS5.md`、`docs/GEMINI-PROMPT-NS2.md`
+7. 格式範本:`docs/archive/GEMINI-PROMPT-NS5.md`、`docs/archive/GEMINI-PROMPT-NS2.md`
 
 ### 需求方決定(照做,不要重新討論)
 - **NQ16**(需求方 2026-12-15):「NS-5b 到 NS-10 一次寫完」(提示詞)。意思是提示詞一次備齊、你依序做完;**每批各自一個 MR,上一批合併 `develop` 後才開下一批**,不合併成一個 MR。

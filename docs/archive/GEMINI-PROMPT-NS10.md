@@ -26,7 +26,7 @@
    - VPN:`backend/src/modules/vpn/`;IP 對照表:`backend/src/modules/ip-names/`;SmartIT 端點:`backend/src/modules/endpoints/`;PA 流量:`backend/src/modules/{pa-query,pa-heat}/` 與 `backend/src/infra/clickhouse/reader.ts`
    - AI:`backend/src/modules/ai/{routes,service,core/}`(既有 `kind`、SSE、彙總怎麼組、`sanitize`)
    - NS-8 的 `backend/src/modules/nas/`(規則、API 回應型別裡預留的 `correlation`、`dataComplete`、`incompleteReasons`)
-6. 格式範本:`docs/GEMINI-PROMPT-NS5.md`、`docs/GEMINI-PROMPT-NS2.md`
+6. 格式範本:`docs/archive/GEMINI-PROMPT-NS5.md`、`docs/archive/GEMINI-PROMPT-NS2.md`
 
 ### 需求方決定(照做,不要重新討論)
 - **NQ16**(需求方 2026-12-15):「NS-5b 到 NS-10 一次寫完」(提示詞)。意思是提示詞一次備齊、你依序做完;**每批各自一個 MR,上一批合併 `develop` 後才開下一批**,不合併成一個 MR。

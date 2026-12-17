@@ -2,7 +2,7 @@
 
 - 日期：2026-12-16
 - 對象：MR !342（NAS 分析儀表板、選單改名排序、NS-11 P2 / P3 修正）
-- 前次驗收：`docs/test-reports/2026-12-16-ns-11-acceptance.md`
+- 前次驗收：`docs/archive/test-reports/2026-12-16-ns-11-acceptance.md`
 
 ## 1. 環境
 
@@ -59,7 +59,7 @@
 ### P1（部署流程）選單改名與排序不會由 CI 套用
 - 原因：`gateway-rbac.yaml` 只做首次登記，節點已存在時不覆寫名稱、上層、排序、圖示與綁定（Gateway `docs/FRONTEND-GUIDE.md` §7.5.2）。`rbac-test` job 因此顯示成功但值不變。
 - 重現：改 yaml 既有節點的 `name` / `sort` → 部署 → `GET /api/auth/me` 的 `menus` 仍是舊值。
-- 影響：測試區已手動改好。**正式區若這 5 個節點已存在，上線時要再手動改一次**；`docs/test-reports/2026-12-16-nas-insight.md` §3 第 2 點「由 `rbac-test` / `rbac-prod` 套用」的說法不成立。
+- 影響：測試區已手動改好。**正式區若這 5 個節點已存在，上線時要再手動改一次**；`docs/archive/test-reports/2026-12-16-nas-insight.md` §3 第 2 點「由 `rbac-test` / `rbac-prod` 套用」的說法不成立。
 
 ### P2（中）Top 10 部門全部「未對應」
 - 推測原因：分析儀表板用 `correlator.resolveAccounts`（`backend/src/modules/nas/correlation.ts:732`），其 `loadAdDirectory`（同檔 `:219`）直接讀 `listAllActiveObjects()` 的原始列；這批工號帳號在 AD 本身沒填部門、姓名等於工號，部門與姓名是 AD 網域物件 API 在讀取時以 NaNa 補值（`backend/src/modules/ad-directory/core/nana-enrich.ts:142`），NAS 這條路徑沒有補值。

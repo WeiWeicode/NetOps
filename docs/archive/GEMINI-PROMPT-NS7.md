@@ -24,7 +24,7 @@
    - ClickHouse:`backend/src/infra/clickhouse/{ad-reader,archive,heat,index}.ts`、`deploy/clickhouse/{schema.sql,apply-schema.sh,migrations/}`(表、TTL 佔位符、帳號 grant 怎麼放)
    - Redis:`backend/src/infra/redis/nas-receiver.ts`(NAS Stream 的鍵與欄位 `host`、`receivedAt`、`raw`)
    - 部署:`deploy/docker-compose.yml`(`netops-ingest`、`ad-archive` 掛載)、`deploy/{test.env.example,netops-prod.env.example}`、`deploy/host2-setup-pa-archive.sh`、`deploy/RUNBOOK-ad.md`、`deploy/RUNBOOK-nas.md`
-6. 格式範本:`docs/GEMINI-PROMPT-NS5.md`、`docs/GEMINI-PROMPT-NS2.md`
+6. 格式範本:`docs/archive/GEMINI-PROMPT-NS5.md`、`docs/archive/GEMINI-PROMPT-NS2.md`
 
 ### 需求方決定(照做,不要重新討論)
 - **NQ16**(需求方 2026-12-15):「NS-5b 到 NS-10 一次寫完」(提示詞)。意思是提示詞一次備齊、你依序做完;**每批各自一個 MR,上一批合併 `develop` 後才開下一批**,不合併成一個 MR。

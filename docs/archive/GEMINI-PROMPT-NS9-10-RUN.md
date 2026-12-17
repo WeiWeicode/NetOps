@@ -1,7 +1,7 @@
 # 給 Gemini:NS-9 + NS-10 + 後續項目一次做完(2026-12-16)
 
 > 需求方 2026-12-16 原話:「請gemini一次做完前端跟AI功能，以及後續項目」「之後一次驗收」。
-> 本文件是**執行順序與決定的總表**。各批的範圍、測試與規則仍以 `docs/GEMINI-PROMPT-NS9.md`、`docs/GEMINI-PROMPT-NS10.md` 為準,**本文件和那兩份不一致時以本文件為準**。
+> 本文件是**執行順序與決定的總表**。各批的範圍、測試與規則仍以 `docs/archive/GEMINI-PROMPT-NS9.md`、`docs/archive/GEMINI-PROMPT-NS10.md` 為準,**本文件和那兩份不一致時以本文件為準**。
 
 ---
 
@@ -18,14 +18,14 @@
 ## 1. 第一個 MR:NS-9 前端(分支 `feature/nas-ui`)
 
 - 開工:`git status` 乾淨 → `git fetch origin` → `git switch develop && git pull --ff-only` → `git switch -c feature/nas-ui`。
-- 範圍:照 `docs/GEMINI-PROMPT-NS9.md`,**加上 `docs/GEMINI-PROMPT-NS9-ADDENDUM.md`(規則狀態、`dataComplete`、404、檔案大小負數、KPI 不放 write/read 等 6 點)**。
+- 範圍:照 `docs/archive/GEMINI-PROMPT-NS9.md`,**加上 `docs/archive/GEMINI-PROMPT-NS9-ADDENDUM.md`(規則狀態、`dataComplete`、404、檔案大小負數、KPI 不放 write/read 等 6 點)**。
 - AI 按鈕:NS-10 會做 AI 後端,所以本 MR **先依 NS-10 預定的 API**(`POST /v1/ai/explanations`,`kind: nas-insight` / `nas-finding`)放好按鈕與呼叫;後端還沒有時(本 MR 單獨部署),按鈕依 API 回應顯示「AI 功能尚未提供」,不假裝可用。
 - 關聯欄位 `correlation`:**畫面要能顯示 NS-10 的關聯結果**(姓名、部門、端點、VPN 帳號、「帳號與電腦使用者不符」、「外部網域帳號」、「PA 看不到」),型別先照 §2 的約定;沒有值時不顯示。
 - 開 MR → `develop`,squash,只開不合併;MR 描述寫「NS-10 MR 疊在本 MR 之上,合併順序:本 MR → NS-10 MR」。
 
 ## 2. 第二個 MR:NS-10 關聯與 AI(分支 `feature/nas-correlation`,**從 `feature/nas-ui` 開**)
 
-- 範圍:照 `docs/GEMINI-PROMPT-NS10.md`,並依下列調整:
+- 範圍:照 `docs/archive/GEMINI-PROMPT-NS10.md`,並依下列調整:
   1. **AD 關聯尊重 `adCorrelationEnabled`**:關閉時(預設)不做「NAS 帳號 ↔ AD 失敗」關聯,`correlation` 註明「AD 對應未啟用」,**不設成 `dataComplete: false`**。AD 4740 鎖定與「AD 已停用帳號卻成功登入」是以帳號查 AD,和 DC 端 IP 欄位無關,**照做**。查 DC 事件時,把 4776 列入可查的事件代碼(NTLM;用 IP 連 NAS 時 DC 上可能只有這個),但規則計入仍受開關控制。
   2. **PA 佐證**:只做 NF-6(delete / rename / move)與 NF-1 ~ NF-2 的 PA 威脅加註;NF-5 因 NQ26 不做。
   3. **`correlation` 型別**要和 NS-9 畫面一致;如果 NS-10 實作時必須改型別,就在 NS-10 MR 一併修改前端型別與測試,並在報告列出。
@@ -50,7 +50,7 @@
 
 ## 4. 共通規則
 
-- `docs/GEMINI-PROMPT-NS9.md` / `NS10.md` 的「規則(違反就退回)」全部適用。
+- `docs/archive/GEMINI-PROMPT-NS9.md` / `NS10.md` 的「規則(違反就退回)」全部適用。
 - 你和主討論串共用這個 checkout:**你工作期間主討論串只做唯讀 git**。全部做完切回 `develop` 並 `git pull --ff-only`。
 - 測試報告各一份:`docs/test-reports/YYYY-MM-DD-ns-9.md`、`docs/test-reports/YYYY-MM-DD-ns-10.md`(後續項目寫在 NS-10 報告)。
 - 功能 MR 不改 `docs/HANDOFF.md`、`API.md`、`PROJECT-MAP.md`、`IMPL-PLAN.md`、`NAS-SYSLOG-PLAN.md`;要補的內容列在回報。

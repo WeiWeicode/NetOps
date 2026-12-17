@@ -5,7 +5,7 @@
 ## 0. 開工前
 
 - repo:NetOps。先讀 `AGENT.md`;`git fetch` 後從最新 `origin/develop` 開 `feature/nas-insight`。
-- 必讀:`docs/NAS-SYSLOG-PLAN.md` §5、§6、NQ8、NQ26、`docs/UI-GUIDE.md`、`docs/test-reports/2026-12-16-ns-11-acceptance.md`(若 !340 未合併,從分支 `docs/ns-11-acceptance` 讀)。
+- 必讀:`docs/NAS-SYSLOG-PLAN.md` §5、§6、NQ8、NQ26、`docs/UI-GUIDE.md`、`docs/archive/test-reports/2026-12-16-ns-11-acceptance.md`(若 !340 未合併,從分支 `docs/ns-11-acceptance` 讀)。
 - 樣板(版面、互動、時間範圍、AI 摘要都比照,優先重用既有元件與寫法):`frontend/src/pages/firewall/Insight.vue`、`frontend/src/pages/ad/Insight.vue`。
 
 ## 1. 需求方原話

@@ -6,6 +6,7 @@
  *     - 寫入 netops:nas:log:events 與 netops:nas:log:files 兩條 Stream(欄位 host、receivedAt、raw)
  *     - 建議 10: 使用預設 maxLen 驗證 MINID ~ 保留期差異(events 2 天保留 3 小時前、修掉 2 天又 1 小時前;files 2 小時兩組都修掉)
  *     - M2 + 建議 5: 批次狀態鍵 netops:nas:status:{host}、netops:nas:hosts、_dropped、_mirror
+ *     - 啟動重設背壓 paused 旗標:已存在的狀態 Hash 寫回 0,不存在的主機不建立空鍵
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -201,5 +202,18 @@ describe('NS-5 NasReceiverRedis 與 main.ts 真 Redis 整合測試', () => {
     assert.equal(mirrorStatus.sent, '42');
     assert.equal(mirrorStatus.failed, '1');
     assert.equal(mirrorStatus.updatedAt, iso);
+  });
+
+  it('resetPausedFlags: 殘留 paused=1 寫回 0、其他欄位不動,從未送過 log 的主機不建立狀態鍵', async () => {
+    const neverSeen = `${HOST}-NEVER`;
+    await rawRedis.del(NAS_KEYS.status(neverSeen));
+    await nasRedis.flushHostStatus(HOST, {}, null, 0, { paused: true, pausedMsDelta: 1500 });
+    assert.equal(await rawRedis.hget(NAS_KEYS.status(HOST), 'paused'), '1');
+
+    await nasRedis.resetPausedFlags([HOST, neverSeen, HOST]);
+
+    assert.equal(await rawRedis.hget(NAS_KEYS.status(HOST), 'paused'), '0');
+    assert.ok(Number(await rawRedis.hget(NAS_KEYS.status(HOST), 'pausedMs')) >= 1500);
+    assert.equal(await rawRedis.exists(NAS_KEYS.status(neverSeen)), 0);
   });
 });

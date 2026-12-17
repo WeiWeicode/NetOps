@@ -90,6 +90,11 @@ export interface NasReceiverRedis {
     lastDroppedAt: string | null,
     activeConnections: number,
   ): Promise<void>;
+  /**
+   * 啟動時把各白名單主機狀態 Hash 的 paused 旗標寫回 0(上一個行程背壓暫停中被停止時,旗標會殘留成 1)。
+   * 只更新已存在的狀態 Hash,不替從未送過 log 的主機建立空的狀態鍵。
+   */
+  resetPausedFlags(allowedHosts: readonly string[]): Promise<void>;
   /** 寫入正式區轉送統計到固定鍵 netops:nas:status:_mirror(建議 5) */
   writeMirrorStats(stats: NasMirrorRedisStats): Promise<void>;
   ping(): Promise<void>;
@@ -126,8 +131,18 @@ redis.call('SADD', KEYS[3], ARGV[3])
 return 1
 `;
 
+/** KEYS[1]=status Hash;Hash 存在才把 paused 寫回 0 */
+const RESET_PAUSED_LUA = `
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  redis.call('HSET', KEYS[1], 'paused', '0')
+  return 1
+end
+return 0
+`;
+
 type Client = Redis & {
   nasWriteMessage(numKeys: number, ...args: (string | number)[]): Promise<number>;
+  nasResetPaused(numKeys: number, ...args: (string | number)[]): Promise<number>;
 };
 
 export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptions = {}): NasReceiverRedis {
@@ -135,6 +150,7 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
   const filesMaxLen = opts.filesMaxLen ?? DEFAULT_NAS_FILES_MAXLEN;
   const r = redis as Client;
   if (typeof r.nasWriteMessage !== 'function') r.defineCommand('nasWriteMessage', { lua: WRITE_MESSAGE_LUA });
+  if (typeof r.nasResetPaused !== 'function') r.defineCommand('nasResetPaused', { lua: RESET_PAUSED_LUA });
 
   return {
     waitReady(timeoutMs = 10_000) {
@@ -258,6 +274,12 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
       const res = await m.exec();
       const err = res?.find(([e]) => e)?.[0];
       if (err) throw err;
+    },
+
+    async resetPausedFlags(allowedHosts) {
+      for (const h of new Set(allowedHosts)) {
+        await r.nasResetPaused(1, NAS_KEYS.status(h));
+      }
     },
 
     async writeMirrorStats(stats) {

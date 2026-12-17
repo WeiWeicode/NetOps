@@ -202,7 +202,8 @@ export function receiverDropIncompleteReasons(st: NasStatusResponse, fromMs: num
     if (!Number.isFinite(dropMs)) continue;
     if (dropMs >= fromMs && dropMs <= toMs) {
       const hhmm = taipeiHHmm(dropMs);
-      out.push(`接收端於 ${hhmm}–${hhmm} 丟棄 ${h.dropped} 筆（${h.host}）`);
+      // 只有累計數與最後丟棄時間,無法還原丟棄發生的時段;寫白話,不寫看似精確的 HH:mm–HH:mm
+      out.push(`接收端最後一次丟棄在 ${hhmm}（台北時間；主機 ${h.host} 累計丟棄 ${h.dropped} 筆，無法精確對應時段）`);
     }
   }
   return out;

@@ -39,6 +39,7 @@
 | A1 | 主機 3 建歸檔目錄:把 `deploy/host2-setup-pa-archive.sh`(develop 版)複製到主機 3,核對雜湊後執行 `sudo GW_ENV=prod sh host2-setup-pa-archive.sh nas` | 需求方(root) | 本機與 NAS 副本目錄都在、各有 `.giga-netops-archive` 標記檔 |
 | A2 | 開 `develop` → `main` MR | Claude 開,**需求方合併** | MR 描述列出 migration 008、Compose 變更、`gateway-rbac.yaml` 變更與對應審查紀錄 |
 | A3 | 手動觸發 `main` pipeline 的 `deploy-prod`。**挑離峰**:這一步會重建 `netops-clickhouse`,PA / AD 寫入會暫停一兩分鐘(Redis 緩衝) | 需求方按,Claude 看 log | job 成功;migration 008 套用;`INFO NETOPS_NAS_RECEIVER=0` |
+| A3b | `deploy-prod` 成功後,同一條 pipeline 手動觸發 **`rbac-prod`**(登記 NAS 選單與權限;不跑的話正式區看不到 NAS 選單) | 需求方按,Claude 看 log | job 成功 |
 | A4 | GigaItApp「Gateway 管理 › 發佈版本」發佈 netops 草稿路由(先看清單有沒有別的草稿) | 需求方 | 未登入打 `/api/netops/nas/status` 回 401,不是 404 |
 | A5 | 驗證沒壞到既有功能 | Claude(唯讀 + 畫面) | `netops-pa` `StartedAt` 不變;PA 與 AD 的 `received` 繼續增加、ingest 無落後;NAS 五個選單出現、頁面是空資料而不是錯誤 |
 

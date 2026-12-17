@@ -126,6 +126,7 @@ function createFakeRedis(overrides: Partial<NasReceiverRedis> = {}) {
   }[] = [];
   const globalFlushes: { deltas: Partial<Record<NasGlobalDropReason, number>>; activeConnections: number }[] = [];
   const mirrorStatsWrites: NasMirrorRedisStats[] = [];
+  const resetPausedCalls: string[][] = [];
   let waitReadyCalls = 0;
   let pingCalls = 0;
   let quitCalls = 0;
@@ -142,6 +143,9 @@ function createFakeRedis(overrides: Partial<NasReceiverRedis> = {}) {
     },
     async flushGlobalStatus(deltas, _lastDroppedAt, activeConnections) {
       globalFlushes.push({ deltas: { ...deltas }, activeConnections });
+    },
+    async resetPausedFlags(hosts) {
+      resetPausedCalls.push([...hosts]);
     },
     async writeMirrorStats(stats) {
       mirrorStatsWrites.push({ ...stats });
@@ -161,6 +165,7 @@ function createFakeRedis(overrides: Partial<NasReceiverRedis> = {}) {
     hostFlushes,
     globalFlushes,
     mirrorStatsWrites,
+    resetPausedCalls,
     counts: () => ({ waitReadyCalls, pingCalls, quitCalls }),
   };
 }
@@ -1389,6 +1394,66 @@ describe('main.ts startNasReceiver 啟動流程(M1)', () => {
       // 同時呼叫兩次 stop() 應冪等,只印一次已停止
       await Promise.all([running.stop(), running.stop()]);
       assert.equal(logs.filter((l) => l.msg === 'netops-nas-receiver 已停止').length, 1);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it('啟動時在 ping 之後、開始收 log 之前,把所有白名單主機的背壓 paused 旗標寫回 0', async () => {
+    const order: string[] = [];
+    const fake = createFakeRedis({
+      async waitReady() {
+        order.push('waitReady');
+      },
+      async ping() {
+        order.push('ping');
+      },
+      async resetPausedFlags(hosts) {
+        order.push(`reset:${[...hosts].join(',')}`);
+      },
+    });
+    const running = await startNasReceiver({
+      config: baseConfig(pki, {
+        allowedHosts: new Map([
+          ['nas-a', 'NAS-A'],
+          ['nas-b', 'NAS-B'],
+        ]),
+      }),
+      redis: fake.redis,
+      port: 0,
+      host: '127.0.0.1',
+      aliveFile: path.join(pki.dir, 'nas-receiver-reset.alive'),
+      aliveIntervalMs: 60_000,
+      statusFlushIntervalMs: 60_000,
+      log: () => undefined,
+    });
+    try {
+      assert.deepEqual(order.slice(0, 3), ['waitReady', 'ping', 'reset:NAS-A,NAS-B']);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it('重設 paused 旗標失敗只記警告,不阻擋接收端啟動', async () => {
+    const fake = createFakeRedis({
+      async resetPausedFlags() {
+        throw new Error('NOSCRIPT');
+      },
+    });
+    const logs: Record<string, unknown>[] = [];
+    const running = await startNasReceiver({
+      config: baseConfig(pki),
+      redis: fake.redis,
+      port: 0,
+      host: '127.0.0.1',
+      aliveFile: path.join(pki.dir, 'nas-receiver-reset-fail.alive'),
+      aliveIntervalMs: 60_000,
+      statusFlushIntervalMs: 60_000,
+      log: (level, msg, extra) => logs.push({ level, msg, ...extra }),
+    });
+    try {
+      assert.ok(running.port > 0);
+      assert.ok(logs.some((l) => l.level === 'warn' && l.msg === '重設 NAS 主機背壓暫停旗標失敗'));
     } finally {
       await running.stop();
     }

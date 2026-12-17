@@ -477,7 +477,11 @@ describe('NS-INSIGHT 暫存檔互換判定與分析儀表板 API', () => {
       assert.equal(ins.quality.receiveStatus.tlsErrorTotal, 30);
       assert.equal(ins.quality.receiveStatus.hostBackpressureTimeoutTotal, 100);
       assert.equal(ins.dataComplete, false);
-      assert.ok(ins.incompleteReasons.some((r: string) => r.includes('接收端於 11:40–11:40 丟棄 120 筆')));
+      assert.ok(ins.incompleteReasons.some((r: string) => r.includes('接收端最後一次丟棄在 11:40（台北時間；')));
+      const dropReason = ins.incompleteReasons.find((r: string) => r.includes('接收端最後一次丟棄在'));
+      assert.ok(dropReason?.includes('累計丟棄 120 筆') && dropReason.includes('無法精確對應時段'), `實際=${dropReason}`);
+      // 不得再寫看似精確的時段 HH:mm–HH:mm
+      assert.ok(!/\d{2}:\d{2}\s*[–-]\s*\d{2}:\d{2}/.test(dropReason ?? ''), `實際=${dropReason}`);
 
       // 3. /v1/nas/findings、/v1/nas/events、/v1/nas/file-ops、/v1/nas/file-activities 涵蓋丟棄時段皆回 dataComplete=false
       for (const url of [
@@ -491,7 +495,7 @@ describe('NS-INSIGHT 暫存檔互換判定與分析儀表板 API', () => {
         const j = r.json();
         assert.equal(j.dataComplete, false, `${url} 應標記 dataComplete=false`);
         assert.ok(
-          j.incompleteReasons.some((x: string) => x.includes('接收端於 11:40–11:40 丟棄 120 筆')),
+          j.incompleteReasons.some((x: string) => x.includes('接收端最後一次丟棄在 11:40（台北時間；')),
           `${url} 應含接收端丟棄原因，實際=${JSON.stringify(j.incompleteReasons)}`,
         );
       }

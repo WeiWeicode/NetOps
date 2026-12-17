@@ -38,6 +38,7 @@ function makeFakeRedis() {
     },
     async flushHostStatus() {},
     async flushGlobalStatus() {},
+    async resetPausedFlags() {},
     async writeMirrorStats() {},
     async ping() {},
     async quit() {},

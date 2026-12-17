@@ -9,7 +9,12 @@
  */
 import { computed, ref } from 'vue';
 import { fmtNum, fmtTime } from '@/api/format';
-import type { NasInsightFilesBlock, NasInsightFileAccountRow, NasInsightShareOpRow } from '@/api/nas';
+import type {
+  NasInsightCreatedRiskAccountRow,
+  NasInsightFilesBlock,
+  NasInsightFileAccountRow,
+  NasInsightShareOpRow,
+} from '@/api/nas';
 import GEChart from '@/ui/charts/GEChart.vue';
 import type { Column } from '@/ui/components/GTable.vue';
 
@@ -24,13 +29,21 @@ const emit = defineEmits<{
   drill: [q: Record<string, string | undefined>];
 }>();
 
-const accountAction = ref<'all' | 'delete' | 'rename' | 'move'>('all');
+const accountAction = ref<'all' | 'delete' | 'rename' | 'move' | 'create'>('all');
 const actionOptions = [
   { value: 'all', label: '全部操作' },
   { value: 'delete', label: '刪除' },
   { value: 'rename', label: '改名' },
   { value: 'move', label: '搬移' },
+  { value: 'create', label: '建立' },
 ];
+
+const RISK_KIND_META: Record<'hashLeak' | 'dangerous' | 'countOnly' | 'code', { label: string; tone: string }> = {
+  hashLeak: { label: '雜湊外洩', tone: 'danger' },
+  dangerous: { label: '危險類型', tone: 'warning' },
+  countOnly: { label: '捷徑檔', tone: 'info' },
+  code: { label: '程式 / 套件', tone: 'neutral' },
+};
 
 const grainLabel = computed(() => {
   const g = props.data?.granularity;
@@ -57,13 +70,15 @@ const trendOption = computed(() => {
       { name: '刪除', type: 'bar', stack: 'ops', data: pts.map((p) => p.delete) },
       { name: '改名', type: 'bar', stack: 'ops', data: pts.map((p) => p.rename) },
       { name: '搬移', type: 'bar', stack: 'ops', data: pts.map((p) => p.move) },
+      { name: '建立', type: 'bar', stack: 'ops', data: pts.map((p) => p.create ?? 0) },
     ],
   };
 });
 
 const accountBarOption = computed(() => {
   const rows = [...activeAccounts.value].reverse();
-  const pick = (r: NasInsightFileAccountRow) => (accountAction.value === 'all' ? r.total : r[accountAction.value]);
+  const pick = (r: NasInsightFileAccountRow) =>
+    accountAction.value === 'all' ? r.total : (r[accountAction.value] ?? 0);
   return {
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
     grid: { left: 130, right: 24, top: 12, bottom: 24 },
@@ -88,6 +103,7 @@ const deptBarOption = computed(() => {
       { name: '刪除', type: 'bar', stack: 'dept', data: rows.map((r) => r.delete) },
       { name: '改名', type: 'bar', stack: 'dept', data: rows.map((r) => r.rename) },
       { name: '搬移', type: 'bar', stack: 'dept', data: rows.map((r) => r.move) },
+      { name: '建立', type: 'bar', stack: 'dept', data: rows.map((r) => r.create ?? 0) },
     ],
   };
 });
@@ -104,25 +120,50 @@ const shareBarOption = computed(() => {
       { name: '刪除', type: 'bar', stack: 'sh', data: rows.map((r) => r.delete) },
       { name: '改名', type: 'bar', stack: 'sh', data: rows.map((r) => r.rename) },
       { name: '搬移', type: 'bar', stack: 'sh', data: rows.map((r) => r.move) },
+      { name: '建立', type: 'bar', stack: 'sh', data: rows.map((r) => r.create ?? 0) },
     ],
+  };
+});
+
+const riskExtRows = computed(() => props.data?.createdRiskFiles?.byExt ?? []);
+const riskAccountRows = computed(() => props.data?.createdRiskFiles?.topAccounts ?? []);
+
+const riskExtBarOption = computed(() => {
+  const rows = [...riskExtRows.value].slice(0, 15).reverse();
+  if (!rows.length) return null;
+  return {
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    grid: { left: 96, right: 24, top: 12, bottom: 24 },
+    xAxis: { type: 'value', minInterval: 1 },
+    yAxis: { type: 'category', data: rows.map((r) => `.${r.ext}（${RISK_KIND_META[r.kind]?.label ?? r.kind}）`) },
+    series: [{ name: '建立筆數', type: 'bar', data: rows.map((r) => r.count) }],
   };
 });
 
 const accCols: Column[] = [
   { key: 'account', label: '帳號', mono: true },
   { key: 'who', label: '姓名 / 部門' },
-  { key: 'delete', label: '刪除', align: 'right', mono: true, width: '80px' },
-  { key: 'rename', label: '改名', align: 'right', mono: true, width: '80px' },
-  { key: 'move', label: '搬移', align: 'right', mono: true, width: '80px' },
-  { key: 'total', label: '合計', align: 'right', mono: true, width: '90px' },
+  { key: 'delete', label: '刪除', align: 'right', mono: true, width: '75px' },
+  { key: 'rename', label: '改名', align: 'right', mono: true, width: '75px' },
+  { key: 'move', label: '搬移', align: 'right', mono: true, width: '75px' },
+  { key: 'create', label: '建立', align: 'right', mono: true, width: '75px' },
+  { key: 'total', label: '合計', align: 'right', mono: true, width: '85px' },
 ];
 
 const shareCols: Column[] = [
   { key: 'share', label: '共用資料夾', mono: true },
-  { key: 'delete', label: '刪除', align: 'right', mono: true, width: '85px' },
-  { key: 'rename', label: '改名', align: 'right', mono: true, width: '85px' },
-  { key: 'move', label: '搬移', align: 'right', mono: true, width: '85px' },
-  { key: 'total', label: '合計', align: 'right', mono: true, width: '95px' },
+  { key: 'delete', label: '刪除', align: 'right', mono: true, width: '78px' },
+  { key: 'rename', label: '改名', align: 'right', mono: true, width: '78px' },
+  { key: 'move', label: '搬移', align: 'right', mono: true, width: '78px' },
+  { key: 'create', label: '建立', align: 'right', mono: true, width: '78px' },
+  { key: 'total', label: '合計', align: 'right', mono: true, width: '88px' },
+];
+
+const riskAccCols: Column[] = [
+  { key: 'account', label: '帳號', mono: true },
+  { key: 'who', label: '姓名 / 部門' },
+  { key: 'topExts', label: '主要副檔名', mono: true },
+  { key: 'count', label: '建立筆數', align: 'right', mono: true, width: '95px' },
 ];
 
 function bucketEndIso(startIso: string): string {
@@ -135,12 +176,22 @@ function bucketEndIso(startIso: string): string {
 function onTrendClick(p: { dataIndex?: number; seriesName?: string }) {
   const pt = typeof p.dataIndex === 'number' ? props.data?.trend[p.dataIndex] : undefined;
   if (!pt) return;
-  const actionMap: Record<string, string> = { 刪除: 'delete', 改名: 'rename', 搬移: 'move' };
+  const actionMap: Record<string, string> = { 刪除: 'delete', 改名: 'rename', 搬移: 'move', 建立: 'create' };
   emit('drill', {
     tab: 'file-ops',
     from: pt.t,
     to: bucketEndIso(pt.t),
     action: p.seriesName ? actionMap[p.seriesName] : undefined,
+  });
+}
+
+function drillRiskAccount(row: NasInsightCreatedRiskAccountRow) {
+  emit('drill', {
+    tab: 'file-ops',
+    account: row.account,
+    action: 'create',
+    from: props.from,
+    to: props.to,
   });
 }
 
@@ -178,20 +229,21 @@ function drillShare(row: NasInsightShareOpRow) {
 
     <!-- KPI 摘要 -->
     <section v-if="data" class="ins-kpi-grid" aria-label="檔案操作關鍵指標">
-      <GStatCard label="檔案異動總計" :value="data.totals.total" icon="folder" tone="primary" hint="刪除 / 改名 / 搬移" />
+      <GStatCard label="檔案異動總計" :value="data.totals.total" icon="folder" tone="primary" hint="刪除 / 改名 / 搬移 / 建立" />
       <GStatCard label="刪除" :value="data.totals.delete" icon="trash" :tone="data.totals.delete > 0 ? 'warning' : 'primary'" />
       <GStatCard label="改名" :value="data.totals.rename" icon="edit" tone="info" />
       <GStatCard label="搬移" :value="data.totals.move" icon="arrow-right" tone="info" />
+      <GStatCard label="建立" :value="data.totals.create ?? 0" icon="file" tone="info" />
     </section>
 
     <!-- 趨勢圖 -->
-    <GCard title="刪除 / 改名 / 搬移趨勢" icon="activity" :subtitle="`自動粒度：${grainLabel}；點長條可下鑽至事件查詢頁`">
+    <GCard title="刪除 / 改名 / 搬移 / 建立趨勢" icon="activity" :subtitle="`自動粒度：${grainLabel}；點長條可下鑽至事件查詢頁`">
       <GEChart
         v-if="data?.trend.length"
         chart="nas-insight-files-trend"
         :option="trendOption"
         height="280px"
-        ariaLabel="刪除、改名、搬移時間趨勢圖"
+        ariaLabel="刪除、改名、搬移、建立時間趨勢圖"
         @chart-click="onTrendClick"
       />
       <GEmpty v-else :title="loading ? '載入中…' : '此期間無檔案異動紀錄'" description="請嘗試調整查詢時間區間" />
@@ -231,6 +283,7 @@ function drillShare(row: NasInsightShareOpRow) {
           <template #cell-delete="{ row }">{{ fmtNum(row.delete) }}</template>
           <template #cell-rename="{ row }">{{ fmtNum(row.rename) }}</template>
           <template #cell-move="{ row }">{{ fmtNum(row.move) }}</template>
+          <template #cell-create="{ row }">{{ fmtNum(row.create ?? 0) }}</template>
           <template #cell-total="{ row }"><strong>{{ fmtNum(row.total) }}</strong></template>
         </GTable>
       </GCard>
@@ -249,7 +302,7 @@ function drillShare(row: NasInsightShareOpRow) {
           <div class="ins-dept-list">
             <div v-for="d in data.topDepartments" :key="d.department" class="ins-dept-row">
               <span class="dept-name">{{ d.department }} <small class="muted">({{ d.accountCount }} 人)</small></span>
-              <span class="mono xs">刪 {{ fmtNum(d.delete) }} / 改 {{ fmtNum(d.rename) }} / 移 {{ fmtNum(d.move) }} · <strong>{{ fmtNum(d.total) }}</strong></span>
+              <span class="mono xs">刪 {{ fmtNum(d.delete) }} / 改 {{ fmtNum(d.rename) }} / 移 {{ fmtNum(d.move) }} / 建 {{ fmtNum(d.create ?? 0) }} · <strong>{{ fmtNum(d.total) }}</strong></span>
             </div>
           </div>
         </template>
@@ -281,7 +334,49 @@ function drillShare(row: NasInsightShareOpRow) {
           <template #cell-delete="{ row }">{{ fmtNum(row.delete) }}</template>
           <template #cell-rename="{ row }">{{ fmtNum(row.rename) }}</template>
           <template #cell-move="{ row }">{{ fmtNum(row.move) }}</template>
+          <template #cell-create="{ row }">{{ fmtNum(row.create ?? 0) }}</template>
           <template #cell-total="{ row }"><strong>{{ fmtNum(row.total) }}</strong></template>
+        </GTable>
+      </div>
+    </GCard>
+
+    <!-- B3: 建立的危險 / 程式檔（依副檔名分組 + Top 10 帳號） -->
+    <GCard
+      data-testid="nas-created-risk-files-card"
+      title="建立的危險 / 程式檔"
+      icon="shield-alert"
+      subtitle="依副檔名分組統計建立筆數與 Top 10 帳號；點帳號列可下鑽查詢建立明細"
+    >
+      <div class="ins-two-col">
+        <div>
+          <GEChart
+            v-if="riskExtBarOption"
+            chart="nas-insight-created-risk-exts"
+            :option="riskExtBarOption"
+            height="260px"
+            ariaLabel="建立的危險與程式檔依副檔名分布圖"
+          />
+          <GEmpty v-else :title="loading ? '載入中…' : '此期間無建立危險或程式 / 套件檔紀錄'" />
+        </div>
+        <GTable
+          :columns="riskAccCols"
+          :rows="riskAccountRows"
+          row-key="account"
+          :loading="loading"
+          :page-size="0"
+          dense
+          clickable
+          empty-title="此期間無相關建立帳號"
+          @row-click="drillRiskAccount"
+        >
+          <template #cell-account="{ row }"><span class="mono">{{ row.account }}</span></template>
+          <template #cell-who="{ row }">
+            <span class="xs">{{ [row.displayName, row.department].filter(Boolean).join(' · ') || '—' }}</span>
+          </template>
+          <template #cell-topExts="{ row }">
+            <span class="mono xs">{{ row.topExts.map((e: string) => `.${e}`).join(', ') || '—' }}</span>
+          </template>
+          <template #cell-count="{ row }"><strong>{{ fmtNum(row.count) }}</strong></template>
         </GTable>
       </div>
     </GCard>

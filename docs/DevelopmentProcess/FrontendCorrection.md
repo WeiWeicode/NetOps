@@ -2,6 +2,22 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-17 MR-B 審查修正:方向控制字元顯示跳脫範圍擴大(Claude)
+- 工作項目:NAS「建立」檔案 log MR-B(!345);審查紀錄 `docs/reviews/2026-12-17-nas-file-create.md` #6
+- 內容:`escapeBidiChars` 改為跳脫全部 Bidi_Control(U+061C、U+200E、U+200F、U+202A–U+202E、U+2066–U+2069);套用到發現清單摘要、證據抽屜摘要、事件查詢共用資料夾欄。偵測端(NF-8 判 high)維持規格的 6 個字元。
+- 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Findings,Events}.vue`、`frontend/test/nas.mount.test.ts`
+- 驗證:`frontend` `npm run typecheck`、`npm test`(548 / 548)、`npm run build` 通過。
+
+## 2026-12-17 群暉 NAS「建立」檔案 log、危險 / 程式檔圖表、方向控制字元防反轉與分組設定頁（MR-B）
+- 工作項目:NAS「建立」檔案 log 與危險檔案提示 MR-B（`feature/nas-file-create`，依賴 MR-A `!344`）
+- 內容:
+  - **B1 總覽與分析儀表板加入「建立」獨立統計（`api/nas.ts`、`pages/nas/{Overview,NasInsightFilesTab}.vue`）**：總覽頁新增獨立「檔案建立」KPI 與趨勢長條；分析儀表板頁籤 A 將刪除／改名／搬移／建立分開統計與下鑽。
+  - **B2 Unicode 方向控制字元防反轉顯示（`api/nas.ts`、`pages/nas/{Findings,Events}.vue`）**：新增 `escapeBidiChars()` 並套用於 `formatNasMovePath()` 與事件 `target`，將 `U+202E`/`U+202D`/`U+2066`–`U+2069` 轉成可見 `[U+XXXX]` 標記避免檔名顯示方向遭反轉。
+  - **B3「建立的危險 / 程式檔」圖表（`pages/nas/NasInsightFilesTab.vue`）**：於檔案操作頁籤新增依副檔名分組長條圖與 Top 10 帳號表，支援點擊帳號下鑽 `action=create`。
+  - **B4 設定頁分組呈現與 32 條規則目錄（`pages/nas/{Settings,Findings}.vue`）**：設定頁新增 `NF-9` 開關、危險檔案／勒索信／程式套件檔分組清單編輯與白話用途說明、新增門檻中文標籤；分析儀表板頁籤 D 更新為 32 條規則狀態目錄。
+- 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Overview,NasInsightFilesTab,Findings,Events,Settings}.vue`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-17-nas-file-create.md`
+- 驗證:`frontend` `npm run typecheck`、`npm test`（68 檔 / 548 通過 / 0 失敗 / 0 略過）、`npm run build` 全數通過。
+
 ## 2026-12-17 群暉 NAS 第二次驗收修正 MR-A（A4 全域丟棄一致／TLS 連線錯誤另列、A1 背壓狀態與資料不完整提示）
 - 工作項目:NAS 第二次驗收修正 MR-A（`fix/nas-acceptance-2`；依據 `2026-12-16-nas-insight-acceptance.md` §5 第 1、4 項）
 - 內容:

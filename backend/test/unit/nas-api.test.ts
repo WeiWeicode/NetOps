@@ -17,6 +17,7 @@ import { ClickHouseError } from '../../src/infra/clickhouse/index.js';
 import {
   createNasChReader,
   NAS_RULE_QUERY_LIMITS,
+  wildcardToLike,
   nasEventsWhere,
   nasFileActivitiesWhere,
   nasFileOpsWhere,
@@ -940,5 +941,80 @@ describe('事件單來源 nas(sanitize 去除路徑與 message、keysOf、eventR
     assert.ok(res.keys.some((k) => k.type === 'host' && k.value === 'TEST-NAS'));
     assert.ok(res.eventFrom);
     assert.ok(res.eventTo);
+  });
+});
+
+describe('2026-12-17 Claude 修正:建立 log 規則查詢在 ClickHouse 預先篩選 / 彙總', () => {
+  const capture = (rowsFor: (sql: string) => Record<string, unknown>[]) => {
+    const calls: { sql: string; params: URLSearchParams }[] = [];
+    const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+      const u = new URL(String(input));
+      const sql = String(init?.body ?? '');
+      calls.push({ sql, params: u.searchParams });
+      return new Response(rowsFor(sql).map((r) => JSON.stringify(r)).join('\n'), { status: 200 });
+    }) as typeof fetch;
+    return { calls, reader: createNasChReader({ url: 'http://127.0.0.1:8123', user: 'netops_reader', password: 'x', timeoutMs: 5000 }, fetchImpl) };
+  };
+
+  it('wildcardToLike 跳脫 LIKE 特殊字元並轉成小寫', () => {
+    assert.equal(wildcardToLike('HOW_TO_*'), 'how\\_to\\_%');
+    assert.equal(wildcardToLike('*README*.txt'), '%readme%.txt');
+    assert.equal(wildcardToLike('a%b?c\\d'), 'a\\%b_c\\\\d');
+  });
+
+  it('ruleCreateFileOps 只取風險副檔名 / 方向控制字元 / 勒索信樣式候選,值一律以參數傳遞', async () => {
+    const { calls, reader } = capture(() => []);
+    await reader.ruleCreateFileOps!(WORK_T, WORK_T + 3600_000, {
+      riskExts: ['exe', 'JS', '.searchconnector-ms', "bad'ext"],
+      packageDirMarkers: ['node_modules/', 'site-packages/'],
+      excludeJsInPackageDir: true,
+      ransomNotePatterns: ["*README*.txt", "O'Brien_*"],
+    });
+    const { sql, params } = calls[0]!;
+    assert.ok(sql.includes("action = 'create'") && sql.includes('is_dir = 0'));
+    assert.ok(sql.includes('match(path, {bidi:String})'));
+    assert.ok(sql.includes("NOT (ext = 'js' AND (position("));
+    // 副檔名清單:小寫、去前導點、截到 16 字(與入庫 ext 欄一致),不合格式的值丟棄
+    assert.equal(params.get('param_exts'), "['exe','js','searchconnector-']");
+    assert.equal(params.get('param_pm0'), '/node_modules/');
+    assert.equal(params.get('param_pm1'), '/site-packages/');
+    assert.equal(params.get('param_rp0'), '%%readme%.txt');
+    // 含單引號的樣式只出現在參數,不進 SQL 本文
+    assert.ok(!sql.includes("O'Brien") && !sql.toLowerCase().includes("o'brien"));
+    assert.ok(sql.includes('lowerUTF8(path) LIKE {rp1:String}'));
+    assert.ok(params.get('param_rp1')!.startsWith("%o'brien"));
+  });
+
+  it('ruleCreateCodeBuckets 在 SQL 依 15 分鐘 × 帳號 × 副檔名 × 共用資料夾彙總,不取路徑', async () => {
+    const { calls, reader } = capture(() => [
+      { b: WORK_T / 1000, account: 'DEMO\\dev01', ex: 'py', share: 'Dev-Test', host: 'TEST-NAS', ips: ['192.0.2.40'], n: 7000, mn: WORK_T / 1000, mx: WORK_T / 1000 + 600 },
+    ]);
+    const res = await reader.ruleCreateCodeBuckets!(WORK_T, WORK_T + 86_400_000, { codeExts: ['py', 'js'], packageDirMarkers: ['node_modules/'] });
+    const { sql, params } = calls[0]!;
+    assert.ok(sql.includes('GROUP BY b, account, ex, share'));
+    assert.ok(sql.includes('INTERVAL 15 MINUTE'));
+    assert.ok(!/SELECT[\s\S]*\bpath\b[\s\S]*FROM/.test(sql.split('WHERE')[0]!), 'SELECT 不可帶 path');
+    assert.equal(params.get('param_lim'), String(NAS_RULE_QUERY_LIMITS.createCodeBuckets + 1));
+    assert.equal(res.rows[0]!.count, 7000);
+    assert.equal(res.rows[0]!.bucket, WORK_T);
+    assert.equal(res.truncated, false);
+
+    // 沒有任何清單時不查詢
+    const empty = capture(() => []);
+    const r2 = await empty.reader.ruleCreateCodeBuckets!(WORK_T, WORK_T + 1, { codeExts: [], packageDirMarkers: [] });
+    assert.equal(empty.calls.length, 0);
+    assert.deepEqual(r2, { rows: [], truncated: false });
+  });
+
+  it('insightCreatedRiskFiles 用截斷後的副檔名比對,回傳時還原成設定中的完整名稱', async () => {
+    const { calls, reader } = capture((sql) =>
+      sql.includes('GROUP BY ex')
+        ? [{ ex: 'searchconnector-', n: 2, accs: 1, shs: 1 }]
+        : [{ account: 'DEMO\\emp01', n: 2, te: ['searchconnector-'], shs: ['S1'] }],
+    );
+    const res = await reader.insightCreatedRiskFiles!(WORK_T, WORK_T + 3600_000, ['searchconnector-ms', 'exe']);
+    assert.equal(calls[0]!.params.get('param_exts'), "['searchconnector-','exe']");
+    assert.equal(res.byExt[0]!.ext, 'searchconnector-ms');
+    assert.deepEqual(res.topAccounts[0]!.topExts, ['searchconnector-ms']);
   });
 });

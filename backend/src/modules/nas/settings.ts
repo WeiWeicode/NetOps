@@ -46,6 +46,13 @@ export interface NormalizedNasConfig {
   offHours: Required<NasOffHoursConfig>;
   thresholds: Record<string, number>;
   ransomNotePatterns: string[];
+  dangerousExtensions: string[];
+  hashLeakExtensions: string[];
+  countOnlyExtensions: string[];
+  dangerousAllowShares: string[];
+  codeFileExtensions: string[];
+  packageDirMarkers: string[];
+  codeBurstEnabled: boolean;
   maintenanceUntil: string | null;
   clockSkewSec: number;
   adCorrelationEnabled: boolean;
@@ -78,6 +85,12 @@ export const NAS_DEFAULT_THRESHOLDS: Readonly<Record<string, number>> = {
   'NF-5': 500,
   'NF-6': 300,
   'NF-7': 30,
+  'NF-8': 20,
+  'NF-8_SHARES': 3,
+  'NF-8_LNK': 20,
+  'NF-9': 500,
+  'NF-9_HIGH': 5000,
+  'NF-9_SHARES': 3,
   'NB-4': 26,
   'NB-7': 15,
 };
@@ -85,10 +98,40 @@ export const NAS_DEFAULT_THRESHOLDS: Readonly<Record<string, number>> = {
 export const NAS_THRESHOLD_KEYS = Object.keys(NAS_DEFAULT_THRESHOLDS);
 
 export const NAS_DEFAULT_RANSOM_PATTERNS: readonly string[] = [
-  'README*.txt',
+  '*README*.txt',
   '*DECRYPT*',
   '*RECOVER*',
+  '*RESTORE*',
   'HOW_TO_*',
+];
+
+export const NAS_DEFAULT_DANGEROUS_EXTENSIONS: readonly string[] = [
+  'exe', 'dll', 'scr', 'com', 'pif', 'bat', 'cmd', 'ps1', 'psm1',
+  'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta', 'msi', 'msp',
+  'jar', 'reg', 'iso', 'img', 'cpl', 'msc', 'msix', 'appx',
+  'appxbundle', 'application', 'gadget', 'sys', 'drv', 'ocx', 'inf',
+  'chm', 'wsc', 'sct', 'ws', 'vb', 'vhd', 'vhdx', 'xll', 'xlam',
+];
+
+export const NAS_DEFAULT_HASH_LEAK_EXTENSIONS: readonly string[] = [
+  'scf',
+  'library-ms',
+  'searchconnector-ms',
+  'url',
+];
+
+export const NAS_DEFAULT_COUNT_ONLY_EXTENSIONS: readonly string[] = ['lnk'];
+
+export const NAS_DEFAULT_CODE_FILE_EXTENSIONS: readonly string[] = [
+  'js', 'mjs', 'cjs', 'ts', 'py', 'pyc', 'pyd', 'whl', 'jar', 'class', 'so', 'node',
+];
+
+export const NAS_DEFAULT_PACKAGE_DIR_MARKERS: readonly string[] = [
+  'node_modules/',
+  'site-packages/',
+  '__pycache__/',
+  '.venv/',
+  'venv/',
 ];
 
 export const NAS_DEFAULT_OFF_HOURS: Required<NasOffHoursConfig> = {
@@ -100,6 +143,7 @@ export const NAS_DEFAULT_OFF_HOURS: Required<NasOffHoursConfig> = {
 export const DEFAULT_CLOCK_SKEW_SEC = 120;
 export const DEFAULT_AD_CORRELATION_ENABLED = false;
 export const DEFAULT_FILE_LOG_SILENT_ENABLED = false;
+export const DEFAULT_CODE_BURST_ENABLED = true;
 
 export function defaultNasConfig(): NormalizedNasConfig {
   return {
@@ -112,6 +156,13 @@ export function defaultNasConfig(): NormalizedNasConfig {
     offHours: { startHour: NAS_DEFAULT_OFF_HOURS.startHour, endHour: NAS_DEFAULT_OFF_HOURS.endHour, holidays: [] },
     thresholds: { ...NAS_DEFAULT_THRESHOLDS },
     ransomNotePatterns: [...NAS_DEFAULT_RANSOM_PATTERNS],
+    dangerousExtensions: [...NAS_DEFAULT_DANGEROUS_EXTENSIONS],
+    hashLeakExtensions: [...NAS_DEFAULT_HASH_LEAK_EXTENSIONS],
+    countOnlyExtensions: [...NAS_DEFAULT_COUNT_ONLY_EXTENSIONS],
+    dangerousAllowShares: [],
+    codeFileExtensions: [...NAS_DEFAULT_CODE_FILE_EXTENSIONS],
+    packageDirMarkers: [...NAS_DEFAULT_PACKAGE_DIR_MARKERS],
+    codeBurstEnabled: DEFAULT_CODE_BURST_ENABLED,
     maintenanceUntil: null,
     clockSkewSec: DEFAULT_CLOCK_SKEW_SEC,
     adCorrelationEnabled: DEFAULT_AD_CORRELATION_ENABLED,
@@ -120,6 +171,7 @@ export function defaultNasConfig(): NormalizedNasConfig {
 }
 
 const CTRL_RE = /[\u0000-\u001f\u007f]/;
+const EXT_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const SHARE_NAME_RE = /^[^\\/:*?"<>|\u0000-\u001f]{1,128}$/;
 const ACCOUNT_RE = /^(?:[A-Za-z0-9._-]{1,64}\\[A-Za-z0-9._$-]{1,64}|[A-Za-z0-9._$-]{1,64})$/;
 const IPV4_OR_CIDR_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/;
@@ -349,11 +401,12 @@ export function validateNasConfig(raw: unknown): { config: NormalizedNasConfig |
     }
   }
 
-  // 7. ransomNotePatterns
+  // 7. ransomNotePatterns（最多 200 筆，不分大小寫去重）
   if (o.ransomNotePatterns !== undefined) {
     if (!Array.isArray(o.ransomNotePatterns)) err('ransomNotePatterns', '必須是陣列');
-    else if (o.ransomNotePatterns.length > 100) err('ransomNotePatterns', '最多 100 筆樣式');
+    else if (o.ransomNotePatterns.length > 200) err('ransomNotePatterns', '最多 200 筆樣式');
     else {
+      const seen = new Set<string>();
       const list: string[] = [];
       o.ransomNotePatterns.forEach((v, i) => {
         if (typeof v !== 'string') return err(`ransomNotePatterns[${i}]`, '必須是字串');
@@ -361,9 +414,101 @@ export function validateNasConfig(raw: unknown): { config: NormalizedNasConfig |
         if (!trimmed || trimmed.length > 100 || CTRL_RE.test(trimmed)) {
           return err(`ransomNotePatterns[${i}]`, '樣式必須為 1–100 字且不可含控制字元');
         }
-        list.push(trimmed);
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push(trimmed);
+        }
       });
       out.ransomNotePatterns = list;
+    }
+  }
+
+  // 7b. 副檔名清單：轉小寫、去掉前導點、去重，每個清單最多 200 個
+  for (const [field, label] of [
+    ['dangerousExtensions', '危險類型副檔名'],
+    ['hashLeakExtensions', '雜湊外洩副檔名'],
+    ['countOnlyExtensions', '計數型副檔名'],
+    ['codeFileExtensions', '程式 / 套件副檔名'],
+  ] as const) {
+    const val = o[field];
+    if (val === undefined) continue;
+    if (!Array.isArray(val)) {
+      err(field, '必須是陣列');
+      continue;
+    }
+    if (val.length > 200) {
+      err(field, `最多 200 個${label}`);
+      continue;
+    }
+    const seen = new Set<string>();
+    const list: string[] = [];
+    val.forEach((v, i) => {
+      if (typeof v !== 'string') return err(`${field}[${i}]`, '必須是字串');
+      const norm = v.trim().replace(/^\.+/, '').toLowerCase();
+      if (!norm || !EXT_RE.test(norm)) {
+        return err(`${field}[${i}]`, `${label}格式不正確（僅限英數、-、_，最多 32 字）`);
+      }
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        list.push(norm);
+      }
+    });
+    out[field] = list;
+  }
+
+  // 7c. dangerousAllowShares（共用資料夾白名單，最多 200 個）
+  if (o.dangerousAllowShares !== undefined) {
+    if (!Array.isArray(o.dangerousAllowShares)) err('dangerousAllowShares', '必須是陣列');
+    else if (o.dangerousAllowShares.length > 200) err('dangerousAllowShares', '最多 200 個豁免共用資料夾');
+    else {
+      const seen = new Set<string>();
+      const list: string[] = [];
+      o.dangerousAllowShares.forEach((v, i) => {
+        if (typeof v !== 'string') return err(`dangerousAllowShares[${i}]`, '必須是字串');
+        const trimmed = v.trim().replace(/^\/+|\/+$/g, '');
+        if (!trimmed || trimmed === '.' || trimmed === '..' || !SHARE_NAME_RE.test(trimmed)) {
+          return err(`dangerousAllowShares[${i}]`, '共用資料夾名稱格式不正確(不可含 / \\ : * ? " < > | 或控制字元)');
+        }
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push(trimmed);
+        }
+      });
+      out.dangerousAllowShares = list;
+    }
+  }
+
+  // 7d. packageDirMarkers（套件目錄標記，統一小寫斜線結尾並去重，最多 200 個）
+  if (o.packageDirMarkers !== undefined) {
+    if (!Array.isArray(o.packageDirMarkers)) err('packageDirMarkers', '必須是陣列');
+    else if (o.packageDirMarkers.length > 200) err('packageDirMarkers', '最多 200 個套件目錄標記');
+    else {
+      const seen = new Set<string>();
+      const list: string[] = [];
+      o.packageDirMarkers.forEach((v, i) => {
+        if (typeof v !== 'string') return err(`packageDirMarkers[${i}]`, '必須是字串');
+        const cleaned = v.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+        if (!cleaned || cleaned.length > 128 || CTRL_RE.test(cleaned) || cleaned.split('/').some((seg) => !seg || seg === '.' || seg === '..')) {
+          return err(`packageDirMarkers[${i}]`, '套件目錄標記格式不正確（不可含 .. 或控制字元）');
+        }
+        const norm = `${cleaned}/`;
+        if (!seen.has(norm)) {
+          seen.add(norm);
+          list.push(norm);
+        }
+      });
+      out.packageDirMarkers = list;
+    }
+  }
+
+  // 7e. codeBurstEnabled（NF-9 開關，預設 true）
+  if (o.codeBurstEnabled !== undefined) {
+    if (typeof o.codeBurstEnabled !== 'boolean') {
+      err('codeBurstEnabled', 'NF-9 大量程式 / 套件檔提示開關必須為布林值');
+    } else {
+      out.codeBurstEnabled = o.codeBurstEnabled;
     }
   }
 
@@ -534,6 +679,13 @@ export function createNasSettingsService(deps: {
       offHours: checked.config.offHours,
       thresholds: checked.config.thresholds,
       ransomNotePatterns: checked.config.ransomNotePatterns,
+      dangerousExtensions: checked.config.dangerousExtensions,
+      hashLeakExtensions: checked.config.hashLeakExtensions,
+      countOnlyExtensions: checked.config.countOnlyExtensions,
+      dangerousAllowShares: checked.config.dangerousAllowShares,
+      codeFileExtensions: checked.config.codeFileExtensions,
+      packageDirMarkers: checked.config.packageDirMarkers,
+      codeBurstEnabled: checked.config.codeBurstEnabled,
       maintenanceUntil: checked.config.maintenanceUntil,
       clockSkewSec: checked.config.clockSkewSec,
       adCorrelationEnabled: checked.config.adCorrelationEnabled,

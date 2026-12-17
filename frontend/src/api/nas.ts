@@ -120,6 +120,13 @@ export interface NasConfig {
   offHours: NasOffHoursConfig;
   thresholds: Record<string, number>;
   ransomNotePatterns: string[];
+  dangerousExtensions?: string[];
+  hashLeakExtensions?: string[];
+  countOnlyExtensions?: string[];
+  dangerousAllowShares?: string[];
+  codeFileExtensions?: string[];
+  packageDirMarkers?: string[];
+  codeBurstEnabled?: boolean;
   maintenanceUntil: string | null;
   clockSkewSec: number;
   adCorrelationEnabled: boolean;
@@ -227,7 +234,8 @@ export interface NasOverviewKpi {
   fileTotal: number;
   fileDelete: number;
   fileRename: number;
-  /** API 仍回傳此兩欄，依 NQ26 畫面不顯示 */
+  fileCreate?: number;
+  /** API 仍回傳此兩欄，不收集 Write / Read，畫面不顯示 */
   fileWrite: number;
   fileRead: number;
 }
@@ -511,6 +519,7 @@ export interface NasInsightFileAccountRow {
   delete: number;
   rename: number;
   move: number;
+  create?: number;
   total: number;
 }
 
@@ -519,6 +528,7 @@ export interface NasInsightDepartmentRow {
   delete: number;
   rename: number;
   move: number;
+  create?: number;
   total: number;
   accountCount: number;
 }
@@ -528,23 +538,46 @@ export interface NasInsightShareOpRow {
   delete: number;
   rename: number;
   move: number;
+  create?: number;
   total: number;
+}
+
+export interface NasInsightCreatedRiskExtRow {
+  ext: string;
+  count: number;
+  distinctAccounts: number;
+  distinctShares: number;
+  kind: 'hashLeak' | 'dangerous' | 'countOnly' | 'code';
+}
+
+export interface NasInsightCreatedRiskAccountRow {
+  account: string;
+  displayName?: string;
+  department?: string;
+  count: number;
+  topExts: string[];
+  shares: string[];
 }
 
 export interface NasInsightFilesBlock {
   granularity: NasInsightGrain;
-  totals: { delete: number; rename: number; move: number; total: number };
-  trend: { t: string; delete: number; rename: number; move: number; total: number }[];
+  totals: { delete: number; rename: number; move: number; create?: number; total: number };
+  trend: { t: string; delete: number; rename: number; move: number; create?: number; total: number }[];
   topAccounts: {
     all: NasInsightFileAccountRow[];
     delete: NasInsightFileAccountRow[];
     rename: NasInsightFileAccountRow[];
     move: NasInsightFileAccountRow[];
+    create?: NasInsightFileAccountRow[];
   };
   departmentsAvailable: boolean;
   departmentsNotice: string | null;
   topDepartments: NasInsightDepartmentRow[];
   topShares: NasInsightShareOpRow[];
+  createdRiskFiles?: {
+    byExt: NasInsightCreatedRiskExtRow[];
+    topAccounts: NasInsightCreatedRiskAccountRow[];
+  };
   coverage: { earliest: string | null; outOfRetention: boolean };
   dataComplete: boolean;
   incompleteReasons: string[];
@@ -719,10 +752,19 @@ export function formatNasFileSize(bytes: number | null | undefined): string {
   return fmtSize(bytes);
 }
 
-/** Addendum #6: Move / Rename 顯示「原路徑 → 新路徑」（純文字） */
+/** 顯示用:全部 Unicode Bidi_Control(U+061C、U+200E、U+200F、U+202A–U+202E、U+2066–U+2069) */
+const BIDI_CONTROL_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+/** B2: 將 Unicode 方向控制字元（U+202E RLO、U+202D LRO、U+2066–U+2069）轉成可見標記 [U+XXXX]，防止檔名視覺偽裝反轉 */
+export function escapeBidiChars(text: string | null | undefined): string {
+  if (!text) return '';
+  return text.replace(BIDI_CONTROL_RE, (ch) => `[U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`);
+}
+
+/** Addendum #6 + B2: Move / Rename 顯示「原路徑 → 新路徑」（純文字且跳脫方向控制字元） */
 export function formatNasMovePath(path: string, pathTo?: string | null): string {
-  const from = path || '—';
-  const to = (pathTo ?? '').trim();
+  const from = escapeBidiChars(path) || '—';
+  const to = escapeBidiChars((pathTo ?? '').trim());
   return to ? `${from} → ${to}` : from;
 }
 

@@ -12,6 +12,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { fmtNum, fmtTime } from '@/api/format';
 import { can, describeError } from '@/api/gateway';
 import {
+  escapeBidiChars,
   formatNasFileSize,
   formatNasMovePath,
   nasApi,
@@ -515,7 +516,7 @@ onBeforeUnmount(() => {
         <template #cell-account="{ row }">
           <span class="mono">{{ row.account || '—' }}</span>
         </template>
-        <template #cell-target="{ row }"><span class="break-all">{{ row.target || '—' }}</span></template>
+        <template #cell-target="{ row }"><span class="break-all">{{ escapeBidiChars(row.target) || '—' }}</span></template>
         <template #cell-correlation="{ row }">
           <NasCorrelationBadges v-if="row.correlation" :correlation="row.correlation" compact />
           <span v-else />
@@ -536,7 +537,7 @@ onBeforeUnmount(() => {
         <template #cell-time="{ row }"><span class="mono">{{ fmtTime(row.time) }}</span></template>
         <template #cell-account="{ row }"><span class="mono">{{ row.account || '—' }}</span></template>
         <template #cell-share="{ row }">
-          <span>{{ row.share || '—' }}</span>
+          <span>{{ escapeBidiChars(row.share) || '—' }}</span>
           <GBadge v-if="row.sensitive" tone="danger">敏感</GBadge>
         </template>
         <template #cell-path="{ row }">

@@ -226,7 +226,7 @@ export function buildNasInsightContext(d: NasInsightForAi, max = EXPLAIN_MAX_CHA
 
   const k = d.kpi;
   const kpiSec = [
-    '## 關鍵指標（DSM SMB 依設定僅收集 Move / Delete / Rename，不收集 Write / Read）',
+    '## 關鍵指標（DSM SMB 依設定僅收集 Move / Delete / Rename / Create，不收集 Write / Read）',
     `- 登入失敗：${n(k.failLogins)} 次｜自動封鎖：${n(k.autoblocks)} 次｜管理員登入：${n(k.adminLogins)} 次`,
     `- 組態異動：${n(k.configChanges)} 次｜備份 / 系統異常：${n(k.backupIssues)} 次`,
     `- 檔案異動合計：${n(k.fileTotal)} 筆（刪除 ${n(k.fileDelete)}、改名 / 搬移 ${n(k.fileRename)}）`,

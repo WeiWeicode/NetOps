@@ -504,4 +504,150 @@ describe('NS-INSIGHT 暫存檔互換判定與分析儀表板 API', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('B1 + B2 + B3: overview 與 insight 分開統計 create、回傳 createdRiskFiles，且 NF-8 證據抽屜顯示路徑但 AI 白名單絕不外洩檔名', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-nas-b123-'));
+    const capturedLlmBodies: string[] = [];
+    const fakeLlmFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedLlmBodies.push(String(init?.body ?? ''));
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    }) as typeof fetch;
+
+    const secretFilename = 'secret-payroll-dropper.pdf.exe';
+    const readerWithCreate: NasChReader = {
+      ...createFakeInsightReader(),
+      async insightFileTrend() {
+        return [{ t: WORK_T, delete: 10, rename: 5, move: 3, create: 42 }];
+      },
+      async insightFileAccounts() {
+        return [{ account: 'GSMCTW\\t000001', delete: 10, rename: 5, move: 3, create: 42, total: 60 }];
+      },
+      async insightFileTopShares() {
+        return [{ share: 'Finance-Test', delete: 10, rename: 5, move: 3, create: 42, total: 60 }];
+      },
+      async insightCreatedRiskFiles() {
+        return {
+          byExt: [
+            { ext: 'exe', count: 2, distinctAccounts: 1, distinctShares: 1 },
+            { ext: 'py', count: 40, distinctAccounts: 1, distinctShares: 1 },
+          ],
+          topAccounts: [
+            { account: 'GSMCTW\\t000001', count: 42, topExts: ['py', 'exe'], shares: ['Finance-Test'] },
+          ],
+        };
+      },
+      async ruleCreateFileOps() {
+        return {
+          truncated: false,
+          rows: [
+            {
+              eventTime: WORK_T,
+              host: 'TEST-NAS',
+              account: 'GSMCTW\\t000001',
+              srcIp: '192.0.2.10',
+              share: 'Finance-Test',
+              path: `/Finance-Test/2026-Secret/${secretFilename}`,
+              ext: 'exe',
+            },
+          ],
+        };
+      },
+      async searchFileOps() {
+        return {
+          total: 1,
+          rows: [
+            {
+              eventTime: WORK_T,
+              receivedAt: WORK_T + 100,
+              host: 'TEST-NAS',
+              protocol: 'smb',
+              action: 'create',
+              account: 'GSMCTW\\t000001',
+              accountType: 'ad',
+              srcIp: '192.0.2.10',
+              share: 'Finance-Test',
+              path: `/Finance-Test/2026-Secret/${secretFilename}`,
+              pathTo: '',
+              ext: 'exe',
+              extTo: '',
+              isDir: false,
+              fileSizeBytes: 1024,
+              seqId: 1,
+              sensitive: true,
+            },
+          ],
+        };
+      },
+    };
+
+    const adDirStore = {
+      async listAllActiveObjects() {
+        return [makeAdUser('T000001', '陳測試', '財務部')];
+      },
+    } as unknown as AdDirectoryStore;
+
+    const app = await buildApp(
+      loadConfig({
+        GW_ENV: 'dev',
+        SERVICE_CODE: 'netops-api',
+        GW_JWKS_URL: jwksUrl,
+        LOG_LEVEL: 'silent',
+        NETOPS_DATA_DIR: dir,
+        LLM_URL: 'http://127.0.0.1:11434',
+        LLM_MODEL: 'test-model',
+      }),
+      {
+        ai: { fetch: fakeLlmFetch },
+        adDirectory: { store: adDirStore, redis: null, worker: false },
+        nas: { reader: readerWithCreate, status: null, now: () => NOW_MS },
+      },
+    );
+
+    try {
+      const token = await sign({ sub: '1', emp: 'A001', name: '網管' });
+      const headers = { 'x-internal-token': token };
+
+      // 1. Overview KPI 獨立包含 fileCreate
+      const ov = (await app.inject({ url: '/v1/nas/overview?hours=24', headers })).json();
+      assert.equal(ov.kpi.fileCreate, 42);
+
+      // 2. Insight Tab A 分開計算 create 並回傳 createdRiskFiles
+      const ins = (await app.inject({ url: '/v1/nas/insight?hours=24&tab=files', headers })).json();
+      assert.equal(ins.files.totals.create, 42);
+      assert.equal(ins.files.totals.total, 60);
+      assert.equal(ins.files.topAccounts.create[0].create, 42);
+      assert.equal(ins.files.createdRiskFiles.byExt[0].ext, 'exe');
+      assert.equal(ins.files.createdRiskFiles.byExt[0].kind, 'dangerous');
+      assert.equal(ins.files.createdRiskFiles.byExt[1].kind, 'code');
+      assert.equal(ins.files.createdRiskFiles.topAccounts[0].displayName, '陳測試');
+
+      // 3. NF-8 發現：證據抽屜（admin）有完整路徑與檔名，但 AI 單筆分析絕不送出完整路徑或檔名
+      const fList = (await app.inject({ url: '/v1/nas/findings?hours=24', headers })).json();
+      const nf8 = fList.items.find((x: { rule: string }) => x.rule === 'NF-8');
+      assert.ok(nf8, '應產生 NF-8 發現');
+      assert.equal(nf8.severity, 'high');
+      assert.equal(JSON.stringify(nf8).includes(secretFilename), false, '發現清單本身不可含完整檔名');
+
+      const det = (await app.inject({ url: `/v1/nas/findings/${encodeURIComponent(nf8.key)}?hours=24`, headers })).json();
+      assert.equal(det.evidence.fileOps[0].path, `/Finance-Test/2026-Secret/${secretFilename}`);
+
+      const aiRes = await app.inject({
+        method: 'POST',
+        url: '/v1/ai/explanations',
+        headers,
+        payload: { kind: 'nas-finding', params: { key: nf8.key, hours: 24 } },
+      });
+      assert.equal(aiRes.statusCode, 200);
+      assert.equal(capturedLlmBodies.length, 1);
+      assert.equal(capturedLlmBodies[0]!.includes(secretFilename), false, 'AI 絕不可收到檔名');
+      assert.equal(capturedLlmBodies[0]!.includes('2026-Secret'), false, 'AI 絕不可收到子路徑');
+      assert.ok(capturedLlmBodies[0]!.includes('Finance-Test'));
+    } finally {
+      await app.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

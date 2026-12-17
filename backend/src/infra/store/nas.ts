@@ -45,15 +45,29 @@ export interface NasConfigFile {
   offHours?: NasOffHoursConfig;
   /** 偵測規則門檻覆寫(NS-8) */
   thresholds?: Record<string, number>;
-  /** 勒索信檔名樣式(NS-8 NF-4) */
+  /** 勒索信檔名樣式(NF-4) */
   ransomNotePatterns?: string[];
-  /** 維護中截止時間 ISO 8601(NS-8 NB-7;null = 未維護) */
+  /** 建立危險類型檔案副檔名清單(NF-8) */
+  dangerousExtensions?: string[];
+  /** 建立 NTLM 雜湊外洩風險副檔名清單(NF-8,單筆即 high 且不受白名單豁免) */
+  hashLeakExtensions?: string[];
+  /** 僅於大量建立時提示的副檔名清單(NF-8,預設 lnk) */
+  countOnlyExtensions?: string[];
+  /** 危險檔案偵測豁免共用資料夾白名單(NF-8;不豁免 hashLeakExtensions 與偽裝副檔名) */
+  dangerousAllowShares?: string[];
+  /** 程式 / 套件檔副檔名清單(NF-9) */
+  codeFileExtensions?: string[];
+  /** 套件目錄標記清單(NF-9 與 NF-8 js 豁免) */
+  packageDirMarkers?: string[];
+  /** 是否啟用 NF-9 大量程式 / 套件檔提示(預設 true) */
+  codeBurstEnabled?: boolean;
+  /** 維護中截止時間 ISO 8601(NB-7;null = 未維護) */
   maintenanceUntil?: string | null;
-  /** 跨資料源(AD 4625/4771)比對容許時鐘誤差秒數(R12,預設 120) */
+  /** 跨資料源(AD 4625/4771)比對容許時鐘誤差秒數(預設 120) */
   clockSkewSec?: number;
-  /** 是否啟用 AD 4625/4771 關聯納入 NA-1 ~ NA-3(預設 false;DC 端 src_ip_raw 待實測確認) */
+  /** 是否啟用 AD 4625/4771/4776 關聯納入 NA-1 ~ NA-3(預設 false) */
   adCorrelationEnabled?: boolean;
-  /** 是否啟用 NF-7 上班時段檔案日誌靜默偵測(預設 false;NQ26 只收 Move/Delete/Rename,30 分鐘無檔案日誌為常態) */
+  /** 是否啟用 NF-7 上班時段檔案日誌靜默偵測(預設 false) */
   fileLogSilentEnabled?: boolean;
 }
 

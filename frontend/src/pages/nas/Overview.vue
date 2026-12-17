@@ -15,6 +15,7 @@ import {
   NAS_SEVERITY_META,
   nasApi,
   splitNasNotices,
+  sumNasGlobalLogDropped,
   type NasOverviewResponse,
   type NasStatusResponse,
 } from '@/api/nas';
@@ -60,6 +61,8 @@ const hostRateLimitedTotal = computed(() =>
   (statusData.value?.hosts ?? []).reduce((s, h) => s + (h.rateLimited || 0), 0),
 );
 const hasHostDropWarning = computed(() => hostDroppedTotal.value > 0 || hostRateLimitedTotal.value > 0);
+const globalLogDroppedTotal = computed(() => sumNasGlobalLogDropped(statusData.value?.globalDropped));
+const tlsErrorTotal = computed(() => statusData.value?.globalDropped.tlsError ?? 0);
 
 const statusWarnings = computed(() => {
   const out: string[] = [];
@@ -119,6 +122,7 @@ const hostColumns: Column[] = [
   { key: 'host', label: 'NAS 主機', mono: true },
   { key: 'lastReceivedAt', label: '最後收到時間', mono: true },
   { key: 'silentMinutes', label: '靜默狀態' },
+  { key: 'backpressure', label: '背壓狀態' },
   { key: 'receivedEvents', label: '驗證 / 系統', align: 'right', mono: true },
   { key: 'receivedFiles', label: '檔案操作', align: 'right', mono: true },
   { key: 'dropped', label: '丟棄 / 截斷', align: 'right', mono: true },
@@ -209,8 +213,11 @@ onBeforeUnmount(() => ctl?.abort());
         <GBadge v-if="statusData" :tone="hasHostDropWarning ? 'warning' : 'success'">
           主機丟棄：{{ fmtNum(hostDroppedTotal) }}
         </GBadge>
-        <GBadge v-if="statusData" tone="neutral">
-          全域丟棄：{{ fmtNum(statusData.globalDropped.unallowedHost + statusData.globalDropped.malformed + statusData.globalDropped.rateLimited) }}
+        <GBadge v-if="statusData" :tone="globalLogDroppedTotal > 0 ? 'warning' : 'neutral'">
+          全域丟棄：{{ fmtNum(globalLogDroppedTotal) }}
+        </GBadge>
+        <GBadge v-if="statusData && tlsErrorTotal > 0" tone="info">
+          連線錯誤（TLS）：{{ fmtNum(tlsErrorTotal) }}
         </GBadge>
       </template>
 
@@ -229,6 +236,11 @@ onBeforeUnmount(() => ctl?.abort());
           <GBadge v-if="row.silentAlert" tone="danger" icon="alert">靜默 {{ row.silentMinutes }} 分（NB-7）</GBadge>
           <GBadge v-else-if="row.silentMinutes !== null" tone="success">正常（{{ row.silentMinutes }} 分前）</GBadge>
           <span v-else class="muted">—</span>
+        </template>
+        <template #cell-backpressure="{ row }">
+          <GBadge v-if="row.paused" tone="warning">暫停中（累計 {{ row.pausedSeconds ?? 0 }} 秒）</GBadge>
+          <span v-else-if="(row.pausedSeconds ?? 0) > 0" class="xs muted">累計 {{ row.pausedSeconds }} 秒</span>
+          <span v-else class="muted">正常</span>
         </template>
         <template #cell-receivedEvents="{ row }">{{ fmtNum(row.receivedEvents) }}</template>
         <template #cell-receivedFiles="{ row }">{{ fmtNum(row.receivedFiles) }}</template>

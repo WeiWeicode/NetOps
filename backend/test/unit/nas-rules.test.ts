@@ -133,11 +133,11 @@ describe('NAS 設定格式驗證與清單狀態(NQ5)', () => {
     assert.equal(nf7Off?.effectiveStatus, 'disabled');
     assert.equal(nf7Off?.statusLabel, '停用');
     assert.ok(nf7Off?.missingSampleNote?.includes('NB-7'));
-    // N1: NA-8 為部分啟用且註明 NS-10
+    // N1: NA-8 為部分啟用且採白話說明（不含內部代號）
     const na8 = emptyCat.find((r) => r.code === 'NA-8');
     assert.equal(na8?.sampleStatus, 'partial');
     assert.ok(na8?.statusLabel.startsWith('部分啟用'));
-    assert.ok(na8?.missingSampleNote?.includes('NS-10'));
+    assert.ok((na8?.missingSampleNote ?? '').includes('VPN'));
     // NQ26: NF-1 與 NF-6 為 ready，不再寫待離峰/read 待開啟；NC-3 分開說明 ACL 與共用資料夾權限
     const nf1 = emptyCat.find((r) => r.code === 'NF-1');
     assert.equal(nf1?.sampleStatus, 'ready');
@@ -176,6 +176,42 @@ describe('NAS 設定格式驗證與清單狀態(NQ5)', () => {
     assert.equal(filledCat.find((r) => r.code === 'NF-5')?.configStatus, 'configured');
     assert.equal(filledCat.find((r) => r.code === 'NB-4')?.configStatus, 'configured');
     assert.equal(filledCat.find((r) => r.code === 'NB-5')?.configStatus, 'configured');
+  });
+
+  it('A4: 規則目錄所有對外文字不含 NQ*、D*、NS-* 等內部代號', () => {
+    const internalCodeRe = /\bNQ\d+|\bD\d+\b|\bNS-\d+\b/;
+    const configs = [
+      defaultNasConfig(),
+      {
+        ...defaultNasConfig(),
+        sensitiveShares: ['Finance-Test'],
+        adminAccounts: ['DEMO\\admin01'],
+        serviceAccounts: ['DEMO\\svc01'],
+        itAdminIps: ['192.0.2.10'],
+        allowedPackages: ['Hyper Backup'],
+        expectedBackupJobs: ['Daily-Job'],
+        adCorrelationEnabled: true,
+        fileLogSilentEnabled: true,
+      },
+    ];
+    for (const cfg of configs) {
+      const catalog = buildRuleCatalog(cfg);
+      for (const entry of catalog) {
+        const fields = [
+          entry.title,
+          entry.statusLabel,
+          entry.missingSampleNote ?? '',
+          entry.whenConfiguredNote ?? '',
+        ];
+        for (const text of fields) {
+          assert.equal(
+            internalCodeRe.test(text),
+            false,
+            `規則 ${entry.code} 對外文字不應含內部代號：${text}`,
+          );
+        }
+      }
+    }
   });
 });
 

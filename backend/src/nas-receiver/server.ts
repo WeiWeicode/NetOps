@@ -12,10 +12,12 @@ import * as net from 'node:net';
 import * as tls from 'node:tls';
 import type {
   NasGlobalDropReason,
+  NasHostBackpressureDelta,
   NasHostDropReason,
   NasReceiverRedis,
+  NasStreamKind,
 } from '../infra/redis/nas-receiver.js';
-import type { NasReceiverConfig } from './config.js';
+import { DEFAULT_BACKPRESSURE_MAX_PAUSE_MS, type NasReceiverConfig } from './config.js';
 import { SyslogFramer } from './framer.js';
 import { maskNasRaw } from './mask.js';
 import type { Log, NasMirror } from './mirror.js';
@@ -36,7 +38,9 @@ export interface NasReceiverCounters {
   droppedUnallowedHost: number;
   droppedMalformed: number;
   droppedRateLimited: number;
+  droppedBackpressureTimeout: number;
   droppedRedisError: number;
+  backpressurePauses: number;
   rejectedConnections: number;
   tlsErrors: number;
   activeConnections: number;
@@ -64,7 +68,24 @@ export interface NasReceiverServerDeps {
 interface PendingHostDelta {
   rateLimited: number;
   redisError: number;
+  backpressureTimeout: number;
   lastDroppedAt: string | null;
+}
+
+interface QueuedFrame {
+  canonicalHost: string;
+  stream: NasStreamKind;
+  safeRaw: string;
+  wasMasked: boolean;
+  truncated: boolean;
+}
+
+interface SocketBackpressureCtrl {
+  drain(): void;
+  hasPending(): boolean;
+  hasPendingFrames(): boolean;
+  cancel(): void;
+  checkpointPausedMs(nowMs: number): void;
 }
 
 export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceiverServer {
@@ -75,13 +96,15 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
   const statusFlushIntervalMs = deps.statusFlushIntervalMs ?? DEFAULT_STATUS_FLUSH_INTERVAL_MS;
 
   const activeSockets = new Set<net.Socket>();
-  const pausedSockets = new Set<net.Socket>();
+  const socketCtrls = new Set<SocketBackpressureCtrl>();
   const pendingWrites = new Set<Promise<void>>();
   /** N1: 記錄 TLS 握手階段的 rawSocket 計時器,於握手完成(secureConnection)或關閉時清除 */
   const handshakeTimers = new WeakMap<net.Socket, ReturnType<typeof setTimeout>>();
+  const backpressureMaxPauseMs = config.backpressureMaxPauseMs ?? DEFAULT_BACKPRESSURE_MAX_PAUSE_MS;
   let inflightRedis = 0;
+  let serverClosing = false;
 
-  // M2: 記憶體累加器(全域丟棄、各白名單主機丟棄與連線數),定時批次寫回 Redis
+  // M2: 記憶體累加器(全域丟棄、各白名單主機丟棄、連線數與背壓暫停狀態),定時批次寫回 Redis
   const pendingGlobalDrops: Record<NasGlobalDropReason, number> = {
     unallowedHost: 0,
     malformed: 0,
@@ -96,6 +119,9 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
   const pendingHostDrops = new Map<string, PendingHostDelta>();
   const hostConnections = new Map<string, number>();
   const dirtyHostConnections = new Set<string>();
+  const hostPausedSockets = new Map<string, Set<net.Socket>>();
+  const pendingHostPausedMs = new Map<string, number>();
+  const dirtyHostBackpressure = new Set<string>();
   let flushingStatus = false;
 
   // 全域每秒速率視窗(固定 1 秒視窗)
@@ -111,7 +137,9 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
     droppedUnallowedHost: 0,
     droppedMalformed: 0,
     droppedRateLimited: 0,
+    droppedBackpressureTimeout: 0,
     droppedRedisError: 0,
+    backpressurePauses: 0,
     rejectedConnections: 0,
     tlsErrors: 0,
     activeConnections: 0,
@@ -138,17 +166,45 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
   const addHostDrop = (allowedHost: string, reason: NasHostDropReason, tsIso: string) => {
     let cur = pendingHostDrops.get(allowedHost);
     if (!cur) {
-      cur = { rateLimited: 0, redisError: 0, lastDroppedAt: null };
+      cur = { rateLimited: 0, redisError: 0, backpressureTimeout: 0, lastDroppedAt: null };
       pendingHostDrops.set(allowedHost, cur);
     }
     cur[reason]++;
     cur.lastDroppedAt = tsIso;
   };
 
+  const addHostPausedMs = (allowedHost: string, ms: number) => {
+    if (ms <= 0) return;
+    pendingHostPausedMs.set(allowedHost, (pendingHostPausedMs.get(allowedHost) ?? 0) + ms);
+    dirtyHostBackpressure.add(allowedHost);
+  };
+
+  const markHostSocketPaused = (allowedHost: string, socket: net.Socket, paused: boolean) => {
+    let set = hostPausedSockets.get(allowedHost);
+    if (paused) {
+      if (!set) {
+        set = new Set<net.Socket>();
+        hostPausedSockets.set(allowedHost, set);
+      }
+      if (!set.has(socket)) {
+        set.add(socket);
+        dirtyHostBackpressure.add(allowedHost);
+      }
+    } else if (set?.delete(socket)) {
+      dirtyHostBackpressure.add(allowedHost);
+    }
+  };
+
   const flushStatusToRedis = async (): Promise<void> => {
     if (flushingStatus) return;
     flushingStatus = true;
     try {
+      // 先結算目前仍暫停中的背壓秒數
+      const flushNowMs = now();
+      for (const ctrl of socketCtrls) {
+        ctrl.checkpointPausedMs(flushNowMs);
+      }
+
       // 1. 沖洗全域丟棄與連線數
       if (globalStatusDirty) {
         const snapshot: Record<NasGlobalDropReason, number> = { ...pendingGlobalDrops };
@@ -174,29 +230,55 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
         }
       }
 
-      // 2. 沖洗白名單主機的丟棄計數與連線數
-      const hostsToFlush = new Set<string>([...pendingHostDrops.keys(), ...dirtyHostConnections]);
+      // 2. 沖洗白名單主機的丟棄計數、連線數與背壓暫停狀態
+      const hostsToFlush = new Set<string>([
+        ...pendingHostDrops.keys(),
+        ...dirtyHostConnections,
+        ...dirtyHostBackpressure,
+        ...pendingHostPausedMs.keys(),
+      ]);
       for (const h of hostsToFlush) {
         const delta = pendingHostDrops.get(h);
         const connDirty = dirtyHostConnections.has(h);
         const connVal = connDirty ? (hostConnections.get(h) ?? 0) : null;
         const snapDelta: Partial<Record<NasHostDropReason, number>> = delta
-          ? { rateLimited: delta.rateLimited, redisError: delta.redisError }
+          ? {
+              rateLimited: delta.rateLimited,
+              redisError: delta.redisError,
+              backpressureTimeout: delta.backpressureTimeout,
+            }
           : {};
         const lastAt = delta?.lastDroppedAt ?? null;
+        const bpDirty = dirtyHostBackpressure.has(h) || pendingHostPausedMs.has(h);
+        const pausedMsDelta = pendingHostPausedMs.get(h) ?? 0;
+        const bpSnap: NasHostBackpressureDelta | null = bpDirty
+          ? { paused: (hostPausedSockets.get(h)?.size ?? 0) > 0, pausedMsDelta }
+          : null;
         pendingHostDrops.delete(h);
         dirtyHostConnections.delete(h);
+        dirtyHostBackpressure.delete(h);
+        pendingHostPausedMs.delete(h);
         try {
-          await redis.flushHostStatus(h, snapDelta, lastAt, connVal);
+          await redis.flushHostStatus(h, snapDelta, lastAt, connVal, bpSnap);
         } catch (e) {
-          if (snapDelta.rateLimited || snapDelta.redisError) {
-            const cur = pendingHostDrops.get(h) ?? { rateLimited: 0, redisError: 0, lastDroppedAt: null };
+          if (snapDelta.rateLimited || snapDelta.redisError || snapDelta.backpressureTimeout) {
+            const cur = pendingHostDrops.get(h) ?? {
+              rateLimited: 0,
+              redisError: 0,
+              backpressureTimeout: 0,
+              lastDroppedAt: null,
+            };
             cur.rateLimited += snapDelta.rateLimited ?? 0;
             cur.redisError += snapDelta.redisError ?? 0;
+            cur.backpressureTimeout += snapDelta.backpressureTimeout ?? 0;
             if (lastAt && !cur.lastDroppedAt) cur.lastDroppedAt = lastAt;
             pendingHostDrops.set(h, cur);
           }
           if (connDirty) dirtyHostConnections.add(h);
+          if (bpDirty) {
+            dirtyHostBackpressure.add(h);
+            if (pausedMsDelta > 0) addHostPausedMs(h, pausedMsDelta);
+          }
           warn('redis:flush:host', '批次寫入 Redis 主機狀態失敗', {
             host: h,
             code: (e as NodeJS.ErrnoException)?.code ?? 'REDIS_ERROR',
@@ -229,26 +311,30 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
   flushTimer.unref();
 
   const resumeIfReady = () => {
-    const resumeThreshold = Math.max(0, Math.floor(config.redisMaxInflight / 2));
-    if (inflightRedis <= resumeThreshold && pausedSockets.size > 0) {
-      for (const s of pausedSockets) {
-        if (!s.destroyed) s.resume();
+    if (serverClosing) return;
+    if (inflightRedis < config.redisMaxInflight) {
+      for (const ctrl of socketCtrls) {
+        if (ctrl.hasPending()) ctrl.drain();
       }
-      pausedSockets.clear();
     }
   };
 
-  const allowGlobalRate = (nowMs: number): boolean => {
+  const canTakeGlobalRate = (nowMs: number): boolean => {
     const sec = Math.floor(nowMs / 1000);
     if (sec !== globalRateSec) {
       globalRateSec = sec;
       globalRateCount = 0;
     }
-    if (globalRateCount >= config.maxMessagesPerSec) {
-      return false;
+    return globalRateCount < config.maxMessagesPerSec;
+  };
+
+  const takeGlobalRate = (nowMs: number) => {
+    const sec = Math.floor(nowMs / 1000);
+    if (sec !== globalRateSec) {
+      globalRateSec = sec;
+      globalRateCount = 0;
     }
     globalRateCount++;
-    return true;
   };
 
   const handleSocket = (socket: net.Socket) => {
@@ -283,19 +369,237 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
     // M2: 單一連線異常比例防護
     let connBad = 0;
     let connGood = 0;
+    // A1: 白名單主機背壓佇列與暫停追蹤(一個 TCP chunk 可能含數百筆分框,暫停 socket 後逐筆依速率/inflight 釋放)
+    const pendingFrames: QueuedFrame[] = [];
+    let pendingHead = 0;
+    let socketEnded = false;
+    let socketClosedAbruptly = false;
+    let isBackpressured = false;
+    let pauseStartedAt = 0;
+    let pauseCheckpointAt = 0;
+    let pausedHost: string | null = null;
+    let drainTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const allowConnRate = (nowMs: number): boolean => {
+    const pendingCount = () => pendingFrames.length - pendingHead;
+    const shiftFrame = (): QueuedFrame | undefined => {
+      if (pendingHead >= pendingFrames.length) return undefined;
+      const item = pendingFrames[pendingHead]!;
+      pendingHead++;
+      if (pendingHead >= pendingFrames.length) {
+        pendingFrames.length = 0;
+        pendingHead = 0;
+      } else if (pendingHead >= 256 && pendingHead * 2 >= pendingFrames.length) {
+        pendingFrames.splice(0, pendingHead);
+        pendingHead = 0;
+      }
+      return item;
+    };
+
+    const canTakeConnRate = (nowMs: number): boolean => {
       const sec = Math.floor(nowMs / 1000);
       if (sec !== connRateSec) {
         connRateSec = sec;
         connRateCount = 0;
       }
-      if (connRateCount >= config.maxMessagesPerConnPerSec) {
-        return false;
+      return connRateCount < config.maxMessagesPerConnPerSec;
+    };
+
+    const takeConnRate = (nowMs: number) => {
+      const sec = Math.floor(nowMs / 1000);
+      if (sec !== connRateSec) {
+        connRateSec = sec;
+        connRateCount = 0;
       }
       connRateCount++;
-      return true;
     };
+
+    const clearDrainTimer = () => {
+      if (drainTimer) {
+        clearTimeout(drainTimer);
+        drainTimer = null;
+      }
+    };
+
+    const exitBackpressure = (nowMs: number) => {
+      if (!isBackpressured) return;
+      if (pausedHost) {
+        addHostPausedMs(pausedHost, Math.max(0, nowMs - pauseCheckpointAt));
+        markHostSocketPaused(pausedHost, socket, false);
+      }
+      isBackpressured = false;
+      pauseStartedAt = 0;
+      pauseCheckpointAt = 0;
+      pausedHost = null;
+      clearDrainTimer();
+      if (!socket.destroyed && !socketEnded) {
+        socket.resume();
+      }
+    };
+
+    const enterBackpressure = (host: string, nowMs: number, waitMs: number) => {
+      if (!isBackpressured) {
+        isBackpressured = true;
+        pauseStartedAt = nowMs;
+        pauseCheckpointAt = nowMs;
+        pausedHost = host;
+        stats.backpressurePauses++;
+        markHostSocketPaused(host, socket, true);
+        if (!socket.destroyed && !socketEnded) {
+          socket.pause();
+        }
+        warn('backpressure:pause', '白名單主機超過速率或 Redis 寫入上限,暫停讀取(背壓)', {
+          host,
+          inflightRedis,
+          maxMessagesPerSec: config.maxMessagesPerSec,
+          maxMessagesPerConnPerSec: config.maxMessagesPerConnPerSec,
+          backpressurePauses: stats.backpressurePauses,
+        });
+      }
+      if (!drainTimer && !serverClosing && !socketClosedAbruptly) {
+        const delay = Math.max(10, Math.min(waitMs, 50));
+        drainTimer = setTimeout(() => {
+          drainTimer = null;
+          drainQueue();
+        }, delay);
+        drainTimer.unref();
+      }
+    };
+
+    const dispatchFrame = (frame: QueuedFrame, tsMs: number) => {
+      const tsIso = new Date(tsMs).toISOString();
+      inflightRedis++;
+      const op = redis
+        .writeMessage({
+          stream: frame.stream,
+          host: frame.canonicalHost,
+          receivedAt: tsIso,
+          raw: frame.safeRaw,
+          truncated: frame.truncated,
+          nowMs: tsMs,
+        })
+        .then(() => {
+          stats.received++;
+          if (frame.stream === 'files') stats.receivedFiles++;
+          else stats.receivedEvents++;
+          if (frame.truncated) stats.truncated++;
+          if (frame.wasMasked) stats.masked++;
+          // 僅在寫入 Redis 成功後放入背景轉送佇列(D52 / NQ3 ②;送出已遮罩內容)
+          if (mirror) {
+            mirror.enqueue({ host: frame.canonicalHost, raw: frame.safeRaw });
+          }
+        })
+        .catch((e) => {
+          stats.droppedRedisError++;
+          addHostDrop(frame.canonicalHost, 'redisError', tsIso);
+          const code = (e as NodeJS.ErrnoException)?.code ?? 'REDIS_ERROR';
+          warn('redis:write', '寫入 Redis 失敗,訊息已丟棄', {
+            host: frame.canonicalHost,
+            code,
+            droppedRedisError: stats.droppedRedisError,
+          });
+        })
+        .finally(() => {
+          inflightRedis = Math.max(0, inflightRedis - 1);
+          resumeIfReady();
+        });
+
+      pendingWrites.add(op);
+      void op.finally(() => pendingWrites.delete(op));
+    };
+
+    const drainQueue = () => {
+      if (serverClosing || socketClosedAbruptly) return;
+      while (pendingCount() > 0) {
+        const tsMs = now();
+        const tsIso = new Date(tsMs).toISOString();
+        const head = pendingFrames[pendingHead]!;
+
+        const connOk = canTakeConnRate(tsMs);
+        const globalOk = connOk ? canTakeGlobalRate(tsMs) : false;
+        const inflightOk = inflightRedis < config.redisMaxInflight;
+
+        if (connOk && globalOk && inflightOk) {
+          takeConnRate(tsMs);
+          takeGlobalRate(tsMs);
+          shiftFrame();
+          armFrameIdleTimer();
+          dispatchFrame(head, tsMs);
+          continue;
+        }
+
+        // 背壓暫停逾時: 單次連續暫停超過設定值(預設 30 秒)才退回丟棄,防止無限累積撐爆記憶體
+        if (isBackpressured && tsMs - pauseStartedAt >= backpressureMaxPauseMs) {
+          shiftFrame();
+          stats.droppedBackpressureTimeout++;
+          addHostDrop(head.canonicalHost, 'backpressureTimeout', tsIso);
+          warn('backpressure:timeout', '白名單主機背壓暫停超過上限,退回丟棄訊息保護記憶體', {
+            host: head.canonicalHost,
+            backpressureMaxPauseMs,
+            inflightRedis,
+            droppedBackpressureTimeout: stats.droppedBackpressureTimeout,
+          });
+          continue;
+        }
+
+        // 尚未逾時: 暫停讀取該白名單 socket,待下一個速率視窗或 Redis 寫入釋放再續送
+        const waitMs = !inflightOk ? 20 : Math.max(10, 1000 - (tsMs % 1000));
+        enterBackpressure(head.canonicalHost, tsMs, waitMs);
+        return;
+      }
+
+      // 佇列已清空: 優雅結束的連線直接結束背壓狀態;否則在寫入量低於恢復門檻且有速率額度時恢復讀取
+      // 若已進入背壓逾時退回模式(>= backpressureMaxPauseMs),恢復 socket 讀取讓後續封包得以進入判定(恢復則接收、仍超限則退回丟棄),不讓 TCP 永久停滯
+      if (isBackpressured) {
+        const tsMs = now();
+        const resumeThreshold = Math.max(0, Math.floor(config.redisMaxInflight / 2));
+        if (socketEnded || (inflightRedis <= resumeThreshold && canTakeConnRate(tsMs) && canTakeGlobalRate(tsMs))) {
+          exitBackpressure(tsMs);
+        } else if (tsMs - pauseStartedAt >= backpressureMaxPauseMs) {
+          if (!socket.destroyed && !socketEnded) {
+            socket.resume();
+          }
+          if (!drainTimer && !serverClosing && !socketClosedAbruptly) {
+            drainTimer = setTimeout(() => {
+              drainTimer = null;
+              drainQueue();
+            }, 20);
+            drainTimer.unref();
+          }
+        } else if (!drainTimer && !serverClosing && !socketClosedAbruptly) {
+          drainTimer = setTimeout(() => {
+            drainTimer = null;
+            drainQueue();
+          }, 20);
+          drainTimer.unref();
+        }
+      }
+      if (socketEnded && pendingCount() === 0) {
+        socketCtrls.delete(ctrl);
+      }
+    };
+
+    const ctrl: SocketBackpressureCtrl = {
+      drain: drainQueue,
+      hasPending: () => pendingCount() > 0 || isBackpressured,
+      hasPendingFrames: () => pendingCount() > 0,
+      cancel: () => {
+        socketClosedAbruptly = true;
+        clearDrainTimer();
+        pendingFrames.length = 0;
+        pendingHead = 0;
+        exitBackpressure(now());
+        socketCtrls.delete(ctrl);
+      },
+      checkpointPausedMs: (nowMs: number) => {
+        if (!isBackpressured || !pausedHost) return;
+        const delta = Math.max(0, nowMs - pauseCheckpointAt);
+        if (delta > 0) {
+          addHostPausedMs(pausedHost, delta);
+          pauseCheckpointAt = nowMs;
+        }
+      },
+    };
+    socketCtrls.add(ctrl);
 
     const checkBadConnection = () => {
       const total = connBad + connGood;
@@ -313,6 +617,11 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
     const armFrameIdleTimer = () => {
       if (frameIdleTimer) clearTimeout(frameIdleTimer);
       frameIdleTimer = setTimeout(() => {
+        // A1: 白名單主機背壓暫停中不視為閒置佔位,重新續時計時器
+        if (isBackpressured) {
+          armFrameIdleTimer();
+          return;
+        }
         warn('conn:idle', '連線逾時未產生任何完整訊息,主動關閉以釋放名額', {
           idleTimeoutMs: config.idleTimeoutMs,
           activeConnections: activeSockets.size,
@@ -381,78 +690,14 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
           dirtyHostConnections.add(canonicalHost);
         }
 
-        // 建議 2: 先檢查單一連線速率,再檢查全域速率(避免單一偽造連線吃光全域額度)
-        if (!allowConnRate(tsMs) || !allowGlobalRate(tsMs)) {
-          stats.droppedRateLimited++;
-          addHostDrop(canonicalHost, 'rateLimited', tsIso);
-          warn('rate:limit', '超過每秒訊息上限,已丟棄', {
-            host: canonicalHost,
-            maxMessagesPerSec: config.maxMessagesPerSec,
-            maxMessagesPerConnPerSec: config.maxMessagesPerConnPerSec,
-            droppedRateLimited: stats.droppedRateLimited,
-          });
-          return;
-        }
-
-        // 背壓與記憶體保護:進行中寫入超過硬上限就直接丟棄並計入主機丟棄(M2: RUNBOOK §4.1 看得到)
-        if (inflightRedis >= config.redisMaxInflight * 2) {
-          stats.droppedRedisError++;
-          addHostDrop(canonicalHost, 'redisError', tsIso);
-          warn('redis:overload', 'Redis 寫入積壓達上限,丟棄訊息保護記憶體', {
-            host: canonicalHost,
-            inflightRedis,
-            droppedRedisError: stats.droppedRedisError,
-          });
-          return;
-        }
-
         const stream = classifyNasStream(parsed);
         // NS-5b(NQ19): 寫入 Redis 與轉送測試區前遮罩 DSM 登入成功(0x0014)的 arg_5 權杖;兩邊共用同一份已遮罩內容
         const safeRaw = maskNasRaw(raw);
         const wasMasked = safeRaw !== raw;
-        inflightRedis++;
-        if (inflightRedis >= config.redisMaxInflight && !socket.destroyed) {
-          socket.pause();
-          pausedSockets.add(socket);
-        }
 
-        const op = redis
-          .writeMessage({
-            stream,
-            host: canonicalHost,
-            receivedAt: tsIso,
-            raw: safeRaw,
-            truncated,
-            nowMs: tsMs,
-          })
-          .then(() => {
-            stats.received++;
-            if (stream === 'files') stats.receivedFiles++;
-            else stats.receivedEvents++;
-            if (truncated) stats.truncated++;
-            if (wasMasked) stats.masked++;
-            // 僅在寫入 Redis 成功後放入背景轉送佇列(D52 / NQ3 ②;送出已遮罩內容)
-            if (mirror) {
-              mirror.enqueue({ host: canonicalHost, raw: safeRaw });
-            }
-          })
-          .catch((e) => {
-            stats.droppedRedisError++;
-            addHostDrop(canonicalHost, 'redisError', tsIso);
-            const code = (e as NodeJS.ErrnoException)?.code ?? 'REDIS_ERROR';
-            warn('redis:write', '寫入 Redis 失敗,訊息已丟棄', {
-              host: canonicalHost,
-              code,
-              droppedRedisError: stats.droppedRedisError,
-            });
-          })
-          .finally(() => {
-            inflightRedis = Math.max(0, inflightRedis - 1);
-            resumeIfReady();
-          });
-
-        pendingWrites.add(op);
-        void op.finally(() => pendingWrites.delete(op));
+        // A1: 白名單主機改採背壓(socket.pause() + 佇列排程釋放),不直接限速丟棄;僅背壓逾時才退回丟棄
+        pendingFrames.push({ canonicalHost, stream, safeRaw, wasMasked, truncated });
+        drainQueue();
       },
     });
 
@@ -461,7 +706,9 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
     });
 
     socket.on('end', () => {
+      socketEnded = true;
       framer.flush();
+      drainQueue();
     });
 
     socket.on('error', (err: NodeJS.ErrnoException) => {
@@ -474,7 +721,6 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
         frameIdleTimer = null;
       }
       activeSockets.delete(socket);
-      pausedSockets.delete(socket);
       stats.activeConnections = activeSockets.size;
       globalStatusDirty = true;
       for (const h of seenHosts) {
@@ -483,6 +729,10 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
         dirtyHostConnections.add(h);
       }
       seenHosts.clear();
+      // 若為優雅結束(end)且佇列仍有最後一個 TCP chunk 的白名單分框,保留 drainQueue 寫完不遺漏;強制 destroy 則立即放棄
+      if (!socketEnded || pendingCount() === 0 || serverClosing) {
+        ctrl.cancel();
+      }
     });
   };
 
@@ -555,12 +805,15 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
     },
 
     async close() {
+      serverClosing = true;
       clearInterval(flushTimer);
+      for (const ctrl of [...socketCtrls]) {
+        ctrl.cancel();
+      }
       for (const s of activeSockets) {
         s.destroy();
       }
       activeSockets.clear();
-      pausedSockets.clear();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
@@ -572,6 +825,14 @@ export function createNasReceiverServer(deps: NasReceiverServerDeps): NasReceive
     },
 
     async flushPending() {
+      // 等待白名單優雅關閉連線的剩餘背壓佇列排空(serverClosing 時不等待)
+      if (!serverClosing) {
+        while ([...socketCtrls].some((c) => c.hasPendingFrames())) {
+          for (const c of [...socketCtrls]) c.drain();
+          if (![...socketCtrls].some((c) => c.hasPendingFrames())) break;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+      }
       while (pendingWrites.size > 0) {
         await Promise.allSettled([...pendingWrites]);
       }

@@ -49,6 +49,7 @@ export interface RunningNasReceiver {
  * 可測試的啟動流程(M1):
  *   1. 載入設定與連線 Redis
  *   2. 等待 Redis ready 事件(含逾時)後才 ping,避免 enableOfflineQueue: false 立即 reject 造成重啟迴圈
+ *   2b. 把白名單主機殘留的背壓 paused 旗標寫回 0(失敗只記警告)
  *   3. 啟動 TCP / TLS 伺服器與存活檔定時更新
  *   4. 提供冪等 stop(),防止同時收到 SIGTERM / SIGINT 重入
  */
@@ -86,6 +87,14 @@ export async function startNasReceiver(opts: StartNasReceiverOptions = {}): Prom
   } catch (err) {
     if (ownsRedis) await redis.quit();
     throw err;
+  }
+
+  // 新行程尚無任何連線處於背壓暫停;清掉上一個行程停止時殘留的 paused=1,避免狀態頁一直顯示「暫停中」。
+  // 只是狀態旗標,失敗不阻擋啟動(之後第一次背壓狀態沖洗也會覆寫)。
+  try {
+    await redis.resetPausedFlags([...cfg.allowedHosts.values()]);
+  } catch (err) {
+    log('warn', '重設 NAS 主機背壓暫停旗標失敗', { error: err instanceof Error ? err.message : String(err) });
   }
 
   const mirror = cfg.mirror

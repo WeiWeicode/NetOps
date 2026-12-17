@@ -52,8 +52,15 @@ export interface NasStreamWriteInput {
   nowMs?: number;
 }
 
-export type NasHostDropReason = 'rateLimited' | 'redisError';
+export type NasHostDropReason = 'rateLimited' | 'redisError' | 'backpressureTimeout';
 export type NasGlobalDropReason = 'unallowedHost' | 'malformed' | 'connLimit' | 'tlsError' | 'rateLimited' | 'redisError';
+
+export interface NasHostBackpressureDelta {
+  /** 目前該主機是否有任一連線處於背壓暫停中 */
+  paused: boolean;
+  /** 本次批次累加的背壓暫停毫秒數 */
+  pausedMsDelta: number;
+}
 
 export interface NasMirrorRedisStats {
   sent: number;
@@ -69,12 +76,13 @@ export interface NasReceiverRedis {
   /** 等待 Redis 連線進入 ready 狀態(避免 enableOfflineQueue: false 時啟動立刻 ping 失敗;M1) */
   waitReady(timeoutMs?: number): Promise<void>;
   writeMessage(input: NasStreamWriteInput): Promise<void>;
-  /** 批次寫入單一白名單主機的累計丟棄數與目前連線數(M2) */
+  /** 批次寫入單一白名單主機的累計丟棄數、目前連線數與背壓暫停狀態(M2 / A1) */
   flushHostStatus(
     allowedHost: string,
     deltas: Partial<Record<NasHostDropReason, number>>,
     lastDroppedAt: string | null,
     connections: number | null,
+    backpressure?: NasHostBackpressureDelta | null,
   ): Promise<void>;
   /** 批次寫入全域丟棄鍵(_dropped)與目前全域連線數(M2) */
   flushGlobalStatus(
@@ -82,6 +90,11 @@ export interface NasReceiverRedis {
     lastDroppedAt: string | null,
     activeConnections: number,
   ): Promise<void>;
+  /**
+   * 啟動時把各白名單主機狀態 Hash 的 paused 旗標寫回 0(上一個行程背壓暫停中被停止時,旗標會殘留成 1)。
+   * 只更新已存在的狀態 Hash,不替從未送過 log 的主機建立空的狀態鍵。
+   */
+  resetPausedFlags(allowedHosts: readonly string[]): Promise<void>;
   /** 寫入正式區轉送統計到固定鍵 netops:nas:status:_mirror(建議 5) */
   writeMirrorStats(stats: NasMirrorRedisStats): Promise<void>;
   ping(): Promise<void>;
@@ -118,8 +131,18 @@ redis.call('SADD', KEYS[3], ARGV[3])
 return 1
 `;
 
+/** KEYS[1]=status Hash;Hash 存在才把 paused 寫回 0 */
+const RESET_PAUSED_LUA = `
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  redis.call('HSET', KEYS[1], 'paused', '0')
+  return 1
+end
+return 0
+`;
+
 type Client = Redis & {
   nasWriteMessage(numKeys: number, ...args: (string | number)[]): Promise<number>;
+  nasResetPaused(numKeys: number, ...args: (string | number)[]): Promise<number>;
 };
 
 export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptions = {}): NasReceiverRedis {
@@ -127,6 +150,7 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
   const filesMaxLen = opts.filesMaxLen ?? DEFAULT_NAS_FILES_MAXLEN;
   const r = redis as Client;
   if (typeof r.nasWriteMessage !== 'function') r.defineCommand('nasWriteMessage', { lua: WRITE_MESSAGE_LUA });
+  if (typeof r.nasResetPaused !== 'function') r.defineCommand('nasResetPaused', { lua: RESET_PAUSED_LUA });
 
   return {
     waitReady(timeoutMs = 10_000) {
@@ -184,7 +208,7 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
       );
     },
 
-    async flushHostStatus(allowedHost, deltas, lastDroppedAt, connections) {
+    async flushHostStatus(allowedHost, deltas, lastDroppedAt, connections, backpressure) {
       const key = NAS_KEYS.status(allowedHost);
       const m = r.multi();
       let hasOp = false;
@@ -202,6 +226,12 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
         totalDropped += redisError;
         hasOp = true;
       }
+      const bpTimeout = deltas.backpressureTimeout ?? 0;
+      if (bpTimeout > 0) {
+        m.hincrby(key, 'droppedBackpressureTimeout', bpTimeout);
+        totalDropped += bpTimeout;
+        hasOp = true;
+      }
       if (totalDropped > 0) {
         m.hincrby(key, 'dropped', totalDropped);
         if (lastDroppedAt) m.hset(key, 'lastDroppedAt', lastDroppedAt);
@@ -209,6 +239,14 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
       if (connections !== null) {
         m.hset(key, 'connections', String(Math.max(0, connections)));
         hasOp = true;
+      }
+      if (backpressure) {
+        m.hset(key, 'paused', backpressure.paused ? '1' : '0');
+        hasOp = true;
+        const ms = Math.max(0, Math.round(backpressure.pausedMsDelta));
+        if (ms > 0) {
+          m.hincrby(key, 'pausedMs', ms);
+        }
       }
       if (!hasOp) return;
       const res = await m.exec();
@@ -236,6 +274,12 @@ export function createNasReceiverRedis(redis: Redis, opts: NasReceiverRedisOptio
       const res = await m.exec();
       const err = res?.find(([e]) => e)?.[0];
       if (err) throw err;
+    },
+
+    async resetPausedFlags(allowedHosts) {
+      for (const h of new Set(allowedHosts)) {
+        await r.nasResetPaused(1, NAS_KEYS.status(h));
+      }
     },
 
     async writeMirrorStats(stats) {

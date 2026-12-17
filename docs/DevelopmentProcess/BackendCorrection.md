@@ -2,6 +2,24 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-17 MR-A 審查修正:丟棄原因改白話、接收端啟動重設背壓 paused 旗標(Claude)
+- 工作項目:NAS 第二次驗收修正 MR-A(`fix/nas-acceptance-2`,!344 主串審查 note 2181)
+- 內容:
+  - `modules/nas/service.ts` `receiverDropIncompleteReasons`:Redis 只有主機累計丟棄數與最後丟棄時間,舊文字「接收端於 HH:mm–HH:mm 丟棄 N 筆」看起來像精確時段;改為「接收端最後一次丟棄在 HH:mm(台北時間;主機 X 累計丟棄 N 筆,無法精確對應時段)」。
+  - `infra/redis/nas-receiver.ts` 新增 `resetPausedFlags()`(Lua:狀態 Hash 存在才寫 `paused=0`);`nas-receiver/main.ts` 在 `waitReady → ping` 後、開始收 log 前呼叫,修正接收端於背壓暫停中被停止後 `paused=1` 殘留、狀態頁一直顯示暫停中;失敗只記警告不阻擋啟動。
+- 檔案:`backend/src/modules/nas/service.ts`、`backend/src/infra/redis/nas-receiver.ts`、`backend/src/nas-receiver/main.ts`、`backend/test/unit/{nas-insight,nas-receiver,nas-receiver-mask}.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`
+- 驗證:`backend` `npm run typecheck`、`npm run build`、`npm test`(1,147 / 1,147 通過);`frontend` `npm run typecheck`、`npm test`(547 / 547)、`npm run build` 通過;真 Redis 整合測試由 CI `check:ingest-int` 執行。
+
+## 2026-12-17 群暉 NAS 第二次驗收修正 MR-A（A1 接收端背壓【敏感變更】、A2 AI 台北時間、A3 NaNa 部門補值、A4 全域丟棄與規則白話化）
+- 工作項目:NAS 第二次驗收修正 MR-A（`fix/nas-acceptance-2`，目標 `develop`；依據 `2026-12-16-nas-insight-acceptance.md` §4–§5 與 `2026-12-16-ns-11-acceptance.md` §3 P1）
+- 內容:
+  - **A1 接收端白名單主機背壓（敏感變更，`nas-receiver/{config,server}.ts`、`infra/redis/nas-receiver.ts`、`modules/nas/service.ts`）**：新增 `NAS_BACKPRESSURE_MAX_PAUSE_MS`（預設 30s）；白名單主機超過單連線／全域限速或 `inflightRedis` 硬上限時改以 `socket.pause()` 暫停讀取並排隊待恢復，不丟棄訊息（非白名單維持立即丟棄）；單次連續暫停超過上限才退回丟棄並記 `droppedBackpressureTimeout`；`/v1/nas/status` 主機新增 `paused`、`pausedSeconds`、`droppedBackpressureTimeout`、`lastDroppedAt`；查詢區間涵蓋主機 `lastDroppedAt` 時，`findings`、`insight`、`events`、`file-ops`、`file-activities` 標記 `dataComplete: false` 與台北時間丟棄原因。
+  - **A2 AI 提示詞統一台北時間（`modules/ai/core/nas-explain.ts`）**：`buildNasInsightContext` 與 `buildNasFindingContext` 所有時間改轉台北時間 `YYYY-MM-DD HH:mm`，移除 UTC `Z` 字串並於提示開頭宣告台北時間。
+  - **A3 Top 10 部門與人名徽章接上 NaNa（`modules/nas/correlation.ts`、`app.ts`、`modules/nas/service.ts`）**：`loadAdDirectory` 共用 `ad-directory/core/nana-enrich.ts` 的 `enrichWithNana` 即時補值（D50 ① 不快取姓名／部門），失敗降級為 AD 原值／工號並於 `incompleteReasons` 標 `nana-unavailable`，不回 5xx。
+  - **A4 全域丟棄排除 TLS 與規則目錄去內部代號（`modules/nas/{service,rules}.ts`）**：新增 `calcGlobalLogDropped()` 排除 `tlsError` 並另回 `tlsErrorTotal`；移除規則目錄對外文字中的所有 `NQ*`、`D*`、`NS-*` 內部代號並加正則驗證測試。
+- 檔案:`backend/src/nas-receiver/{config,server}.ts`、`backend/src/infra/redis/nas-receiver.ts`、`backend/src/modules/ai/core/nas-explain.ts`、`backend/src/modules/nas/{correlation,rules,service}.ts`、`backend/src/app.ts`、`backend/test/unit/{nas-receiver,nas-receiver-mask,nas-rules,nas-correlation-ai,nas-insight}.test.ts`、`backend/test/integration/nas-receiver.int.test.ts`、`docs/test-reports/2026-12-17-nas-fix-2.md`
+- 驗證:本機 `backend` `npm run typecheck`、`npm run db:check-2012`、`npm run build`、`npm test`（1,145 通過 / 0 失敗 / 0 略過，292 suites）全數通過；整合測試待 CI `check:ingest-int` 驗證。
+
 ## 2026-12-16 群暉 NAS 分析儀表板唯讀彙總 API 與選單調整（敏感變更：gateway-rbac.yaml）
 - 工作項目:NAS 分析儀表板與選單調整（`feature/nas-insight`，目標 `develop`；`docs/GEMINI-PROMPT-NS-INSIGHT.md`）
 - 內容:

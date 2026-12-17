@@ -20,6 +20,7 @@
  *   NAS_FILES_MAXLEN                    netops:nas:log:files MAXLEN ~ 上限(預設 15000;M4)
  *   NAS_REDIS_BUDGET_BYTES              兩條 Stream 最壞情況總位元組預算(預設 268435456 = 256 MiB;M4)
  *   NAS_REDIS_MAX_INFLIGHT              進行中 Redis 寫入上限(預設 256)
+ *   NAS_BACKPRESSURE_MAX_PAUSE_MS       白名單主機背壓單次最長暫停毫秒(預設 30000 = 30 秒;超過退回丟棄 droppedBackpressureTimeout)
  *   正式區轉送測試區(僅 GW_ENV=prod 可開啟;NQ3 ②、比照 D52):
  *     NETOPS_NAS_MIRROR_ENABLED         0 / 1(預設 0)
  *     NETOPS_NAS_MIRROR_HOST            測試區主機 IP / 主機名(例 10.10.130.124),禁止指向自己
@@ -47,6 +48,7 @@ export const DEFAULT_MAX_MESSAGES_PER_CONN_PER_SEC = 800;
 export const DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 export const DEFAULT_REDIS_MAX_INFLIGHT = 256;
+export const DEFAULT_BACKPRESSURE_MAX_PAUSE_MS = 30_000;
 
 export const DEFAULT_MIRROR_QUEUE_MAX_ITEMS = 1000;
 export const DEFAULT_MIRROR_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
@@ -90,6 +92,8 @@ export interface NasReceiverConfig {
   filesMaxLen: number;
   redisBudgetBytes: number;
   redisMaxInflight: number;
+  /** 白名單主機背壓單次最長暫停毫秒(預設 30000;超過才退回丟棄並計 droppedBackpressureTimeout) */
+  backpressureMaxPauseMs: number;
   mirror: NasMirrorConfig | null;
 }
 
@@ -311,6 +315,13 @@ export function loadNasReceiverConfig(env: NodeJS.ProcessEnv = process.env): Nas
     );
   }
   const redisMaxInflight = intInRange(env, 'NAS_REDIS_MAX_INFLIGHT', DEFAULT_REDIS_MAX_INFLIGHT, 1, 4096);
+  const backpressureMaxPauseMs = intInRange(
+    env,
+    'NAS_BACKPRESSURE_MAX_PAUSE_MS',
+    DEFAULT_BACKPRESSURE_MAX_PAUSE_MS,
+    1000,
+    300_000,
+  );
   const mirror = loadMirrorConfig(env, gwEnv);
 
   return {
@@ -329,6 +340,7 @@ export function loadNasReceiverConfig(env: NodeJS.ProcessEnv = process.env): Nas
     filesMaxLen,
     redisBudgetBytes,
     redisMaxInflight,
+    backpressureMaxPauseMs,
     mirror,
   };
 }

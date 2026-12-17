@@ -18,6 +18,7 @@ import { createNasChReader, type NasChReader, type NasEventRecord, type NasFileA
 import { AD_FLAG_DISABLED, type AdDirectoryStore, type AdObjectRow } from '../../src/infra/db/ad-directory.js';
 import type { VpnSessionQueryStore, VpnSessionRow } from '../../src/infra/db/vpn-sessions.js';
 import { buildNasFindingContext, buildNasInsightContext, safeShareName } from '../../src/modules/ai/core/nas-explain.js';
+import type { NanaPeopleLookup } from '../../src/modules/ad-directory/core/nana-enrich.js';
 import type { SmartItCrossRefSnapshot } from '../../src/modules/endpoints/service.js';
 import { prepareEvidencePayload } from '../../src/modules/incident/sources.js';
 import { createNasCorrelator, parseAccountDomain, type NasCorrelation } from '../../src/modules/nas/correlation.js';
@@ -792,5 +793,157 @@ describe('NS-10 D50 ① 不快取姓名 + AI 單一出口白名單攔截測試 +
     assert.ok(!res.serializedData.includes('CN=emp01'));
     assert.ok(!res.serializedData.includes('secret.xlsx'));
     assert.ok(!res.serializedData.includes('LEAKED_CORR_MESSAGE'));
+  });
+
+  it('A2: 攔截送往 LLM 的請求（nas-insight 與 nas-finding），firstAt=2026-12-16T03:40:00Z 時內容出現 11:40 與台北時間說明，不出現 03:40 與 Z 結尾 ISO', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netops-nas-a2-'));
+    const capturedBodies: string[] = [];
+    const fakeLlmFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedBodies.push(String(init?.body ?? ''));
+      const sse =
+        'data: {"choices":[{"delta":{"content":"台北時間分析完成"}}]}\n\n' +
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+        'data: [DONE]\n\n';
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+
+    const firstUtcMs = Date.parse('2026-12-16T03:40:00Z'); // 台北時間 2026-12-16 11:40
+    const nowMs = Date.parse('2026-12-16T04:00:00Z'); // 台北時間 2026-12-16 12:00
+
+    const file5m: NasRuleFile5mRow[] = [
+      {
+        bucket: firstUtcMs,
+        host: 'TEST-NAS',
+        account: 'GSMCTW\\emp01',
+        srcIp: '192.0.2.10',
+        share: 'Finance-Test',
+        action: 'rename',
+        opCount: 250,
+        uniqPaths: 250,
+        uniqDirs: 5,
+        extChanged: 250,
+        topExtTo: ['locked'],
+      },
+    ];
+    const reader = {
+      async heatRows() {
+        return [{ t: firstUtcMs, totalEvents: 10, failLogins: 2, autoblocks: 0, adminLogins: 0, configChanges: 0, backupIssues: 0, fileTotal: 250, fileDelete: 0, fileRename: 250, fileWrite: 0, fileRead: 0 }];
+      },
+      async heatEarliest() { return firstUtcMs - 3600_000; },
+      async overviewCategoryCounts() { return { auth: 10 }; },
+      async searchEvents() { return { rows: [], total: 0 }; },
+      async exportEvents() { return { rows: [], more: false }; },
+      async searchFileOps() { return { rows: [], total: 0 }; },
+      async exportFileOps() { return { rows: [], more: false }; },
+      async fileActivities() { return { rows: [], total: 0 }; },
+      async ruleAuthEvents() { return { rows: [], truncated: false }; },
+      async ruleConfigEvents() { return { rows: [], truncated: false }; },
+      async ruleFile5m() { return { rows: file5m, truncated: false }; },
+      async ruleSensitiveFileHours() { return { rows: [], truncated: false }; },
+      async ruleAdFailEvents() { return { rows: [], truncated: false }; },
+    } as unknown as NasChReader;
+
+    const app = await buildApp(
+      loadConfig({
+        GW_ENV: 'dev',
+        SERVICE_CODE: 'netops-api',
+        GW_JWKS_URL: jwksUrl,
+        LOG_LEVEL: 'silent',
+        NETOPS_DATA_DIR: dir,
+        LLM_URL: 'http://127.0.0.1:11434',
+        LLM_MODEL: 'test-model',
+      }),
+      {
+        ai: { fetch: fakeLlmFetch },
+        nas: { reader, status: null, now: () => nowMs },
+      },
+    );
+
+    try {
+      const token = await sign({ sub: '1', emp: 'A001', name: '網管' });
+      const headers = { 'x-internal-token': token };
+
+      const fList = await app.inject({ url: '/v1/nas/findings?hours=24', headers });
+      assert.equal(fList.statusCode, 200);
+      const nf1Key = fList.json().items.find((x: { rule: string }) => x.rule === 'NF-1')?.key as string;
+      assert.ok(nf1Key);
+
+      const res1 = await app.inject({
+        method: 'POST',
+        url: '/v1/ai/explanations',
+        headers,
+        payload: { kind: 'nas-insight', params: { hours: 24 } },
+      });
+      assert.equal(res1.statusCode, 200);
+
+      const res2 = await app.inject({
+        method: 'POST',
+        url: '/v1/ai/explanations',
+        headers,
+        payload: { kind: 'nas-finding', params: { key: nf1Key, hours: 24 } },
+      });
+      assert.equal(res2.statusCode, 200);
+
+      assert.equal(capturedBodies.length, 2);
+      const isoZPattern = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/;
+      for (const [idx, body] of capturedBodies.entries()) {
+        assert.ok(body.includes('以下時間皆為台北時間'), `請求 #${idx} 應宣告台北時間`);
+        assert.ok(body.includes('2026-12-16 11:40'), `請求 #${idx} 應包含轉換後的台北時間 2026-12-16 11:40`);
+        assert.equal(body.includes('03:40'), false, `請求 #${idx} 不可含未轉換的 UTC 時間 03:40`);
+        assert.equal(isoZPattern.test(body), false, `請求 #${idx} 不可含 Z 結尾 ISO 時間字串`);
+      }
+    } finally {
+      await app.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('A3: AD 無部門、NaNa 有部門時，關聯徽章與 resolveAccounts 補上 NaNa 部門與姓名；NaNa 失敗時降級為工號並標示 incompleteReasons', async () => {
+    const adDirectory: Pick<AdDirectoryStore, 'listAllActiveObjects'> = {
+      async listAllActiveObjects() {
+        return [
+          makeAdUser({ sam: 'T000001', displayName: null, department: null }),
+        ];
+      },
+    };
+    const nanaOk: NanaPeopleLookup = {
+      async lookup() {
+        return new Map([
+          ['T000001', { name: '林測試', deptName: '資訊系統課' }],
+        ]);
+      },
+    };
+
+    const corrOk = createNasCorrelator({ adDirectory, nanaPeople: nanaOk });
+    const f1 = makeFinding({ key: 'NA-1:t000001:1', account: 'GSMCTW\\t000001', srcIp: '192.0.2.10' });
+    const enriched = await corrOk.enrichFindings([f1], defaultNasConfig(), WORK_T - 3600_000, NOW_MS);
+    assert.equal(enriched.dataComplete, true);
+    const accCorr = (enriched.items[0]!.correlation as unknown as NasCorrelation).account;
+    assert.equal(accCorr?.displayName, '林測試');
+    assert.equal(accCorr?.department, '資訊系統課');
+
+    const resolved = await corrOk.resolveAccounts(['GSMCTW\\t000001']);
+    assert.equal(resolved.available, true);
+    assert.deepEqual(resolved.incompleteReasons, []);
+    assert.equal(resolved.byAccount.get('GSMCTW\\t000001')?.displayName, '林測試');
+    assert.equal(resolved.byAccount.get('GSMCTW\\t000001')?.department, '資訊系統課');
+
+    // NaNa 失敗時降級：不拋錯、不回 5xx、仍保留 AD 原始列（以工號降級）並在 incompleteReasons 標示 nana-unavailable
+    const nanaFail: NanaPeopleLookup = {
+      async lookup() {
+        throw new Error('simulated NaNa DB timeout');
+      },
+    };
+    const corrFail = createNasCorrelator({ adDirectory, nanaPeople: nanaFail });
+    const degraded = await corrFail.enrichFindings([f1], defaultNasConfig(), WORK_T - 3600_000, NOW_MS);
+    assert.equal(degraded.dataComplete, false);
+    assert.ok(degraded.incompleteReasons.some((r) => r.includes('nana-unavailable')));
+    const degradedAcc = (degraded.items[0]!.correlation as unknown as NasCorrelation).account;
+    assert.equal(degradedAcc?.displayName, 'T000001');
+    assert.equal(degradedAcc?.department, undefined);
+
+    const resDegraded = await corrFail.resolveAccounts(['GSMCTW\\t000001']);
+    assert.equal(resDegraded.available, true);
+    assert.ok(resDegraded.incompleteReasons.some((r) => r.includes('nana-unavailable')));
   });
 });

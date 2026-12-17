@@ -2,6 +2,14 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。範圍:`frontend/`。
 
+## 2026-12-17 群暉 NAS 第二次驗收修正 MR-A（A4 全域丟棄一致／TLS 連線錯誤另列、A1 背壓狀態與資料不完整提示）
+- 工作項目:NAS 第二次驗收修正 MR-A（`fix/nas-acceptance-2`；依據 `2026-12-16-nas-insight-acceptance.md` §5 第 1、4 項）
+- 內容:
+  - **A4 全域丟棄計算一致（`api/nas.ts`、`pages/nas/{Overview,Findings}.vue`）**：抽出共用 `sumNasGlobalLogDropped()`，總覽頁與分析儀表板頁籤 D 的「全域丟棄」皆排除 `tlsError`，並將 TLS 握手失敗另列「`連線錯誤（TLS）`」徽章。
+  - **A1 主機背壓狀態與丟棄不完整警示（`api/nas.ts`、`pages/nas/{Overview,Findings}.vue`）**：主機狀態表新增「`背壓狀態`」欄（顯示暫停中與累計背壓秒數）、警告橫幅補列背壓逾時丟棄數，並於分析儀表板頂部呈現 `insight.dataComplete === false` 的接收端丟棄提示。
+- 檔案:`frontend/src/api/nas.ts`、`frontend/src/pages/nas/{Overview,Findings}.vue`、`frontend/test/nas.mount.test.ts`、`docs/test-reports/2026-12-17-nas-fix-2.md`
+- 驗證:`frontend` `npm run typecheck`、`npm test`（68 檔 / 547 通過 / 0 失敗 / 0 略過）、`npm run build` 全數通過。
+
 ## 2026-12-16 群暉 NAS 分析儀表板 4 頁籤、選單調整與 NS-11 P2/P3 修正
 - 工作項目:NAS 分析儀表板與選單調整（`feature/nas-insight`；`docs/GEMINI-PROMPT-NS-INSIGHT.md`）+ 獨立 commit 處理 NS-11 P2/P3
 - 內容:

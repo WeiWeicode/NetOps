@@ -20,6 +20,7 @@ import { after, before, describe, it } from 'node:test';
 import * as tls from 'node:tls';
 import type {
   NasGlobalDropReason,
+  NasHostBackpressureDelta,
   NasHostDropReason,
   NasMirrorRedisStats,
   NasReceiverRedis,
@@ -116,9 +117,16 @@ function createTempPki(): TestPki {
 
 function createFakeRedis(overrides: Partial<NasReceiverRedis> = {}) {
   const writes: NasStreamWriteInput[] = [];
-  const hostFlushes: { host: string; deltas: Partial<Record<NasHostDropReason, number>>; connections: number | null }[] = [];
+  const hostFlushes: {
+    host: string;
+    deltas: Partial<Record<NasHostDropReason, number>>;
+    lastDroppedAt: string | null;
+    connections: number | null;
+    backpressure: NasHostBackpressureDelta | null;
+  }[] = [];
   const globalFlushes: { deltas: Partial<Record<NasGlobalDropReason, number>>; activeConnections: number }[] = [];
   const mirrorStatsWrites: NasMirrorRedisStats[] = [];
+  const resetPausedCalls: string[][] = [];
   let waitReadyCalls = 0;
   let pingCalls = 0;
   let quitCalls = 0;
@@ -130,11 +138,14 @@ function createFakeRedis(overrides: Partial<NasReceiverRedis> = {}) {
     async writeMessage(input) {
       writes.push(input);
     },
-    async flushHostStatus(host, deltas, _lastDroppedAt, connections) {
-      hostFlushes.push({ host, deltas: { ...deltas }, connections });
+    async flushHostStatus(host, deltas, lastDroppedAt, connections, backpressure = null) {
+      hostFlushes.push({ host, deltas: { ...deltas }, lastDroppedAt, connections, backpressure: backpressure ? { ...backpressure } : null });
     },
     async flushGlobalStatus(deltas, _lastDroppedAt, activeConnections) {
       globalFlushes.push({ deltas: { ...deltas }, activeConnections });
+    },
+    async resetPausedFlags(hosts) {
+      resetPausedCalls.push([...hosts]);
     },
     async writeMirrorStats(stats) {
       mirrorStatsWrites.push({ ...stats });
@@ -154,6 +165,7 @@ function createFakeRedis(overrides: Partial<NasReceiverRedis> = {}) {
     hostFlushes,
     globalFlushes,
     mirrorStatsWrites,
+    resetPausedCalls,
     counts: () => ({ waitReadyCalls, pingCalls, quitCalls }),
   };
 }
@@ -180,6 +192,7 @@ function baseConfig(pki: TestPki, overrides: Partial<NasReceiverConfig> = {}): N
     filesMaxLen: 15_000,
     redisBudgetBytes: 256 * 1024 * 1024,
     redisMaxInflight: 64,
+    backpressureMaxPauseMs: 30_000,
     mirror: null,
     ...overrides,
   };
@@ -680,37 +693,142 @@ describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾�
     }
   });
 
-  it('M2: 灌入 10,000 筆超速訊息,Redis 丟棄批次呼叫次數遠低於筆數且累計正確', async () => {
+  it('M2 + A1: 白名單背壓暫停逾時退回丟棄 10,000 筆時,Redis 批次 flush 次數遠低於筆數且記為 droppedBackpressureTimeout', async () => {
     const fake = createFakeRedis();
-    const fixedNow = 1_765_760_400_000;
-    const cfg = baseConfig(pki, { maxMessagesPerSec: 10, maxMessagesPerConnPerSec: 10 });
+    let currentNow = 1_765_760_400_000;
+    const cfg = baseConfig(pki, {
+      maxMessagesPerSec: 10,
+      maxMessagesPerConnPerSec: 10,
+      backpressureMaxPauseMs: 1_000,
+    });
     const srv = createNasReceiverServer({
       config: cfg,
       redis: fake.redis,
       log: () => undefined,
-      now: () => fixedNow,
+      now: () => currentNow,
       statusFlushIntervalMs: 60_000,
     });
     const port = await srv.listen(0, '127.0.0.1');
 
     try {
       const bulk = Array.from({ length: 10_000 }, (_, i) => `<134>Dec 15 09:00:00 GSMC-NAS System: flood-${i}\n`).join('');
-      await new Promise<void>((resolve, reject) => {
+      const sock = await new Promise<tls.TLSSocket>((resolve, reject) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => resolve(s));
+        s.once('error', reject);
+      });
+      sock.end(bulk);
+
+      // 前 10 筆進入 Redis,其餘 9,990 筆先進入背壓暫停而非立刻丟棄
+      await waitUntil(() => srv.counters().received === 10 && srv.counters().backpressurePauses >= 1);
+      assert.equal(srv.counters().droppedRateLimited, 0);
+      assert.equal(srv.counters().droppedBackpressureTimeout, 0);
+
+      // 模擬連續暫停超過 backpressureMaxPauseMs(同一個速率秒內仍無額度 → 改由同一秒但模擬 inflight 或逾時推進)
+      // 推進時間 1000ms 並再灌滿新秒額度會消耗 10 筆,因此這裡直接測「仍在同一暫停起始點且超過 1000ms」:
+      // 推進 1_000 ms 後新秒會收走 10 筆,接著第 11 筆(仍是同一背壓視窗)達 backpressureMaxPauseMs → 進入逾時退回模式並讀完剩餘封包全數丟棄
+      currentNow += 1_000;
+      await waitUntil(() => srv.counters().received + srv.counters().droppedBackpressureTimeout === 10_000, 5000);
+      await srv.flushPending();
+
+      const c = srv.counters();
+      assert.equal(c.received, 20);
+      assert.equal(c.droppedRateLimited, 0);
+      assert.equal(c.droppedBackpressureTimeout, 9980);
+      // M2 核心斷言: 大量背壓逾時丟棄只產生極少次數批次 flush(<= 5 次),而非 9980 次 Redis 呼叫
+      assert.ok(fake.hostFlushes.length >= 1 && fake.hostFlushes.length <= 5, `hostFlushes=${fake.hostFlushes.length}`);
+      const totalFlushedTimeout = fake.hostFlushes.reduce((acc, f) => acc + (f.deltas.backpressureTimeout ?? 0), 0);
+      assert.equal(totalFlushedTimeout, 9980);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('A1: 白名單單連線 2,000 筆/秒持續 3 秒(6,000 筆)走背壓 0 丟棄全數寫入 Redis,並記錄背壓暫停秒數', async () => {
+    const fake = createFakeRedis();
+    let currentNow = 1_765_760_400_000;
+    // 刻意用預設限速(單連線 800/s、全域 1000/s)承受 2,000 筆/秒 × 3 秒 = 6,000 筆突波
+    const cfg = baseConfig(pki, {
+      maxMessagesPerSec: 1000,
+      maxMessagesPerConnPerSec: 800,
+      backpressureMaxPauseMs: 30_000,
+    });
+    const srv = createNasReceiverServer({
+      config: cfg,
+      redis: fake.redis,
+      log: () => undefined,
+      now: () => currentNow,
+      statusFlushIntervalMs: 60_000,
+    });
+    const port = await srv.listen(0, '127.0.0.1');
+
+    // 每 15ms 推進模擬時鐘 1 秒,模擬 2,000/s 灌入 3 秒後再由背壓平滑排空(總共需要 8 秒模擬時間,遠低於 30s 逾時)
+    const clockTick = setInterval(() => {
+      currentNow += 1000;
+    }, 20);
+
+    try {
+      const sock = await new Promise<tls.TLSSocket>((resolve, reject) => {
+        const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => resolve(s));
+        s.once('error', reject);
+      });
+
+      // 分 3 批各送 2,000 筆(模擬 2,000 筆/秒 × 3 秒 = 6,000 筆)
+      for (let sec = 0; sec < 3; sec++) {
+        const batch = Array.from({ length: 2000 }, (_, i) => `<134>Dec 15 09:00:0${sec} GSMC-NAS WinFileService: Event: Delete, Path: /share/f-${sec}-${i}.txt\n`).join('');
+        sock.write(batch);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      sock.end();
+
+      await waitUntil(() => srv.counters().received === 6000, 8000);
+      await srv.flushPending();
+
+      const c = srv.counters();
+      assert.equal(c.received, 6000);
+      assert.equal(c.receivedFiles, 6000);
+      assert.equal(c.droppedRateLimited, 0);
+      assert.equal(c.droppedBackpressureTimeout, 0);
+      assert.equal(c.droppedRedisError, 0);
+      assert.ok(c.backpressurePauses >= 1, '突波超過 800/s 必須觸發背壓暫停而非丟棄');
+      assert.equal(fake.writes.length, 6000);
+      const totalPausedMs = fake.hostFlushes.reduce((acc, f) => acc + (f.backpressure?.pausedMsDelta ?? 0), 0);
+      assert.ok(totalPausedMs > 0, `應記錄累計背壓暫停毫秒數,實際=${totalPausedMs}`);
+    } finally {
+      clearInterval(clockTick);
+      await srv.close();
+    }
+  });
+
+  it('A1: 非白名單主機超速或灌爆維持直接丟棄(不走背壓),白名單主機才走背壓', async () => {
+    const fake = createFakeRedis();
+    const cfg = baseConfig(pki, { maxMessagesPerSec: 5, maxMessagesPerConnPerSec: 5 });
+    const srv = createNasReceiverServer({
+      config: cfg,
+      redis: fake.redis,
+      log: () => undefined,
+      statusFlushIntervalMs: 60_000,
+    });
+    const port = await srv.listen(0, '127.0.0.1');
+
+    try {
+      await new Promise<void>((resolve) => {
         const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => {
-          s.end(bulk);
+          for (let i = 0; i < 30; i++) {
+            if (!s.writable) break;
+            s.write(`<134>Dec 15 09:00:00 ROGUE-NAS System: flood-${i}\n`);
+          }
+          s.end();
         });
-        s.on('error', reject);
+        s.on('error', () => undefined);
         s.on('close', () => resolve());
       });
 
       await srv.flushPending();
       const c = srv.counters();
-      assert.equal(c.received, 10);
-      assert.equal(c.droppedRateLimited, 9990);
-      // M2 核心斷言: 1 萬筆超速丟棄只產生極少次數批次 flush(<= 5 次),而非 9990 次 Redis 呼叫
-      assert.ok(fake.hostFlushes.length >= 1 && fake.hostFlushes.length <= 5, `hostFlushes=${fake.hostFlushes.length}`);
-      const totalFlushedRate = fake.hostFlushes.reduce((acc, f) => acc + (f.deltas.rateLimited ?? 0), 0);
-      assert.equal(totalFlushedRate, 9990);
+      assert.equal(c.received, 0);
+      assert.equal(c.backpressurePauses, 0);
+      assert.ok(c.droppedUnallowedHost >= 20);
+      assert.equal(fake.hostFlushes.length, 0);
     } finally {
       await srv.close();
     }
@@ -757,15 +875,15 @@ describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾�
     }
   });
 
-  it('建議 2: 兩層速率上限(單連線達上限時,另一條連線仍保有剩餘全域額度)與連線上限', async () => {
+  it('建議 2 + A1: 兩層速率上限(白名單單連線達上限暫停,另一條連線仍保有剩餘全域額度,下一秒全數續送 0 丟棄)與連線上限', async () => {
     const fake = createFakeRedis();
-    const fixedNow = 1_765_760_400_000;
+    let currentNow = 1_765_760_400_000;
     const cfg = baseConfig(pki, { maxMessagesPerSec: 5, maxMessagesPerConnPerSec: 3, maxConnections: 2 });
     const srv = createNasReceiverServer({
       config: cfg,
       redis: fake.redis,
       log: () => undefined,
-      now: () => fixedNow,
+      now: () => currentNow,
       statusFlushIntervalMs: 60_000,
     });
     const port = await srv.listen(0, '127.0.0.1');
@@ -787,13 +905,19 @@ describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾�
         s3.on('close', () => resolve());
       });
 
-      // s1 送 5 筆: 單連線上限 3,收 3 丟 2
+      // s1 送 5 筆: 單連線上限 3,先收 3 筆,剩餘 2 筆暫停背壓不丟棄
       for (let i = 0; i < 5; i++) s1.write(`<134>Dec 15 09:00:00 GSMC-NAS System: c1-${i}\n`);
-      await waitUntil(() => srv.counters().received === 3 && srv.counters().droppedRateLimited === 2);
+      await waitUntil(() => srv.counters().received === 3 && srv.counters().backpressurePauses >= 1);
+      assert.equal(srv.counters().droppedRateLimited, 0);
 
-      // s2 送 3 筆: 剩餘全域額度 2,收 2 丟 1
+      // s2 送 3 筆: 剩餘全域額度 2,先收 2 筆,剩餘 1 筆暫停背壓不丟棄
       for (let i = 0; i < 3; i++) s2.write(`<134>Dec 15 09:00:00 GSMC-NAS System: c2-${i}\n`);
-      await waitUntil(() => srv.counters().received === 5 && srv.counters().droppedRateLimited === 3);
+      await waitUntil(() => srv.counters().received === 5);
+      assert.equal(srv.counters().droppedRateLimited, 0);
+
+      // 進入下一秒: 兩條連線暫存的 3 筆自動恢復送出,總計 8 筆全數送達 0 丟棄
+      currentNow += 1_000;
+      await waitUntil(() => srv.counters().received === 8);
 
       s1.destroy();
       s2.destroy();
@@ -801,8 +925,9 @@ describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾�
 
       const c = srv.counters();
       assert.equal(c.rejectedConnections, 1);
-      assert.equal(c.received, 5);
-      assert.equal(c.droppedRateLimited, 3);
+      assert.equal(c.received, 8);
+      assert.equal(c.droppedRateLimited, 0);
+      assert.equal(c.droppedBackpressureTimeout, 0);
     } finally {
       await srv.close();
     }
@@ -955,7 +1080,7 @@ describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾�
     }
   });
 
-  it('建議 10 + M2: Redis 寫入失敗與背壓硬上限丟棄記入 hostFlushes,且失敗不進轉送佇列', async () => {
+  it('建議 10 + M2 + A1: Redis 寫入失敗不進轉送佇列;白名單觸及 inflightRedis 上限優先背壓不丟,僅於暫停逾時才退回丟棄', async () => {
     let failWrites = true;
     const resolvers: (() => void)[] = [];
     const fake = createFakeRedis({
@@ -976,12 +1101,14 @@ describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾�
       close: async () => undefined,
     };
 
-    const cfg = baseConfig(pki, { redisMaxInflight: 2 });
+    let currentNow = 1_765_760_400_000;
+    const cfg = baseConfig(pki, { redisMaxInflight: 2, backpressureMaxPauseMs: 2_000 });
     const srv = createNasReceiverServer({
       config: cfg,
       redis: fake.redis,
       mirror: fakeMirror,
       log: () => undefined,
+      now: () => currentNow,
       statusFlushIntervalMs: 60_000,
     });
     const port = await srv.listen(0, '127.0.0.1');
@@ -999,25 +1126,36 @@ describe('createNasReceiverServer TLS、M2 批次丟棄、速率、連線與逾�
       assert.equal(srv.counters().droppedRedisError, 1);
       assert.equal(mirrorEnqueued.length, 0);
 
-      // 2. 背壓硬上限(redisMaxInflight=2 → 硬上限 4): 同一個 chunk 送 8 筆,前 4 筆進寫入,後 4 筆硬上限丟棄
+      // 2. inflightRedis 硬上限(redisMaxInflight=2): 白名單送 6 筆,先發 2 筆進寫入,剩餘 4 筆背壓暫停而非丟棄
       failWrites = false;
-      const burst = Array.from({ length: 8 }, (_, i) => `<134>Dec 15 09:00:00 GSMC-NAS System: bp-${i}\n`).join('');
+      const burst = Array.from({ length: 6 }, (_, i) => `<134>Dec 15 09:00:00 GSMC-NAS System: bp-${i}\n`).join('');
       const sock = await new Promise<tls.TLSSocket>((resolve, reject) => {
         const s = tls.connect({ host: '127.0.0.1', port, ca: pki.caCert, rejectUnauthorized: true }, () => resolve(s));
         s.once('error', reject);
       });
       sock.end(burst);
-      await waitUntil(() => resolvers.length === 4 && srv.counters().droppedRedisError === 5);
+      await waitUntil(() => resolvers.length === 2 && srv.counters().backpressurePauses >= 1);
+      assert.equal(srv.counters().droppedRedisError, 1);
+      assert.equal(srv.counters().droppedBackpressureTimeout, 0);
 
-      // 放行進行中的 4 筆
+      // 放行前 2 筆後,背壓佇列再放出 2 筆;這次模擬長時間卡住超過 backpressureMaxPauseMs → 剩餘 2 筆退回丟棄
+      resolvers.shift()!();
+      resolvers.shift()!();
+      await waitUntil(() => resolvers.length === 2 && srv.counters().received === 2);
+
+      currentNow += 2_500;
+      await waitUntil(() => srv.counters().droppedBackpressureTimeout === 2);
+
+      // 放行最後進行中的 2 筆
       while (resolvers.length > 0) resolvers.shift()!();
       await srv.flushPending();
 
       assert.equal(srv.counters().received, 4);
       assert.equal(mirrorEnqueued.length, 4); // 只有寫入成功的 4 筆進轉送佇列
-      // M2: 背壓硬上限丟棄也有沖洗進 hostFlushes(RUNBOOK §4.1 看得到)
       const totalRedisErr = fake.hostFlushes.reduce((acc, f) => acc + (f.deltas.redisError ?? 0), 0);
-      assert.equal(totalRedisErr, 5);
+      assert.equal(totalRedisErr, 1);
+      const totalBpTimeout = fake.hostFlushes.reduce((acc, f) => acc + (f.deltas.backpressureTimeout ?? 0), 0);
+      assert.equal(totalBpTimeout, 2);
       // 建議 5: 轉送統計也寫入 _mirror
       assert.ok(fake.mirrorStatsWrites.length >= 1);
     } finally {
@@ -1256,6 +1394,66 @@ describe('main.ts startNasReceiver 啟動流程(M1)', () => {
       // 同時呼叫兩次 stop() 應冪等,只印一次已停止
       await Promise.all([running.stop(), running.stop()]);
       assert.equal(logs.filter((l) => l.msg === 'netops-nas-receiver 已停止').length, 1);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it('啟動時在 ping 之後、開始收 log 之前,把所有白名單主機的背壓 paused 旗標寫回 0', async () => {
+    const order: string[] = [];
+    const fake = createFakeRedis({
+      async waitReady() {
+        order.push('waitReady');
+      },
+      async ping() {
+        order.push('ping');
+      },
+      async resetPausedFlags(hosts) {
+        order.push(`reset:${[...hosts].join(',')}`);
+      },
+    });
+    const running = await startNasReceiver({
+      config: baseConfig(pki, {
+        allowedHosts: new Map([
+          ['nas-a', 'NAS-A'],
+          ['nas-b', 'NAS-B'],
+        ]),
+      }),
+      redis: fake.redis,
+      port: 0,
+      host: '127.0.0.1',
+      aliveFile: path.join(pki.dir, 'nas-receiver-reset.alive'),
+      aliveIntervalMs: 60_000,
+      statusFlushIntervalMs: 60_000,
+      log: () => undefined,
+    });
+    try {
+      assert.deepEqual(order.slice(0, 3), ['waitReady', 'ping', 'reset:NAS-A,NAS-B']);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it('重設 paused 旗標失敗只記警告,不阻擋接收端啟動', async () => {
+    const fake = createFakeRedis({
+      async resetPausedFlags() {
+        throw new Error('NOSCRIPT');
+      },
+    });
+    const logs: Record<string, unknown>[] = [];
+    const running = await startNasReceiver({
+      config: baseConfig(pki),
+      redis: fake.redis,
+      port: 0,
+      host: '127.0.0.1',
+      aliveFile: path.join(pki.dir, 'nas-receiver-reset-fail.alive'),
+      aliveIntervalMs: 60_000,
+      statusFlushIntervalMs: 60_000,
+      log: (level, msg, extra) => logs.push({ level, msg, ...extra }),
+    });
+    try {
+      assert.ok(running.port > 0);
+      assert.ok(logs.some((l) => l.level === 'warn' && l.msg === '重設 NAS 主機背壓暫停旗標失敗'));
     } finally {
       await running.stop();
     }

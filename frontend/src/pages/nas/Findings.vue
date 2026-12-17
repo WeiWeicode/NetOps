@@ -20,6 +20,7 @@ import {
   NAS_SEVERITY_META,
   nasApi,
   splitNasNotices,
+  sumNasGlobalLogDropped,
   type NasFindingDetailResponse,
   type NasFindingItem,
   type NasFindingsResponse,
@@ -198,10 +199,16 @@ const hostCols: Column[] = [
   { key: 'host', label: 'NAS 主機', mono: true },
   { key: 'lastReceivedAt', label: '最後收到時間', mono: true },
   { key: 'silentMinutes', label: '靜默狀態' },
+  { key: 'backpressure', label: '背壓狀態' },
   { key: 'received', label: '累計接收', align: 'right', mono: true },
   { key: 'dropped', label: '主機丟棄', align: 'right', mono: true },
   { key: 'rateLimited', label: '限速丟棄', align: 'right', mono: true },
 ];
+
+const insightNotices = computed(() => {
+  if (!insightData.value) return { incomplete: false, warnings: [] as string[], hints: [] as string[] };
+  return splitNasNotices(insightData.value);
+});
 
 const listNotices = computed(() => {
   if (!data.value) return { incomplete: false, warnings: [] as string[], hints: [] as string[] };
@@ -214,6 +221,18 @@ const detailNotices = computed(() => {
 });
 
 const qualityBlock = computed(() => insightData.value?.quality ?? null);
+
+const globalLogDroppedTotal = computed(() => {
+  const rs = qualityBlock.value?.receiveStatus;
+  if (!rs) return 0;
+  return sumNasGlobalLogDropped(rs.globalDropped);
+});
+
+const tlsErrorTotal = computed(() => {
+  const rs = qualityBlock.value?.receiveStatus;
+  if (!rs) return 0;
+  return rs.tlsErrorTotal ?? rs.globalDropped?.tlsError ?? 0;
+});
 
 const sevChartOption = computed(() => {
   const s = qualityBlock.value?.findingsSummary.bySeverity ?? data.value?.summary.bySeverity;
@@ -584,6 +603,11 @@ onBeforeUnmount(() => {
     </nav>
 
     <GAlert v-if="insightError" tone="danger">{{ insightError }}</GAlert>
+    <GAlert v-if="insightNotices.incomplete" tone="warning" title="資料不完整">
+      <ul class="nas-ul">
+        <li v-for="w in insightNotices.warnings" :key="w">{{ w }}</li>
+      </ul>
+    </GAlert>
 
     <!-- 頁籤 A：檔案操作 -->
     <NasInsightFilesTab
@@ -628,8 +652,10 @@ onBeforeUnmount(() => {
         title="偵測到 NAS 主機層級日誌丟棄"
       >
         累計主機丟棄 {{ fmtNum(qualityBlock.receiveStatus.hostDroppedTotal) }} 筆（其中限速丟棄
-        {{ fmtNum(qualityBlock.receiveStatus.hostRateLimitedTotal) }} 筆）、全域丟棄
-        {{ fmtNum(qualityBlock.receiveStatus.globalDroppedTotal) }} 筆
+        {{ fmtNum(qualityBlock.receiveStatus.hostRateLimitedTotal) }} 筆<template
+          v-if="(qualityBlock.receiveStatus.hostBackpressureTimeoutTotal ?? 0) > 0"
+        >、背壓逾時丟棄 {{ fmtNum(qualityBlock.receiveStatus.hostBackpressureTimeoutTotal ?? 0) }} 筆</template>）、全域丟棄
+        {{ fmtNum(globalLogDroppedTotal) }} 筆
         <template v-if="qualityBlock.receiveStatus.globalDropped.lastDroppedAt">
           （最後全域丟棄時間：{{ fmtTime(qualityBlock.receiveStatus.globalDropped.lastDroppedAt) }}）
         </template>
@@ -684,8 +710,11 @@ onBeforeUnmount(() => {
           <GBadge :tone="qualityBlock.receiveStatus.hasHostDropWarning ? 'warning' : 'success'">
             主機丟棄：{{ fmtNum(qualityBlock.receiveStatus.hostDroppedTotal) }}
           </GBadge>
-          <GBadge :tone="qualityBlock.receiveStatus.globalDroppedTotal > 0 ? 'warning' : 'neutral'">
-            全域丟棄：{{ fmtNum(qualityBlock.receiveStatus.globalDroppedTotal) }}
+          <GBadge :tone="globalLogDroppedTotal > 0 ? 'warning' : 'neutral'" data-testid="nas-findings-global-dropped">
+            全域丟棄：{{ fmtNum(globalLogDroppedTotal) }}
+          </GBadge>
+          <GBadge v-if="tlsErrorTotal > 0" tone="warning" data-testid="nas-findings-tls-error">
+            連線錯誤（TLS）：{{ fmtNum(tlsErrorTotal) }}
           </GBadge>
           <GBadge :tone="qualityBlock.receiveStatus.ingest.lagAlert ? 'warning' : 'success'">
             寫入延遲：{{ qualityBlock.receiveStatus.ingest.maxOldestAgeMs }} ms
@@ -704,6 +733,11 @@ onBeforeUnmount(() => {
             <GBadge v-if="row.silentAlert" tone="danger" icon="alert">靜默 {{ row.silentMinutes }} 分</GBadge>
             <GBadge v-else-if="row.silentMinutes !== null" tone="success">正常（{{ row.silentMinutes }} 分前）</GBadge>
             <span v-else class="muted">—</span>
+          </template>
+          <template #cell-backpressure="{ row }">
+            <GBadge v-if="row.paused" tone="warning" icon="clock">暫停中（累計 {{ row.pausedSeconds ?? 0 }} 秒）</GBadge>
+            <GBadge v-else-if="(row.pausedSeconds ?? 0) > 0" tone="info">曾背壓 {{ row.pausedSeconds }} 秒</GBadge>
+            <span v-else class="muted">正常</span>
           </template>
           <template #cell-received="{ row }">{{ fmtNum(row.received) }}</template>
           <template #cell-dropped="{ row }">

@@ -81,7 +81,7 @@ import { createIpNameService, type IpNameService } from './modules/ip-names/serv
 import smartItRoutes from './modules/ip-names/smartit-routes.js';
 import { createSmartItSync } from './modules/ip-names/smartit-sync.js';
 import { createNanaPeopleSource, createSmartItSource, type SmartItSource } from './infra/mssql/smartit.js';
-import { createNanaPeopleLookup, type NanaPeopleLookup } from './modules/ad-directory/core/nana-enrich.js';
+import { createNanaPeopleLookup, indexNanaPeople, type NanaPeopleLookup } from './modules/ad-directory/core/nana-enrich.js';
 import { createSmartItEndpointSource, type SmartItEndpointSource } from './infra/mssql/smartit-endpoints.js';
 import { createSmartItAuditSource, type SmartItAuditSource } from './infra/mssql/smartit-audit.js';
 import endpointRoutes from './modules/endpoints/routes.js';
@@ -248,6 +248,8 @@ export async function buildApp(
       reader?: NasChReader | null;
       status?: NasStatusRedis | null;
       correlator?: NasCorrelator | null;
+      /** A3: NAS 即時 NaNa 補值來源(測試注入;undefined 時依 SMARTIT_DB_HOST 建立無快取查詢,null 關閉) */
+      nanaPeople?: NanaPeopleLookup | null;
       now?: () => number;
       findingsTimeoutMs?: number;
       exportSyncMs?: number;
@@ -695,12 +697,30 @@ export async function buildApp(
   const nasStatusRedis = deps.nas?.status !== undefined ? deps.nas.status : config.redisUrl ? connectNasStatusRedis(config.redisUrl) : null;
   if (nasStatusRedis) app.addHook('onClose', async () => nasStatusRedis.close());
   const nasSettingsSvc = createNasSettingsService({ store: app.store.nas, now: deps.nas?.now });
+  const nasNanaPeople: NanaPeopleLookup | null =
+    deps.nas?.nanaPeople !== undefined
+      ? deps.nas.nanaPeople
+      : deps.adDirectory?.nanaPeople !== undefined
+        ? deps.adDirectory.nanaPeople
+        : config.smartit
+          ? (() => {
+              const src = createNanaPeopleSource(config.smartit.db);
+              // D50 ①: NAS 關聯不快取姓名與部門，每次回應即時向 NaNa 查詢並保留錯誤供 incompleteReasons 標示
+              return {
+                async lookup(employeeIds) {
+                  if (!employeeIds.length) return new Map();
+                  return indexNanaPeople(await src.fetchPeople(employeeIds));
+                },
+              };
+            })()
+          : null;
   const nasCorrelator =
     deps.nas?.correlator !== undefined
       ? deps.nas.correlator
       : createNasCorrelator({
           reader: nasReader,
           adDirectory: adDirStore,
+          nanaPeople: nasNanaPeople,
           ipNames: app.ipNames,
           smartItCrossRef: () => endpointSvc.crossReference(),
           vpnStore,

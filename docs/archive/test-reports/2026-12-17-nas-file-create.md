@@ -93,7 +93,7 @@
 
 ## 2026-12-17 Claude 修正
 
-需求方指定由 Claude 修正;審查(`code-reviewer`、`security-auditor` 子代理)與處理見 `docs/reviews/2026-12-17-nas-file-create.md`。
+需求方指定由 Claude 修正;審查(`code-reviewer`、`security-auditor` 子代理)與處理見 `docs/archive/reviews/2026-12-17-nas-file-create.md`。
 
 ### 1. 環境
 

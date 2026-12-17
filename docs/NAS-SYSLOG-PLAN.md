@@ -1,6 +1,6 @@
 # NetOps 群暉 NAS Syslog 資安監控規劃書(NS-0 ~ NS-13)
 
-> **狀態**:規劃已定案(需求方 2026-12-14 決定 NQ1–NQ15「全部照建議」,見 §10)。2026-12-15:NS-3 決策登記(ARCHITECTURE D53、AGENT §7.2、IMPL-PLAN「NS」段,!326)、NS-5 接收容器(!327)已合併;NS-6 測試區已接通;NS-1 部分完成(類別 4 樣本未取得)。NS-2 解析對照表與分流修正已合併(!329)。下一步依序 **NS-5b → NS-7 → NS-8 → NS-9 / NS-10**,提示詞是 [GEMINI-PROMPT-NS5b](GEMINI-PROMPT-NS5b.md)、[NS7](GEMINI-PROMPT-NS7.md)、[NS8](GEMINI-PROMPT-NS8.md)、[NS9](GEMINI-PROMPT-NS9.md)、[NS10](GEMINI-PROMPT-NS10.md);需求方 2026-12-15 追加決定見 §10「NQ16–NQ20」。**時程以 NexusPlan 甘特圖為準**,本文件只記架構、規格、工作分批與完成標準。
+> **狀態**:規劃已定案(需求方 2026-12-14 決定 NQ1–NQ15「全部照建議」,見 §10)。2026-12-15:NS-3 決策登記(ARCHITECTURE D53、AGENT §7.2、IMPL-PLAN「NS」段,!326)、NS-5 接收容器(!327)已合併;NS-6 測試區已接通;NS-1 部分完成(類別 4 樣本未取得)。NS-2 解析對照表與分流修正已合併(!329)。下一步依序 **NS-5b → NS-7 → NS-8 → NS-9 / NS-10**,提示詞是 [GEMINI-PROMPT-NS5b](archive/GEMINI-PROMPT-NS5b.md)、[NS7](archive/GEMINI-PROMPT-NS7.md)、[NS8](archive/GEMINI-PROMPT-NS8.md)、[NS9](archive/GEMINI-PROMPT-NS9.md)、[NS10](archive/GEMINI-PROMPT-NS10.md);需求方 2026-12-15 追加決定見 §10「NQ16–NQ20」。**時程以 NexusPlan 甘特圖為準**,本文件只記架構、規格、工作分批與完成標準。
 > **需求原話(2026-12-14)**:「NetOps規劃新功能,先做規劃書就好,並分配工作項目。我有一台群暉NAS 型號為RS4021xs+ 要做syslog,有跟AD做連線跟信任」。
 > **分工**(需求方 2026-12-15 變更,原話「3~9 程式碼給gemin做 你審」「如果要操作nas 你跟我一起做」):NS-2、NS-5、NS-6(RUNBOOK 撰寫)、NS-7、NS-8、NS-9、NS-10 由 **Gemini** 實作、**Claude** 審查;NAS 與主機的實際操作由**需求方與 Claude 一起做**;核准由**需求方**。Compose、`.env*` 範本、ClickHouse DDL / migration、`gateway-rbac.yaml`、CI/CD 屬敏感變更,合併前必須有另一方的審查紀錄(`AGENT.md`「AI 分工」)。
 > **相關文件**:[ARCHITECTURE.md](ARCHITECTURE.md)(D20、D27、D37–D39、D49–D52)、[AD-AGENT-PLAN.md](AD-AGENT-PLAN.md)(接收容器、Redis Stream、ClickHouse、去重的範本)、[AD-VIZ-PLAN.md](AD-VIZ-PLAN.md)(儀表板、熱力圖、IP 對照表連動)、[INCIDENT-REPORT-PLAN.md](INCIDENT-REPORT-PLAN.md)(事件單來源擴充)、[PA-LOG-CLICKHOUSE-GUIDE.md](PA-LOG-CLICKHOUSE-GUIDE.md)(保留期、Parquet 歸檔)、`deploy/RUNBOOK-ad.md`(portproxy 與防火牆)。
@@ -445,7 +445,21 @@ V-c 偵測規則引擎(D38:`netops-ingest` 每分鐘一輪、`detect_alerts`、�
 
 規則都以 `nas_file_5m` 計算(主體 = 帳號,亦列出來源 IP)。
 
-> **資料來源(NQ26,2026-12-16)**:SMB 傳輸日誌只收 **Move、Delete、Rename**。下表是原始規則設計;NS-8 實作狀態:
+> **資料來源(NQ26 → NQ30,2026-12-17 起)**:SMB 傳輸日誌收 **Move、Delete、Rename、Create**(Write、Read、Permission change 仍不收)。下表是原始規則設計;實作狀態(2026-12-17,!345 後):
+>
+> | 規則 | 狀態 |
+> | --- | --- |
+> | NF-1 | 啟用,`rename` 與 `move` 都有來源(服務帳號清單未設定時降級) |
+> | NF-2 | 啟用(服務帳號清單未設定時降級) |
+> | NF-3 | **恢復**:只用 `create` 計算,標題「短時間跨多資料夾大量建立檔案」;同帳號間隔不到 30 分鐘的觸發合併成一筆 |
+> | NF-4 | **恢復**:勒索信檔名樣式為設定值(預設 5 條),≥ 3 個資料夾 / 15 分鐘 |
+> | NF-5 | `no-source`(Read 不開) |
+> | NF-6 | 啟用,計 `delete` / `rename` / `move`,不含 read |
+> | NF-7 | 預設停用(`fileLogSilentEnabled: false`) |
+> | **NF-8** | **新增**:建立危險類型檔案(`dangerousExtensions` 42 種、雙副檔名、Unicode 方向控制字元偽裝);同帳號 15 分鐘 ≥ 1 → medium,≥ 20 或跨 ≥ 3 個共用資料夾 → high;清單與白名單是 `nas/config.json` 設定值 |
+> | **NF-9** | **新增**:大量建立程式 / 套件檔;同帳號 15 分鐘 ≥ 500 → info,≥ 5,000 或跨 ≥ 3 個共用資料夾 → medium(門檻設定值 `NF-9`) |
+>
+> 規則查詢在 ClickHouse 端先篩選、先計數(!345),不受讀取筆數上限影響。以下為 NQ26 時期(只收三種操作)的舊狀態,留作紀錄:
 >
 > | 規則 | 狀態 |
 > | --- | --- |
@@ -619,7 +633,7 @@ API 權限代碼 `netops.nas.read`、`netops.nas-log.read`、`netops.nas-setting
 
 **建議順序**:NS-0、NS-1(並行)→ NS-2 → NS-3、NS-4 → NS-5 → NS-5b → NS-6 / NS-7 → NS-8 → NS-9 / NS-10(並行)→ NS-11 → NS-12。第一批(NS-1、NS-2)只動文件與樣本,風險最低,不需要任何核准即可開始。
 
-**進度(2026-12-16)**:
+**進度(2026-12-17)**:
 
 | 代號 | 狀態 |
 | --- | --- |
@@ -631,20 +645,22 @@ API 權限代碼 `netops.nas.read`、`netops.nas-log.read`、`netops.nas-setting
 | NS-5b | 已合併(!331):接收端寫 Redis 與轉送前遮罩 `0x0014` 的 `arg_5` |
 | NS-6 | 測試區接通完成(2026-12-15,TCP + TLS、IETF) |
 | NS-7 | 已合併(!333):ClickHouse 與 ingest、冷歸檔;NQ23–NQ25 |
-| NS-8 | **已合併(!335)、測試區驗收(!336)**:報告 `test-reports/2026-12-16-ns-8-acceptance.md`;待補 viewer 實際 403、DC 取樣、跨共用資料夾 Move |
-| NS-9 | 交 Gemini,分支 `feature/nas-ui` |
-| NS-10 | 交 Gemini,分支 `feature/nas-correlation`(從 `feature/nas-ui` 開,NQ28);不等主機 3 校時(NQ27);含 NS-8 審查小修與每日統計 `nas` 指標(NQ29) |
-| NS-11 ~ NS-13 | 未開工;NS-11 在 NS-9、NS-10 之後一次驗收 |
+| NS-8 | **已合併(!335)、測試區驗收(!336)**:報告 `archive/test-reports/2026-12-16-ns-8-acceptance.md`;待補 viewer 實際 403、DC 取樣、跨共用資料夾 Move |
+| NS-9 | 已合併(!338,前端 5 頁);分析儀表板與選單改名(!342) |
+| NS-10 | 已合併(!339,關聯與 AI、每日統計 `nas` 指標) |
+| NS-11 | 測試區驗收三次:!340、!343(第二次,修正 !344)、!346(第三次,含建立 log !345) |
+| NS-12 | **2026-12-17 上正式區**:計畫 `NAS-PROD-PLAN.md`(!347)、release !348;10:07 DSM 改指 `10.10.130.122:51296`,測試區改吃正式區轉送;正式區畫面驗收通過。剩隔天查核與上架驗收報告(`HANDOFF.md`「2026-12-17 收工」) |
+| NS-13 | 未開工 |
 
-**NS-9 / NS-10 開工文件**:執行順序與決定以 [GEMINI-PROMPT-NS9-10-RUN.md](GEMINI-PROMPT-NS9-10-RUN.md) 為準;各批範圍見 [GEMINI-PROMPT-NS9.md](GEMINI-PROMPT-NS9.md)、[GEMINI-PROMPT-NS9-ADDENDUM.md](GEMINI-PROMPT-NS9-ADDENDUM.md)、[GEMINI-PROMPT-NS10.md](GEMINI-PROMPT-NS10.md)。NS-5b ~ NS-8 的提示詞:[NS5b](GEMINI-PROMPT-NS5b.md)、[NS7](GEMINI-PROMPT-NS7.md)、[NS8](GEMINI-PROMPT-NS8.md)。
+**NS-9 / NS-10 開工文件**:執行順序與決定以 [archive/GEMINI-PROMPT-NS9-10-RUN.md](archive/GEMINI-PROMPT-NS9-10-RUN.md) 為準;各批範圍見 [archive/GEMINI-PROMPT-NS9.md](archive/GEMINI-PROMPT-NS9.md)、[archive/GEMINI-PROMPT-NS9-ADDENDUM.md](archive/GEMINI-PROMPT-NS9-ADDENDUM.md)、[archive/GEMINI-PROMPT-NS10.md](archive/GEMINI-PROMPT-NS10.md)。NS-5b ~ NS-8 的提示詞:[NS5b](archive/GEMINI-PROMPT-NS5b.md)、[NS7](archive/GEMINI-PROMPT-NS7.md)、[NS8](archive/GEMINI-PROMPT-NS8.md)。
 
 **目前卡點**:
 
-- **主機 3 校時**:NS-12 上正式區前的必要條件(NQ27、R12);不擋 NS-9 ~ NS-11。
+- ~~主機 3 校時~~:2026-12-17 已完成(時間來源 `gsmc-dc3`、`w32time` Running / Automatic)。
 - `adCorrelationEnabled` 要開啟前,需先做 DC 端取樣(4625 / 4771 / 4776,R11)。
 - 類別 4(系統狀態)樣本與 NA-4 自動封鎖樣本待補。
 - 測試區沒有只含 `netops-viewer` 的測試帳號,viewer 實際 403 待 NS-9 畫面驗收時補測。
-- 遮罩只認 `0x0014`,維持不改成允許清單(NQ22)。已知限制見 `docs/test-reports/2026-12-15-ns-5b.md` §6。
+- 遮罩只認 `0x0014`,維持不改成允許清單(NQ22)。已知限制見 `docs/archive/test-reports/2026-12-15-ns-5b.md` §6。
 - 正式區開轉送前要確認正式區映像含 NS-5b(NQ19)。
 
 ---
@@ -715,7 +731,9 @@ API 權限代碼 `netops.nas.read`、`netops.nas-log.read`、`netops.nas-setting
 | **NQ26** | SMB 傳輸日誌收哪些操作(2026-12-16) | 「系統討論後,只做這三個項目的紀錄」:只收 **Move、Delete、Rename**;Create、Write、Read、Permission change 不開 | NF-3 / NF-4 / NF-5 改 `no-source`;NF-1 rename + move 都有來源;NF-6 不含 read;NC-3 檔案 ACL 不收集,共用資料夾權限設定仍待樣本;NF-7 預設停用(`fileLogSilentEnabled`,!335 note 2156:需求方「兩項都可以」);§3.4.2 估算不適用 |
 | **NQ27** | NS-10 開工條件(2026-12-16) | 現在就開工(主機 2 已校時);**主機 3 校時改為 NS-12 上正式區前的必要條件** | 取代 NQ20 的「NS-10 開工條件:主機 3 時間已同步」 |
 | **NQ28** | NS-9 / NS-10 怎麼做(2026-12-16) | 「請gemini一次做完前端跟AI功能，以及後續項目」「之後一次驗收」:兩個疊在一起的 MR(NS-10 分支從 NS-9 分支開),最後一起做 NS-11 驗收 | 取代 NQ16「上一批合併後才開下一批」 |
-| **NQ29** | 後續項目(2026-12-16) | 做「NS-8 審查小修」與「每日統計加 `nas` 指標(RP)」(原選做改為要做);**保留天數 CI 一致性檢查不做** | 放在 NS-10 MR,見 `GEMINI-PROMPT-NS9-10-RUN.md` §3 |
+| **NQ29** | 後續項目(2026-12-16) | 做「NS-8 審查小修」與「每日統計加 `nas` 指標(RP)」(原選做改為要做);**保留天數 CI 一致性檢查不做** | 放在 NS-10 MR,見 `archive/GEMINI-PROMPT-NS9-10-RUN.md` §3 |
+| **NQ30** | 加收「建立」(2026-12-16) | 需求方原話:「NAS 將於 2026-12-17 起新增『建立』檔案的 log」「建立的 log 中,若出現大量 js、python 等程式或套件檔,或建立危險類型的檔案,要有提示」;清單與門檻「照預設值交出」 | 取代 NQ26:收 Move / Delete / Rename / Create;NF-3、NF-4 恢復,新增 NF-8、NF-9(!345,提示詞 `archive/GEMINI-PROMPT-NS-FIX2-CREATE.md`) |
+| **NQ31** | 大量建立的帳號(2026-12-17) | 需求方:「s105002開會時會提出是否異常,保留異常」 | 不加白名單、不改門檻;NF-3 照常觸發(30 分鐘內合併一筆) |
 
 ---
 

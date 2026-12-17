@@ -2,7 +2,7 @@
 
 - 日期：2026-12-16
 - 分支：`feature/nas-insight`（基於最新 `origin/develop` `90c1c48`，目標 `develop`，squash 合併）
-- 規格來源：`docs/GEMINI-PROMPT-NS-INSIGHT.md`、`docs/NAS-SYSLOG-PLAN.md` §5 / §6 / NQ8 / NQ26、`docs/UI-GUIDE.md`、`docs/test-reports/2026-12-16-ns-11-acceptance.md`
+- 規格來源：`docs/archive/GEMINI-PROMPT-NS-INSIGHT.md`、`docs/NAS-SYSLOG-PLAN.md` §5 / §6 / NQ8 / NQ26、`docs/UI-GUIDE.md`、`docs/archive/test-reports/2026-12-16-ns-11-acceptance.md`
 
 ---
 

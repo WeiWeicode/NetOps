@@ -1,12 +1,12 @@
-# 給 Gemini:NS-9 開工補充(2026-12-16,和 `docs/GEMINI-PROMPT-NS9.md` 一起用)
+# 給 Gemini:NS-9 開工補充(2026-12-16,和 `docs/archive/GEMINI-PROMPT-NS9.md` 一起用)
 
-`docs/GEMINI-PROMPT-NS9.md` 寫於 NS-8 審查之前。**先讀那份提示詞,再讀本補充**;兩者不一致時以本補充為準,和實際 OpenAPI 不一致時以 OpenAPI 為準並寫進報告。
+`docs/archive/GEMINI-PROMPT-NS9.md` 寫於 NS-8 審查之前。**先讀那份提示詞,再讀本補充**;兩者不一致時以本補充為準,和實際 OpenAPI 不一致時以 OpenAPI 為準並寫進報告。
 
 ## 開工條件更新
 
-- NS-8 已合併(MR !335,squash commit `92518eb`),測試區 develop pipeline 1794 已部署,Gateway 草稿路由已發佈。測試區驗收報告:MR !336(`docs/test-reports/2026-12-16-ns-8-acceptance.md`)。
+- NS-8 已合併(MR !335,squash commit `92518eb`),測試區 develop pipeline 1794 已部署,Gateway 草稿路由已發佈。測試區驗收報告:MR !336(`docs/archive/test-reports/2026-12-16-ns-8-acceptance.md`)。
 - **先確認 !336 已合併**,再從最新 `origin/develop` 開 `feature/nas-ui`;還沒合併就停下回報。
-- 額外要讀:MR !335 的審查留言 note 2154、2156、2159(用 `GEMINI_GITLAB_TOKEN` 唯讀讀取),以及 `docs/test-reports/2026-12-16-ns-8-acceptance.md` §4、§5。
+- 額外要讀:MR !335 的審查留言 note 2154、2156、2159(用 `GEMINI_GITLAB_TOKEN` 唯讀讀取),以及 `docs/archive/test-reports/2026-12-16-ns-8-acceptance.md` §4、§5。
 
 ## 需求方決定(照做,不要重新討論)
 
@@ -31,7 +31,7 @@
 
 ## 和 NS-10 的關係
 
-- **以 `docs/GEMINI-PROMPT-NS9-10-RUN.md` 為準**(NQ27、NQ28,2026-12-16):NS-10 不必等主機 3 校時,NS-9、NS-10 疊成兩個 MR 一次做完。本補充原先「NS-10 要等主機 3 校時」「不要預先寫關聯或 AI 畫面」的說法已取消。
+- **以 `docs/archive/GEMINI-PROMPT-NS9-10-RUN.md` 為準**(NQ27、NQ28,2026-12-16):NS-10 不必等主機 3 校時,NS-9、NS-10 疊成兩個 MR 一次做完。本補充原先「NS-10 要等主機 3 校時」「不要預先寫關聯或 AI 畫面」的說法已取消。
 - NS-9 照 RUN 文件 §1:依 NS-10 預定的 API 放好 AI 按鈕;`correlation` 要能顯示 NS-10 的關聯結果,沒有值時不顯示。
 - 你和主討論串共用這個 checkout:**你工作期間主討論串只做唯讀 git**。做完記得切回 `develop` 並 `git pull --ff-only`。
 

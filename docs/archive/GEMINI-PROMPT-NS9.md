@@ -25,7 +25,7 @@
    - 事件單:`frontend/src/api/incident.ts` 與 AD 頁的「開事件單」流程
    - 路由與權限:`frontend/src/router.ts`、`frontend/src/layouts/`、`frontend/src/ui/icons.ts`
    - 測試:`frontend/test/{adViz.mount.test.ts,ad3.mount.test.ts,adAi.mount.test.ts}` 的寫法
-6. 格式範本:`docs/GEMINI-PROMPT-NS5.md`、`docs/GEMINI-PROMPT-NS2.md`
+6. 格式範本:`docs/archive/GEMINI-PROMPT-NS5.md`、`docs/archive/GEMINI-PROMPT-NS2.md`
 
 ### 需求方決定(照做,不要重新討論)
 - **NQ16**(需求方 2026-12-15):「NS-5b 到 NS-10 一次寫完」(提示詞)。意思是提示詞一次備齊、你依序做完;**每批各自一個 MR,上一批合併 `develop` 後才開下一批**,不合併成一個 MR。

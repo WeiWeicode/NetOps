@@ -357,6 +357,9 @@ sudo sh host3-nas-pki.sh server
    New-NetFirewallRule -DisplayName "NetOps NAS Syslog 51296" -Direction Inbound -Protocol TCP -LocalPort 51296 -RemoteAddress 10.10.130.31 -Action Allow
    netsh interface portproxy show v4tov4
    ```
+3. **把 51296 寫進主機 3 開機腳本(必做)**:主機 3 開機時 `D:\wsl-startup.ps1` 會執行 `netsh interface portproxy reset` 再重建清單,**沒寫進腳本的 port 重開機後就斷**(2026-12-17 主機 3 重開機,PA / AD 的 51293–51295 因此斷了約 1 小時)。先備份腳本,再把 NetOps 那一行的 port 清單改成 `@(51293, 51294, 51295, 51296)`,其他行不動;不用為了測試重開機。
+   - **預期結果**:`Select-String -Path D:\wsl-startup.ps1 -Pattern 51296` 看得到這一行。
+   - **重開機後**:`netsh interface portproxy show v4tov4` 要有 51293–51296 四筆;PA Syslog(51294)斷過要請網通重新 Commit,PA 不會自己重連。
 
 ### 6.3 主機 2 防火牆加放行主機 3 IP(供轉送進入測試區)
 
@@ -390,7 +393,21 @@ NETOPS_NAS_MIRROR_PORT=51296
 NETOPS_NAS_MIRROR_CA_FILE=/run/nas-tls/mirror-test-ca.crt
 ```
 
-在 GitLab 執行最新 `main` pipeline 的 **`deploy-prod`**(手動觸發)。
+另加歸檔與 Stream 上限(2026-12-17 上架時加入,理由見 `docs/NAS-PROD-PLAN.md` §5):
+
+```env
+# 歸檔:同 PA / AD,本機一份 + NAS 副本,正式區不刪
+NETOPS_NAS_ARCHIVE_ENABLED=1
+NETOPS_NAS_ARCHIVE_KEEP_DAYS=0
+# Stream 上限:預設 15,000 在建立 log 的流量下只夠約 9 分鐘
+NAS_FILES_MAXLEN=60000
+NAS_EVENTS_MAXLEN=10000
+NAS_REDIS_BUDGET_BYTES=603979776
+```
+
+**部署前先建歸檔目錄**(本機與 NAS 副本):新版 Compose 會掛載這兩個路徑,不存在時 Docker 會建成 root 擁有的空目錄,ingest 寫不進去。以 root 執行 `GW_ENV=prod sh host2-setup-pa-archive.sh nas`(develop 版,執行前核對雜湊)。已知問題:主機 3 的 `/srv/giga-netops` 是 root 700,腳本最後的「uid 1000 寫入測試」會失敗,目錄本身已建好;腳本待修。
+
+在 GitLab 執行最新 `main` pipeline 的 **`deploy-prod`**(手動觸發),成功後同一條 pipeline 手動觸發 **`rbac-prod`**(登記 NAS 選單與權限;不跑正式區看不到 NAS 選單),再到 GigaItApp 發佈 netops 草稿路由。選單節點已存在時,名稱與排序不會被 `rbac-prod` 改,要在「選單管理」手動調。
 
 - **預期結果**:
   - CI 日誌顯示 `OK   netops-nas-receiver`,且 `netops-pa` 的 `StartedAt` 不變。

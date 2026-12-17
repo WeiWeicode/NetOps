@@ -2,22 +2,28 @@
 
 > 新紀錄加在最上方;格式見 `AGENT.md` §11。
 
+## 2026-12-17 群暉 NAS Syslog:NS-12 上正式區收工文件
+- 工作項目:NS-9 ~ NS-12(`docs/NAS-SYSLOG-PLAN.md` §8)
+- 內容:HANDOFF 新增「2026-12-17 收工」(12-18 查核清單,含 ClickHouse 歸檔到 NAS);規劃書 §5.2 規則狀態改為收 Create 後(NF-3 / NF-4 恢復、新增 NF-8 / NF-9)、§8 進度、§10 新增 NQ30(加收建立)、NQ31(大量建立帳號保留為異常);IMPL-PLAN NS 狀態;RUNBOOK-nas §6.2 補主機 3 開機腳本、§6.4 補歸檔與 Stream 上限、歸檔目錄與 `rbac-prod`;NS 系列 Gemini 提示詞、測試報告、審查紀錄封存到 `docs/archive/`,連結改新路徑;`GEMINI-PROMPT-NS-FIX2-CREATE.md` 收進封存。只改文件。
+- 檔案:`docs/HANDOFF.md`、`docs/NAS-SYSLOG-PLAN.md`、`docs/IMPL-PLAN.md`、`deploy/RUNBOOK-nas.md`、`docs/archive/`
+- 驗證:`grep` 確認非封存文件沒有指向舊路徑的連結
+
 ## 2026-12-15 群暉 NAS Syslog:NS-5b ~ NS-10 提示詞與需求方追加決定(NQ16–NQ20)
 - 工作項目:NS-5b(新增)、NS-7、NS-8、NS-9、NS-10(`docs/NAS-SYSLOG-PLAN.md` §8)
-- 內容:規劃書 §10 新增需求方 2026-12-15 決定(NQ16 一次寫完提示詞、NQ10 冷歸檔「主機本機 + NAS 各一份」、NQ17 SMB 登入失敗替代來源「AD 4625/4771 + DSM 自動封鎖」、NQ18 分流只依 `APP-NAME`、NQ19 接收端遮罩 `0x0014` 的 `arg_5`、NQ20 時間差「NS-10 前要確認」);§8 新增 NS-5b 並更新相依、進度與卡點;R11、R12 更新。新增 `docs/GEMINI-PROMPT-NS5b.md`、`NS7`、`NS8`、`NS9`、`NS10`(各批獨立 MR、一批合併 `develop` 後才開下一批、MR 勾 Squash)。只改文件。
+- 內容:規劃書 §10 新增需求方 2026-12-15 決定(NQ16 一次寫完提示詞、NQ10 冷歸檔「主機本機 + NAS 各一份」、NQ17 SMB 登入失敗替代來源「AD 4625/4771 + DSM 自動封鎖」、NQ18 分流只依 `APP-NAME`、NQ19 接收端遮罩 `0x0014` 的 `arg_5`、NQ20 時間差「NS-10 前要確認」);§8 新增 NS-5b 並更新相依、進度與卡點;R11、R12 更新。新增 `docs/archive/GEMINI-PROMPT-NS5b.md`、`NS7`、`NS8`、`NS9`、`NS10`(各批獨立 MR、一批合併 `develop` 後才開下一批、MR 勾 Squash)。只改文件。
 - 追加(同日):R12 時間差查明為主機 2、3 的 Windows 時間未同步(NAS 正確),主機 2 已校正(§2.5 記一筆)、主機 3 待處理;`deploy/RUNBOOK-nas.md` 新增 §6.0 主機 3 時間確認;NS-10 開工條件改為主機 3 時間已同步。
-- 檔案:`docs/NAS-SYSLOG-PLAN.md`、`docs/GEMINI-PROMPT-NS{5b,7,8,9,10}.md`、`deploy/RUNBOOK-nas.md`
+- 檔案:`docs/NAS-SYSLOG-PLAN.md`、`docs/archive/GEMINI-PROMPT-NS{5b,7,8,9,10}.md`、`deploy/RUNBOOK-nas.md`
 - 驗證:文件變更,無測試;提示詞內引用的程式與文件路徑以 codegraph 與目錄查閱確認存在,未逐一執行
 
 ## 2026-12-15 群暉 NAS Syslog:NS-6 測試區實測結果與 NS-2 提示詞
 - 工作項目:NS-1、NS-6(`docs/NAS-SYSLOG-PLAN.md` §8)
-- 內容:規劃書寫入 DSM 傳送日誌實際選項、syslog 原文格式、安全性設定現況、操作紀錄、進度與新風險(SMB 登入失敗不記錄、時間差);`deploy/RUNBOOK-nas.md` 依實際接通過程修正;新增 `docs/GEMINI-PROMPT-NS2.md`。只改文件。
-- 檔案:`docs/NAS-SYSLOG-PLAN.md`、`deploy/RUNBOOK-nas.md`、`docs/GEMINI-PROMPT-NS2.md`
+- 內容:規劃書寫入 DSM 傳送日誌實際選項、syslog 原文格式、安全性設定現況、操作紀錄、進度與新風險(SMB 登入失敗不記錄、時間差);`deploy/RUNBOOK-nas.md` 依實際接通過程修正;新增 `docs/archive/GEMINI-PROMPT-NS2.md`。只改文件。
+- 檔案:`docs/NAS-SYSLOG-PLAN.md`、`deploy/RUNBOOK-nas.md`、`docs/archive/GEMINI-PROMPT-NS2.md`
 - 驗證:文件變更,無測試;手冊內新的防火牆掃描指令未在主機上重跑
 
 ## 2026-12-15 群暉 NAS Syslog:決策登記(NS-3)、分工變更與 NS-5 提示詞
 - 工作項目:NS-3(`docs/NAS-SYSLOG-PLAN.md` §8)
-- 內容:ARCHITECTURE 新增 D53、`AGENT.md` §7.2 補 NAS 例外、`IMPL-PLAN.md` 新增 NS-0 ~ NS-13 段;需求方 2026-12-15 分工變更寫進規劃書(Gemini 實作、Claude 審查);新增 `docs/GEMINI-PROMPT-NS5.md`(NS-5 接收容器與 NS-6 RUNBOOK)。只改文件。
+- 內容:ARCHITECTURE 新增 D53、`AGENT.md` §7.2 補 NAS 例外、`IMPL-PLAN.md` 新增 NS-0 ~ NS-13 段;需求方 2026-12-15 分工變更寫進規劃書(Gemini 實作、Claude 審查);新增 `docs/archive/GEMINI-PROMPT-NS5.md`(NS-5 接收容器與 NS-6 RUNBOOK)。只改文件。
 - 檔案:`AGENT.md`、`docs/{ARCHITECTURE,IMPL-PLAN,NAS-SYSLOG-PLAN,GEMINI-PROMPT-NS5}.md`
 - 驗證:文件變更,無測試
 

@@ -2,7 +2,7 @@
 
 - 日期：2026-12-17
 - 對象：MR !344（第二次驗收修正 A1–A4）、MR !345（「建立」log、NF-3 / NF-4 恢復、NF-8 / NF-9 新增）
-- 前次驗收：`docs/test-reports/2026-12-16-nas-insight-acceptance.md`
+- 前次驗收：`docs/archive/test-reports/2026-12-16-nas-insight-acceptance.md`
 - 結論：**沒有不通過的項目**。1 項部分通過（背壓還沒遇過真正的尖峰）、3 項未驗（NF-4、NF-9 無樣本；viewer 無帳號）。NS-12 正式區前要做的事見 §6
 
 ## 1. 環境

@@ -1,7 +1,7 @@
 # 群暉 NAS Syslog 監控 正式區上架計畫(NS-12)
 
 > 本檔定義 NS-12 的**順序、關卡與分工**;逐字指令沿用 [`deploy/RUNBOOK-nas.md`](../deploy/RUNBOOK-nas.md) §6,手冊沒有的步驟寫在本檔。
-> 依據:`docs/NAS-SYSLOG-PLAN.md` §8、§10;第三次測試區驗收 [`docs/test-reports/2026-12-17-nas-acceptance-3.md`](test-reports/2026-12-17-nas-acceptance-3.md) §6。
+> 依據:`docs/NAS-SYSLOG-PLAN.md` §8、§10;第三次測試區驗收 [`docs/archive/test-reports/2026-12-17-nas-acceptance-3.md`](archive/test-reports/2026-12-17-nas-acceptance-3.md) §6。
 
 ## 1. 正式區現況(2026-12-17 唯讀查核,主機 3)
 

@@ -20,7 +20,7 @@ async function main(): Promise<void> {
       redisErrorLogged = Date.now();
       log('warn', 'Redis 連線錯誤', { error: e.message });
     }
-  });
+  }, { eventsMaxLen: cfg.eventsMaxLen });
   const mirror = cfg.mirror
     ? createAdMirror({
         baseUrl: cfg.mirror.url,
@@ -46,6 +46,7 @@ async function main(): Promise<void> {
     gwEnv: cfg.gwEnv,
     release: cfg.release,
     port: AD_RECEIVER_PORT,
+    eventsMaxLen: cfg.eventsMaxLen,
     dcs: cfg.tokens.computers,
     mirrorEnabled: Boolean(cfg.mirror),
     ...(cfg.mirror ? { mirrorUrl: cfg.mirror.url } : {}),

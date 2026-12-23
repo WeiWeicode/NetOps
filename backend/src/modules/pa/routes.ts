@@ -6,6 +6,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { dayRangeQuery, looseObject, TOP } from '../../shared/schemas.js';
 import { dayOut, dayRange, logTimeOut } from '../../shared/time.js';
+import type { DataQuality } from './data-quality.js';
 import { dataDays, need, trafficOptions, trafficOverview, type ChOverviewDeps } from './ch-overview.js';
 
 /**
@@ -14,7 +15,7 @@ import { dataDays, need, trafficOptions, trafficOverview, type ChOverviewDeps } 
  */
 export const SOURCE = { type: 'string', enum: ['clickhouse'], description: '資料來源(只有 clickhouse;可省略)' } as const;
 
-const paRoutes: FastifyPluginAsync<{ ch: ChOverviewDeps }> = async (app, { ch }) => {
+const paRoutes: FastifyPluginAsync<{ ch: ChOverviewDeps; quality: (from: string, to: string) => DataQuality }> = async (app, { ch, quality }) => {
   /** 摘要建立狀態(沿用 import 欄位:busy 建立中、failed 1 = 上一輪失敗) */
   const importBrief = () => {
     const b = need(ch).builder.status();
@@ -60,7 +61,7 @@ const paRoutes: FastifyPluginAsync<{ ch: ChOverviewDeps }> = async (app, { ch })
         operationId: 'netops.pa.overview',
         summary: 'PA 流量總覽',
         description:
-          '期間內的總筆數、允許 / 阻擋、流量、每小時統計、動作、各項排行與疑似掃描來源(ClickHouse)。筆數與每小時統計來自每小時彙總(含進行中的小時);排行來自 ClickHouse 每小時摘要,只到 topsUntil,topsState 不是 ok 時排行不完整。files 為有資料的小時數(0 = 這段期間沒有資料);missing 大於 0 時排行不完整。coverage 為 ClickHouse 有資料的範圍,partial 為期間有一部分在範圍之前。期間整個在範圍之前回 404 NETOPS_PA_OUT_OF_RETENTION;ClickHouse 無法使用回 503 NETOPS_CLICKHOUSE_UNAVAILABLE。',
+          '期間內的總筆數、允許 / 阻擋、流量、每小時統計、動作、各項排行與疑似掃描來源(ClickHouse)。筆數與每小時統計來自每小時彙總(含進行中的小時);排行來自 ClickHouse 每小時摘要,只到 topsUntil,topsState 不是 ok 時排行不完整。files 為有資料的小時數(0 = 這段期間沒有資料);missing 大於 0 時排行不完整。coverage 為 ClickHouse 有資料的範圍,partial 為期間有一部分在範圍之前。quality 為 log 完整度:gaps 是 FTP 對帳還沒補齊的日子(缺的筆數與比例),drops 是收集器丟棄 log 的期間。期間整個在範圍之前回 404 NETOPS_PA_OUT_OF_RETENTION;ClickHouse 無法使用回 503 NETOPS_CLICKHOUSE_UNAVAILABLE。',
         tags: ['PA 流量總覽'],
         'x-permission': 'netops.pa.read',
         'x-gherkin': [
@@ -75,6 +76,12 @@ const paRoutes: FastifyPluginAsync<{ ch: ChOverviewDeps }> = async (app, { ch })
           '  當 呼叫 GET /api/netops/pa/overview?from=2026-11-10&to=2026-11-11',
           '  那麼 回應 200',
           '  而且 partial 為 true,coverage.from 為 "2026-11-11"',
+          '',
+          '場景: 期間內有 log 沒收齊',
+          '  假如 2026-12-22 的 FTP 對帳有缺口',
+          '  當 呼叫 GET /api/netops/pa/overview?from=2026-12-22',
+          '  那麼 回應 200',
+          '  而且 quality.gaps 第一筆的 day 為 "2026-12-22",missing 為缺的筆數',
           '',
           '場景: 超過保留期限',
           '  假如 ClickHouse 從 2026-11-11 起有資料',
@@ -102,6 +109,7 @@ const paRoutes: FastifyPluginAsync<{ ch: ChOverviewDeps }> = async (app, { ch })
         from: dayOut(from),
         to: dayOut(to),
         import: importBrief(),
+        quality: quality(from, to),
         timeMin: logTimeOut(r.timeMin),
         timeMax: logTimeOut(r.timeMax),
         topsUntil: logTimeOut(r.topsUntil),

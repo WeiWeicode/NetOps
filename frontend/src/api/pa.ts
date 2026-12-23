@@ -44,6 +44,11 @@ export interface PaOverview {
   missing: number;
   /** 有檔案還在分析或分析失敗時,總覽可能不完整 */
   import: { busy: boolean; failed: number };
+  /** log 完整度(舊版後端沒有):gaps 連線紀錄對帳還沒補齊的日子;drops 收集器丟棄 log 的期間(所有類型) */
+  quality?: {
+    gaps: { day: string; missing: number; ratio: number }[];
+    drops: { from: string; to: string; count: number; ongoing: boolean; trafficBackfilled: boolean }[];
+  };
   rows: number;
   allow: number;
   block: number;

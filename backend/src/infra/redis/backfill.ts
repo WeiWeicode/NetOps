@@ -47,7 +47,7 @@ export interface BackfillJob {
   error: string | null;
 }
 
-export type BackfillClient = Pick<Redis, 'lpush' | 'rpop' | 'llen' | 'hset' | 'hgetall' | 'expire' | 'sadd' | 'srem' | 'smembers' | 'quit'>;
+export type BackfillClient = Pick<Redis, 'lpush' | 'lindex' | 'rpop' | 'llen' | 'hset' | 'hgetall' | 'expire' | 'sadd' | 'srem' | 'smembers' | 'quit'>;
 
 const ID = /^[0-9a-f-]{36}$/;
 
@@ -110,13 +110,20 @@ export function createBackfillQueue(client: BackfillClient): BackfillQueue {
       return parse(id, await client.hgetall(BACKFILL_KEYS.job(id)));
     },
     async take() {
-      const id = await client.rpop(BACKFILL_KEYS.queue);
-      if (!id || !ID.test(id)) return null;
+      // 先看不取,標成 running 之後才 RPOP(只有 netops-ingest 一個消費者):Redis 滿時 SADD / HSET 會失敗,工作留在佇列下次再取。
+      // 以前先 RPOP,失敗後工作離開佇列、狀態卻停在 queued,對帳一直等它,自動補漏全停(2026-12-22)
+      const id = await client.lindex(BACKFILL_KEYS.queue, -1);
+      if (!id) return null;
+      const job = ID.test(id) ? parse(id, await client.hgetall(BACKFILL_KEYS.job(id))) : null;
+      // 過期、代號不合法、已結束的工作:丟掉。running 仍要做:上次標成 running 之後 RPOP 失敗
+      if (!job || (job.state !== 'queued' && job.state !== 'running')) {
+        await client.rpop(BACKFILL_KEYS.queue);
+        return null;
+      }
       await client.sadd(BACKFILL_KEYS.running, id);
-      const job = parse(id, await client.hgetall(BACKFILL_KEYS.job(id)));
-      if (!job) return null;
       const startedAt = new Date().toISOString();
       await set(id, { state: 'running', startedAt });
+      await client.rpop(BACKFILL_KEYS.queue);
       return { ...job, state: 'running', startedAt };
     },
     async update(id, f) {

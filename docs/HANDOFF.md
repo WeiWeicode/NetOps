@@ -4,6 +4,13 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
+## 2026-12-23 紀錄:Redis 滿造成 12-21 ~ 12-23 缺 PA log
+
+- **起因**:12-21 GSMC-DC1 約 350 萬筆 4776(工作站 `DESKTOP-RODQCD9`、空帳號)塞滿 `netops-redis` 2 GB,12-21 12:54 ~ 12-23 10:23 兩區 `netops-pa` 寫不進去、丟棄 log。
+- **修正(都待合併)**:`fix/ad-stream-maxlen`(!351,AD Stream 上限)、`fix/backfill-stuck-drop-alert`(補漏卡住、丟 log 提示;測試報告 `docs/test-reports/2026-12-23-backfill-stuck-log-loss.md`)。
+- **補資料**:卡住的兩筆補漏工作 12-23 15:34 已改標失敗,12-22 由系統重送;正式區 12-21 與兩區 12-23 上午等 12-24 08:10 對帳。**FTP 只留 10 天,12-24 要確認 12-21 ~ 12-23 對帳都是 `ok`**。
+- **待查**:`DESKTOP-RODQCD9` 是哪一台、為什麼送空帳號驗證(DNS 查不到;12-18 也發生過)。
+
 ## 2026-12-17 收工:NAS 監控(NS-12)已上正式區,剩隔天查核與上架驗收報告
 
 > NAS 接手從這一段開始;上架步驟與回滾看 `docs/NAS-PROD-PLAN.md`,規則與決定看 `docs/NAS-SYSLOG-PLAN.md` §5.2、§8、§10(NQ30、NQ31)。

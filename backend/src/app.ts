@@ -38,6 +38,8 @@ import paEventRoutes from './modules/pa-events/routes.js';
 import { createTrafficImporter } from './modules/pa/importer.js';
 import logRoutes from './modules/pa/log-routes.js';
 import paRoutes from './modules/pa/routes.js';
+import { dataQuality } from './modules/pa/data-quality.js';
+import { createDropMonitor } from './modules/pa/drop-monitor.js';
 import paLiveRoutes, { type StreamTestOptions } from './modules/pa-live/routes.js';
 import { connectPaLiveRedis, type PaLiveRedis } from './infra/redis/index.js';
 import paLiveLiveRoutes, { type LiveStreamOptions } from './modules/pa-live/live-routes.js';
@@ -396,7 +398,13 @@ export async function buildApp(
   }
   const ch: ChOverviewDeps = { reader: chReader, builder: chBuilder, cache, log: app.log };
   // PA 總覽、安全事件、明細只查 ClickHouse(ARCHITECTURE D43);FTP 只做對帳與補漏、AD 與 AI
-  await app.register(paRoutes, { ch });
+  await app.register(paRoutes, { ch, quality: (from, to) => dataQuality(app.store.pa, from, to) });
+  // 收集器丟棄 log 的監看(每分鐘讀心跳);結果顯示在流量總覽
+  if (paLiveRedis) {
+    const drops = createDropMonitor({ redis: paLiveRedis, store: app.store.pa, log: app.log });
+    app.addHook('onReady', async () => drops.start());
+    app.addHook('onClose', async () => drops.stop());
+  }
   await app.register(logRoutes, { limit: config.search.limit, seconds: config.search.seconds, ch });
   // FTP 對帳與補漏(C3,D33):對帳在本服務(只用已分析的 FTP 摘要);補漏工作交給 netops-ingest(Redis 佇列)
   const backfillQueue = deps.backfillQueue !== undefined ? deps.backfillQueue : config.redisUrl ? connectBackfillQueue(config.redisUrl) : null;

@@ -18,7 +18,7 @@ import AiAnalysis from '@/components/AiAnalysis.vue';
 import DailySummaryCard from '@/components/DailySummaryCard.vue';
 import TopList from '@/components/TopList.vue';
 import { daysBetween } from '@/composables/dates';
-import { PICK, scanVerdict, withApps, type SearchCond } from '@/composables/paDashboard';
+import { PICK, qualityNotes, scanVerdict, withApps, type SearchCond } from '@/composables/paDashboard';
 
 const MAX_DAYS = 92;
 const TOP = 15;
@@ -249,6 +249,7 @@ const many = (n: number) => (n >= 1000 ? '1000+' : String(n));
         以下是 {{ data.from }} ~ {{ data.to }} 的結果{{ loading ? ',新的期間載入中…' : '' }}
       </GAlert>
       <GAlert v-if="!data.files" tone="warning" title="這段期間沒有資料">ClickHouse 這段期間沒有收到 log;{{ coverageText(data.coverage) }}。</GAlert>
+      <GAlert v-for="n in qualityNotes(data.quality)" :key="n.title + n.text" :tone="n.tone" :title="n.title">{{ n.text }}</GAlert>
       <GAlert v-if="data.partial" tone="info" title="期間有一部分超過保留期限">{{ data.coverage.from }} 之前沒有資料,統計只含 {{ data.coverage.from }} 起。</GAlert>
       <GAlert v-if="incomplete" tone="warning" title="排行不完整">{{ incomplete }};筆數與每小時統計是完整的。</GAlert>
 

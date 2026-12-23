@@ -10,6 +10,7 @@ import type { ClickHouseWriter } from '../infra/clickhouse/index.js';
 import type { Ftp } from '../infra/ftp/index.js';
 import type { BackfillJob, BackfillQueue } from '../infra/redis/backfill.js';
 import { readLog } from '../modules/pa/core/palog.js';
+import { settleJob } from './backfill-settle.js';
 import { parsePaTime, seqno, toTrafficRow } from './rows.js';
 
 const BATCH = 5000;
@@ -172,12 +173,10 @@ export async function runBackfill(
       // 這一小時讀到的列全都沒有 seqno:無法補,標失敗
       if (c.read > readBefore && c.noSeqno - noSeqBefore === c.read - readBefore) throw Object.assign(new Error('FTP 檔的列都沒有 Sequence Number,無法去重補漏'), { code: 'NETOPS_BACKFILL_NO_SEQNO' });
     }
-    await queue.update(job.id, { ...c, state: 'done', finishedAt: new Date().toISOString() });
-    await queue.finish(job.id).catch(() => undefined);
+    await settleJob(queue, job.id, { ...c, state: 'done' as const, finishedAt: new Date().toISOString() }, deps);
     log('info', 'FTP 補漏完成', { id: job.id, day: job.day, ...c });
   } catch (e) {
-    await queue.update(job.id, { ...c, state: 'failed', error: errText(e), finishedAt: new Date().toISOString() }).catch(() => undefined);
-    await queue.finish(job.id).catch(() => undefined);
+    await settleJob(queue, job.id, { ...c, state: 'failed' as const, error: errText(e), finishedAt: new Date().toISOString() }, deps);
     log('warn', 'FTP 補漏失敗', { id: job.id, day: job.day, error: errText(e) });
   }
 }

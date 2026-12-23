@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PICK, portCond, scanVerdict, stripNote, withApps, zoneCond } from '@/composables/paDashboard';
+import { PICK, portCond, scanVerdict, stripNote, withApps, zoneCond, qualityNotes } from '@/composables/paDashboard';
 
 describe('流量總覽 → 明細查詢條件', () => {
   it('Port、區域、說明', () => {
@@ -35,5 +35,22 @@ describe('流量總覽 → 明細查詢條件', () => {
     expect(scanVerdict({ dsts: 1, ports: 50 }).label).toBe('疑似 Port 掃描');
     expect(scanVerdict({ dsts: 100, ports: 2 }).label).toBe('疑似主機掃描');
     expect(scanVerdict({ dsts: 20, ports: 2 }).label).toBe('持續嘗試連線');
+  });
+});
+
+describe('qualityNotes:log 沒收齊的提示', () => {
+  const drop = { from: '2026-12-21T04:54:00Z', to: '2026-12-21T06:00:00Z', count: 1234, ongoing: false, trafficBackfilled: false };
+  it('正常或舊版後端不提示', () => {
+    expect(qualityNotes(undefined)).toEqual([]);
+    expect(qualityNotes({ gaps: [], drops: [] })).toEqual([]);
+  });
+  it('對帳缺口、正在遺失、曾遺失、已補齊分開提示', () => {
+    const r = qualityNotes({
+      gaps: [{ day: '2026-12-22', missing: 3747638, ratio: 0.4577 }],
+      drops: [drop, { ...drop, trafficBackfilled: true }, { ...drop, ongoing: true }],
+    });
+    expect(r.map((x) => x.tone)).toEqual(['danger', 'danger', 'warning', 'info']);
+    expect(r[0]!.text).toContain('2026-12-22 少 3,747,638 筆(45.8%)');
+    expect(r[3]!.text).toContain('威脅、URL、資料過濾沒有補');
   });
 });

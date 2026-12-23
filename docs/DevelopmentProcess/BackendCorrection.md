@@ -2,6 +2,12 @@
 
 > `backend/`、`deploy/` 的修改;新紀錄加在最上方,格式見 `AGENT.md` §11。
 
+## 2026-12-23 AD 事件 Stream 加筆數上限(Claude;Gemini 審查)
+- 工作項目:!351 `fix/ad-stream-maxlen`;審查紀錄 `docs/reviews/2026-12-23-ad-stream-maxlen.md`
+- 內容:2026-12-21 約 350 萬筆 4776 塞滿 `netops-redis`,PA log 被丟。`netops:ad:log:events` 除了保留 2 天,每批寫入後 `XTRIM MAXLEN ~`,預設 50 萬筆(`AD_EVENTS_MAXLEN`,10,000~600,000)。
+- 檔案:`backend/src/infra/redis/ad-receiver.ts`、`backend/src/ad-receiver/{config,main}.ts`、`deploy/docker-compose.yml`、`.gitlab-ci.yml`、`deploy/RUNBOOK-ad.md`
+- 驗證:`docs/test-reports/2026-12-23-ad-stream-maxlen.md`
+
 ## 2026-12-17 MR-B 審查修正:建立 log 規則改在 ClickHouse 預先篩選 / 彙總、NF-3/NF-8/NF-9 修正(Claude)
 - 工作項目:NAS「建立」檔案 log MR-B(`feature/nas-file-create`,!345);審查紀錄 `docs/archive/reviews/2026-12-17-nas-file-create.md`
 - 內容:

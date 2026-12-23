@@ -15,6 +15,8 @@
 
 其他整合測試(要 ClickHouse)本機沒有跑,由 CI `check:ingest-int` 執行。
 
+**審查修正後**(Gemini 審查,`docs/reviews/2026-12-23-ad-stream-maxlen.md`):AD 接收與 ingest 相關單元測試 84 個、整合測試 3 個、型別檢查都通過;完整測試由 CI 執行。另以一次性 Redis 實測:`XTRIM ~` 不帶 `LIMIT` 一次最多刪 10,000 筆;Redis 滿時 `XADD` 失敗、手動 `XTRIM` 可執行。
+
 ## 3. 失敗項目
 
 無。

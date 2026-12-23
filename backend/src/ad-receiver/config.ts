@@ -3,7 +3,7 @@
  *   GW_ENV                              dev / test / prod
  *   REDIS_URL                           redis://netops-redis:6379/0
  *   AD_AGENT_TOKENS_FILE                DC Token 對應表(Docker secret ad_agent_tokens;deploy/host2-set-ad-secrets.sh 產生,只含 Token 雜湊)
- *   AD_EVENTS_MAXLEN                    netops:ad:log:events 筆數上限(MAXLEN ~;預設 500000 ≈ 270 MB,範圍 10000~1000000)
+ *   AD_EVENTS_MAXLEN                    netops:ad:log:events 筆數上限(MAXLEN ~;預設 500000 ≈ 270 MB,範圍 10000~600000,netops-redis 只有 2 GB)
  *   RELEASE_SHA                         寫進日誌(哪一版在跑)
  *   正式區轉送端(僅 GW_ENV=prod 可開啟):
  *     NETOPS_AD_MIRROR_ENABLED          0 / 1(預設 0)
@@ -247,7 +247,7 @@ export function loadAdReceiverConfig(env: NodeJS.ProcessEnv = process.env): AdRe
   } catch (e) {
     throw new AdReceiverConfigError(e instanceof TokenFileError ? e.message : 'DC Token 對應表無法解析');
   }
-  const eventsMaxLen = intInRange(env, 'AD_EVENTS_MAXLEN', DEFAULT_AD_EVENTS_MAXLEN, 10_000, 1_000_000);
+  const eventsMaxLen = intInRange(env, 'AD_EVENTS_MAXLEN', DEFAULT_AD_EVENTS_MAXLEN, 10_000, 600_000);
   const mirror = loadMirrorSenderConfig(env, gwEnv);
   const mirrorAccept = loadMirrorAcceptConfig(env, gwEnv);
   return { gwEnv, redisUrl, tokens, release: str(env, 'RELEASE_SHA').slice(0, 40) || 'dev', eventsMaxLen, mirror, mirrorAccept };

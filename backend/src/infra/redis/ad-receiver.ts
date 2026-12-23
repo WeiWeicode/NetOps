@@ -23,6 +23,8 @@ export const AD_STREAM_RETENTION_MS = 2 * 86_400_000;
 /**
  * 事件 Stream 筆數上限(AD_EVENTS_MAXLEN 可調)。只靠 2 天保留擋不住暴量:2026-12-21 一天約 350 萬筆 4776 把 netops-redis 2 GB 塞滿,
  * noeviction 讓 netops-pa 寫不進去、PA log 被丟。實測一筆約 535 bytes,50 萬筆約 270 MB;平常一天約 4~6 萬筆(2026-12-14 曾到 40 萬),仍保留滿 2 天。
+ * XTRIM ~ 不帶 LIMIT 時一次最多刪 10,000 筆(Redis 預設),一批最多 1,000 筆,跟得上;也不會因一次刪太多卡住 Redis。
+ * 只能預防:Redis 已經滿時整批寫入失敗,不會執行到 XTRIM(處置見 deploy/RUNBOOK-ad.md §5)。
  * 超過上限時最舊的先刪(多半已寫進 ClickHouse);還沒寫入就被刪的由 netops-ingest 缺口偵測記錄(infra/redis/ingest.ts gapFrom)。
  */
 export const DEFAULT_AD_EVENTS_MAXLEN = 500_000;

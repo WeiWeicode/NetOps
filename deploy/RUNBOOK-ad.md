@@ -122,6 +122,16 @@ $C exec -T netops-redis redis-cli del netops:ad:heartbeat:<COMPUTER> netops:ad:r
 - 水位 Hash 有 TTL(30 天):DC 停送超過 30 天後水位過期,心跳回空的 `channels`;此時若 DC 上的 `bookmarks.json` 也遺失,Agent 會從世代 0 往回 60 分鐘重讀(之間的缺口由 AD-3 對帳補)。
 - 心跳內容(`data`)與 Watchdog 事件是 Agent 送來的任意 JSON,之後顯示在畫面時要當不可信資料(不用 `v-html`)。
 
+- **`netops-redis` 已經滿了(日誌出現 `OutOfMemoryError` / `OOM command not allowed`)**:`AD_EVENTS_MAXLEN` 只能預防,Redis 滿了之後接收端的寫入整個失敗,不會自己刪舊資料;重啟或調低上限也沒用。先看是不是 AD Stream 佔用,是的話手動修剪(未寫進 ClickHouse 的事件會遺失,先看 `lag`):
+  ```bash
+  R="docker exec giganexus-netops-<test|prod>-netops-redis-1 redis-cli"
+  $R info memory | grep used_memory_human
+  $R xlen netops:ad:log:events; $R memory usage netops:ad:log:events
+  $R xinfo groups netops:ad:log:events                            # lag、pending 為 0 = 都已寫進 ClickHouse
+  $R xtrim netops:ad:log:events MAXLEN '~' 500000 LIMIT 100000     # 分批刪,重複執行到回傳 0
+  ```
+  之後查 `pa_traffic_logs` 的缺口有沒有由隔天 08:10 對帳補回(FTP 只保留 10 天;威脅、URL、資料過濾不會補)。
+
 ### 5.1 migrations/006:4776 帳號空白不算登入失敗(2026-12-02,AC-01 / AC-11;合併前由需求方套用)
 
 測試區(主機 2)、正式區(主機 3)各做一次,**在合併含 006 的 MR 之前**(合併後 CI 也會跑 `apply-schema.sh`,但那時 `netops-ingest` 在寫入,刪舊 MV 到建新 MV 之間的事件不會進彙總)。在 repo 的工作分支目錄執行(主機 3 用 `prod` 與正式區的容器名稱):

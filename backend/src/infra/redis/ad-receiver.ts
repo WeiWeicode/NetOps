@@ -1,7 +1,7 @@
 /**
  * netops-ad-receiver 用的 Redis 存取(AD-1;docs/AD-AGENT-PLAN.md §4.1、§4.2、ARCHITECTURE D49)。鍵只在這裡組(AGENT.md §7.2)。
  *
- *   netops:ad:log:events          Stream,AD 事件(一筆一個條目,欄位 d = JSON);XADD MINID ~ 2 天前(AD7)
+ *   netops:ad:log:events          Stream,AD 事件(一筆一個條目,欄位 d = JSON);XADD MINID ~ 2 天前(AD7)+ XTRIM MAXLEN ~ 筆數上限(保護 Redis 記憶體)
  *   netops:ad:dir                 Stream,AD 目錄快照分段(一段一個條目,欄位 d = JSON);XADD MINID ~ 2 天前(AO-2b)
  *   netops:ad:dir:seg:{dc}:{run}:{seg} String(TTL 2 天),同一 runId + segment 重送冪等鍵(AO-2b)
  *   netops:ad:dir:resync:{domain} String,「立即同步」一次性旗標(心跳回應 directoryResync: true 時原子消耗,AO-2b)
@@ -20,6 +20,12 @@ import { Redis } from 'ioredis';
 
 /** Stream 保留 2 天(AD7;AO-2b 目錄 Stream 同樣保留 2 天) */
 export const AD_STREAM_RETENTION_MS = 2 * 86_400_000;
+/**
+ * 事件 Stream 筆數上限(AD_EVENTS_MAXLEN 可調)。只靠 2 天保留擋不住暴量:2026-12-21 一天約 350 萬筆 4776 把 netops-redis 2 GB 塞滿,
+ * noeviction 讓 netops-pa 寫不進去、PA log 被丟。實測一筆約 535 bytes,50 萬筆約 270 MB;平常一天約 4~6 萬筆(2026-12-14 曾到 40 萬),仍保留滿 2 天。
+ * 超過上限時最舊的先刪(多半已寫進 ClickHouse);還沒寫入就被刪的由 netops-ingest 缺口偵測記錄(infra/redis/ingest.ts gapFrom)。
+ */
+export const DEFAULT_AD_EVENTS_MAXLEN = 500_000;
 export const AD_DIRECTORY_RETENTION_MS = 2 * 86_400_000;
 /** 目錄分段去重鍵 TTL:與 Stream 保留期一致(2 天) */
 export const AD_DIRECTORY_DEDUP_TTL_SECONDS = 2 * 86_400;
@@ -77,13 +83,13 @@ export interface AdReceiverRedis {
 
 /**
  * KEYS: 1 Stream、2 水位 Hash、3 心跳 Hash、4 computers Set
- * ARGV: 1 MINID、2 水位 TTL 秒、3 computer,之後每 3 個一組:水位欄位(channel:epoch)、RecordID、JSON
+ * ARGV: 1 MINID、2 水位 TTL 秒、3 computer、4 Stream 筆數上限,之後每 3 個一組:水位欄位(channel:epoch)、RecordID、JSON
  */
 const ACCEPT_LUA = `
 local accepted, dup = 0, 0
 local acceptedIdx = {}
 local idx = 0
-for i = 4, #ARGV, 3 do
+for i = 5, #ARGV, 3 do
   idx = idx + 1
   local f = ARGV[i]
   local rid = tonumber(ARGV[i + 1])
@@ -98,6 +104,7 @@ for i = 4, #ARGV, 3 do
   end
 end
 if accepted > 0 then
+  redis.call('XTRIM', KEYS[1], 'MAXLEN', '~', ARGV[4])
   redis.call('EXPIRE', KEYS[2], ARGV[2])
   redis.call('HINCRBY', KEYS[3], 'received', accepted)
   redis.call('SADD', KEYS[4], ARGV[3])
@@ -137,7 +144,13 @@ type Client = Redis & {
   adDirConsumeResync(numKeys: number, key: string): Promise<number>;
 };
 
-export function createAdReceiverRedis(redis: Redis): AdReceiverRedis {
+export interface AdReceiverRedisOptions {
+  /** 事件 Stream 筆數上限(預設 DEFAULT_AD_EVENTS_MAXLEN) */
+  eventsMaxLen?: number;
+}
+
+export function createAdReceiverRedis(redis: Redis, opts: AdReceiverRedisOptions = {}): AdReceiverRedis {
+  const eventsMaxLen = opts.eventsMaxLen ?? DEFAULT_AD_EVENTS_MAXLEN;
   const r = redis as Client;
   if (typeof r.adAccept !== 'function') r.defineCommand('adAccept', { lua: ACCEPT_LUA });
   if (typeof r.adDirAccept !== 'function') r.defineCommand('adDirAccept', { lua: ACCEPT_DIR_LUA });
@@ -145,7 +158,7 @@ export function createAdReceiverRedis(redis: Redis): AdReceiverRedis {
   return {
     async acceptEvents(computer, events, now = Date.now()) {
       if (!events.length) return { accepted: 0, duplicates: 0, acceptedEvents: [] };
-      const args: (string | number)[] = [String(now - AD_STREAM_RETENTION_MS), AD_HWM_TTL_SECONDS, computer];
+      const args: (string | number)[] = [String(now - AD_STREAM_RETENTION_MS), AD_HWM_TTL_SECONDS, computer, eventsMaxLen];
       for (const e of events) args.push(`${e.channel}:${e.logEpoch}`, String(e.recordId), e.json);
       const [accepted, duplicates, acceptedIdx] = await r.adAccept(
         4,
@@ -220,8 +233,8 @@ export function createAdReceiverRedis(redis: Redis): AdReceiverRedis {
 }
 
 /** Redis 斷線時請求要快速失敗(回 503 讓 Agent 退避重送),不在記憶體排隊 */
-export function connectAdReceiverRedis(url: string, onError: (e: Error) => void): AdReceiverRedis {
+export function connectAdReceiverRedis(url: string, onError: (e: Error) => void, opts: AdReceiverRedisOptions = {}): AdReceiverRedis {
   const redis = new Redis(url, { maxRetriesPerRequest: 1, connectTimeout: 5_000, enableOfflineQueue: false });
   redis.on('error', onError);
-  return createAdReceiverRedis(redis);
+  return createAdReceiverRedis(redis, opts);
 }

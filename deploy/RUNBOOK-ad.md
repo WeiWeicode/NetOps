@@ -13,7 +13,7 @@
 | 傳輸 / 認證 | 明文 HTTP(需求方 2026-11-23);每台 DC 一把 Token(標頭 `X-NetOps-Ad-Token`),伺服器以 Token 核對 `computer` / `domain`,不一致 403 |
 | 來源限制 | **只靠 Windows 防火牆規則列 DC IP**(容器看到的來源是 Docker 閘道,不做 `AD_ALLOWED_SOURCES`;H3) |
 | 機密 | `/srv/giganexus/netops-secrets/ad_agent_tokens`(對應表,只含 Token 的 SHA-256;uid 1000、400)、`/srv/giganexus/netops-ad-dc-tokens/<COMPUTER>.token`(Token 明文,root、400,交給 DC 後可刪) |
-| 資料 | Redis `netops:ad:log:events`(2 天)→ `netops-ingest` → ClickHouse `netops.ad_events`(正式區 90 天 / 測試區 14 天,2026-12-01 起)、`ad_heat_5m` / `1h` / `1d`;NAS `giga-netops/<區>/ad-archive/<年>/ad_events_<日期>.parquet` |
+| 資料 | Redis `netops:ad:log:events`(2 天,最多約 50 萬筆 `AD_EVENTS_MAXLEN`)→ `netops-ingest` → ClickHouse `netops.ad_events`(正式區 90 天 / 測試區 14 天,2026-12-01 起)、`ad_heat_5m` / `1h` / `1d`;NAS `giga-netops/<區>/ad-archive/<年>/ad_events_<日期>.parquet` |
 
 **Compose 載入時就需要 `ad_agent_tokens` 這個檔**(所有服務共用設定):合併本 MR 之前,兩台主機都要先執行 §2 / §3 的第 1 步,否則之後的 CI 部署與手動 `docker compose` 指令全部失敗(CI 會在判斷 `netops-pa` 之前先擋下,不會誤重建 `netops-pa`)。
 
@@ -130,7 +130,7 @@ $C exec -T netops-redis redis-cli del netops:ad:heartbeat:<COMPUTER> netops:ad:r
 C="docker compose --env-file /srv/giganexus/deploy/netops.env -f deploy/docker-compose.yml"
 CH="$($C ps --format '{{.Name}}' netops-clickhouse)"; ING="$($C ps --format '{{.Name}}' netops-ingest)"
 sh deploy/clickhouse/ad-fix-006.sh "$CH" check          # 唯讀:要補的筆數、原始表 / 彙總表最早時間
-docker stop "$ING"                                       # 事件留在 Redis Stream(2 天),不會遺失
+docker stop "$ING"                                       # 事件留在 Redis Stream(2 天、最多約 50 萬筆),平常量不會遺失
 sh deploy/clickhouse/apply-schema.sh test "$CH"          # 套用 006(換 ad_heat_*_mv2)
 sh deploy/clickhouse/ad-fix-006.sh "$CH" apply          # 補 4776 帳號 / 原因、4740 工作站;清空並重建 ad_heat_*
 docker start "$ING"

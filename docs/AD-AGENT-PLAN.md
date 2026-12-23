@@ -265,7 +265,7 @@ stateDiagram-v2
 
 | 鍵 | 型別 | 內容 | 保留 / TTL |
 | --- | --- | --- | --- |
-| `netops:ad:log:events` | Stream | AD 事件明細 JSON(含 `computer`、`domain`、`channel`、`eventId`、`recordId`、`level`、`provider`、`message`) | **2 天**(`XADD … MINID ~`) |
+| `netops:ad:log:events` | Stream | AD 事件明細 JSON(含 `computer`、`domain`、`channel`、`eventId`、`recordId`、`level`、`provider`、`message`) | **2 天**(`XADD … MINID ~`),且最多約 50 萬筆(`XTRIM MAXLEN ~`,`AD_EVENTS_MAXLEN`;2026-12-23 起,AD 暴量不擠掉 PA log) |
 | `netops:ad:log:events` group `ch-writer` | Stream group | `netops-ingest` 讀取並解析寫入 `netops.ad_events`,成功後 `XACK` | 跟 Stream |
 | `netops:ad:computers` | Set | 已回報過的 DC `computer` 名稱清單 | 無。DC 下線 / 汰換時由維運人員以 `redis-cli` 清除(`SREM` 與 `DEL netops:ad:heartbeat:{computer}`),**第一版不提供管理 API**(2026-11-23 審查補充 L3) |
 | `netops:ad:heartbeat:{computer}` | Hash | 該台 DC 最新心跳 JSON、`updatedAt`(伺服器收到時間)、累計收到的 `received` 筆數 | 無(由 `updatedAt` 距今 > `AD_HEARTBEAT_STALE_SEC`(90 秒)畫面顯示「停止更新」、> `AD_HEARTBEAT_OFFLINE_SEC`(180 秒)判定離線,保留最後狀態供畫面顯示「最後連線於…」) |

@@ -78,6 +78,9 @@ describe('DC Token 對應表', () => {
     fs.writeFileSync(f, TOKEN_FILE);
     const base = { GW_ENV: 'test', REDIS_URL: 'redis://netops-redis:6379/0', AD_AGENT_TOKENS_FILE: f };
     assert.equal(loadAdReceiverConfig(base).tokens.size, 2);
+    assert.equal(loadAdReceiverConfig(base).eventsMaxLen, 500_000);
+    assert.equal(loadAdReceiverConfig({ ...base, AD_EVENTS_MAXLEN: '20000' }).eventsMaxLen, 20_000);
+    for (const v of ['0', '9999', '1000001', 'abc']) assert.throws(() => loadAdReceiverConfig({ ...base, AD_EVENTS_MAXLEN: v }), /AD_EVENTS_MAXLEN/);
     assert.throws(() => loadAdReceiverConfig({ ...base, AD_AGENT_TOKENS_FILE: '' }), /AD_AGENT_TOKENS_FILE/);
     assert.throws(() => loadAdReceiverConfig({ ...base, AD_AGENT_TOKENS_FILE: path.join(tmp, 'none') }), /ENOENT/);
     assert.throws(() => loadAdReceiverConfig({ ...base, AD_AGENT_TOKENS: 'x' }), /明文/);

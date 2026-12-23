@@ -454,6 +454,8 @@ services:
       RELEASE_SHA: ${RELEASE_SHA:-dev}
       REDIS_URL: redis://netops-redis:6379/0
       AD_AGENT_TOKENS_FILE: /run/secrets/ad_agent_tokens
+      # AD 事件 Stream 筆數上限(空白 = 預設 500000 ≈ 270 MB):AD 暴量時不擠掉同一個 Redis 的 PA log
+      AD_EVENTS_MAXLEN: ${AD_EVENTS_MAXLEN:-}
       # 正式區背景轉送測試區(僅 GW_ENV=prod 可開;預設關閉)
       NETOPS_AD_MIRROR_ENABLED: ${NETOPS_AD_MIRROR_ENABLED:-0}
       NETOPS_AD_MIRROR_URL: ${NETOPS_AD_MIRROR_URL:-}

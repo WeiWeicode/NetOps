@@ -29,6 +29,7 @@ function memRedis(): BackfillClient {
   const sets = new Map<string, Set<string>>();
   return {
     lpush: async (k: string, v: string) => (lists.set(k, [v, ...(lists.get(k) ?? [])]), lists.get(k)!.length),
+    lindex: async (k: string, i: number) => lists.get(k)?.at(i) ?? null,
     rpop: async (k: string) => lists.get(k)?.pop() ?? null,
     llen: async (k: string) => lists.get(k)?.length ?? 0,
     hset: async (k: string, f: Record<string, string>) => (hashes.set(k, { ...(hashes.get(k) ?? {}), ...f }), 1),

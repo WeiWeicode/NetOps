@@ -222,6 +222,7 @@ PA 匯入在背景佇列執行;同步、分析只是送進佇列,畫面輪詢狀
 - **保留期限**:回應 `coverage` = ClickHouse 實際有 TRAFFIC 的日期範圍 `{ from, to }`(正式區保留 30 天);期間有一部分在 `coverage.from` 之前時 `partial: true`;期間**整個**在之前回 404 `NETOPS_PA_OUT_OF_RETENTION`(訊息含有資料的範圍),不回 0。
 - `rows`、`allow`、`block`、`bytes`、`hours`、`actions` 來自每小時彙總表(含進行中的小時);`top`、`topBytes`、`scan`、`sent`、`recv`、`subtypes`、`timeMin`、`timeMax` 來自 ClickHouse 每小時摘要(和舊版 FTP 摘要同一份核心邏輯),**只算到 `topsUntil`**(最後一個已結束、已建好摘要的小時的結束時間;背景每 5 分鐘建,小時結束 3 分鐘後才建)。`topsState`:`ok`、`not-ready`(服務剛啟動,摘要建立中)、`stale`(太久沒更新,ClickHouse 可能停止),不是 `ok` 時排行不完整。`files` 為有資料的小時數,`missing` 為已結束、有資料但摘要還沒建好(或筆數變了待重建)的小時數;`import` 為摘要建立狀態(`busy` 建立中、`failed` 1 = 上一輪失敗)。
 - 同樣的參數 60 秒內重複查詢走 Redis 快取(CQ11),所以結果最多晚 60 秒;`topsState` 不是 `ok` 的結果不快取。有資料的日期另在程序內記 2 分鐘。
+- `quality`(2026-12-23):期間內的 log 完整度,不走快取。`gaps`:FTP 對帳有缺口、還沒補齊的日子 `{ day, missing, ratio }`(只含 TRAFFIC,`ratio` 為 0~1);`drops`:`netops-pa` 丟棄 log 的期間 `{ from, to, count, ongoing, trafficBackfilled }`(`netops-api` 每分鐘比對心跳的 `dropped` + `redisFailed`,所有類型合計;存 `palogs/drops.json`,保留 92 天;`trafficBackfilled` = 那幾天 TRAFFIC 對帳都沒有缺口,威脅類不會補)。
 - `partial`:TRAFFIC 以 ClickHouse 最早一小時判斷(最早那天可能只從中午才有資料),威脅類以天判斷。`/pa/options` 超過保留期限同樣回 404。
 - 和舊版 FTP 摘要的差異:FTP 每個檔案只留前 300 名再合併,ClickHouse 每小時只留前 300 名再合併(排行尾端的數字可能不同)。
 

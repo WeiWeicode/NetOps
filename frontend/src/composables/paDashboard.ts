@@ -2,7 +2,8 @@
  * 流量總覽的純函式(畫面與測試共用;規則同舊版 src/views/PaDashboard.vue):
  *   排行點選 → 明細查詢條件(query key 同 docs/API.md §4.3 的查詢欄位)、IP 排行補上用了哪些 App。
  */
-import type { TopEntry } from '@/api/pa';
+import { fmtNum, fmtPct, fmtTime } from '@/api/format';
+import type { PaOverview, TopEntry } from '@/api/pa';
 
 export type SearchCond = Record<string, string>;
 
@@ -74,4 +75,26 @@ export function scanVerdict(s: { dsts: number; ports: number }): { label: string
   if (s.ports >= 50) return { label: '疑似 Port 掃描', tone: 'danger' };
   if (s.dsts >= 100) return { label: '疑似主機掃描', tone: 'warning' };
   return { label: '持續嘗試連線', tone: 'neutral' };
+}
+
+/** log 沒收齊的提示(流量總覽上方);都正常回空陣列 */
+export function qualityNotes(q: PaOverview['quality']): { tone: 'danger' | 'warning' | 'info'; title: string; text: string }[] {
+  if (!q) return [];
+  const out: ReturnType<typeof qualityNotes> = [];
+  if (q.gaps.length)
+    out.push({
+      tone: 'danger',
+      title: '連線紀錄沒有收齊,筆數偏低',
+      text: `${q.gaps.map((g) => `${g.day} 少 ${fmtNum(g.missing)} 筆(${fmtPct(g.ratio, 1)})`).join('、')};和 FTP 原始檔對帳的結果,系統會自動補漏。補齊前不要用這幾天比較增減,AI 摘要也會受影響。`,
+    });
+  const span = (d: { from: string; to: string }) => `${fmtTime(d.from)} ~ ${fmtTime(d.to)}`;
+  for (const d of q.drops.filter((x) => x.ongoing))
+    out.push({ tone: 'danger', title: '正在遺失 log', text: `${fmtTime(d.from)} 起已丟棄 ${fmtNum(d.count)} 筆,請通知系統管理員檢查 netops-redis 與 netops-pa。` });
+  const past = q.drops.filter((x) => !x.ongoing);
+  const list = (v: typeof past) => `${v.slice(-3).map((d) => `${span(d)} 丟棄 ${fmtNum(d.count)} 筆`).join('、')}${v.length > 3 ? `(共 ${v.length} 段,只列最近 3 段)` : ''}`;
+  const open = past.filter((d) => !d.trafficBackfilled);
+  if (open.length) out.push({ tone: 'warning', title: '期間內曾遺失 log', text: `${list(open)}。連線紀錄隔天 08:10 起對帳補漏;威脅、URL、資料過濾不會補。` });
+  const filled = past.filter((d) => d.trafficBackfilled);
+  if (filled.length) out.push({ tone: 'info', title: '期間內曾遺失 log,連線紀錄已補齊', text: `${list(filled)}。威脅、URL、資料過濾沒有補,這段期間的安全事件可能偏少。` });
+  return out;
 }

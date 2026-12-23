@@ -11,6 +11,7 @@ import type { ClickHouseWriter } from '../infra/clickhouse/index.js';
 import type { Ftp } from '../infra/ftp/index.js';
 import type { AdBackfillCounts, AdBackfillJob, AdBackfillQueue } from '../infra/redis/ad-backfill.js';
 import { channelOf, enrichEvent, parseAdCsv } from '../modules/ad/core/adlog.js';
+import { settleJob } from './backfill-settle.js';
 import { anchorKey, currentEpochOf, decide, segmentEpochs, splitSegments, type CsvRow, type EpochContext } from './ad-epoch.js';
 import { AD_CHANNELS, csvTimeSec, csvToAdRow, type CsvAdEvent } from './ad-rows.js';
 
@@ -221,13 +222,11 @@ export async function runAdBackfill(job: AdBackfillJob, deps: AdBackfillDeps): P
       // 進度更新失敗(Redis 暫時斷線)不影響寫入
       await queue.update(job.id, c).catch(() => undefined);
     }
-    await queue.update(job.id, { ...c, state: 'done', finishedAt: new Date().toISOString() });
-    await queue.finish(job.id).catch(() => undefined);
+    await settleJob(queue, job.id, { ...c, state: 'done' as const, finishedAt: new Date().toISOString() }, deps);
     log('info', 'AD FTP 補漏完成', { id: job.id, day: job.day, ...c });
     if (c.ambiguous) log('warn', 'AD FTP 補漏有判斷不出世代的列(未寫入,需人工確認)', { id: job.id, day: job.day, ambiguous: c.ambiguous });
   } catch (e) {
-    await queue.update(job.id, { ...c, state: 'failed', error: errText(e), finishedAt: new Date().toISOString() }).catch(() => undefined);
-    await queue.finish(job.id).catch(() => undefined);
+    await settleJob(queue, job.id, { ...c, state: 'failed' as const, error: errText(e), finishedAt: new Date().toISOString() }, deps);
     log('warn', 'AD FTP 補漏失敗', { id: job.id, day: job.day, error: errText(e) });
   }
 }

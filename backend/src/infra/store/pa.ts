@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, readGzipJson, readGzipText, readJson, removeFile, safeJoin, writeGzipJson, writeGzipText, writeJson } from './files.js';
+import type { DropState } from '../../modules/pa/drop-monitor.js';
 
 export interface PaIndex<T = unknown> {
   files: Record<string, T>;
@@ -52,6 +53,9 @@ export interface PaStore {
   saveRecon(day: string, result: unknown): void;
   readRecon<T>(day: string): T | null;
   removeRecon(day: string): void;
+  /** PA log 遺失監看的狀態(modules/pa/drop-monitor.ts);不存在回 null */
+  loadDrops(): DropState | null;
+  saveDrops(state: DropState): void;
   /** AI 每日摘要(AC7;day 為 'YYYYMMDD'):摘要內容含 IP 與姓名(AQ2),只經本服務 API 給有權限的人看;不存在回 null */
   saveAiDaily(day: string, value: unknown): void;
   readAiDaily<T>(day: string): T | null;
@@ -140,6 +144,8 @@ export function createPaStore(root: string, eventTypes: readonly string[]): PaSt
     saveRecon: (day, result) => writeJson(reconFile(day), result),
     readRecon: (day) => readJson(reconFile(day)),
     removeRecon: (day) => removeFile(reconFile(day)),
+    loadDrops: () => readJson(path.join(base, 'drops.json')),
+    saveDrops: (state) => writeJson(path.join(base, 'drops.json'), state),
     saveAiDaily: (day, value) => writeJson(aiDailyFile(day), value),
     readAiDaily: (day) => readJson(aiDailyFile(day)),
     listAiDaily: () => listDays(aiDailyDir),

@@ -4,12 +4,25 @@
 
 > 2026-11-23:WR-1 / PR / TS 累積的待寫文件已由 docs MR(`docs/pr-ts-docs`)補齊:API.md §10.3、§11、§12、§13、§14,PA-LIVE-PLAN §4,ARCHITECTURE D22,IMPL-PLAN、PROJECT-MAP、`deploy/RUNBOOK-prod.md` §7–§8,DevelopmentProcess 四份紀錄;下列各段「下一步」裡的「docs MR」項目以此為準(合併後視為完成)。
 
-## 2026-12-23 紀錄:Redis 滿造成 12-21 ~ 12-23 缺 PA log
+## 2026-12-24 收工:Redis 滿造成 12-21 ~ 12-23 缺 PA log,修正已上正式區、TRAFFIC 已補齊
 
-- **起因**:12-21 GSMC-DC1 約 350 萬筆 4776(工作站 `DESKTOP-RODQCD9`、空帳號)塞滿 `netops-redis` 2 GB,12-21 12:54 ~ 12-23 10:23 兩區 `netops-pa` 寫不進去、丟棄 log。
-- **修正(都待合併)**:`fix/ad-stream-maxlen`(!351,AD Stream 上限)、`fix/backfill-stuck-drop-alert`(補漏卡住、丟 log 提示;測試報告 `docs/test-reports/2026-12-23-backfill-stuck-log-loss.md`)。
-- **補資料**:卡住的兩筆補漏工作 12-23 15:34 已改標失敗,12-22 由系統重送;正式區 12-21 與兩區 12-23 上午等 12-24 08:10 對帳。**FTP 只留 10 天,12-24 要確認 12-21 ~ 12-23 對帳都是 `ok`**。
-- **待查**:`DESKTOP-RODQCD9` 是哪一台、為什麼送空帳號驗證(DNS 查不到;12-18 也發生過)。
+- **起因**:12-21 GSMC-DC1 約 350 萬筆 4776(工作站 `DESKTOP-RODQCD9`、空帳號)塞滿 `netops-redis` 2 GB,12-21 12:54 ~ 12-23 10:23 兩區 `netops-pa` 寫不進去、丟棄 log。需求方 12-24 確認:`DESKTOP-RODQCD9` 是系統工程師建立的虛擬機,在備份資料,檔案太多導致。
+- **修正(已上兩區)**:!351(AD Stream 上限 50 萬筆;Gemini 審查 `docs/reviews/2026-12-23-ad-stream-maxlen.md`)、!352(補漏卡住、丟 log 提示;`docs/test-reports/2026-12-23-backfill-stuck-log-loss.md`)。測試區 12-24 08:14 部署;正式區 release !353,08:31 部署 `f07eb44f`。
+- **部署後檢查(12-24,唯讀)**:兩區容器 healthy、`eventsMaxLen` 500000、`netops-pa` 沒有重建(不用重新 Commit Syslog)、PA / AD 持續寫入、`drops.json` 沒有新的遺失期間。部署時 ClickHouse 重啟,出現短暫的 `ClickHouseError`(AD 對帳、每小時摘要),之後沒有再出現。
+- **補資料(只含 TRAFFIC)**:12-21 ~ 12-23 兩區 FTP 對帳都是 `ok`。
+
+  | 日期 | 測試區補回 | 正式區補回 |
+  | --- | ---: | ---: |
+  | 12-21 | 600,904 | 838,604 |
+  | 12-22 | 3,065,313 | 3,747,638 |
+  | 12-23 | 892,687 | 1,137,478 |
+
+- **補不回來**:這段期間遺失的威脅、URL、資料過濾 log(FTP 補漏只補 TRAFFIC)。12-22 的 AI 每日摘要是用缺漏的筆數產生的(寫「連線數 -41%」,實際約 -1.7%),沒有重做。
+- **還沒做**:
+  - 流量總覽的遺失提示畫面沒有實際看過。
+  - `netops:ad:dir` Stream 只有 2 天保留、沒有筆數上限(審查 P3-2),要另開 MR。
+  - 丟 log 只在流量總覽與日誌提示,沒有寄 Email。
+- **注意**:同樣的備份再跑時,AD Stream 超過 50 萬筆的部分會被修剪,來不及寫入 ClickHouse 的 AD 事件會遺失(記為 `undelivered-trimmed`)。Redis 滿了的處置見 `deploy/RUNBOOK-ad.md`。
 
 ## 2026-12-17 收工:NAS 監控(NS-12)已上正式區,剩隔天查核與上架驗收報告
 
